@@ -465,7 +465,7 @@ async def test_legacy_stop_timeout_reuses_pending_task(
         {
             agent_id: SimpleNamespace(
                 agent_id=agent_id,
-                task_tracker=None,
+                sessions=None,
                 stop=(
                     stop if agent_id == "cloud-orchestrator" else AsyncMock()
                 ),

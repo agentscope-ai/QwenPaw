@@ -94,6 +94,7 @@ class ContextVarsSetupHook(LifecycleHook):
                 key: request_context.get(key)
                 for key in (
                     "root_session_id",
+                    "root_run_id",
                     "user_id",
                     "channel",
                     "channel_meta",
@@ -102,6 +103,7 @@ class ContextVarsSetupHook(LifecycleHook):
         else:
             approval_route = {
                 "root_session_id": ctx.root_session_id or ctx.session_id or "",
+                "root_run_id": getattr(ctx.request, "_run_id", None),
                 "user_id": getattr(ctx.request, "user_id", None) or "",
                 "channel": getattr(ctx.request, "channel", None) or "",
                 "channel_meta": getattr(ctx.request, "channel_meta", None),
@@ -212,10 +214,8 @@ class MailF1CleanupHook(LifecycleHook):
     """Clear mail F1 exploration mode for the session in FINALLY.
 
     F1 mode is scoped to one request ("for the remainder of this
-    request"). The session-level registry outlives the request, so this
-    hook guarantees deactivation for every entry point — not only the
-    mail monitor's own finally block — preventing STRICT gating from
-    leaking into later requests of the same session.
+    request"). The session-level registry outlives the request, so the
+    execution releases its mode here before the next request can begin.
     """
 
     phase = Phase.FINALLY

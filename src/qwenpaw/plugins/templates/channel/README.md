@@ -35,11 +35,11 @@ def response_policy_for(self, target):
 
 `configured_prefix` 默认 `True`。设为 `False` 时，直接发送、内容块发送和流式发送都不添加渠道配置中的 `bot_prefix`；显式消息 metadata 中的 `bot_prefix` 仍然有效。这个选项不移除正文中的文字，不修改媒体或平台卡片排版，也不开放内部 `SendFormatPolicy`。它覆盖 MQTT 这类渠道不希望配置前缀进入 payload 的场景；旧驱动对显式 metadata 前缀有不同规则时仍需单独迁移验证。
 
-`ResponsePolicy.text_merge_delay_ms`（1.2.0）复用宿主文本合并机制：`None` 关闭合并，`0` 在回复结束时统一发送，正整数还会在连续空闲指定毫秒后发送。启用时必须声明 `channel.text_merge.v1`。用户取消会丢弃尚未发送的缓冲文本；已经开始的平台请求不能因此撤回。
+`ResponsePolicy.text_merge_delay_ms`（1.2.0）复用宿主文本合并机制。`None` 关闭合并，`0` 在回复结束时统一发送，正整数还会在连续空闲指定毫秒后发送。启用时必须声明 `channel.text_merge.v1`。停止会话运行后，宿主丢弃尚未发送的旧助手文本，在关闭原回复前投递已缓冲的工具结果。已经交给平台的请求继续结算。
 
 `ResponsePolicy.continue_on_delivery_error`（1.2.0，默认 `False`，现仅作协议兼容保留）：宿主对自动回复已统一兜底，单次投递失败不会中止模型运行；确定性失败后仍会尝试投递本轮后续消息，最终回复仍标记失败；结果未知时仍禁止同一回复继续产生副作用。平台格式、卡片内容和业务规则留在驱动。
 
-声明 `channel.run_events.v1` 后，`ChannelDriver.on_run(ch, event)`（1.2.0）接收已有的 `qwenpaw.plugins.channels.ChannelRunEvent`。`start/running` 在宿主接纳并准备处理后发出，`end` 提供 `completed/failed/cancelled`；主动发送与入队前拒绝不生成运行事件。`run_id` 是本渠道一次处理的编号，`target` 是公开回复目标的 `key`。群共享会话中，`user_id` 可以是共享身份，`sender_id/acl_sender_id` 仍表示平台操作者。
+声明 `channel.run_events.v1` 后，`ChannelDriver.on_run(ch, event)`（1.2.0）接收 `qwenpaw.plugins.channels.ChannelRunEvent`。`start/running` 在宿主接纳并准备处理后发出，`end` 提供 `completed/failed/cancelled`。主动发送与入队前拒绝不生成运行事件。会话运行使用宿主的 `run_id`，直接处理的渠道请求使用本次处理的编号。`target` 是公开回复目标的 `key`。群共享会话中，`user_id` 可以是共享身份，`sender_id/acl_sender_id` 仍表示平台操作者。
 
 回调顺序由宿主管理，每次实际回调有五秒预算。开始回调未退出时，结束通知排在后面；结束通知未退出时，不能报告回复资源清理完成。停用等待超过宿主排空预算可以明确失败，不能把超时当作已清理。通知异常会记录诊断，不代替模型结果，也不会自动重放回调。这是当前 worker 的运行通知，不提供崩溃后的事件重放保证；`ch.delivery` 不在此回调中绑定投递事务。平台副作用使用 `send/on_stream/prepare_response/reaction`，回复资源由 `finish_response` 释放。
 

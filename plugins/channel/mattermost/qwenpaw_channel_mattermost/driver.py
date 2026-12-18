@@ -130,6 +130,7 @@ class MattermostDriver(SharedResponseDriver):
                 "session_id": value["session"],
                 "user_id": sender,
                 "debounce_key": value["session"],
+                "supports_private_reply": value["channel_type"] == "D",
                 "mm_channel_id": value["channel"],
                 "root_id": value["root"],
                 "channel_type": value["channel_type"],

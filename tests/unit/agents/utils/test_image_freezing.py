@@ -6,7 +6,10 @@ from io import BytesIO
 
 from PIL import Image
 
-from qwenpaw.agents.utils.image_freezing import freeze_image_bytes
+from qwenpaw.agents.utils.image_freezing import (
+    freeze_image_bytes,
+    validate_image_bytes,
+)
 
 
 def _png(width: int, height: int) -> bytes:
@@ -36,3 +39,12 @@ def test_normal_size_image_is_left_byte_identical():
     assert error is None
     assert block is not None
     assert base64.b64decode(block.source.data) == raw
+
+
+def test_corrupt_png_is_reported_during_validation_and_freezing():
+    raw = bytearray(_png(4, 4))
+    raw[raw.index(b"IDAT") + 4] ^= 1
+    for check in (validate_image_bytes, freeze_image_bytes):
+        result, error = check(bytes(raw), "broken.png")
+        assert result is None
+        assert "broken.png is not a valid image" in error

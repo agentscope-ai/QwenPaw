@@ -18,6 +18,7 @@ async def test_concurrent_tool_and_command_identity(sdk_component):
 
     def declare(ctx):
         async def tool(call, args):
+            assert call.run_id is None and call.tool_call_id is None
             before = call.identity
             await asyncio.sleep(0.01)
             assert call.identity is before

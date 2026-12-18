@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Command registry for priority-based message routing.
+"""Route channel commands to the session host or the runtime dispatcher.
 
 This module provides a centralized command registration system that maps
 commands to priority levels. It supports flexible priority assignment
@@ -15,9 +15,152 @@ Example:
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from typing import Dict, Callable
 
+from ...runtime.slash_command_registry import (
+    SESSION_COMMAND_INTENTS,
+    split_slash_command,
+)
+
 logger = logging.getLogger(__name__)
+
+
+def session_command(query: str) -> tuple[str, str] | None:
+    command = split_slash_command(query)
+    if command and command[0] in SESSION_COMMAND_INTENTS:
+        return command
+    return None
+
+
+def queue_control(command):
+    """Distinguish operations on waiting work from content sent to the model."""
+    if not command:
+        return None
+    name, body = command
+    arg = body.strip()
+    if name == "queue" and not arg:
+        return "list", None
+    if name == "stop" and arg == "all":
+        return "stop_all", None
+    if name == "cancel" and arg == "all":
+        return "cancel", None
+    if name == "cancel" or (name == "sendnow" and arg.startswith("#")):
+        value = arg.removeprefix("#")
+        if (
+            arg.startswith("#")
+            and value.isascii()
+            and value.isdigit()
+            and len(value) <= 18
+        ):
+            return ("cancel" if name == "cancel" else "promote"), int(value)
+        return "invalid", None
+    return None
+
+
+def queue_preview(work, private):
+    """Only show authored text in private; never expand media into previews."""
+    parts = [
+        part for msg in work.envelope.payload.messages for part in msg.content
+    ]
+    media = Counter(part.type for part in parts if part.type != "text")
+    preview = ""
+    if private:
+        text = next(
+            (part.text for part in parts if part.type == "text" and part.text),
+            "",
+        )
+        preview = " ".join(text[:64].split()) + ("…" if len(text) > 64 else "")
+    attachments = ", ".join(f"{n} {kind}" for kind, n in media.items())
+    return f"#{work.receipt.queue_number} " + " · ".join(
+        filter(None, (preview, attachments)),
+    )
+
+
+def queue_feedback(action, receipt, items, private):
+    if action == "list":
+        if not items:
+            return "No messages waiting."
+        lines = [f"Waiting: {len(items)}"]
+        lines.extend(queue_preview(item, private) for item in items)
+        lines.append(
+            "/sendnow #N · /cancel #N · /cancel all · /stop · /stop all",
+        )
+        return "\n".join(lines)
+    if action == "promote":
+        return f"Sending #{items[0].receipt.queue_number} now."
+    result = f"Cancelled {len(items)} waiting."
+    if receipt.disposition == "stopped":
+        return "Stopping current task. " + result
+    if receipt.reason:
+        return result + " " + session_command_error(None, receipt.reason)
+    return result
+
+
+def session_command_request(request, command):
+    """Strip the prefix from its text block, preserving authored content and IDs."""
+    name, body = command
+    stop_session = None
+    if name == "stop" and body:
+        key, _, value = body.strip().partition("=")
+        if (
+            key != "session"
+            or len(value.split()) != 1
+            or value != value.strip()
+        ):
+            return request, None, "unexpected_stop_arguments"
+        stop_session, body = value, ""
+    first, *rest = request.input
+    parts = list(first.content)
+    for index, part in enumerate(parts):
+        if getattr(part, "type", None) == "text" and part.text.strip():
+            if body:
+                parts[index] = part.model_copy(update={"text": body})
+            else:
+                del parts[index]
+            break
+    messages = [first.model_copy(update={"content": parts}), *rest]
+    has_body = any(
+        getattr(part, "type", None) != "text" or part.text.strip()
+        for message in messages
+        for part in message.content
+    )
+    if name == "stop" and has_body:
+        return request, None, "unexpected_stop_arguments"
+    if name != "stop" and not has_body:
+        return request, None, "missing_command_body"
+    request = request.model_copy(update={"input": messages})
+    request._channel_command_parsed = True
+    return request, stop_session, None
+
+
+def session_command_error(command, reason):
+    if reason == "steer_not_applied":
+        return "The task could not use this addition. You can send it as a new message."
+    if reason == "previous_stop_failed":
+        return (
+            "The previous task could not stop. This message was not started."
+        )
+    if command and reason == "missing_command_body":
+        return f"Usage: /{command[0]} <message>"
+    return {
+        "unexpected_stop_arguments": "Usage: /stop [all | session=<session_id>]",
+        "invalid_queue_command": "Use /queue, /cancel #N, /cancel all or /sendnow #N.",
+        "unknown_input": "That message is no longer waiting. Use /queue.",
+        "queue_unavailable": "Message not queued. Please try again later.",
+        "no_active_run": "There is no active task for this command.",
+        "stale_run": "The targeted task has already ended.",
+        "run_not_accepting_steering": "This task cannot accept the requested input.",
+        "unauthorized_source": "You cannot control this task from this conversation.",
+        "run_control_denied": "You cannot control this task from this conversation.",
+        "stop_failed": "The task did not finish stopping.",
+        "busy": "The current task is stopping.",
+        "run_already_stopping": "The current task is already stopping.",
+        "capacity": "The agent is at capacity. Please try again later.",
+        "upload_full": "Attachment not accepted. Send a caption for earlier files first.",
+        "input_too_large": "Message too large. Send a smaller message or a file link.",
+        "inbox_full": "Queue full. Message not accepted. Use /queue or /cancel #N.",
+    }.get(reason, reason)
 
 
 class CommandRegistry:
@@ -140,6 +283,8 @@ class CommandRegistry:
 
         # Register to lookup table
         prefix_lower = command_prefix.lower()
+        if owner and prefix_lower.lstrip("/") in SESSION_COMMAND_INTENTS:
+            raise ValueError(f"{prefix_lower} is a built-in session command")
         if owner is not None and prefix_lower in self._command_to_level:
             existing = self._command_owners.get(prefix_lower)
             occupant = existing or "core"
@@ -187,6 +332,9 @@ class CommandRegistry:
         if self._control_resolver and self._control_resolver(query):
             return True
 
+        if queue_control(session_command(query)):
+            return True
+
         sorted_prefixes = sorted(
             self._command_to_level.keys(),
             key=len,
@@ -225,6 +373,9 @@ class CommandRegistry:
 
         if not query_lower.startswith("/"):
             return self._default_level
+
+        if queue_control(session_command(query)):
+            return 10
 
         sorted_prefixes = sorted(
             self._command_to_level.items(),

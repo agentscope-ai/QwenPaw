@@ -10,17 +10,28 @@ import {
   subscribeToolCallStream,
   toolCallsApi,
 } from "../api/modules/toolCalls";
-import { useBackgroundTasksStore } from "../stores/backgroundTasksStore";
+import {
+  backgroundTaskKey,
+  type BackgroundTaskRef,
+  useBackgroundTasksStore,
+} from "../stores/backgroundTasksStore";
 import { resolveBackendSessionId } from "../utils/resolveBackendSessionId";
 
 const POLL_INTERVAL_MS = 3000;
-const LIVE_OUTPUT_MAX = 80_000;
 
 type AbortFn = () => void;
 
 const activeStatusWatchers = new Map<string, AbortFn>();
 const activeOutputStreams = new Map<string, AbortFn>();
-const finalizedIds = new Set<string>();
+const fetchingResults = new Set<string>();
+
+function runningTask(key: string) {
+  return useBackgroundTasksStore
+    .getState()
+    .tasks.find(
+      (task) => backgroundTaskKey(task) === key && task.status === "running",
+    );
+}
 
 function chunkToText(payload: unknown): string {
   if (!payload || typeof payload !== "object") return "";
@@ -54,23 +65,21 @@ function chunkToText(payload: unknown): string {
   return String(data);
 }
 
-async function finalizeFromOutput(
-  sessionId: string,
-  toolCallId: string,
-  fallbackLive: string,
+async function finishBackgroundTask(
+  call: BackgroundTaskRef,
   cancelled: boolean,
 ): Promise<void> {
-  if (finalizedIds.has(toolCallId)) return;
-  finalizedIds.add(toolCallId);
-
-  const store = useBackgroundTasksStore.getState();
-  let resultText = fallbackLive;
+  const { sessionId, toolCallId, runId } = call;
+  const key = backgroundTaskKey(call);
+  stopBackgroundTaskWatcher(key);
+  if (fetchingResults.has(key) || !runningTask(key)) return;
+  fetchingResults.add(key);
+  let resultText = "";
   let status: "done" | "cancelled" = cancelled ? "cancelled" : "done";
 
   try {
-    const output = await toolCallsApi.getOutput(sessionId, toolCallId);
-    const extracted = extractOutputText(output);
-    if (extracted) resultText = extracted;
+    const output = await toolCallsApi.getOutput(sessionId, toolCallId, runId);
+    resultText = extractOutputText(output);
     if (
       output.final_state === "interrupted" ||
       output.final_state === "cancelled"
@@ -78,26 +87,19 @@ async function finalizeFromOutput(
       status = "cancelled";
     }
   } catch {
-    // Cache miss / race — keep liveOutput
+    // The live output remains available if the tool result has expired.
+  } finally {
+    fetchingResults.delete(key);
   }
 
-  if (resultText.length > LIVE_OUTPUT_MAX) {
-    resultText = resultText.slice(resultText.length - LIVE_OUTPUT_MAX);
-  }
-
-  const task = store.tasks.find((t) => t.toolCallId === toolCallId);
-  // Skip toast if already terminal (e.g. user cancelled from panel)
-  const alreadyTerminal =
-    task?.status === "done" || task?.status === "cancelled";
-
-  store.updateTask(toolCallId, {
+  const task = runningTask(key);
+  if (!task) return;
+  useBackgroundTasksStore.getState().updateTask(key, {
     status,
-    result: resultText || null,
+    result: resultText || task.liveOutput || null,
   });
 
-  if (alreadyTerminal) return;
-
-  const toolName = task?.toolName || toolCallId;
+  const toolName = task.toolName || toolCallId;
   if (status === "cancelled") {
     message.info(
       i18n.t("tool.control.toast.bgCancelled", {
@@ -115,20 +117,8 @@ async function finalizeFromOutput(
   }
 }
 
-async function finishBackgroundTask(
-  sessionId: string,
-  toolCallId: string,
-  cancelled: boolean,
-): Promise<void> {
-  stopBackgroundTaskWatcher(toolCallId);
-  const liveOutput =
-    useBackgroundTasksStore
-      .getState()
-      .tasks.find((task) => task.toolCallId === toolCallId)?.liveOutput || "";
-  await finalizeFromOutput(sessionId, toolCallId, liveOutput, cancelled);
-}
-
-function startPolling(sessionId: string, toolCallId: string): AbortFn {
+function startPolling(call: BackgroundTaskRef): AbortFn {
+  const { sessionId, toolCallId, runId } = call;
   let stopped = false;
   let inFlight = false;
   const timer = setInterval(async () => {
@@ -136,10 +126,10 @@ function startPolling(sessionId: string, toolCallId: string): AbortFn {
     inFlight = true;
     const finishPoll = async (cancelled: boolean) => {
       if (stopped) return;
-      await finishBackgroundTask(sessionId, toolCallId, cancelled);
+      await finishBackgroundTask(call, cancelled);
     };
     try {
-      const info = await toolCallsApi.getInfo(sessionId, toolCallId);
+      const info = await toolCallsApi.getInfo(sessionId, toolCallId, runId);
       if (info.status === "running" || info.status === "offloaded") {
         return;
       }
@@ -152,7 +142,9 @@ function startPolling(sessionId: string, toolCallId: string): AbortFn {
       try {
         const { items } = await toolCallsApi.list(sessionId);
         const stillActive = items.some(
-          (item) => item.tool_call_id === toolCallId,
+          (item) =>
+            item.tool_call_id === toolCallId &&
+            (item.run_id ?? undefined) === runId,
         );
         if (!stillActive) {
           await finishPoll(false);
@@ -178,16 +170,17 @@ function startPolling(sessionId: string, toolCallId: string): AbortFn {
  * sessionId may be empty on the first turn before the local session resolves.
  * We still enqueue the task so the panel can display it.
  */
-export function registerBackgroundTask(opts: {
-  sessionId: string;
-  toolCallId: string;
-  toolName: string;
-  startTime?: number;
-  /** When true, skip polling and hydrate /output immediately. */
-  alreadyCompleted?: boolean;
-}): void {
+export function registerBackgroundTask(
+  opts: BackgroundTaskRef & {
+    toolName: string;
+    startTime?: number;
+    /** When true, skip polling and hydrate /output immediately. */
+    alreadyCompleted?: boolean;
+  },
+): void {
   const {
     toolCallId,
+    runId,
     toolName,
     startTime = Date.now(),
     alreadyCompleted = false,
@@ -196,83 +189,72 @@ export function registerBackgroundTask(opts: {
 
   const resolvedSessionId = resolveBackendSessionId(opts.sessionId);
 
+  const call = { sessionId: resolvedSessionId, toolCallId, runId };
   useBackgroundTasksStore.getState().addTask({
-    toolCallId,
+    ...call,
     toolName: toolName || toolCallId,
-    sessionId: resolvedSessionId,
     startTime,
   });
 
-  const backfillSessionId = (sid: string) => {
-    useBackgroundTasksStore.setState((state) => ({
-      tasks: state.tasks.map((t) =>
-        t.toolCallId === toolCallId && !t.sessionId
-          ? { ...t, sessionId: sid }
-          : t,
-      ),
-    }));
+  const track = (sessionId: string) => {
+    const resolved = { ...call, sessionId };
+    if (alreadyCompleted) void finishBackgroundTask(resolved, false);
+    else startBackgroundTaskWatcher(resolved);
   };
-
-  if (alreadyCompleted) {
-    const hydrate = (sid: string) => {
-      if (!sid) return false;
-      backfillSessionId(sid);
-      void finalizeFromOutput(sid, toolCallId, "", false);
-      return true;
-    };
-    if (!hydrate(resolvedSessionId)) {
-      let attempts = 0;
-      const timer = setInterval(() => {
-        attempts += 1;
-        const sid = resolveBackendSessionId();
-        if (hydrate(sid) || attempts >= 20) {
-          clearInterval(timer);
-        }
-      }, 250);
-    }
+  if (resolvedSessionId) {
+    track(resolvedSessionId);
     return;
   }
 
-  // Watcher needs a session id for API paths; retry briefly if still empty.
-  const startWatcher = (sid: string) => {
-    if (!sid) return false;
-    startBackgroundTaskWatcher(sid, toolCallId);
-    // Back-fill sessionId on the task if it was empty at enqueue time.
-    backfillSessionId(sid);
-    return true;
-  };
-
-  if (!startWatcher(resolvedSessionId)) {
-    let attempts = 0;
-    const timer = setInterval(() => {
-      attempts += 1;
-      const sid = resolveBackendSessionId();
-      if (startWatcher(sid) || attempts >= 20) {
-        clearInterval(timer);
-      }
-    }, 250);
-  }
+  const pendingKey = backgroundTaskKey(call);
+  let attempts = 0;
+  const timer = setInterval(() => {
+    if (!runningTask(pendingKey)) {
+      clearInterval(timer);
+      return;
+    }
+    const sessionId = resolveBackendSessionId();
+    if (sessionId) {
+      const resolvedKey = backgroundTaskKey({ ...call, sessionId });
+      useBackgroundTasksStore.setState(({ tasks }) => ({
+        tasks: tasks.some((task) => backgroundTaskKey(task) === resolvedKey)
+          ? tasks.filter((task) => backgroundTaskKey(task) !== pendingKey)
+          : tasks.map((task) =>
+              backgroundTaskKey(task) === pendingKey
+                ? { ...task, sessionId }
+                : task,
+            ),
+      }));
+      track(sessionId);
+    }
+    if (sessionId || ++attempts >= 20) clearInterval(timer);
+  }, 250);
 }
 
 /**
- * Start polling an offloaded tool call status. Idempotent per toolCallId.
+ * Start polling an offloaded tool call status. Idempotent per run and call.
  */
-export function startBackgroundTaskWatcher(
-  sessionId: string,
-  toolCallId: string,
-): void {
-  if (activeStatusWatchers.has(toolCallId) || finalizedIds.has(toolCallId)) {
+function startBackgroundTaskWatcher(call: BackgroundTaskRef): void {
+  const key = backgroundTaskKey(call);
+  if (
+    activeStatusWatchers.has(key) ||
+    fetchingResults.has(key) ||
+    !runningTask(key)
+  ) {
     return;
   }
-  activeStatusWatchers.set(toolCallId, startPolling(sessionId, toolCallId));
+  activeStatusWatchers.set(key, startPolling(call));
 }
 
-/** Open live output for a visible task. Idempotent per toolCallId. */
-export function startBackgroundTaskStream(
-  sessionId: string,
-  toolCallId: string,
-): void {
-  if (activeOutputStreams.has(toolCallId) || finalizedIds.has(toolCallId)) {
+/** Open live output for a visible task. Idempotent per run and call. */
+export function startBackgroundTaskStream(call: BackgroundTaskRef): void {
+  const { sessionId, toolCallId, runId } = call;
+  const key = backgroundTaskKey(call);
+  if (
+    activeOutputStreams.has(key) ||
+    fetchingResults.has(key) ||
+    !runningTask(key)
+  ) {
     return;
   }
 
@@ -283,45 +265,50 @@ export function startBackgroundTaskStream(
     transportAbort();
   };
 
-  transportAbort = subscribeToolCallStream(sessionId, toolCallId, {
-    onChunk: (payload) => {
-      if (!active) return;
-      const text = chunkToText(payload);
-      if (text) {
-        useBackgroundTasksStore.getState().appendLiveOutput(toolCallId, text);
-      }
+  transportAbort = subscribeToolCallStream(
+    sessionId,
+    toolCallId,
+    {
+      onChunk: (payload) => {
+        if (!active) return;
+        const text = chunkToText(payload);
+        if (text) {
+          useBackgroundTasksStore.getState().appendLiveOutput(key, text);
+        }
+      },
+      onDone: () => {
+        if (!active) return;
+        active = false;
+        activeOutputStreams.delete(key);
+        void finishBackgroundTask(call, false);
+      },
+      onError: () => {
+        if (!active) return;
+        active = false;
+        activeOutputStreams.delete(key);
+      },
     },
-    onDone: () => {
-      if (!active) return;
-      active = false;
-      activeOutputStreams.delete(toolCallId);
-      void finishBackgroundTask(sessionId, toolCallId, false);
-    },
-    onError: () => {
-      if (!active) return;
-      active = false;
-      activeOutputStreams.delete(toolCallId);
-    },
-  });
-  activeOutputStreams.set(toolCallId, stop);
+    runId,
+  );
+  activeOutputStreams.set(key, stop);
 }
 
 /** Stop live output without changing the task or its status polling. */
-export function stopBackgroundTaskStream(toolCallId: string): void {
-  const abort = activeOutputStreams.get(toolCallId);
+export function stopBackgroundTaskStream(key: string): void {
+  const abort = activeOutputStreams.get(key);
   if (!abort) return;
-  activeOutputStreams.delete(toolCallId);
+  activeOutputStreams.delete(key);
   abort();
 }
 
 /** Stop all tracking without changing task status (e.g. row removal). */
-export function stopBackgroundTaskWatcher(toolCallId: string): void {
-  const abort = activeStatusWatchers.get(toolCallId);
+export function stopBackgroundTaskWatcher(key: string): void {
+  const abort = activeStatusWatchers.get(key);
   if (abort) {
     abort();
-    activeStatusWatchers.delete(toolCallId);
+    activeStatusWatchers.delete(key);
   }
-  stopBackgroundTaskStream(toolCallId);
+  stopBackgroundTaskStream(key);
 }
 
 /**
@@ -329,9 +316,10 @@ export function stopBackgroundTaskWatcher(toolCallId: string): void {
  * On API failure, resume the watcher so the task is not orphaned.
  */
 export async function cancelBackgroundTask(
-  sessionId: string,
-  toolCallId: string,
+  call: BackgroundTaskRef,
 ): Promise<void> {
+  const { sessionId, toolCallId, runId } = call;
+  const key = backgroundTaskKey(call);
   const sid = (sessionId || "").trim();
   if (!sid) {
     message.error(
@@ -342,15 +330,14 @@ export async function cancelBackgroundTask(
     );
     throw new Error("Missing backend session id for cancel");
   }
-  const hadOutputStream = activeOutputStreams.has(toolCallId);
-  stopBackgroundTaskWatcher(toolCallId);
+  const hadOutputStream = activeOutputStreams.has(key);
+  stopBackgroundTaskWatcher(key);
   try {
-    await toolCallsApi.cancel(sid, toolCallId);
+    await toolCallsApi.cancel(sid, toolCallId, runId);
   } catch (err) {
-    finalizedIds.delete(toolCallId);
-    startBackgroundTaskWatcher(sid, toolCallId);
+    startBackgroundTaskWatcher(call);
     if (hadOutputStream) {
-      startBackgroundTaskStream(sid, toolCallId);
+      startBackgroundTaskStream(call);
     }
     message.error(
       i18n.t(
@@ -360,12 +347,11 @@ export async function cancelBackgroundTask(
     );
     throw err;
   }
-  finalizedIds.add(toolCallId);
   const live =
     useBackgroundTasksStore
       .getState()
-      .tasks.find((t) => t.toolCallId === toolCallId)?.liveOutput || "";
-  useBackgroundTasksStore.getState().updateTask(toolCallId, {
+      .tasks.find((t) => backgroundTaskKey(t) === key)?.liveOutput || "";
+  useBackgroundTasksStore.getState().updateTask(key, {
     status: "cancelled",
     result: live || null,
   });
@@ -382,10 +368,10 @@ export function stopBackgroundWatchersNotInSession(
 ): void {
   const store = useBackgroundTasksStore.getState();
   const staleIds = !backendSessionId
-    ? store.tasks.map((t) => t.toolCallId)
+    ? store.tasks.map(backgroundTaskKey)
     : store.tasks
         .filter((t) => !t.sessionId || t.sessionId !== backendSessionId)
-        .map((t) => t.toolCallId);
+        .map(backgroundTaskKey);
   for (const id of staleIds) {
     stopBackgroundTaskWatcher(id);
   }
@@ -400,16 +386,19 @@ export function stopBackgroundWatchersNotInSession(
  */
 export async function hydrateBackgroundTasksForSession(
   backendSessionId: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   if (!backendSessionId) return;
   try {
     const { items } = await toolCallsApi.list(backendSessionId);
+    if (signal?.aborted) return;
     for (const item of items) {
       if (item.status !== "offloaded") continue;
       const elapsedMs = Math.max(0, Math.round((item.elapsed || 0) * 1000));
       registerBackgroundTask({
         sessionId: item.session_id || backendSessionId,
         toolCallId: item.tool_call_id,
+        runId: item.run_id ?? undefined,
         toolName: item.tool_name || item.tool_call_id,
         startTime: Date.now() - elapsedMs,
       });

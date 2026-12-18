@@ -32,7 +32,7 @@ from agentscope.event import (
     TextBlockEndEvent,
     TextBlockStartEvent,
 )
-from agentscope.message import HintBlock, Msg, TextBlock
+from agentscope.message import AssistantMsg, HintBlock, Msg, TextBlock
 from agentscope.model import FinishedReason
 from agentscope.state import AgentState
 from agentscope.tool import Toolkit
@@ -352,6 +352,7 @@ class QwenPawAgent(Agent):
         context_manager: ContextManager | None = None,
         effective_skills: Optional[list[str]] = None,
         governor: Any = None,
+        has_follow_up: Callable[[], bool] | None = None,
     ):
         """Initialize QwenPawAgent.
 
@@ -360,6 +361,7 @@ class QwenPawAgent(Agent):
         not build any of these internally.
         """
         self._agent_config = agent_config
+        self._has_follow_up = has_follow_up
         self._request_context = dict(request_context or {})
         self._model_session_id = uuid.uuid4().hex
         self._workspace_dir = workspace_dir
@@ -533,6 +535,14 @@ class QwenPawAgent(Agent):
         block_list = drop_empty_text_blocks(list(blocks or []))
         tool_call_extras = collect_transient_tool_call_extras(block_list)
 
+        # AgentScope appends to the latest segment with this reply ID, even
+        # across intervening messages. Continue after any new context instead.
+        context = self.state.context
+        reply = self.state.get_reply_message(self.name) if block_list else None
+        if reply is not None and reply is not context[-1]:
+            context.append(
+                AssistantMsg(id=reply.id, name=self.name, content=[]),
+            )
         super()._save_to_context(block_list, usage)
         if tool_call_extras:
             last_msg = self._get_last_msg()
@@ -2243,8 +2253,10 @@ class QwenPawAgent(Agent):
             )
             return
 
-        # Model produced text (wants to stop).
-        if stop_result.action == StopAction.INTERRUPT_AND_CONTINUE:
+        # At a text exit the agent can yield without splitting a tool exchange.
+        if stop_result.action == StopAction.INTERRUPT_AND_CONTINUE and not (
+            self._has_follow_up and self._has_follow_up()
+        ):
             logger.info(
                 "Stop handler BLOCKED exit: %s",
                 stop_result.reason,
@@ -2583,10 +2595,21 @@ class QwenPawAgent(Agent):
         mgr = self._get_tool_coordinator()
         if mgr is None:
             return
-        session_id = (self._request_context or {}).get("session_id", "")
+        request_context = self._request_context or {}
+        session_id = request_context.get("session_id")
         if not session_id:
             return
-        hints = await mgr.pop_pending_hints(session_id)
+        run_id = request_context.get("run_id")
+        results = request_context.get("background_tool_results")
+        hints = (
+            results.pop_hints(run_id)
+            if results is not None
+            else await mgr.pop_pending_hints(
+                session_id,
+                run_id=run_id,
+                agent_id=request_context.get("agent_id"),
+            )
+        )
         for hint in hints:
             self.state.context.append(hint)
 

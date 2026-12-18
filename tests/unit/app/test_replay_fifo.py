@@ -13,7 +13,8 @@ from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
 from qwenpaw.app.replay_persistence import ReplayEvent, replay_receipt
 from qwenpaw.app.replay_snapshot import ReplayPrefix, materialize_replay
 from qwenpaw.app.replay_store import ReplayStore
-from qwenpaw.app.task_tracker import TaskTracker
+from qwenpaw.app.sessions import SessionRegistry
+from qwenpaw.app.sessions.runtime import RunRequest
 from qwenpaw.schemas import AgentRequest, Message, RunStatus, TextContent
 
 
@@ -176,7 +177,7 @@ async def test_failed_persistence_never_authorizes_fifo_completion(
 @pytest.mark.asyncio
 async def test_subscription_boundary_excludes_future_db_completions(tmp_path):
     store, recorder, _ = setup(tmp_path)
-    tracker = TaskTracker()
+    sessions = SessionRegistry()
     ready = asyncio.Event()
     release = asyncio.Event()
 
@@ -194,9 +195,9 @@ async def test_subscription_boundary_excludes_future_db_completions(tmp_path):
         yield f"data: {item.model_dump_json()}\n\n"
 
     try:
-        await tracker.attach_or_start("chat", None, stream)
+        sessions.start_if_idle("chat", RunRequest(None, stream))
         await asyncio.wait_for(ready.wait(), 5)
-        prefix, queue = await tracker.attach_materialized("chat")
+        prefix, queue = await sessions.attach_materialized("chat")
         release.set()
         event = await asyncio.wait_for(queue.get(), 5)
         assert json.loads(event[6:])["id"] == "message-8"
@@ -208,20 +209,14 @@ async def test_subscription_boundary_excludes_future_db_completions(tmp_path):
         ]
     finally:
         release.set()
-        await tracker.wait_all_done(timeout=5)
+        await sessions.wait_all_done(timeout=5)
         store.close()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("materialized", [False, True])
-async def test_router_restores_fifo_for_both_client_versions(
-    tmp_path,
-    materialized,
-):
-    from qwenpaw.app.routers.console import _attach_reconnect
-
+async def test_reconnect_restores_completed_fifo(tmp_path):
     store, recorder, _ = setup(tmp_path)
-    tracker = TaskTracker()
+    sessions = SessionRegistry()
 
     async def stream(_):
         await recorder.start()
@@ -232,18 +227,13 @@ async def test_router_restores_fifo_for_both_client_versions(
             yield f"data: {item.model_dump_json()}\n\n"
 
     try:
-        await tracker.attach_or_start("chat", None, stream)
-        await tracker.wait_all_done(timeout=5)
-        prefix, queue = await _attach_reconnect(
-            tracker,
-            "chat",
-            materialized,
-        )
-        events = [item async for item in prefix]
+        sessions.start_if_idle("chat", RunRequest(None, stream))
+        await sessions.wait_all_done(timeout=5)
+        prefix, queue = await sessions.attach_materialized("chat")
+        events = [item async for item in queue.events(prefix)]
         output = json.loads(materialize_replay(events)[0][6:])["output"]
         assert len(output) == 9
         assert json.loads(events[-1][6:]) == {"type": "replay_end"}
-        assert await queue.get() is None
     finally:
         store.close()
 

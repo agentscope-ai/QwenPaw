@@ -113,9 +113,10 @@ class WeComDriver(SharedResponseDriver):
             if encoded
             else str(handle)
         )
-        chatid = str(
-            meta.get("wecom_chatid") or parse_chatid_from_handle(session),
-        )
+        chatid = meta.get("wecom_chatid")
+        if not chatid and encoded and meta.get("is_group") is False:
+            chatid = meta.get("conversation_id")
+        chatid = str(chatid or parse_chatid_from_handle(session))
         if not chatid or chatid == "unknown":
             logger.warning(f"WeCom outbound destination unavailable")
             raise WeComDeliveryError("OUTBOUND_TARGET_UNKNOWN")
@@ -383,10 +384,13 @@ class WeComDriver(SharedResponseDriver):
                         side_effect_possible=True,
                     )
                 final = operation == "stream.end"
+                text = params.accumulated_text
+                if final and not text:
+                    text = resource.get("text", "")
                 try:
                     await platform.update_stream(
                         resource,
-                        params.accumulated_text,
+                        text,
                         final=final,
                     )
                 except (WeComDeliveryError, asyncio.CancelledError) as exc:
@@ -406,7 +410,7 @@ class WeComDriver(SharedResponseDriver):
                         )
                     raise
                 resource.update(
-                    text=params.accumulated_text,
+                    text=text,
                     sequence=str(params.sequence),
                     final="true" if final else "false",
                 )

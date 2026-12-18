@@ -221,12 +221,13 @@ def no_vendor_process(event, args):
 builtins.__import__, shutil.which = guarded_import, guarded_which
 sys.addaudithook(no_vendor_process)
 from agentscope.formatter import OpenAIChatFormatter
+from agentscope.message import TextBlock
 from agentscope.model import ChatModelBase
 from agentscope.model._model_response import ChatResponse
+from fastapi import BackgroundTasks
 from qwenpaw.app import _app as actual_app
 from qwenpaw.plugins.testing import PluginTestHost
-from qwenpaw.runtime.steer import current_steer
-from qwenpaw.app.chats.api import ChatSteerRequest, post_chat_steer
+from qwenpaw.app.chats.api import ChatSteerRequest, get_chat, get_chat_steer, post_chat_steer
 steering = sys.argv[2] == "steer"
 steer_workspace = steer_chat = None
 
@@ -242,11 +243,14 @@ class Model(ChatModelBase):
     async def __call__(self, *args, **kwargs):
         self.calls += 1
         if steering and self.calls == 1:
-            control = current_steer.get()
-            assert control is not None and not control.unavailable
+            capability = await get_chat_steer(
+                steer_chat.id, mgr=steer_workspace.chat_manager,
+                workspace=steer_workspace,
+            )
+            assert capability["can_steer"]
             receipt = await post_chat_steer(
                 steer_chat.id,
-                ChatSteerRequest(turn_id=control.turn_id,
+                ChatSteerRequest(turn_id=capability["turn_id"],
                                  client_message_id="native-steer",
                                  content=[{"type": "text",
                                            "text": "native-correction"}]),
@@ -254,7 +258,7 @@ class Model(ChatModelBase):
             )
             assert receipt["status"] == "accepted"
         return ChatResponse(
-            content=[{"type": "text", "text": "native-answer"}], is_last=True
+            content=[TextBlock(text="native-answer")], is_last=True
         )
 
 async def main():
@@ -280,11 +284,16 @@ async def main():
                        for message in saved["agent"]["state"]["context"]
                        for block in message["content"])
             if steering:
-                assert any(message["role"] == "user"
-                           and any(b.get("text") == "native-correction"
-                                   for b in message["content"])
-                           for message in saved["agent"]["state"]["context"])
-                assert not workspace.steer_runs
+                history = await get_chat(
+                    steer_chat.id, background_tasks=BackgroundTasks(),
+                    mgr=workspace.chat_manager, session=workspace.session,
+                    workspace=workspace,
+                )
+                user_texts = [block.text for message in history.messages
+                              if message.role == "user"
+                              for block in message.content if block.type == "text"]
+                assert user_texts.count("native-correction") == 1
+                assert not (await workspace.sessions.has_active_tasks())
     assert not (imports or probes or processes)
     assert not any(name == root or name.startswith(root + ".")
                    for name in sys.modules for root in forbidden)
@@ -859,7 +868,7 @@ async def test_console_exposes_unavailable_and_busy_failures(
             "plugin_busy" if state == "busy" else "backend_unavailable"
         )
         native.assert_not_called()
-        assert await workspace.task_tracker.get_status(chat.id) == "idle"
+        assert await workspace.sessions.get_status(chat.id) == "idle"
         if active:
             assert len(plugin(host).created) == 1 and not active.done()
     finally:

@@ -9,8 +9,9 @@ event types.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union, TYPE_CHECKING
 from uuid import uuid4
 
 from pydantic import (
@@ -22,6 +23,10 @@ from pydantic import (
     model_validator,
 )
 from ._control_state import ControlCommandState
+
+if TYPE_CHECKING:
+    from .tool_calls._hint import BackgroundToolResults
+    from .runtime.steer import RunInbox
 
 # ---------------------------------------------------------------------------
 # Enums.
@@ -91,9 +96,20 @@ class _ContentBase(BaseModel):
         return self
 
 
+@dataclass(eq=False)
+class TextSegment:
+    """Live delivery validity shared by snapshots of one assistant segment."""
+
+    superseded: bool = False
+
+    def __deepcopy__(self, memo):
+        return self
+
+
 class TextContent(_ContentBase):
     type: ContentType = ContentType.TEXT
     text: str = ""
+    _segment: TextSegment | None = PrivateAttr(default=None)
 
 
 class ImageContent(_ContentBase):
@@ -206,6 +222,7 @@ def _coerce_content_item(item: Any) -> Any:
 
 class Message(BaseModel):
     model_config = ConfigDict(extra="allow")
+    _segment: TextSegment | None = PrivateAttr(default=None)
 
     id: str = Field(default_factory=lambda: uuid4().hex)
     type: MessageType = MessageType.MESSAGE
@@ -272,6 +289,13 @@ class AgentRequest(BaseModel):
         default=None,
     )
     _channel_actor_unknown: bool = PrivateAttr(default=False)
+    _channel_control: bool = PrivateAttr(default=False)
+    _channel_command_parsed: bool = PrivateAttr(default=False)
+    _run_id: str | None = PrivateAttr(default=None)
+    _background_tool_results: BackgroundToolResults | None = PrivateAttr(
+        default=None,
+    )
+    _run_inbox: RunInbox | None = PrivateAttr(default=None)
 
     @model_validator(mode="before")
     @classmethod
@@ -279,10 +303,20 @@ class AgentRequest(BaseModel):
         if isinstance(value, dict) and (
             "_channel_control_state" in value
             or "_channel_actor_unknown" in value
+            or "_channel_control" in value
+            or "_channel_command_parsed" in value
+            or "_background_tool_results" in value
+            or "_run_id" in value
+            or "_run_inbox" in value
         ):
             value = dict(value)
             value.pop("_channel_control_state", None)
             value.pop("_channel_actor_unknown", None)
+            value.pop("_background_tool_results", None)
+            value.pop("_run_id", None)
+            value.pop("_run_inbox", None)
+            value.pop("_channel_control", None)
+            value.pop("_channel_command_parsed", None)
         return value
 
 
@@ -295,6 +329,22 @@ class AgentResponse(BaseModel):
     created_at: Optional[str] = None
     completed_at: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
+
+    @property
+    def final_answer(self) -> Message | None:
+        """Only the final live text segment can be delivered as an answer."""
+        if self.status != RunStatus.Completed or not self.output:
+            return None
+        message = self.output[-1]
+        if (
+            message.role == Role.ASSISTANT
+            and message.type == MessageType.MESSAGE
+            and message.status == RunStatus.Completed
+            and message._segment is not None
+            and not message._segment.superseded
+        ):
+            return message
+        return None
 
 
 __all__ = [

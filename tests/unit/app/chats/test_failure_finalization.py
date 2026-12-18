@@ -10,7 +10,7 @@ import pytest
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.app.workspace import workspace as workspace_module
-from qwenpaw.runtime.steer import current_steer
+from qwenpaw.runtime.steer import RunInbox
 from qwenpaw.schemas import AgentRequest, AgentResponse, Message, RunStatus
 
 
@@ -90,13 +90,13 @@ async def test_workspace_failure_keeps_terminal_and_releases_ownership(
         workspace_dir=tmp_path,
         transcript_store=store,
         session=None,
-        _app_services=None,
-        steer_runs={},
+        app_services=None,
         finalize_turn_usage=AsyncMock(),
     )
+    control = request._run_inbox = RunInbox()
     stream = workspace_module.Workspace._stream_query(workspace, request)
     try:
-        if failure in ("close", "steer_close"):
+        if failure == "close":
             # Cancellation before a terminal response is observed.
             async def first_item(self):
                 return AgentResponse(status=RunStatus.InProgress)
@@ -123,8 +123,8 @@ async def test_workspace_failure_keeps_terminal_and_releases_ownership(
             ).fetchone()[0]
         assert status == "failed"
         assert closed == 1
-        assert workspace.steer_runs == {}
-        assert current_steer.get() is None
+        assert control.closed
+        assert control.agent is None and control.envelope is None
         assert not store._handles
     finally:
         await stream.aclose()

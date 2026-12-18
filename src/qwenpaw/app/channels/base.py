@@ -8,15 +8,22 @@ Base Channel: bound to AgentRequest/AgentResponse, unified by process.
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
-from contextvars import ContextVar
-from dataclasses import replace as dataclass_replace
 import inspect
 import json
 import logging
 import re
 import time
 from abc import ABC
+from collections import OrderedDict
+from contextlib import (
+    AsyncExitStack,
+    aclosing,
+    asynccontextmanager,
+    contextmanager,
+)
+from contextvars import ContextVar
+from dataclasses import dataclass, replace as dataclass_replace
+from copy import deepcopy
 from pathlib import Path
 from typing import (
     Optional,
@@ -31,8 +38,12 @@ from typing import (
     TYPE_CHECKING,
 )
 
+from anyio import BrokenResourceError, create_memory_object_stream
+
 from qwenpaw.schemas import (
+    Event,
     RunStatus,
+    TextSegment,
     ContentType,
     TextContent,
     ImageContent,
@@ -46,7 +57,28 @@ from qwenpaw.schemas import (
 from .renderer import ChannelDisplayConfig, MessageRenderer, RenderStyle
 from .schema import ChannelType
 from .access_control import get_access_control_store
+from .private_reply import PrivateReply, PrivateReplyTarget
+from .input_capacity import (
+    MAX_INPUT_BYTES,
+    MAX_WAITING,
+    ingress_time,
+    input_size,
+)
+from ...channel_protocol.outbound_budget import await_send, send_budget
+from .command_registry import (
+    SESSION_COMMAND_INTENTS,
+    queue_control,
+    queue_feedback,
+    session_command,
+    session_command_error,
+    session_command_request,
+)
 from ...config.utils import load_config
+from ...exceptions import ReplyDeliveryError
+from ..sessions.events import DEFAULT_SUBSCRIBER_QUEUE_MAX
+from ..sessions.runtime import AgentRun, current_run
+from ...utils.io_utils import run_async_to_completion, run_sync_io
+from ...runtime.session_input import InputReceipt, SessionInput, reply_scope
 
 # Optional callback to enqueue payload (set by manager)
 EnqueueCallback = Optional[Callable[[Any], None]]
@@ -55,6 +87,55 @@ EnqueueCallback = Optional[Callable[[Any], None]]
 OnReplySent = Optional[Callable[[str, str, str], Awaitable[None]]]
 
 logger = logging.getLogger(__name__)
+
+
+async def _await_reply_delivery(operation: Awaitable[None]) -> None:
+    """Keep platform failures distinct from model and persistence failures."""
+    try:
+        await operation
+    except ReplyDeliveryError:
+        raise
+    except Exception as exc:
+        raise ReplyDeliveryError("Native reply delivery failed") from exc
+
+
+@dataclass(frozen=True, eq=False)
+class ReplyText:
+    """The run and optional steering segment that own candidate text."""
+
+    run: AgentRun | None
+    segment: TextSegment | None
+
+    @classmethod
+    def for_event(cls, event):
+        if event is None:
+            return None
+        run = current_run.get()
+        segment = getattr(event, "_segment", None)
+        metadata = getattr(event, "metadata", None) or {}
+        if segment is None and metadata.get("segment_end") == "steering":
+            segment = TextSegment(superseded=True)
+        return cls(run, segment) if run is not None or segment else None
+
+    def __eq__(self, other):
+        if not isinstance(other, ReplyText):
+            return NotImplemented
+        return self.run is other.run and self.segment is other.segment
+
+    @property
+    def superseded(self):
+        return bool(
+            (self.run and self.run.stopping)
+            or (self.segment and self.segment.superseded),
+        )
+
+
+# Renderers can split or batch a message before its platform call.
+# Tool facts and control sends have no candidate-text binding.
+native_reply_text: ContextVar[ReplyText | None] = ContextVar(
+    "native_reply_text",
+    default=None,
+)
 
 
 _TOOL_OUTPUT_MESSAGE_TYPES = {
@@ -80,7 +161,6 @@ if TYPE_CHECKING:
     from qwenpaw.schemas import (
         AgentRequest,
         AgentResponse,
-        Event,
     )
 
 # process: accepts AgentRequest, streams Event
@@ -170,6 +250,13 @@ class BaseChannel(ABC):
         self.access_control_group = access_control_group
         self._language = "zh"
         self._enqueue: EnqueueCallback = None
+        from uuid import uuid4
+
+        self._session_generation = uuid4().hex
+        self.private_replies: OrderedDict[
+            str,
+            PrivateReplyTarget,
+        ] = OrderedDict()
         self._workspace = None
         cfg = load_config()
         internal_tools = frozenset(
@@ -186,6 +273,7 @@ class BaseChannel(ABC):
         # Debounce: content from messages that had no text; merged when text
         # arrives. Key = session_id.
         self._pending_content_by_session: Dict[str, List[Any]] = {}
+        self._upload_sizes: dict[str, list[int]] = {}
         # Time debounce: merge native payloads within _debounce_seconds.
         # Set > 0 in subclass (e.g. 0.3). Key = get_debounce_key(payload).
         self._debounce_seconds: float = 0.0
@@ -273,6 +361,52 @@ class BaseChannel(ABC):
             )
         return getattr(payload, "session_id", "") or ""
 
+    def _acl_identity(self, payload: Any) -> str:
+        """Return the identity that the channel access gate checks."""
+        if isinstance(payload, dict):
+            return str(
+                payload.get("acl_sender_id") or payload.get("sender_id") or "",
+            )
+        return str(
+            getattr(payload, "acl_sender_id", "")
+            or getattr(payload, "user_id", "")
+            or "",
+        )
+
+    def reply_scope(self, payload):
+        """Return the native destination shared by messages that can merge."""
+        if isinstance(payload, dict):
+            metadata = payload.get("meta")
+        else:
+            metadata = getattr(payload, "channel_meta", None)
+        return reply_scope(metadata or {})
+
+    def _message_debounce_key(self, payload) -> str:
+        if isinstance(payload, dict):
+            sender = payload.get("sender_id")
+            address = payload.get("session_id"), payload.get("user_id")
+        else:
+            meta = getattr(payload, "channel_meta", None) or {}
+            sender = meta.get("_sdk_sender_id") or getattr(
+                payload,
+                "user_id",
+                None,
+            )
+            address = getattr(payload, "session_id", None), getattr(
+                payload,
+                "user_id",
+                None,
+            )
+        return str(
+            (
+                self.get_debounce_key(payload),
+                address,
+                sender,
+                self._acl_identity(payload),
+                self.reply_scope(payload),
+            ),
+        )
+
     def merge_native_items(self, items: List[Any]) -> Any:
         """
         Merge multiple native payloads into one. Override for
@@ -304,6 +438,10 @@ class BaseChannel(ABC):
             "content_parts": merged_parts,
             "meta": merged_meta,
         }
+
+    async def _prepare_native_batch(self, items):
+        """Select native events before queue or debounce merging."""
+        return items
 
     def merge_requests(self, requests: List[Any]) -> Any:
         """
@@ -353,26 +491,34 @@ class BaseChannel(ABC):
 
     def _content_has_text(self, contents: List[Any]) -> bool:
         """True if contents has at least one TEXT or REFUSAL with non-empty."""
-        if not contents:
-            return False
-        for c in contents:
-            t = getattr(c, "type", None)
-            if (
-                t == ContentType.TEXT
-                and (getattr(c, "text", None) or "").strip()
+        for part in contents:
+            kind = (
+                part.get("type")
+                if isinstance(part, dict)
+                else getattr(part, "type", None)
+            )
+            if isinstance(kind, str) and kind in (
+                ContentType.TEXT,
+                ContentType.REFUSAL,
             ):
-                return True
-            if (
-                t == ContentType.REFUSAL
-                and (getattr(c, "refusal", None) or "").strip()
-            ):
-                return True
+                text = (
+                    part.get(kind)
+                    if isinstance(part, dict)
+                    else getattr(part, kind, None)
+                )
+                if text and text.strip():
+                    return True
         return False
 
     def _content_has_audio(self, contents: List[Any]) -> bool:
         """True if contents has at least one AUDIO block."""
         return any(
-            getattr(c, "type", None) == ContentType.AUDIO
+            (
+                c.get("type")
+                if isinstance(c, dict)
+                else getattr(c, "type", None)
+            )
+            == ContentType.AUDIO
             for c in (contents or [])
         )
 
@@ -452,20 +598,12 @@ class BaseChannel(ABC):
         """True if access control is active for any chat type."""
         return self.access_control_dm or self.access_control_group
 
-    async def _access_control_gate(self, payload: Any) -> bool:
-        """Check access control. Returns True if blocked."""
-        # Prefer acl_sender_id (real sender, unaffected by shared session)
+    async def deny_unauthorized_input(self, payload: Any) -> bool:
+        """Return True after handling a denial, including any native reply cleanup."""
+        sender_id = self._acl_identity(payload)
         if isinstance(payload, dict):
-            sender_id = (
-                payload.get("acl_sender_id") or payload.get("sender_id") or ""
-            )
             raw_meta = payload.get("meta") or {}
         else:
-            sender_id = (
-                getattr(payload, "acl_sender_id", "")
-                or getattr(payload, "user_id", "")
-                or ""
-            )
             raw_meta = getattr(payload, "channel_meta", None) or {}
 
         if sender_id and not self.access_control_enabled:
@@ -491,8 +629,6 @@ class BaseChannel(ABC):
             return False
         if not is_group and not self.access_control_dm:
             return False
-
-        from ...utils.io_utils import run_sync_io
 
         workspace = self._workspace
         identity = self._identity() if hasattr(self, "_identity") else None
@@ -576,10 +712,10 @@ class BaseChannel(ABC):
         workspace,
         command_registry=None,
     ) -> None:
-        """Set workspace reference for TaskTracker access.
+        """Set workspace reference for SessionRegistry access.
 
         Args:
-            workspace: Workspace instance with task_tracker and chat_manager
+            workspace: Workspace instance with sessions and chat_manager
             command_registry: CommandRegistry for control command detection
         """
         self._workspace = workspace
@@ -621,77 +757,393 @@ class BaseChannel(ABC):
             )
             return "New Chat"
 
-    async def _consume_with_tracker(
+    def session_source(self):
+        """Return the account scope and generation of this native reply adapter."""
+        return self.channel, self._session_generation
+
+    def _session_input(self, chat_id, request, source, payload=None):
+        if isinstance(payload, dict):
+            meta = {
+                **(payload.get("meta") or {}),
+                **(getattr(request, "channel_meta", None) or {}),
+            }
+            if payload.get("acl_sender_id"):
+                request.acl_sender_id = payload["acl_sender_id"]
+            if payload.get("sender_id"):
+                meta.setdefault("_sdk_sender_id", payload["sender_id"])
+            if payload.get("session_webhook"):
+                meta["session_webhook"] = payload["session_webhook"]
+            request.channel_meta = meta
+        envelope = SessionInput.from_request(chat_id, request)
+        account, generation = source
+        envelope.source = envelope.source.model_copy(
+            update={"account": account, "generation": generation},
+        )
+        return envelope
+
+    async def _partition_session_items(self, items, buffered_ids):
+        """Find native retries while their individual content is still available."""
+        if (
+            not items
+            or self._workspace is None
+            or self._command_registry is None
+        ):
+            return items, [], None
+        if (
+            len(items) == 1
+            and not buffered_ids
+            and (
+                not self._no_text_debounce
+                or self._extract_query_from_payload(items[0]).strip()
+            )
+        ):
+            # Ordinary single messages get their receipt during admission.
+            return items, [], None
+        first = self._payload_to_request(items[0])
+        chat_id = await self._workspace.chat_manager.get_chat_id_by_session(
+            first.session_id,
+            self.channel,
+            first.user_id,
+        )
+        source = self.session_source()
+        seen = set()
+        buffered = set(buffered_ids)
+        fresh, retries = [], []
+        for item in items:
+            request = self._payload_to_request(item)
+            envelope = self._session_input(
+                chat_id or "",
+                request,
+                source,
+                item,
+            )
+            ids = envelope.source.event_ids
+            keys = envelope.delivery_keys
+            if ids and (
+                buffered.issuperset(ids)
+                or seen.issuperset(keys)
+                or (
+                    chat_id
+                    and self._workspace.sessions.input_receipt(envelope)
+                )
+            ):
+                retries.append(item)
+            else:
+                fresh.append(item)
+                seen.update(keys)
+        return fresh, retries, chat_id
+
+    async def _deliver_session_input(
         self,
         request: "AgentRequest",
         payload: Any,
-    ) -> None:
-        """Consume message with TaskTracker registration for cancellation.
-
-        TaskTracker is used to track the running task so /stop can cancel it.
-        Message serialization is ensured by UnifiedQueueManager which queues
-        messages per (channel, session, priority).
-
-        Args:
-            request: AgentRequest
-            payload: Original payload
-        """
+    ) -> InputReceipt:
+        """Hand off admitted input while the run owns native reply delivery."""
+        received_at = ingress_time() or time.monotonic_ns()
+        account, generation = self.session_source()
         session_id = getattr(request, "session_id", "") or ""
         user_id = getattr(request, "user_id", "") or ""
         channel_id = getattr(request, "channel", self.channel)
 
-        chat = await self._workspace.chat_manager.get_or_create_chat(
+        query = self._extract_query_from_payload(request)
+        native = self.channel != "console"
+        command = session_command(query) if native else None
+        error = None
+        stop_session = None
+        intent = "follow_up" if native else "auto"
+        control = queue_control(command)
+        media = command and any(
+            part.type != "text"
+            for message in request.input
+            for part in message.content
+        )
+        if control and control[0] == "list" and media:
+            control = None
+        if control:
+            intent = "stop" if control[0] == "stop_all" else "follow_up"
+            if control[0] == "invalid" or media:
+                error = "invalid_queue_command"
+        elif command:
+            intent = SESSION_COMMAND_INTENTS[command[0]]
+            request, stop_session, error = session_command_request(
+                request,
+                command,
+            )
+        elif query.lstrip().startswith("/"):
+            intent = "follow_up"
+        chat_manager = self._workspace.chat_manager
+        chat = await chat_manager.get_or_create_chat(
             session_id,
             user_id,
             channel_id,
             name=self._extract_chat_name(payload),
         )
+        chat_id = chat.id
+        if stop_session and stop_session != session_id:
+            target_chat_id = (
+                await chat_manager.get_chat_id_by_session(
+                    stop_session,
+                    channel_id,
+                    user_id,
+                )
+                if user_id
+                else None
+            )
+            if target_chat_id is None:
+                error = "no_active_run"
+            else:
+                chat_id = target_chat_id
+        target = (
+            self._workspace.sessions.active_run(chat_id)
+            if not error
+            and (control or intent in ("steer", "stop", "interrupt"))
+            else None
+        )
 
         logger.info(
-            f"{self.channel} consuming tracked chat: chat_id={chat.id}",
+            f"{self.channel} consuming tracked chat: chat_id={chat_id}",
         )
 
         # Refresh updated_at so the session list surfaces this chat as the
         # latest activity (issue #6131). get_or_create_chat returns an
         # existing chat unchanged, so without this the timestamp stays stale.
         try:
-            await self._workspace.chat_manager.touch_chat(chat.id)
+            if not control and intent != "stop":
+                await chat_manager.touch_chat(chat_id)
         except Exception as exc:  # pylint: disable=broad-except
             logger.debug(
-                f"Failed to touch chat updated_at: chat_id={chat.id} "
+                f"Failed to touch chat updated_at: chat_id={chat_id} "
                 f"({type(exc).__name__})",
             )
 
-        queue, is_new = await self._workspace.task_tracker.attach_or_start(
-            chat.id,
+        envelope = self._session_input(
+            chat_id,
+            request,
+            (account, generation),
             payload,
-            self._stream_with_tracker,
-            owner=self._workspace,
-            channel_id=self.channel,
-            on_finished=self._workspace.chat_manager.mark_chat_finished,
-            can_start=lambda: self._workspace.chat_manager.can_start_run(
-                chat.id,
-            ),
         )
+        target_id = target.target_at(received_at) if target else None
+        if intent == "interrupt":
+            # An input received while idle cannot interrupt a later execution.
+            envelope.submitted_during_run_id = target_id
+            if target_id is None:
+                intent = "follow_up"
+        elif target_id:
+            envelope.expected_run_id = target_id
+        envelope.intent = intent
+        from ..sessions.delivery import control_channel_queue, deliver
 
-        if is_new:
-            try:
-                async for _ in self._workspace.task_tracker.stream_from_queue(
-                    queue,
-                    chat.id,
-                    cancel_run=True,
-                ):
-                    pass
-            except asyncio.CancelledError:
-                logger.info(
-                    f"{self.channel} task cancelled: chat_id={chat.id}",
-                )
-                raise
-        else:
-            logger.warning(
-                f"Message ignored (task already running): "
-                f"channel={self.channel} chat_id={chat.id}",
+        if (
+            not error
+            and not control
+            and intent in ("steer", "stop")
+            and not target_id
+        ):
+            error = "no_active_run"
+        items = ()
+        if error:
+            receipt = self._workspace.sessions.reject_targeted_input(
+                envelope,
+                error,
             )
+        elif control:
+            receipt, items = await control_channel_queue(
+                self._workspace,
+                self,
+                envelope,
+                request,
+                control,
+            )
+        else:
+            receipt = await deliver(
+                self._workspace,
+                envelope,
+                native_request=request,
+            )
+        if receipt.reason == "access_denied" or self.session_source() != (
+            account,
+            generation,
+        ):
+            # The ACL gate owns its denial. A replaced adapter cannot reply.
+            return receipt
+        duplicate = receipt.input_id != envelope.input_id
+        if (
+            native
+            and not duplicate
+            and not control
+            and intent != "stop"
+            and receipt.disposition != "rejected"
+        ):
+            self._observe_private_reply(envelope)
+        if (
+            not duplicate
+            and receipt.opened_queue
+            and receipt.status == "pending"
+        ):
+            number = receipt.queue_number
+            await self._send_queue_feedback(
+                request,
+                f"Queued #{number}. Waiting: 1. /queue to view · /sendnow #{number} · /cancel #{number}",
+            )
+        if not duplicate and receipt.disposition not in (
+            "rejected",
+            "stopped",
+            "recorded",
+        ):
+            return receipt
+        outcome = "cancelled"
+        try:
+            if duplicate:
+                return receipt
+            if receipt.status == "failed":
+                await self.report_session_input_failure(
+                    request,
+                    receipt.reason,
+                    command,
+                )
+            elif control:
+                feedback = queue_feedback(
+                    control[0],
+                    receipt,
+                    items,
+                    envelope.route.is_private,
+                )
+                del items
+                await self._send_queue_feedback(request, feedback)
+                outcome = "completed"
+            else:
+                text = "Task Stopped"
+                if self._workspace.sessions.active_run(chat_id):
+                    text += ". Queued work continues."
+                await self.send_content_parts(
+                    self.get_to_handle_from_request(request),
+                    [TextContent(text=text)],
+                    getattr(request, "channel_meta", None),
+                )
+                outcome = "completed"
+        finally:
+            if self.session_source() == (account, generation) and callable(
+                getattr(self, "discard_session_input", None),
+            ):
+                await self.discard_session_input(
+                    request,
+                    outcome,
+                    self._workspace.sessions.active_payloads(chat_id),
+                )
+        return receipt
+
+    def _observe_private_reply(self, envelope):
+        key = envelope.session_id
+        target = PrivateReplyTarget.from_input(envelope)
+        if target is None:
+            self.private_replies.pop(key, None)
+            return
+        if self.private_replies.get(key) != target:
+            self.private_replies[key] = target
+        self.private_replies.move_to_end(key)
+        # Match the native event deduplication window, per live adapter.
+        if len(self.private_replies) > 4096:
+            self.private_replies.popitem(last=False)
+
+    @property
+    def accepts_private_replies(self) -> bool:
+        """Only a live driver with a verifiable private destination opts in."""
+        return False
+
+    async def private_reply_target(
+        self,
+        chat_id: str,
+    ) -> PrivateReplyTarget | None:
+        """Resolve and revalidate a binding against this adapter's own ACL."""
+        target = self.private_replies.get(chat_id)
+        if target is None or not self.accepts_private_replies:
+            return None
+        if self.access_control_dm:
+
+            def allowed():
+                return self._get_acl_store().is_whitelisted(
+                    self.channel,
+                    target.actor,
+                )
+
+            if not await run_sync_io(allowed):
+                return None
+        if (
+            await self._workspace.channel_manager.get_channel(self.channel)
+            is self
+            and self.accepts_private_replies
+            and self.private_replies.get(chat_id) is target
+            and self.session_source() == target.source
+        ):
+            return target
+        return None
+
+    async def send_private_reply(self, reply: PrivateReply, message, text):
+        """Use the native sender's budget and validity guard for this answer."""
+        owner = ReplyText.for_event(message)
+        if owner is None or owner.superseded:
+            return "skipped"
+        token = native_reply_text.set(owner)
+        try:
+            with send_budget(self._STREAM_FLUSH_TIMEOUT_S):
+                if reply.question:
+                    text = await await_send(
+                        run_sync_io(reply.render, text, self._language),
+                    )
+                chat = await await_send(
+                    self._workspace.chat_manager.get_chat(reply.chat_id),
+                )
+                target = reply.target
+                if target is None or not target.matches(chat):
+                    return "failed"
+                if (
+                    await await_send(self.private_reply_target(reply.chat_id))
+                    is not target
+                    or owner.superseded
+                ):
+                    return "failed"
+                return await await_send(target.send_text(self, text))
+        except Exception as exc:
+            logger.warning(
+                "Private answer delivery failed (%s)",
+                type(exc).__name__,
+            )
+            return (
+                "failed"
+                if getattr(exc, "side_effect_possible", None) is False
+                else "unknown"
+            )
+        finally:
+            native_reply_text.reset(token)
+
+    async def _send_queue_feedback(self, request, text):
+        """Admission is final even if its short acknowledgement cannot be sent."""
+        try:
+            # A failed acknowledgement must not poison the eventual answer.
+            meta = dict(getattr(request, "channel_meta", None) or {})
+            with send_budget(self._STREAM_FLUSH_TIMEOUT_S):
+                await await_send(
+                    self.send_content_parts(
+                        self.get_to_handle_from_request(request),
+                        [TextContent(text=text)],
+                        meta,
+                    ),
+                )
+        except Exception:
+            logger.warning("Channel queue feedback failed", exc_info=True)
+
+    async def report_session_input_failure(
+        self,
+        request,
+        reason,
+        command=None,
+    ):
+        """Reply on the failed input's own route. Its owner releases the route."""
+        await self._on_consume_error(
+            request,
+            self.get_to_handle_from_request(request),
+            session_command_error(command, reason),
+        )
 
     _STREAMABLE_TYPES = {"reasoning", "message"}
     _STREAM_DELTA_MIN_INTERVAL_S: float = 0.0
@@ -917,6 +1369,9 @@ class BaseChannel(ABC):
             target[f"_reply_failed"] = True
         detail = self._delivery_error_detail(exc)
         logger.warning(f"{self.channel} delivery failed at {stage}: {detail}")
+        run = current_run.get()
+        if run is not None:
+            run.record_delivery_error(exc)
         self._record_delivery_failure(request, send_meta, stage, exc)
 
     async def _run_delivery_hook(
@@ -948,6 +1403,8 @@ class BaseChannel(ABC):
         stream_type = self._resolve_stream_type(event)
         if stream_type not in self._STREAMABLE_TYPES:
             return False
+        if self._superseded_text(event):
+            return True
         msg_id = getattr(event, "id", None)
         if msg_id:
             msg_id_to_stream_type[msg_id] = stream_type
@@ -983,6 +1440,8 @@ class BaseChannel(ABC):
     ) -> bool:
         if not getattr(event, "delta", False):
             return False
+        if self._superseded_text(event):
+            return True
         content_msg_id = getattr(event, "msg_id", None) or ""
         stream_type = msg_id_to_stream_type.get(
             content_msg_id,
@@ -1015,6 +1474,8 @@ class BaseChannel(ABC):
                 f"streaming_flush",
                 self._await_stream_flush(send_meta, stream_type),
             )
+            if self._superseded_text(event):
+                return True
             accumulated = streaming_buffers.pop(stream_type, f"")
             end_result = await self._run_delivery_hook(
                 request,
@@ -1032,6 +1493,8 @@ class BaseChannel(ABC):
             )
             if end_result is not _DELIVERY_HOOK_FAILED and accumulated.strip():
                 self._mark_hook_delivery(request, send_meta, True)
+            if self._superseded_text(event):
+                return True
             # Start a new streaming box
             streaming_buffers[stream_type] = f""
             await self._run_delivery_hook(
@@ -1123,47 +1586,63 @@ class BaseChannel(ABC):
     ) -> bool:
         stream_type = self._resolve_stream_type(event)
         msg_id = getattr(event, "id", None)
-        if msg_id:
-            msg_id_to_stream_type.pop(msg_id, None)
+        opened = msg_id_to_stream_type.pop(msg_id, None) if msg_id else None
         if stream_type not in self._STREAMABLE_TYPES:
             return False
-        if stream_type in streaming_buffers:
-            if (
-                stream_type == "reasoning"
-                and not self._display_config.show_thinking
-            ):
-                streaming_buffers.pop(stream_type, None)
-                return True
+        if (
+            stream_type == "reasoning"
+            and not self._display_config.show_thinking
+        ):
+            streaming_buffers.pop(stream_type, None)
+            return True
+        if stream_type not in streaming_buffers or (msg_id and not opened):
+            # Commands and other completed-only messages have no preview.
+            return False
 
-            # Await pending flush to ensure ordering before finalize
-            await self._run_delivery_hook(
+        await self._run_delivery_hook(
+            request,
+            send_meta,
+            "streaming_flush",
+            self._await_stream_flush(send_meta, stream_type),
+        )
+        buffered = streaming_buffers.pop(stream_type)
+        from qwenpaw.agents.context.scroll.serialize import strip_headline
+
+        closing = event
+        if self._superseded_text(event):
+            accumulated = ""
+            closing = self._stream_end_event(event)
+        else:
+            text = self._extract_text_from_event(event) or buffered
+            accumulated = strip_headline(text) or ""
+        delivered_message = await self._run_delivery_hook(
+            request,
+            send_meta,
+            "streaming_end",
+            self.on_streaming_end(
                 request,
+                to_handle,
+                closing,
                 send_meta,
-                f"streaming_flush",
-                self._await_stream_flush(send_meta, stream_type),
-            )
-
-            buf = streaming_buffers.pop(stream_type, f"")
-            accumulated = self._extract_text_from_event(event) or buf
-            from qwenpaw.agents.context.scroll.serialize import strip_headline
-
-            accumulated = strip_headline(accumulated) or f""
-            end_result = await self._run_delivery_hook(
-                request,
-                send_meta,
-                f"streaming_end",
-                self.on_streaming_end(
+                stream_type,
+                accumulated_text=accumulated,
+            ),
+            default=_DELIVERY_HOOK_FAILED,
+        )
+        if (
+            delivered_message is not _DELIVERY_HOOK_FAILED
+            and accumulated.strip()
+        ):
+            self._mark_hook_delivery(request, send_meta, True)
+        if delivered_message is not True or closing is not event:
+            retained = self._message_without_text(event)
+            if retained is not None:
+                await self.on_event_message_completed(
                     request,
                     to_handle,
-                    event,
+                    retained,
                     send_meta,
-                    stream_type,
-                    accumulated_text=accumulated,
-                ),
-                default=_DELIVERY_HOOK_FAILED,
-            )
-            if end_result is not _DELIVERY_HOOK_FAILED and accumulated.strip():
-                self._mark_hook_delivery(request, send_meta, True)
+                )
         return True
 
     @staticmethod
@@ -1189,11 +1668,246 @@ class BaseChannel(ABC):
             return {**send_meta, "bot_prefix": bot_prefix}
         return send_meta
 
-    async def _stream_with_tracker(
+    @staticmethod
+    def _superseded_text(event):
+        binding = ReplyText.for_event(event)
+        return binding is not None and binding.superseded
+
+    @staticmethod
+    def _stream_end_event(event):
+        """Close the existing platform preview without a replacement body."""
+        if getattr(event, "object", None) == "message":
+            return event.model_copy(update={"content": []})
+        if isinstance(event, TextContent):
+            return event.model_copy(update={"text": ""})
+        return event
+
+    @staticmethod
+    def _message_without_text(event):
+        """Keep the original message identity for its non-text parts."""
+        parts = [
+            part
+            for part in event.content
+            if getattr(part, "type", None)
+            not in {ContentType.TEXT, ContentType.REFUSAL}
+        ]
+        return event.model_copy(update={"content": parts}) if parts else None
+
+    @asynccontextmanager
+    async def _reply_stream_buffers(self, request, to_handle, send_meta):
+        buffers = {}
+        try:
+            yield buffers
+        finally:
+            # A stop can preempt the model's final message.
+            run = current_run.get()
+            if run is not None and run.stopping and buffers:
+                await self._stop_stream_flushes(send_meta, cancel=False)
+                terminal = Event(object="response", status=RunStatus.Cancelled)
+                for kind in buffers:
+                    await self._run_delivery_hook(
+                        request,
+                        send_meta,
+                        "streaming_end",
+                        self.on_streaming_end(
+                            request,
+                            to_handle,
+                            terminal,
+                            send_meta,
+                            kind,
+                            accumulated_text="",
+                        ),
+                    )
+
+    async def _deliver_response_events(
+        self,
+        request,
+        to_handle,
+        send_meta,
+        events,
+    ):
+        """Deliver ordered snapshots using this reply's transport state."""
+
+        async def deliver(stage, operation, default=None):
+            return await self._run_delivery_hook(
+                request,
+                send_meta,
+                stage,
+                operation,
+                default=default,
+            )
+
+        msg_id_to_stream_type: Dict[str, str] = {}
+        notice_dispatch: Dict[str, Any] = {}
+        async with (
+            self._reply_stream_buffers(
+                request,
+                to_handle,
+                send_meta,
+            ) as streaming_buffers,
+            events as stream,
+        ):
+            async for event in stream:
+                obj = getattr(event, "object", None)
+                status = getattr(event, "status", None)
+                # Authored inputs belong in replay, separate from IM replies.
+                if obj == "message" and getattr(event, "role", None) == "user":
+                    continue
+
+                kind = self._resolve_stream_type(event)
+                candidate = (
+                    obj == "message"
+                    and kind in self._STREAMABLE_TYPES
+                    and getattr(event, "role", None) in {"assistant", None}
+                    and not getattr(request, "_channel_control_state", None)
+                ) or (
+                    obj == "content"
+                    and kind in {ContentType.TEXT, ContentType.REFUSAL}
+                )
+                binding = ReplyText.for_event(event) if candidate else None
+                token = native_reply_text.set(binding)
+                try:
+                    handled = self.streaming_enabled and await deliver(
+                        "streaming_event",
+                        self._dispatch_streaming_event(
+                            request,
+                            to_handle,
+                            event,
+                            send_meta,
+                            msg_id_to_stream_type,
+                            streaming_buffers,
+                        ),
+                        default=(
+                            obj == "message" and kind in self._STREAMABLE_TYPES
+                        ),
+                    )
+                    if obj == "content":
+                        await deliver(
+                            "event_content",
+                            self.on_event_content(
+                                request,
+                                to_handle,
+                                event,
+                                send_meta,
+                            ),
+                        )
+                    if obj == "message" and status == RunStatus.Completed:
+                        message = event
+                        if handled:
+                            message = None
+                        elif binding and binding.superseded:
+                            message = self._message_without_text(event)
+                        if message is not None:
+                            await deliver(
+                                "message_completed",
+                                self.on_event_message_completed(
+                                    request,
+                                    to_handle,
+                                    message,
+                                    send_meta,
+                                ),
+                            )
+                finally:
+                    native_reply_text.reset(token)
+                if obj == "message" and status == RunStatus.Completed:
+                    await deliver(
+                        "model_fallback_notice",
+                        self._send_model_fallback_notice(
+                            to_handle,
+                            event,
+                            send_meta,
+                            dispatched=notice_dispatch,
+                        ),
+                    )
+                elif obj == "response":
+                    await deliver(
+                        "event_response",
+                        self.on_event_response(request, event),
+                    )
+
+    @asynccontextmanager
+    async def _native_reply_sender(self, request, to_handle, send_meta):
+        """Drain one bounded reply in order before releasing its route."""
+        outbound, incoming = create_memory_object_stream(
+            DEFAULT_SUBSCRIBER_QUEUE_MAX,
+        )
+        pending = None
+
+        async def snapshots():
+            last = None
+            async with incoming:
+                async for last in incoming:
+                    yield last
+            run = current_run.get()
+            # Cancellation can race with the handoff of a blocked send.
+            # Both sides see the same snapshot, so drain it exactly once.
+            if (
+                pending is not None
+                and pending is not last
+                and run is not None
+                and run.stopping
+            ):
+                yield pending
+
+        sender = asyncio.create_task(
+            self._deliver_response_events(
+                request,
+                to_handle,
+                send_meta,
+                aclosing(snapshots()),
+            ),
+        )
+
+        async def enqueue(event):
+            nonlocal pending
+            if not sender.done():
+                # The producer mutates open messages between deltas.
+                pending = deepcopy(event)
+                try:
+                    await outbound.send(pending)
+                except BrokenResourceError:
+                    # The transport error is reported after model execution.
+                    pass
+                pending = None
+
+        try:
+            yield enqueue
+        except Exception:
+            # Facts already emitted by a failed producer still belong to
+            # this route. A transport error must not mask its exception.
+            outbound.close()
+            await self._run_delivery_hook(
+                request,
+                send_meta,
+                "native_reply_sender",
+                asyncio.shield(sender),
+            )
+            raise
+        else:
+            outbound.close()
+            await _await_reply_delivery(asyncio.shield(sender))
+        finally:
+            outbound.close()
+            try:
+                run = current_run.get()
+                if run is not None and run.stopping:
+                    # The native route belongs to this run until an in-flight
+                    # send, retained facts and open card finals have settled.
+                    await _await_reply_delivery(
+                        run_async_to_completion(sender),
+                    )
+                else:
+                    if not sender.done():
+                        sender.cancel()
+                    await asyncio.gather(sender, return_exceptions=True)
+            finally:
+                incoming.close()
+
+    async def stream_one(
         self,
         payload: Any,
     ) -> AsyncGenerator[str, None]:
-        """Stream events via TaskTracker, yielding SSE strings.
+        """Stream events via SessionRegistry, yielding SSE strings.
 
         When ``streaming_enabled``, streaming hooks are invoked for
         reasoning / message events alongside the normal path.
@@ -1214,6 +1928,8 @@ class BaseChannel(ABC):
         session_id = getattr(request, "session_id", "") or ""
         self._clear_session_turn_usage(session_id)
 
+        request.channel_meta = send_meta
+
         async def _guard(
             stage: str,
             coro: Awaitable[Any],
@@ -1231,107 +1947,55 @@ class BaseChannel(ABC):
             f"before_consume_process",
             self._before_consume_process(request),
         )
+        send_meta = request.channel_meta
 
         last_response = None
-        process_iterator = None
         flush_cleanup_attempted = False
         flush_cleanup_complete = False
-        msg_id_to_stream_type: Dict[str, str] = {}
-        streaming_buffers: Dict[str, str] = {}
         headline_stream_states: dict[str, Any] = {}
-        notice_dispatch: Dict[str, Any] = {}
         try:
-            process_iterator = self._process(request)
-            async for event in process_iterator:
-                obj = getattr(event, "object", None)
-                status = getattr(event, "status", None)
-                if obj == "message" and status == RunStatus.Completed:
-                    msg_id = str(
-                        getattr(event, "msg_id", "")
-                        or getattr(event, "id", "")
-                        or "",
-                    )
-                    for pending_data in self._flush_headline_stream_states(
-                        headline_stream_states,
-                        msg_id=msg_id,
-                    ):
-                        yield f"data: {pending_data}\n\n"
-                elif obj == "response" and status == RunStatus.Completed:
-                    for pending_data in self._flush_headline_stream_states(
-                        headline_stream_states,
-                    ):
-                        yield f"data: {pending_data}\n\n"
-
-                data = self._serialize_event_for_sse(
-                    event,
-                    headline_stream_states,
-                )
-
-                yield f"data: {data}\n\n"
-
-                # --- streaming path ---
-                handled_by_streaming = False
-                if self.streaming_enabled:
-                    stream_fallback = (
-                        obj == f"message"
-                        and status == RunStatus.Completed
-                        and self._resolve_stream_type(event)
-                        in self._STREAMABLE_TYPES
-                    )
-                    handled_by_streaming = bool(
-                        await _guard(
-                            f"streaming_event",
-                            self._dispatch_streaming_event(
-                                request,
-                                to_handle,
-                                event,
-                                send_meta,
-                                msg_id_to_stream_type,
-                                streaming_buffers,
-                            ),
-                            default=stream_fallback,
-                        ),
-                    )
-
-                # --- non-streaming / fallback path ---
-                if obj == "content":
-                    if await _guard(
-                        f"event_content",
-                        self.on_event_content(
-                            request,
-                            to_handle,
-                            event,
-                            send_meta,
-                        ),
-                        default=False,
-                    ):
-                        continue
-                if obj == "message" and status == RunStatus.Completed:
-                    if not handled_by_streaming:
-                        await _guard(
-                            f"message_completed",
-                            self.on_event_message_completed(
-                                request,
-                                to_handle,
-                                event,
-                                send_meta,
-                            ),
+            async with (
+                self._native_reply_sender(
+                    request,
+                    to_handle,
+                    send_meta,
+                ) as enqueue,
+                AsyncExitStack() as process_cleanup,
+            ):
+                process_iterator = self._process(request)
+                close_process = getattr(process_iterator, "aclose", None)
+                if close_process is not None:
+                    process_cleanup.push_async_callback(close_process)
+                async for event in process_iterator:
+                    obj = getattr(event, "object", None)
+                    status = getattr(event, "status", None)
+                    if obj == "message" and status == RunStatus.Completed:
+                        msg_id = str(
+                            getattr(event, "msg_id", "")
+                            or getattr(event, "id", "")
+                            or "",
                         )
-                    await _guard(
-                        f"model_fallback_notice",
-                        self._send_model_fallback_notice(
-                            to_handle,
-                            event,
-                            send_meta,
-                            dispatched=notice_dispatch,
-                        ),
+                        for pending_data in self._flush_headline_stream_states(
+                            headline_stream_states,
+                            msg_id=msg_id,
+                        ):
+                            yield f"data: {pending_data}\n\n"
+                    elif obj == "response" and status == RunStatus.Completed:
+                        for pending_data in self._flush_headline_stream_states(
+                            headline_stream_states,
+                        ):
+                            yield f"data: {pending_data}\n\n"
+
+                    data = self._serialize_event_for_sse(
+                        event,
+                        headline_stream_states,
                     )
-                elif obj == "response":
-                    last_response = event
-                    await _guard(
-                        f"event_response",
-                        self.on_event_response(request, event),
-                    )
+
+                    yield f"data: {data}\n\n"
+
+                    if obj == "response":
+                        last_response = event
+                    await enqueue(event)
 
             for pending_data in self._flush_headline_stream_states(
                 headline_stream_states,
@@ -1383,10 +2047,13 @@ class BaseChannel(ABC):
             self._clear_session_turn_usage(session_id)
             raise
 
+        except ReplyDeliveryError:
+            self._clear_session_turn_usage(session_id)
+            raise
+
         except Exception as e:
             logger.error(
-                f"{self.channel} _stream_with_tracker failed: "
-                f"{type(e).__name__}",
+                f"{self.channel} stream_one failed: " f"{type(e).__name__}",
             )
             self._clear_session_turn_usage(session_id)
             if not flush_cleanup_attempted:
@@ -1405,17 +2072,13 @@ class BaseChannel(ABC):
             raise
         finally:
             try:
-                if process_iterator is not None:
-                    await process_iterator.aclose()
+                if not flush_cleanup_attempted:
+                    await self._stop_stream_flushes(send_meta)
+            except TimeoutError:
+                # Stop/replacement must retry these still-owned tasks.
+                logger.warning("streaming flush cleanup pending")
             finally:
-                try:
-                    if not flush_cleanup_attempted:
-                        await self._stop_stream_flushes(send_meta)
-                except TimeoutError:
-                    # Stop/replacement must retry these still-owned tasks.
-                    logger.warning("streaming flush cleanup pending")
-                finally:
-                    await self._finish_response_cycle(session_id)
+                await self._finish_response_cycle(session_id)
 
     @staticmethod
     def _sanitize_surrogate_text(text: str) -> str:
@@ -1738,7 +2401,7 @@ class BaseChannel(ABC):
         that need periodic or on-401 refresh. Default no-op.
         """
 
-    async def consume_one(self, payload: Any) -> None:
+    async def consume_one(self, payload: Any) -> InputReceipt | None:
         """
         Process one payload from the manager-owned queue. If
         _debounce_seconds > 0 and payload is native (dict with
@@ -1749,7 +2412,24 @@ class BaseChannel(ABC):
         a different flow (e.g. print).
         """
         if self._debounce_seconds > 0 and self._is_native_payload(payload):
-            key = self.get_debounce_key(payload)
+            key = self._message_debounce_key(payload)
+            command = (
+                self._extract_query_from_payload(payload)
+                .lstrip()
+                .startswith("/")
+            )
+            pending = self._debounce_pending.get(key)
+            if command or (
+                pending and not self._waits_for_caption(pending[-1])
+            ):
+                timer = self._debounce_timers.pop(key, None)
+                if timer:
+                    timer.cancel()
+                await self._consume_buffered_batch(key)
+                if command:
+                    if await self._prepare_native_batch([payload]):
+                        return await self._consume_one_request(payload)
+                    return None
             if key in self._debounce_pending and self._debounce_pending[key]:
                 self._on_debounce_buffer_append(
                     key,
@@ -1763,18 +2443,39 @@ class BaseChannel(ABC):
 
             async def flush(k: str) -> None:
                 await asyncio.sleep(self._debounce_seconds)
-                items = self._debounce_pending.pop(k, [])
                 self._debounce_timers.pop(k, None)
-                if not items:
-                    return
-                merged = self.merge_native_items(items)
-                if not merged:
-                    return
-                await self._consume_one_request(merged)
+                await self._consume_buffered_batch(k)
 
             self._debounce_timers[key] = asyncio.create_task(flush(key))
-            return
-        await self._consume_one_request(payload)
+            return None
+        if self._is_native_payload(
+            payload,
+        ) and not await self._prepare_native_batch([payload]):
+            return None
+        return await self._consume_one_request(payload)
+
+    async def _consume_buffered_batch(self, key: str) -> None:
+        items = await self._prepare_native_batch(
+            self._debounce_pending.pop(key, []),
+        )
+        if items:
+            await self._consume_one_request(self.merge_native_items(items))
+
+    def _input_parts(self, payload):
+        if isinstance(payload, dict):
+            return payload.get("content_parts") or []
+        messages = getattr(payload, "input", None) or []
+        return getattr(messages[0], "content", []) if messages else []
+
+    def _waits_for_caption(self, payload):
+        """Whether this upload can be combined with the next input."""
+        parts = self._input_parts(payload)
+        return (
+            bool(parts)
+            and self._no_text_debounce
+            and not self._content_has_text(parts)
+            and not self._content_has_audio(parts)
+        )
 
     def _extract_query_from_payload(self, payload: Any) -> str:
         """Extract query text from payload for command detection.
@@ -1785,24 +2486,15 @@ class BaseChannel(ABC):
         Returns:
             Query text string (empty if not found)
         """
-        if isinstance(payload, dict):
-            parts = payload.get("content_parts") or []
-            for part in parts:
-                if isinstance(part, dict) and part.get("type") == "text":
-                    return part.get("text") or ""
-                if hasattr(part, "type") and part.type == "text":
-                    return getattr(part, "text", "") or ""
-            return ""
-        if hasattr(payload, "input"):
-            inp = payload.input or []
-            if inp and hasattr(inp[0], "content"):
-                content = inp[0].content or []
-                for part in content:
-                    if isinstance(part, dict):
-                        if part.get("type") == "text":
-                            return part.get("text") or ""
-                    elif hasattr(part, "type") and part.type == "text":
-                        return getattr(part, "text", "") or ""
+        for part in self._input_parts(payload):
+            if isinstance(part, dict):
+                text = part.get("text") if part.get("type") == "text" else ""
+            else:
+                text = (
+                    part.text if getattr(part, "type", None) == "text" else ""
+                )
+            if text and text.strip():
+                return text
         return ""
 
     def _debounce_payload(self, payload: Any) -> bool:
@@ -1817,7 +2509,7 @@ class BaseChannel(ABC):
         if not content_parts:
             return True
 
-        session_id = self.get_debounce_key(payload)
+        session_id = self._message_debounce_key(payload)
         should_process, merged = self._apply_no_text_debounce(
             session_id,
             content_parts,
@@ -1838,44 +2530,87 @@ class BaseChannel(ABC):
                 first.content = merged
         return True
 
-    async def _consume_one_request(self, payload: Any) -> None:
+    def _input_route(self, payload):
+        """Classify execution and whether the input can occupy a session slot."""
+        if self._workspace is None or self._command_registry is None:
+            return "direct"
+        query = self._extract_query_from_payload(payload)
+        command = session_command(query) if self.channel != "console" else None
+        if command:
+            if command == ("queue", "") and any(
+                (p.get("type") if isinstance(p, dict) else p.type) != "text"
+                for p in self._input_parts(payload)
+            ):
+                return "session"
+            return (
+                "stop"
+                if command[0] == "stop" or queue_control(command)
+                else "session"
+            )
+        if self._command_registry.is_control_command(query):
+            return "control"
+        return "session"
+
+    async def _consume_one_request(self, payload: Any) -> InputReceipt | None:
         """
         Convert payload to request, apply no-text debounce, run _process,
         send messages, handle errors and on_reply_sent. Used by
         consume_one (direct or after time-debounce flush).
 
-        If workspace is available, routes through TaskTracker for tracking.
-        Control commands bypass TaskTracker for immediate response.
+        If workspace is available, routes through SessionRegistry for tracking.
+        Control commands bypass SessionRegistry for immediate response.
         """
         logger.debug(
             "base _consume_one_request: "
             f"has_workspace={self._workspace is not None}",
         )
 
-        if not self._debounce_payload(payload):
-            return
+        if await self.deny_unauthorized_input(payload):
+            return None
 
-        # ── Unified access control gate ─────────────────────────────────
-        if await self._access_control_gate(payload):
-            return
-
-        if self._workspace is not None and self._command_registry is not None:
-            query_text = self._extract_query_from_payload(payload)
-            logger.debug(
-                f"Channel request: query_chars={len(query_text)}",
-            )
-            is_control = self._command_registry.is_control_command(
-                query_text,
-            )
-            logger.debug(
-                f"base _consume_one_request: is_control={is_control}",
-            )
-            if not is_control:
-                request = self._payload_to_request(payload)
-                await self._consume_with_tracker(request, payload)
-                return
+        route = self._input_route(payload)
+        # An upload belongs to the next content-bearing input, including
+        # commands such as /queue. Control operations have no message body.
+        if route in ("session", "direct"):
+            if self._no_text_debounce and self.channel != "console":
+                key = self._message_debounce_key(payload)
+                if self._waits_for_caption(payload):
+                    # Buffered uploads survive the ingress batch. Bound the live
+                    # adapter, including metadata held by the SDK for a caption.
+                    size = input_size(payload)
+                    buffered = sum(
+                        sum(sizes) for sizes in self._upload_sizes.values()
+                    )
+                    if (
+                        len(self._upload_sizes.get(key, ())) >= MAX_WAITING
+                        or buffered + size > MAX_INPUT_BYTES
+                    ):
+                        request = self._payload_to_request(payload)
+                        try:
+                            await self.report_session_input_failure(
+                                request,
+                                "upload_full",
+                            )
+                        finally:
+                            if callable(
+                                getattr(self, "discard_session_input", None),
+                            ):
+                                await self.discard_session_input(
+                                    request,
+                                    "cancelled",
+                                )
+                        return None
+                    self._upload_sizes.setdefault(key, []).append(size)
+                elif self._input_parts(payload):
+                    self._upload_sizes.pop(key, None)
+            if not self._debounce_payload(payload):
+                return None
 
         request = self._payload_to_request(payload)
+        if route in ("session", "stop"):
+            return await self._deliver_session_input(request, payload)
+        if route == "control":
+            request._channel_control = True
         # Build meta from payload so session_webhook is never lost when
         # request has no channel_meta (e.g. AgentRequest schema has no field).
         if isinstance(payload, dict):
@@ -1888,6 +2623,7 @@ class BaseChannel(ABC):
             # (e.g. Feishu save receive_id for cron send).
             setattr(request, "channel_meta", meta_from_payload)
         await self._consume_request(request, payload)
+        return None
 
     async def _consume_request(
         self,
@@ -2169,7 +2905,16 @@ class BaseChannel(ABC):
                     timeout=TASK_STOP_SECONDS,
                 )
                 if pending:
-                    raise TimeoutError("Channel streaming flush did not stop")
+                    run = current_run.get()
+                    if send_meta is None or run is None or not run.stopping:
+                        raise TimeoutError(
+                            "Channel streaming flush did not stop",
+                        )
+                    # A replacement run must not overtake the exact native
+                    # callback if it ignored cancellation or its send budget.
+                    await run_async_to_completion(
+                        asyncio.gather(*pending, return_exceptions=True),
+                    )
         finally:
             for kind, state in tuple(flushes.items()):
                 task = state.get("task")
@@ -2217,6 +2962,8 @@ class BaseChannel(ABC):
             else None
         )
         try:
+            if self._superseded_text(event):
+                return
             with self._delivery_hook_context(request, send_meta):
                 await self.on_streaming_delta(
                     request,
@@ -2278,11 +3025,13 @@ class BaseChannel(ABC):
         send_meta: Dict[str, Any],
         stream_type: str,
         accumulated_text: str = "",
-    ) -> None:
+    ) -> bool | None:
         """Called when a streaming segment completes.
 
-        ``accumulated_text`` is the final full text for this
-        *stream_type*.
+        An empty ``accumulated_text`` closes the existing preview in place.
+        A nonempty value supplies its final text.
+        Return True when the backend received the complete event including
+        its non-text content. Those parts must not be submitted twice.
         """
 
     async def on_event_message_completed(

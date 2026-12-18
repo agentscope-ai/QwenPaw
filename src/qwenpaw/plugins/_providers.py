@@ -511,7 +511,7 @@ def register(context, spec):
     from agentscope.model import ChatModelBase
     from ..providers.provider import Provider
     from ..providers.model_info import ModelInfo
-    from ._messages import from_host
+    from ._messages import model_messages
     from ._models import ModelAccumulator, model_response
 
     binding = ProviderBinding(context, spec)
@@ -636,7 +636,7 @@ def register(context, spec):
                 )
             request = ModelRequest(
                 model_name,
-                tuple(from_host(message) for message in messages),
+                tuple(model_messages(messages)),
                 tuple(deepcopy(tools or [])),
                 choice,
                 {

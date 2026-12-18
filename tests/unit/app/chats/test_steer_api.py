@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 
+from qwenpaw.app.sessions import SessionRegistry
 from qwenpaw.app.chats import api
 from qwenpaw.app.chats.transcript import TranscriptStore
 
@@ -36,7 +37,10 @@ async def test_retry_after_run_end_returns_receipt_not_new_delivery(tmp_path):
     async def get_chat(_):
         return chat
 
-    workspace = SimpleNamespace(transcript_store=store, steer_runs={})
+    workspace = SimpleNamespace(
+        transcript_store=store,
+        sessions=SessionRegistry(),
+    )
     mgr = SimpleNamespace(get_chat=get_chat)
     result = await api.post_chat_steer(
         "chat",

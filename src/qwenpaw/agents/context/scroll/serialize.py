@@ -7,9 +7,18 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
-from agentscope.message import Msg
+from agentscope.message import HintBlock, Msg
 
-from ....constant import QWENPAW_MESSAGE_TAG_KEY
+from ....constant import (
+    QWENPAW_MESSAGE_TAG_KEY,
+    SESSION_NOTICE_SOURCE,
+    STEERING_HISTORY,
+)
+from ....runtime.steering_history import (
+    authored_corrections,
+    authored_user_message,
+    split_authored_blocks,
+)
 from ....utils.tool_call_extra import TOOL_CALL_EXTRAS_METADATA_KEY
 from ..types import LogEntry
 from ...utils.tool_message_utils import (
@@ -191,6 +200,19 @@ def _possible_legacy_close_prefix(value: str) -> bool:
     return "-->".startswith(suffix[marker_start:])
 
 
+def authored_segments(msg: Msg):
+    """Yield assistant and authored user segments in their conversation order."""
+    records = authored_corrections(msg.metadata)
+    if msg.role != "assistant" or not records:
+        yield msg
+        return
+    for original, blocks in split_authored_blocks(msg.content, records):
+        if original is None:
+            yield msg.model_copy(update={"content": blocks})
+            continue
+        yield authored_user_message(original, blocks[0], msg.created_at)
+
+
 def msg_to_entries(msg: Msg) -> list[LogEntry]:
     """Map one ``Msg`` to one or more durable ``LogEntry`` rows.
 
@@ -223,6 +245,19 @@ def msg_to_entries(msg: Msg) -> list[LogEntry]:
                 tool_input = getattr(b, "input", None)
         dumped = [_dump(b) for b in non_result]
         text = msg.get_text_content() or ""
+        # Only references explicitly admitted to saved session context are
+        # recallable. Other SDK hints may contain private runtime instructions.
+        if msg.role == "assistant" and msg.name == "external":
+            text = (
+                "\n".join(
+                    block.hint
+                    for block in non_result
+                    if isinstance(block, HintBlock)
+                    and block.source == SESSION_NOTICE_SOURCE
+                    and isinstance(block.hint, str)
+                )
+                or text
+            )
         # Headline only on the model's own turns; user/placeholder rows
         # need none. Computed from the model's own text, before media refs
         # are appended, so a placeholder line can't be mistaken for a fence.
@@ -249,6 +284,33 @@ def msg_to_entries(msg: Msg) -> list[LogEntry]:
                 persisted_metadata[TOOL_CALL_EXTRAS_METADATA_KEY] = deepcopy(
                     tool_call_extras,
                 )
+        records = authored_corrections(msg_meta)
+        originals = (
+            {
+                block.id: records[block.id]
+                for block in non_result
+                if isinstance(block, HintBlock) and block.id in records
+            }
+            if msg.role == "assistant" and records
+            else {}
+        )
+        if originals:
+            # Keep one durable model-turn row as its SDK reply grows. Flatten
+            # its authored segments in order for text-only recall and search.
+            persisted_metadata[STEERING_HISTORY] = originals
+            lines = []
+            for segment in authored_segments(msg):
+                body = flatten_output(
+                    segment.get_content_blocks(["text", "data"]),
+                )
+                if body:
+                    speaker = (
+                        f"user {segment.name!r}"
+                        if segment.role == "user"
+                        else "assistant"
+                    )
+                    lines.append(f"[{speaker}] {body}")
+            text = "\n".join(lines)
         entries.append(
             LogEntry(
                 kind="model_turn"

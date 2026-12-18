@@ -4,10 +4,8 @@ import {
   STORAGE_PREFIX,
   getStorageKey,
   removeQueueFromStorage,
-  nextQueueId,
   MAX_QUEUE_SIZE,
   findQueueItemSessionId,
-  getLatestQueuedSessionIdForAgent,
   withSendLock,
   withAvailableOwnershipLock,
   withBackgroundSendLock,
@@ -24,7 +22,6 @@ function resetStore() {
   useMessageQueueStore.setState({
     queues: {},
     runStates: {},
-    currentSendingId: null,
     lastMigratedTo: null,
   });
 }
@@ -75,12 +72,6 @@ describe("messageQueueStore", () => {
     expect(getQueueKey("a", "new")).toBe(getQueueKey("a"));
     expect(getQueueKey("a", "chat-uuid")).toBe("chat-uuid");
     expect(isDraftQueueKey(getQueueKey("a"))).toBe(true);
-    expect(
-      getLatestQueuedSessionIdForAgent(
-        { [getQueueKey("a")]: [{ agentId: "a", createdAt: 1 } as QueueItem] },
-        "a",
-      ),
-    ).toBeUndefined();
   });
 
   it("recovers legacy drafts once per Agent without dropping attachments or paused state", async () => {
@@ -128,58 +119,19 @@ describe("messageQueueStore", () => {
     expect(store.getQueue("new")).toEqual([]);
   });
 
-  it("nextQueueId returns unique monotonically increasing ids", () => {
-    const a = nextQueueId();
-    const b = nextQueueId();
-    const c = nextQueueId();
-    expect(a).not.toBe(b);
-    expect(b).not.toBe(c);
-    expect(a.startsWith("mq-")).toBe(true);
+  it("uses each input's unique client identity for its queue row", () => {
+    const store = useMessageQueueStore.getState();
+    const a = store.enqueue(SESSION_ID, { text: "First" })!;
+    const b = store.enqueue(SESSION_ID, { text: "Second" })!;
+    expect(a.clientMessageId).not.toBe(b.clientMessageId);
+    expect(a.id).toBe(`mq-${a.clientMessageId}`);
+    expect(b.id).toBe(`mq-${b.clientMessageId}`);
   });
 
   it("removeQueueFromStorage removes the entry from localStorage", () => {
     localStorage.setItem(getStorageKey(SESSION_ID), "sentinel");
     removeQueueFromStorage(SESSION_ID);
     expect(localStorage.getItem(getStorageKey(SESSION_ID))).toBeNull();
-  });
-
-  it("finds the newest queued session for the requested agent", () => {
-    const queueItem = (
-      agentId: string | undefined,
-      createdAt: number,
-    ): QueueItem => ({
-      id: `item-${createdAt}`,
-      text: "queued",
-      agentId,
-      status: "pending",
-      retryCount: 0,
-      createdAt,
-    });
-
-    expect(
-      getLatestQueuedSessionIdForAgent(
-        {
-          "default-newer": [queueItem("default", 300)],
-          "qa-older": [queueItem("qa", 100)],
-          "qa-newer": [queueItem("qa", 200)],
-        },
-        "qa",
-      ),
-    ).toBe("qa-newer");
-  });
-
-  it("treats legacy queue items without agentId as default-agent items", () => {
-    const legacyItem: QueueItem = {
-      id: "legacy",
-      text: "queued",
-      status: "pending",
-      retryCount: 0,
-      createdAt: 100,
-    };
-
-    const queues = { legacy: [legacyItem] };
-    expect(getLatestQueuedSessionIdForAgent(queues, "default")).toBe("legacy");
-    expect(getLatestQueuedSessionIdForAgent(queues, "qa")).toBeUndefined();
   });
 
   it("locates an item after the new queue migrates while it is submitting", () => {
@@ -200,11 +152,10 @@ describe("messageQueueStore", () => {
   // Initial state
   // ---------------------------------------------------------------------------
 
-  it("starts with empty queues, runStates, null currentSendingId and lastMigratedTo", () => {
+  it("starts with empty queues, runStates, null lastMigratedTo", () => {
     const state = useMessageQueueStore.getState();
     expect(state.queues).toEqual({});
     expect(state.runStates).toEqual({});
-    expect(state.currentSendingId).toBeNull();
     expect(state.lastMigratedTo).toBeNull();
   });
 
@@ -409,14 +360,17 @@ describe("messageQueueStore", () => {
     useMessageQueueStore.getState().enqueue(SESSION_ID, { text: "b" });
     const idA = useMessageQueueStore.getState().getQueue(SESSION_ID)[0].id;
 
-    useMessageQueueStore.getState().edit(SESSION_ID, idA, "edited");
+    useMessageQueueStore.getState().setItemStatus(SESSION_ID, idA, "draft");
+    useMessageQueueStore
+      .getState()
+      .editDraft(SESSION_ID, idA, () => ({ text: "edited" }));
 
     const queue = useMessageQueueStore.getState().getQueue(SESSION_ID);
     expect(queue[0].text).toBe("edited");
     expect(queue[1].text).toBe("b");
   });
 
-  it("reorder replaces the entire item list for the session", () => {
+  it("reorder updates the order of persisted items", () => {
     useMessageQueueStore.getState().enqueue(SESSION_ID, { text: "a" });
     useMessageQueueStore.getState().enqueue(SESSION_ID, { text: "b" });
     const reordered = [
@@ -519,6 +473,7 @@ describe("messageQueueStore", () => {
 
   it("migrateQueue carries source runState to destination when destination has none", () => {
     useMessageQueueStore.getState().setRunState("src", "paused");
+    useMessageQueueStore.getState().enqueue("dst", { text: "Existing input" });
 
     useMessageQueueStore.getState().migrateQueue("src", "dst");
 
@@ -537,6 +492,47 @@ describe("messageQueueStore", () => {
   // ---------------------------------------------------------------------------
   // setItemStatus
   // ---------------------------------------------------------------------------
+
+  it("keeps a withdrawn draft out of dispatch when an earlier send or status check finishes late", () => {
+    const store = useMessageQueueStore.getState();
+    const draft = store.enqueue(SESSION_ID, { text: "original" })!;
+    store.setItemStatus(SESSION_ID, draft.id, "draft");
+    store.setItemStatus(SESSION_ID, draft.id, "sending");
+    store.setItemStatus(SESSION_ID, draft.id, "failed", "status unavailable");
+    expect(store.getDispatchQueue(SESSION_ID)).toEqual([]);
+    expect(store.getRunState(SESSION_ID)).toBe("idle");
+    store.editDraft(SESSION_ID, draft.id, () => ({ text: "updated" }));
+    expect(
+      store.enqueue(SESSION_ID, { text: "original" }, draft),
+    ).toBeUndefined();
+    const fresh = store.enqueue(
+      SESSION_ID,
+      { text: "updated" },
+      store.getQueue(SESSION_ID)[0],
+    )!;
+    expect(fresh.clientMessageId).not.toBe(draft.clientMessageId);
+    expect(store.getQueue(SESSION_ID)).toEqual([fresh]);
+  });
+
+  it("checks persisted order and pause state before claiming a local input", () => {
+    const store = useMessageQueueStore.getState();
+    const first = store.enqueue(SESSION_ID, { text: "first" })!;
+    const second = store.enqueue(SESSION_ID, { text: "second" })!;
+    store.reorder(SESSION_ID, [second, first]);
+    expect(store.claimLocalInput(SESSION_ID, first.id)).toBeUndefined();
+    localStorage.setItem(
+      getStorageKey(SESSION_ID),
+      JSON.stringify({
+        items: [second, first],
+        runState: "paused",
+      }),
+    );
+    expect(store.claimLocalInput(SESSION_ID, second.id)).toBeUndefined();
+    expect(store.claimLocalInput(SESSION_ID, first.id, true)?.text).toBe(
+      "first",
+    );
+    expect(store.claimLocalInput(SESSION_ID, first.id, true)).toBeUndefined();
+  });
 
   it("setItemStatus updates the status of the matching item", () => {
     useMessageQueueStore.getState().enqueue(SESSION_ID, { text: "x" });
@@ -582,6 +578,8 @@ describe("messageQueueStore", () => {
       store.loadFromStorage(SESSION_ID);
       expect(store.getRunState(SESSION_ID)).toBe("error");
       expect(store.getQueue(SESSION_ID)[0].status).toBe("failed");
+      store.enqueue(SESSION_ID, { text: "After reload" });
+      expect(store.getRunState(SESSION_ID)).toBe("error");
 
       store.setItemStatus(SESSION_ID, first.id, "pending");
       store.setRunState(SESSION_ID, "running");
@@ -602,7 +600,7 @@ describe("messageQueueStore", () => {
   });
 
   // ---------------------------------------------------------------------------
-  // setRunState / getRunState / persistToStorage
+  // setRunState / getRunState
   // ---------------------------------------------------------------------------
 
   it("setRunState updates the runState and persists it with the items", () => {
@@ -631,16 +629,6 @@ describe("messageQueueStore", () => {
   });
 
   // ---------------------------------------------------------------------------
-  // setCurrentSendingId
-  // ---------------------------------------------------------------------------
-
-  it("setCurrentSendingId stores the id and can be cleared with null", () => {
-    useMessageQueueStore.getState().setCurrentSendingId("abc");
-    expect(useMessageQueueStore.getState().currentSendingId).toBe("abc");
-    useMessageQueueStore.getState().setCurrentSendingId(null);
-    expect(useMessageQueueStore.getState().currentSendingId).toBeNull();
-  });
-
   // ---------------------------------------------------------------------------
   // consumeMigratedTo
   // ---------------------------------------------------------------------------
@@ -658,23 +646,8 @@ describe("messageQueueStore", () => {
   });
 
   // ---------------------------------------------------------------------------
-  // persistToStorage / loadFromStorage
+  // loadFromStorage
   // ---------------------------------------------------------------------------
-
-  it("persistToStorage writes the current items + runState to localStorage", () => {
-    useMessageQueueStore.getState().enqueue(SESSION_ID, { text: "x" });
-    useMessageQueueStore.getState().setRunState(SESSION_ID, "paused");
-
-    // Wipe storage then re-persist.
-    localStorage.removeItem(getStorageKey(SESSION_ID));
-    useMessageQueueStore.getState().persistToStorage(SESSION_ID);
-
-    const parsed = JSON.parse(
-      localStorage.getItem(getStorageKey(SESSION_ID)) as string,
-    );
-    expect(parsed.items).toHaveLength(1);
-    expect(parsed.runState).toBe("paused");
-  });
 
   it("loadFromStorage restores items and respects persisted 'paused' runState", () => {
     useMessageQueueStore.getState().enqueue(SESSION_ID, { text: "x" });
@@ -710,6 +683,51 @@ describe("messageQueueStore", () => {
     useMessageQueueStore.getState().loadFromStorage(SESSION_ID);
 
     expect(useMessageQueueStore.getState().getQueue(SESSION_ID)).toEqual([]);
+  });
+
+  it("keeps the in-memory queue on reload after a storage write fails", () => {
+    const store = useMessageQueueStore.getState();
+    store.enqueue(SESSION_ID, { text: "Saved" });
+    const write = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementationOnce(() => {
+        throw new DOMException("No storage space", "QuotaExceededError");
+      });
+    const waiting = store.enqueue(SESSION_ID, { text: "In memory" })!;
+    write.mockRestore();
+
+    store.loadFromStorage(SESSION_ID);
+    expect(store.getQueue(SESSION_ID).map(({ text }) => text)).toEqual([
+      "Saved",
+      "In memory",
+    ]);
+
+    store.setItemStatus(SESSION_ID, waiting.id, "draft");
+    store.editDraft(SESSION_ID, waiting.id, () => ({
+      text: "Saved after retry",
+    }));
+    store.loadFromStorage(SESSION_ID);
+    expect(store.getQueue(SESSION_ID).map(({ text }) => text)).toEqual([
+      "Saved",
+      "Saved after retry",
+    ]);
+    expect(
+      JSON.parse(localStorage.getItem(getStorageKey(SESSION_ID))!).items,
+    ).toMatchObject([{ text: "Saved" }, { text: "Saved after retry" }]);
+  });
+
+  it("keeps the queue when storage cannot be read", () => {
+    const store = useMessageQueueStore.getState();
+    const waiting = store.enqueue(SESSION_ID, { text: "Waiting" });
+    const read = vi
+      .spyOn(Storage.prototype, "getItem")
+      .mockImplementationOnce(() => {
+        throw new DOMException("Storage unavailable", "SecurityError");
+      });
+
+    store.loadFromStorage(SESSION_ID);
+    read.mockRestore();
+    expect(store.getQueue(SESSION_ID)).toEqual([waiting]);
   });
 
   // ---------------------------------------------------------------------------
@@ -858,7 +876,7 @@ describe("messageQueueStore", () => {
 
     await holdOwnershipLock(SESSION_ID, onAcquired, controller.signal);
 
-    expect(onAcquired).toHaveBeenCalled();
+    expect(onAcquired).toHaveBeenCalledExactlyOnceWith(false);
     controller.abort();
   });
 });

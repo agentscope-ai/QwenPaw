@@ -56,6 +56,7 @@ def validate_image_bytes(
     except (
         Image.DecompressionBombError,
         OSError,
+        SyntaxError,
         UnidentifiedImageError,
         ValueError,
     ) as exc:
@@ -129,6 +130,7 @@ def freeze_image_bytes(
     except (
         Image.DecompressionBombError,
         OSError,
+        SyntaxError,
         UnidentifiedImageError,
         ValueError,
     ) as exc:
@@ -227,6 +229,7 @@ def _freeze_data_block(value: Any) -> tuple[Any, int]:
         result["source"] = frozen.source.model_dump(mode="json")
         return result, 1
     frozen.name = getattr(value, "name", None)
+    frozen.id = value.id
     return frozen, 1
 
 

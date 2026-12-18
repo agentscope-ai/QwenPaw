@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import sys
+from contextlib import aclosing, nullcontext
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -862,8 +863,6 @@ class QwenPawACPAgent(Agent):
         message_id: str | None = None,
         **kwargs: Any,
     ) -> PromptResponse:
-        from ...token_usage.model_wrapper import capture_turn_token_counts
-
         logger.info(
             "ACP prompt: session=%s",
             session_id,
@@ -912,8 +911,19 @@ class QwenPawACPAgent(Agent):
             except asyncio.QueueFull:
                 terminal[:] = [(kind, payload)]
 
+        usage_scope = None
+        token_counts = {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_read_tokens": 0,
+            "cached_write_tokens": 0,
+        }
+
         async def _pump() -> None:
             """Consume the whole turn in one task so ContextVars persist."""
+            nonlocal usage_scope
+            from ...runtime.turn_context import TurnUsage
+
             tracker = _EnvelopeTracker()
             outcome: tuple[str, Any] = (f"end", None)
             try:
@@ -946,25 +956,30 @@ class QwenPawACPAgent(Agent):
                 )
 
                 events_since_yield = 0
-                async for event in workspace.stream_query(request):
-                    if getattr(event, f"object", None) == f"response":
-                        status = getattr(event, f"status", None)
-                        if status == RunStatus.Failed:
-                            outcome = (
-                                f"error",
-                                RuntimeError(
-                                    f"Workspace failed: {event.error}",
-                                ),
-                            )
-                        elif status == RunStatus.Cancelled:
-                            outcome = (f"cancelled", None)
-                    for upd in tracker.process(event):
-                        await queue.put(("update", upd))
-                    events_since_yield += 1
-                    if events_since_yield >= 64:
-                        # Ready, unmapped events need explicit fairness too.
-                        events_since_yield = 0
-                        await asyncio.sleep(0)
+                usage_scope = TurnUsage(request, token_counts=token_counts)
+                with usage_scope.bind():
+                    async with aclosing(
+                        workspace.stream_query(request),
+                    ) as stream:
+                        async for event in stream:
+                            if getattr(event, f"object", None) == f"response":
+                                status = getattr(event, f"status", None)
+                                if status == RunStatus.Failed:
+                                    outcome = (
+                                        f"error",
+                                        RuntimeError(
+                                            f"Workspace failed: {event.error}",
+                                        ),
+                                    )
+                                elif status == RunStatus.Cancelled:
+                                    outcome = (f"cancelled", None)
+                            for upd in tracker.process(event):
+                                await queue.put(("update", upd))
+                            events_since_yield += 1
+                            if events_since_yield >= 64:
+                                # Ready, unmapped events need explicit fairness too.
+                                events_since_yield = 0
+                                await asyncio.sleep(0)
             except asyncio.CancelledError:
                 if consumer_stopped:
                     raise
@@ -977,8 +992,7 @@ class QwenPawACPAgent(Agent):
                 if not consumer_stopped:
                     _finish(*outcome)
 
-        with capture_turn_token_counts() as token_counts:
-            pump_task = asyncio.create_task(_pump())
+        pump_task = asyncio.create_task(_pump())
 
         try:
             while True:
@@ -1014,7 +1028,10 @@ class QwenPawACPAgent(Agent):
                 await self._send_update(session_id, payload)
                 last_emit = loop.time()
 
-                if await self._emit_usage_if_available(session_id):
+                if await self._emit_usage_if_available(
+                    session_id,
+                    usage_scope,
+                ):
                     last_emit = loop.time()
 
                 if cancel_event.is_set():
@@ -1058,7 +1075,7 @@ class QwenPawACPAgent(Agent):
             self._prompt_tasks.pop(session_id, None)
 
         try:
-            await self._emit_usage_if_available(session_id)
+            await self._emit_usage_if_available(session_id, usage_scope)
         except ACPClientDisconnected:
             logger.info(f"ACP client disconnected before final usage")
 
@@ -1374,6 +1391,7 @@ class QwenPawACPAgent(Agent):
         from ...app.approvals import get_approval_service
 
         svc = get_approval_service()
+        owner = await self._approval_owner_id()
         seen: set[str] = set()
         while True:
             pending_by_root = await svc.get_pending_by_root_session(
@@ -1381,7 +1399,9 @@ class QwenPawACPAgent(Agent):
             )
             pending_direct = await svc.get_all_pending_by_session(session_id)
             pending_by_id = {
-                p.request_id: p for p in [*pending_by_root, *pending_direct]
+                p.request_id: p
+                for p in [*pending_by_root, *pending_direct]
+                if p.owner_agent_id == owner
             }
 
             for pending in pending_by_id.values():
@@ -1639,13 +1659,18 @@ class QwenPawACPAgent(Agent):
                 exc_info=True,
             )
 
-    @staticmethod
-    async def _cancel_pending_approvals(session_id: str) -> None:
+    async def _approval_owner_id(self) -> str:
+        if self._workspace is not None:
+            return self._workspace.agent_id
+        return await run_sync_io(self._resolve_agent_id)
+
+    async def _cancel_pending_approvals(self, session_id: str) -> None:
         try:
             from ...app.approvals import get_approval_service
 
-            await get_approval_service().cancel_all_pending_by_root_session(
+            await get_approval_service().cancel_pending_for_owner(
                 session_id,
+                await self._approval_owner_id(),
             )
         except Exception:
             logger.debug(
@@ -1669,9 +1694,11 @@ class QwenPawACPAgent(Agent):
     async def _emit_usage_if_available(
         self,
         session_id: str,
+        usage_scope=None,
     ) -> bool:
         """Send a usage chunk if new usage data is available."""
-        usage_meta = self._pop_session_usage(session_id)
+        with usage_scope.bind() if usage_scope is not None else nullcontext():
+            usage_meta = self._pop_session_usage(session_id)
         if usage_meta:
             await self._send_update(
                 session_id,

@@ -8,6 +8,7 @@ from agentscope.agent import Agent
 from agentscope.event import ModelCallEndEvent
 from agentscope.message import HintBlock, Msg, TextBlock
 from agentscope.model import FinishedReason
+from agentscope.state import AgentState
 
 from qwenpaw.agents.react_agent import QwenPawAgent
 from qwenpaw.loop.gates import StopAction, StopHandlerResult
@@ -79,7 +80,8 @@ def make_agent(tracker: SeenTracker) -> QwenPawAgent:
     agent._context_manager = tracker
     agent._gate_pending_stop = None
     agent._request_context = {}
-    agent.state = SimpleNamespace(context=[], reply_id="reply")
+    agent.state = AgentState()
+    agent.state.reply_id = "reply"
     agent.name = "agent"
     agent.model = SimpleNamespace(model_key=None)
     agent._model_rejects_media = lambda: False

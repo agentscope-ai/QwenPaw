@@ -2,6 +2,7 @@
 """Public channel identities and callbacks through the real shared queue."""
 
 import asyncio
+from dataclasses import replace
 
 import pytest
 
@@ -10,6 +11,8 @@ from qwenpaw.plugins.messages import ContentBlock
 from qwenpaw.plugins.testing import PluginTestHost
 from qwenpaw.schemas import AgentRequest, Message, TextContent
 from qwenpaw.agents.context.scroll.history import HistoryStore
+
+from qwenpaw.runtime.session_input import SessionInput
 
 from .sdk_author_fixture import make_plugin
 
@@ -193,19 +196,208 @@ def incoming(
     )
 
 
+async def receive_batch(host, monkeypatch, *messages):
+    """Submit through the SDK and observe the real queue completing one batch."""
+    from qwenpaw.app.channels import manager
+
+    workspace = await host._workspace("test")
+    channel = await workspace.channel_manager.get_channel(CHANNEL)
+    completed = asyncio.Queue()
+    complete = manager._complete_queue_batch
+
+    async def observe(owner, batch, queue):
+        result = await complete(owner, batch, queue)
+        if owner is channel:
+            completed.put_nowait(len(batch))
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(manager, "_complete_queue_batch", observe)
+        for message in messages:
+            channel._sdk_context.receive(message)
+        assert await asyncio.wait_for(completed.get(), WAIT_TIMEOUT) == len(
+            messages,
+        )
+
+
+async def test_retry_does_not_drop_fresh_message_in_the_same_batch(
+    tmp_path,
+    monkeypatch,
+):
+    async with PluginTestHost(tmp_path / "host") as host:
+        ctx = await setup(host, tmp_path)
+        workspace = await host._workspace("test")
+        await host.receive_channel(CHANNEL, incoming("already sent", "seen"))
+        await wait_for(
+            lambda: ctx.storage.read_json("model-finished.json", [])
+            == ["already sent"],
+        )
+        assert await workspace.sessions.wait_all_done(2)
+        await receive_batch(
+            host,
+            monkeypatch,
+            incoming("retry", "seen"),
+            incoming("new message", "fresh"),
+        )
+        await wait_for(
+            lambda: len(ctx.storage.read_json("sent.json", [])) >= 2,
+        )
+        assert await workspace.sessions.wait_all_done(2)
+        assert ctx.storage.read_json("model-finished.json", []) == [
+            "already sent",
+            "new message",
+        ]
+
+
+async def test_commands_in_one_group_batch_keep_their_own_bodies_and_routes(
+    tmp_path,
+    monkeypatch,
+):
+    async with PluginTestHost(tmp_path / "host") as host:
+        ctx = await setup(host, tmp_path)
+        workspace = await host._workspace("test")
+        try:
+            stop = incoming("/stop", "idle-stop")
+            await receive_batch(host, monkeypatch, stop)
+            await receive_batch(
+                host,
+                monkeypatch,
+                incoming("/steer idle", "idle-steer"),
+                incoming("hold-first", "first"),
+                incoming("  /QUEUE\n/stop", "second"),
+                incoming("/sendnow   ", "invalid"),
+            )
+            await receive_batch(
+                host,
+                monkeypatch,
+                incoming("/steer idle", "idle-steer"),
+                incoming("/sendnow   ", "invalid"),
+            )
+            await receive_batch(host, monkeypatch, stop)
+            sent = ctx.storage.read_json("sent.json", [])
+            assert [row["text"] for row in sent] == [
+                "There is no active task for this command.",
+                "There is no active task for this command.",
+                "Queued #1. Waiting: 1. /queue to view · /sendnow #1 · /cancel #1",
+                "Usage: /sendnow <message>",
+            ]
+            assert all(row["target"] == "target:allowed-name" for row in sent)
+        finally:
+            ctx.storage.write_json("release.json", True)
+        assert await workspace.sessions.wait_all_done(2)
+        assert ctx.storage.read_json("model-finished.json", []) == [
+            "hold-first",
+            "/stop",
+        ]
+        starts = [
+            event
+            for event in ctx.storage.read_json("events.json", [])
+            if event["phase"] == "start"
+        ]
+        assert [event["message_ids"] for event in starts] == [
+            ["first"],
+            ["second"],
+        ]
+
+
+async def test_channel_rejects_new_input_during_workspace_shutdown(
+    tmp_path,
+    monkeypatch,
+):
+    from types import SimpleNamespace
+
+    async def unavailable(_):
+        raise RuntimeError("workspace shutting down")
+
+    async with PluginTestHost(tmp_path / "host") as host:
+        ctx = await setup(host, tmp_path)
+        workspace = await host._workspace("test")
+        manager = SimpleNamespace(wait_workspace_ready=unavailable)
+        with monkeypatch.context() as patch:
+            patch.setattr(workspace, "_manager", manager)
+            await host.receive_channel(CHANNEL, incoming("new input", "new"))
+            await wait_for(lambda: ctx.storage.read_json("sent.json", []))
+        assert (
+            "workspace_unavailable"
+            in ctx.storage.read_json("sent.json")[-1]["text"]
+        )
+        assert not ctx.storage.read_json("model.json", [])
+        assert not await workspace.sessions.has_active_tasks()
+
+
+async def test_serialized_group_input_retains_acl_and_native_reply(tmp_path):
+    async with PluginTestHost(tmp_path / "host") as host:
+        ctx = await setup(host, tmp_path, access_control_group=True)
+        await host.set_channel_access(CHANNEL, "member-id", allowed=True)
+        workspace = await host._workspace("test")
+        channel = await workspace.channel_manager.get_channel(CHANNEL)
+        request = channel.build_agent_request_from_native(
+            ChannelMessage(
+                "participant",
+                (ContentBlock(text="group input"),),
+                session_id="group-thread",
+                session_scope="group",
+                is_group=True,
+                mentioned=True,
+                reply_to="group:thread:7",
+                message_id="platform-1",
+                acl_sender_id="member-id",
+            ),
+        )
+        chat = await workspace.chat_manager.get_or_create_chat(
+            request.session_id,
+            request.user_id,
+            CHANNEL,
+        )
+        envelope = SessionInput.from_request(chat.id, request)
+        account, generation = channel.session_source()
+        envelope.source = envelope.source.model_copy(
+            update={"account": account, "generation": generation},
+        )
+        restored = SessionInput.model_validate_json(envelope.model_dump_json())
+        receipt = await workspace.deliver(restored)
+        assert (
+            receipt.disposition == "started"
+            and await workspace.sessions.wait_all_done(5)
+        )
+        assert (
+            ctx.storage.read_json("sent.json", [])[-1]["target"]
+            == "group:thread:7"
+        )
+        denied = restored.model_copy(
+            update={
+                "input_id": "denied",
+                "source": restored.source.model_copy(
+                    update={
+                        "actor": "denied-member",
+                        "event_ids": ("platform-2",),
+                    },
+                ),
+            },
+        )
+        assert (await workspace.deliver(denied)).reason == "access_denied"
+        assert ctx.storage.read_json("model-finished.json", []) == [
+            "group input",
+        ]
+        request.channel_meta["response_handle"] = object()
+        unavailable = SessionInput.from_request(chat.id, request)
+        unavailable.source = envelope.source
+        assert (
+            await workspace.deliver(unavailable)
+        ).reason == "native_route_unavailable"
+
+
 @pytest.mark.parametrize("denied_first", [False, True])
 async def test_shared_group_filters_each_sender_before_real_queue_batch(
     tmp_path,
+    monkeypatch,
     denied_first,
 ):
     async with PluginTestHost(tmp_path / "host") as host:
         ctx = await setup(host, tmp_path, access_control_group=True)
         await host.set_channel_access(CHANNEL, "allowed-id", allowed=True)
+        await host.set_channel_access(CHANNEL, "first-id", allowed=True)
         await host.set_channel_access(CHANNEL, "denied-id", allowed=False)
-        await host.receive_channel(CHANNEL, incoming("hold-first", "first"))
-        await wait_for(
-            lambda: len(ctx.storage.read_json("model.json", [])) == 1,
-        )
         batch = [
             incoming("permitted-body", "allowed"),
             incoming(
@@ -218,10 +410,20 @@ async def test_shared_group_filters_each_sender_before_real_queue_batch(
         if denied_first:
             batch.reverse()
         try:
-            for message in batch:
-                await host.receive_channel(CHANNEL, message)
-            # Both arrivals are queued behind the real first Runtime call.
-            await asyncio.sleep(0.03)
+            await host.receive_channel(
+                CHANNEL,
+                incoming(
+                    "hold-first",
+                    "first",
+                    sender="first-sender",
+                    acl="first-id",
+                ),
+            )
+            await wait_for(
+                lambda: len(ctx.storage.read_json("model.json", [])) == 1,
+            )
+            await receive_batch(host, monkeypatch, *batch)
+            # Another sender cannot amend the first sender's active run.
             assert len(ctx.storage.read_json("model.json", [])) == 1
         finally:
             ctx.storage.write_json("release.json", True)
@@ -247,6 +449,51 @@ async def test_shared_group_filters_each_sender_before_real_queue_batch(
         assert rejected[0]["sender_id"] == "blocked-name"
         assert rejected[0]["acl_sender_id"] == "denied-id"
         await host.stop_channel(CHANNEL)
+
+
+async def test_shared_group_batch_keeps_each_author_on_the_same_thread(
+    tmp_path,
+    monkeypatch,
+):
+    def message(text, identifier, author):
+        return replace(
+            incoming(text, identifier, sender=author, acl=author),
+            thread_id="shared-thread",
+            reply_to="group:thread:7",
+        )
+
+    async with PluginTestHost(tmp_path / "host") as host:
+        ctx = await setup(host, tmp_path)
+        await host.receive_channel(
+            CHANNEL,
+            message("hold-first", "first", "alice"),
+        )
+        await wait_for(
+            lambda: len(ctx.storage.read_json("model.json", [])) == 1,
+        )
+        try:
+            await receive_batch(
+                host,
+                monkeypatch,
+                message("/steer alice correction", "second", "alice"),
+                message("bob followup", "third", "bob"),
+            )
+        finally:
+            ctx.storage.write_json("release.json", True)
+        workspace = await host._workspace("test")
+        assert await workspace.sessions.wait_all_done(2)
+        starts = [
+            row
+            for row in ctx.storage.read_json("events.json", [])
+            if row["phase"] == "start"
+        ]
+        assert [(row["sender_id"], row["message_ids"]) for row in starts] == [
+            ("alice", ["first"]),
+            ("bob", ["third"]),
+        ]
+        calls = ctx.storage.read_json("model.json")
+        assert calls[-1]["text"] == "bob followup"
+        assert all("bob followup" not in call["text"] for call in calls[:-1])
 
 
 async def test_sender_scope_separates_real_queues_with_same_session(tmp_path):
@@ -385,11 +632,21 @@ async def test_sender_image_buffer_does_not_leak_into_same_session_peer(
                 session_scope="sender",
             ),
         )
-        await asyncio.sleep(0.05)
+        workspace = await host._workspace("test")
+        assert await workspace.channel_manager._queue_manager.drain(
+            CHANNEL,
+            timeout=2,
+        )
         assert ctx.storage.read_json("model.json", []) == []
         await host.receive_channel(
             CHANNEL,
-            incoming("bob-text", "bob-text", sender="bob", scope="sender"),
+            incoming(
+                "bob-text",
+                "bob-text",
+                sender="alice",
+                acl="bob",
+                scope="sender",
+            ),
         )
         await wait_for(
             lambda: len(ctx.storage.read_json("model-finished.json", [])) == 1,
@@ -400,6 +657,7 @@ async def test_sender_image_buffer_does_not_leak_into_same_session_peer(
                 "alice-text",
                 "alice-text",
                 sender="alice",
+                acl="alice",
                 scope="sender",
             ),
         )
@@ -1082,115 +1340,91 @@ async def test_interrupt_reload_retains_blocked_terminal_until_public_retry(
     monkeypatch,
     bounded_dependency_environment,
 ):
-    from qwenpaw.app.channels.base import BaseChannel
-    from qwenpaw.plugins import PluginBusyError
+    from qwenpaw.plugins import PluginBusyError, activity
 
-    owner_waiting = asyncio.Event()
-    owner_release = asyncio.Event()
-    retry_waiting = asyncio.Event()
-    consume = BaseChannel._consume_with_tracker
-    wait = asyncio.wait
-    retry = None
+    terminal_entered, terminal_release = asyncio.Event(), asyncio.Event()
+    terminal_cancelled, terminal_finished = asyncio.Event(), asyncio.Event()
+    owner_waiting, owner_release = asyncio.Event(), asyncio.Event()
+    retry_waiting, transport_stopped = asyncio.Event(), asyncio.Event()
     owner_task = None
+    retry = None
+    original_wait = asyncio.wait
 
-    async def hold_owner(channel, request, payload):
-        nonlocal owner_task
-        owner_task = asyncio.current_task()
-        try:
-            await consume(channel, request, payload)
-        finally:
-            # Keep the real queue request alive until explicitly released.
-            owner_waiting.set()
-            await owner_release.wait()
-
-    async def observe_wait(*args, **kwargs):
-        if asyncio.current_task() is retry and owner_task in args[0]:
-            retry_waiting.set()
-        return await wait(*args, **kwargs)
-
-    monkeypatch.setattr(BaseChannel, "_consume_with_tracker", hold_owner)
-    monkeypatch.setattr(asyncio, "wait", observe_wait)
-
-    source = SOURCE.replace(
-        '                if fault == "raise":',
-        """                if event.phase=='end':
-                    plugin.storage.write_json('terminal-entered.json',True)
-                    try:
-                        while not plugin.storage.read_json(
-                            'terminal-release.json', False,
-                        ):
-                            await asyncio.sleep(.01)
-                    except asyncio.CancelledError:
-                        plugin.storage.write_json(
-                            'terminal-cancelled.json', True,
-                        )
-                        raise
-                    plugin.storage.write_json('terminal-finished.json',True)
-                if fault=='raise':""",
-    )
-    source = source.replace(
-        "            async def stop(self, ctx):\n                return True",
-        "            async def stop(self, ctx):\n"
-        "                plugin.storage.write_json('transport-stopped.json', True)\n"
-        "                return True",
-    )
     async with PluginTestHost(tmp_path / "host") as host:
-        ctx = await host.load(
-            make_plugin(
-                tmp_path,
-                source,
-                ["channels", "providers", "storage"],
-            ),
-        )
-        await host.configure_chat_model("routing-provider", "routing-model")
-        await host.start_channel(CHANNEL, {})
+        ctx = await setup(host, tmp_path)
+        workspace = await host._workspace("test")
+        channel = await workspace.channel_manager.get_channel(CHANNEL)
+        on_run, stop = channel._backend.on_run, channel._backend.stop
+        end_run = channel._end_run
+
+        async def hold_terminal(context, event):
+            await on_run(context, event)
+            if event.phase == "end":
+                terminal_entered.set()
+                try:
+                    await terminal_release.wait()
+                except asyncio.CancelledError:
+                    terminal_cancelled.set()
+                    raise
+                terminal_finished.set()
+
+        async def record_stop(context):
+            transport_stopped.set()
+            return await stop(context)
+
+        async def hold_owner(request):
+            nonlocal owner_task
+            owner_task = asyncio.current_task()
+            try:
+                await end_run(request)
+            finally:
+                owner_waiting.set()
+                await owner_release.wait()
+
+        async def observe_wait(tasks, *args, **kwargs):
+            if asyncio.current_task() is retry and owner_task in tasks:
+                retry_waiting.set()
+            return await original_wait(tasks, *args, **kwargs)
+
+        monkeypatch.setattr(channel._backend, "on_run", hold_terminal)
+        monkeypatch.setattr(channel._backend, "stop", record_stop)
+        monkeypatch.setattr(channel, "_end_run", hold_owner)
+        monkeypatch.setattr(asyncio, "wait", observe_wait)
         try:
             await host.receive_channel(
                 CHANNEL,
                 incoming("hold-first", "terminal-wait"),
             )
-            await wait_for(
-                lambda: bool(ctx.storage.read_json("model.json", [])),
-            )
-            reload = asyncio.create_task(
-                host.reload("extension-contract", interrupt_tasks=True),
-            )
-            try:
-                await wait_for(
-                    lambda: ctx.storage.read_json(
-                        "terminal-entered.json",
-                        False,
-                    ),
+            await wait_for(lambda: ctx.storage.read_json("model.json", []))
+            with monkeypatch.context() as short_timeout:
+                short_timeout.setattr(activity, "INTERRUPT_TIMEOUT_SECONDS", 1)
+                reload = asyncio.create_task(
+                    host.reload("extension-contract", interrupt_tasks=True),
                 )
-                with pytest.raises(PluginBusyError):
-                    await reload
-                assert not ctx.storage.read_json(
-                    "terminal-cancelled.json",
-                    False,
-                )
-                assert not ctx.storage.read_json(
-                    "terminal-finished.json",
-                    False,
-                )
-                assert (
-                    host.resource_snapshot("extension-contract")[
-                        "active_calls"
-                    ]
-                    > 0
-                )
-            finally:
-                host.context("extension-contract").storage.write_json(
-                    "terminal-release.json",
-                    True,
-                )
-                await asyncio.wait_for(
-                    asyncio.gather(reload, return_exceptions=True),
-                    WAIT_TIMEOUT,
-                )
+                try:
+                    await asyncio.wait_for(
+                        terminal_entered.wait(),
+                        WAIT_TIMEOUT,
+                    )
+                    with pytest.raises(PluginBusyError):
+                        await asyncio.wait_for(
+                            asyncio.shield(reload),
+                            WAIT_TIMEOUT,
+                        )
+                    assert not terminal_cancelled.is_set()
+                    assert not terminal_finished.is_set()
+                    assert not transport_stopped.is_set()
+                finally:
+                    terminal_release.set()
+                    if not reload.done():
+                        owner_release.set()
+                        reload.cancel()
+                    await asyncio.wait_for(
+                        asyncio.gather(reload, return_exceptions=True),
+                        WAIT_TIMEOUT,
+                    )
             await asyncio.wait_for(owner_waiting.wait(), WAIT_TIMEOUT)
-            await wait_for(
-                lambda: ctx.storage.read_json("terminal-finished.json", False),
-            )
+            assert terminal_finished.is_set()
             events = ctx.storage.read_json("events.json")
             assert [(event["phase"], event["status"]) for event in events] == [
                 ("start", "running"),
@@ -1201,24 +1435,11 @@ async def test_interrupt_reload_retains_blocked_terminal_until_public_retry(
             try:
                 await wait_for(lambda: retry.done() or retry_waiting.is_set())
                 if retry.done():
-                    await retry  # Surface an unexpected Busy instead of a timeout.
-                assert (
-                    not retry.done()
-                ), "Reload must wait for the real request"
-                assert (
-                    host.resource_snapshot("extension-contract")[
-                        "active_calls"
-                    ]
-                    > 0
-                )
-                assert not ctx.storage.read_json(
-                    "transport-stopped.json",
-                    False,
-                )
-                assert not ctx.storage.read_json(
-                    "terminal-cancelled.json",
-                    False,
-                )
+                    await retry
+                    pytest.fail("Reload finished before the channel call")
+                assert owner_task is not None and not owner_task.done()
+                assert not transport_stopped.is_set()
+                assert not terminal_cancelled.is_set()
             finally:
                 owner_release.set()
                 await asyncio.wait_for(
@@ -1226,8 +1447,9 @@ async def test_interrupt_reload_retains_blocked_terminal_until_public_retry(
                     WAIT_TIMEOUT,
                 )
             assert (await retry).ok
-
+            assert transport_stopped.is_set()
         finally:
+            terminal_release.set()
             owner_release.set()
 
 
@@ -1346,8 +1568,21 @@ async def test_temporary_runtime_keeps_recall_without_session(
             await wait_for(lambda: ctx.storage.read_json("model.json", []))
             assert not task.done()
             task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
+            try:
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(asyncio.shield(task), WAIT_TIMEOUT)
+            finally:
+                if not task.done():
+                    ctx.storage.write_json("release.json", True)
+                    producers = await workspace.sessions.snapshot_active_tasks(
+                        owner=workspace,
+                    )
+                    for producer in producers.values():
+                        producer.cancel()
+                    await asyncio.wait({task}, timeout=WAIT_TIMEOUT)
+            assert ctx.storage.read_json("model-finished.json", []) == [
+                "hold-first",
+            ]
         else:
             await task
         catalog = workspace.transcript_store

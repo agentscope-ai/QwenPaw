@@ -1360,6 +1360,8 @@
     "description": "Tôi là trợ lý AI sẵn sàng hỗ trợ bạn.",
     "prompt1": "Hãy bắt đầu hành trình mới!",
     "prompt2": "Bạn có thể cho tôi biết những kỹ năng của mình không?",
+    "privateReplyFailed": "Không gửi được tới cuộc trò chuyện riêng.",
+    "privateReplyUnknown": "Chưa xác nhận gửi. Hãy kiểm tra cuộc trò chuyện riêng.",
     "inputPlaceholder": "\"↑↓\" điều hướng tin nhắn · \"/\" lệnh nhanh",
     "composer": {
       "attach": "Đính kèm tệp",
@@ -1436,12 +1438,12 @@
       "edit": "Chỉnh sửa",
       "retry": "Thử lại",
       "skip": "Bỏ qua",
-      "interruptAndSend": "Ngắt và gửi",
+      "sendNow": "Gửi ngay",
+      "interruptAndSend": "Gửi ngay và dừng câu trả lời đang tạo",
       "delete": "Xóa",
       "file": "Tệp",
       "noChatWarning": "Vui lòng gửi một tin nhắn đầu tiên để tạo cuộc trò chuyện trước khi sử dụng hàng đợi",
-      "queueFull": "Hàng đợi đầy (tối đa {{max}} mục), vui lòng gửi hoặc xóa một số tin nhắn trước",
-      "otherTabOwner": "This tab queues only; sending is handled by another tab"
+      "queueFull": "Hàng đợi đầy (tối đa {{max}} mục), vui lòng gửi hoặc xóa một số tin nhắn trước"
     },
     "group": {
       "pinned": "Đã ghim",

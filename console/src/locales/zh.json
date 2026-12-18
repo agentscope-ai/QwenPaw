@@ -4334,6 +4334,8 @@
     "description": "我是一个智能助手，可以帮助你解答问题。",
     "prompt1": "让我们开启一段新的旅程吧！",
     "prompt2": "能告诉我你有哪些技能吗？",
+    "privateReplyFailed": "未能发送到原私聊。",
+    "privateReplyUnknown": "送达状态未知，请先查看原私聊。",
     "inputPlaceholder": "\"↑↓\" 浏览消息 · \"/\" 快捷指令",
     "composer": {
       "tools": "聊天工具",
@@ -4463,15 +4465,19 @@
       "pause": "暂停发送队列",
       "clear": "清空队列",
       "dragSort": "拖动排序",
+      "clearLocal": "清空本地待办",
       "edit": "编辑",
       "retry": "重试",
       "skip": "跳过",
-      "interruptAndSend": "打断并发送",
+      "sendNow": "立即发送",
+      "interruptAndSend": "立即发送。如果正在回答，会先停止当前回答。",
+      "withdraw": "撤回编辑",
+      "withdrawFailed": "撤回失败",
+      "unsentDraft": "草稿",
       "delete": "删除",
       "file": "文件",
       "noChatWarning": "请先发送一条消息创建对话，再使用队列功能",
-      "queueFull": "队列已满（最多 {{max}} 条），请先发送或删除部分消息",
-      "otherTabOwner": "当前标签页仅入队，发送由其他标签页完成"
+      "queueFull": "队列已满（最多 {{max}} 条），请先发送或删除部分消息"
     },
     "group": {
       "noGroups": "暂无分组",

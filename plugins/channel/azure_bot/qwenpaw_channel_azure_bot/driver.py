@@ -138,16 +138,20 @@ class AzureBotDriver(SharedResponseDriver):
     async def _open(self, params, request):
         self._identity(params)
         platform = self._require_connected()
+        meta = dict(params.get("meta") or {})
         target = decode_reply_target(str(params["to_handle"]))
         if target:
             session, user = target["session_id"], target["user_id"]
             destination = session if user == "group" else f"{session}:{user}"
         else:
             destination = str(params["to_handle"])
-        route = platform.resolve_target(
-            destination,
-            dict(params.get("meta") or {}),
-        )
+        route = platform.resolve_target(destination, meta)
+        if meta.get("is_group") is False and meta.get("conversation_id"):
+            if (
+                route["is_group"]
+                or route["conversation_id"] != meta["conversation_id"]
+            ):
+                raise ValueError("AZURE_ROUTE_UNAVAILABLE")
         handle = "azure_bot:reply:" + uuid.uuid4().hex
         await self._persist_route(
             handle,

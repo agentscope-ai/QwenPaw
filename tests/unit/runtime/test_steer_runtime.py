@@ -11,7 +11,11 @@ from agentscope.agent import Agent, ReActConfig
 from agentscope.message import Msg, TextBlock, ToolCallBlock
 from agentscope.tool import FunctionTool, Toolkit, ToolResponse
 from agentscope.permission import PermissionDecision, PermissionBehavior
+from agentscope.middleware import SteeringMiddleware
+from agentscope.formatter import DashScopeChatFormatter
 from agentscope.model import ChatModelBase, ChatResponse
+
+from tests.unit.runtime.steering_support import read_at_sdk_boundary
 
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.app.workspace import workspace as workspace_module
@@ -19,12 +23,36 @@ from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
 from qwenpaw.runtime.envelope import Envelope
 from qwenpaw.runtime.executor import AgentExecutor
-from qwenpaw.runtime.steer import (
-    SteerControl,
-    SteerMiddleware,
-    current_steer,
-)
+from qwenpaw.runtime.session_input import InputReceipt, SessionInput
+from qwenpaw.utils.io_utils import run_async_to_completion
+from qwenpaw.runtime.steer import RunInbox
 from qwenpaw.schemas import AgentRequest, Message, RunStatus, TextContent
+
+
+async def submit_steer(control, client_id, content):
+    """Supply an admitted exact-turn input to the real execution boundary."""
+    request = AgentRequest(
+        session_id="s",
+        user_id="u",
+        channel="console",
+        input=[Message(role="user", content=content)],
+    )
+    envelope = SessionInput.from_request("chat", request)
+    envelope.input_id = client_id
+    receipt = InputReceipt(
+        session_id=envelope.session_id,
+        input_id=client_id,
+        disposition="steer_accepted",
+        run_id="run",
+        sequence=1 + len(control.pending),
+    )
+    async with control.lock:
+        if control.unavailable:
+            raise ValueError(control.unavailable)
+        control.offer(envelope, receipt, "run")
+        return await run_async_to_completion(
+            control.persist_offer(receipt, content),
+        )
 
 
 class ControlledModel(ChatModelBase):
@@ -41,9 +69,9 @@ class ControlledModel(ChatModelBase):
         return 1
 
     async def __call__(self, messages, **kwargs):
-        self.inputs.append([m.model_dump() for m in messages])
+        self.inputs.append(await DashScopeChatFormatter().format(messages))
         if len(self.inputs) == 1:
-            await self.control.accept("correction", self.content)
+            await submit_steer(self.control, "correction", self.content)
         return ChatResponse(
             content=[TextBlock(text=f"answer {len(self.inputs)}")],
             is_last=True,
@@ -51,8 +79,10 @@ class ControlledModel(ChatModelBase):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("max_iters", [1, 3])
-@pytest.mark.parametrize("attachment", [False, True])
+@pytest.mark.parametrize(
+    ("max_iters", "attachment"),
+    [(1, None), (3, None), (3, "local"), (3, "remote")],
+)
 async def test_normal_exit_continues_same_run_with_steer_in_model_input(
     tmp_path,
     max_iters,
@@ -70,25 +100,31 @@ async def test_normal_exit_continues_same_run_with_steer_in_model_input(
     )
     recorder = TranscriptRecorder(store=store, request=request)
     await recorder.start()
-    control = SteerControl(recorder)
+    control = RunInbox(recorder)
     content = [{"type": "text", "text": "use green"}]
     if attachment:
         file = tmp_path / "steer.txt"
         file.write_text("ATTACHMENT_GREEN")
+        reference = (
+            str(file)
+            if attachment == "local"
+            else "https://files.example.invalid/steer.txt"
+        )
         content.append(
-            {"type": "file", "file_url": str(file), "file_name": "steer.txt"},
+            {"type": "file", "file_url": reference, "filename": "steer.txt"},
         )
     model = ControlledModel(control, content)
     agent = Agent(
         "test",
         "help",
         model,
-        middlewares=[SteerMiddleware(control)],
+        middlewares=[SteeringMiddleware(control)],
         react_config=ReActConfig(max_iters=max_iters),
     )
     envelope = Envelope("s")
     envelope.bind_turn(recorder.turn_id, "u1", "scope")
     control.envelope = envelope
+    control.agent = agent
     executor = AgentExecutor(agent, envelope)
     async for item in executor.run(
         [
@@ -113,10 +149,12 @@ async def test_normal_exit_continues_same_run_with_steer_in_model_input(
         store.close()
         return
     assert len(model.inputs) == 2
-    assert any(
-        m["role"] == "user" and "use green" in str(m["content"])
+    corrections = [
+        m
         for m in model.inputs[1]
-    )
+        if any(part.get("text") == "use green" for part in m["content"] or [])
+    ]
+    assert [m["role"] for m in corrections] == ["user"]
     assert [m.role for m in result.output] == [
         "assistant",
         "user",
@@ -129,12 +167,8 @@ async def test_normal_exit_continues_same_run_with_steer_in_model_input(
     )
     assert store.list_steers(session_id="s")[0]["status"] == "applied"
     if attachment:
-        assert result.output[1].content[1].file_url == str(file)
-        assert "steer.txt" in str(model.inputs[1])
-        user = next(
-            m for m in agent.state.context if m.id == result.output[1].id
-        )
-        assert "steer.txt" in str(user.metadata)
+        assert result.output[1].content[1].file_url == reference
+        assert reference in str(model.inputs[1])
     store.write_runtime_state(
         session_id="s",
         user_id="u",
@@ -148,6 +182,42 @@ async def test_normal_exit_continues_same_run_with_steer_in_model_input(
         status="completed",
     )
     assert store.can_fork_turn(session_id="s", turn_id=recorder.turn_id)
+    if attachment:
+        child = TranscriptStore(tmp_path / "fork.db")
+        try:
+            child.fork_completed_turn_from(
+                source_path=store.path,
+                source_session_id="s",
+                source_chat_id="chat",
+                turn_id=recorder.turn_id,
+                target_session_id="fork",
+                target_user_id="u",
+                target_channel="console",
+            )
+            identity = dict(session_id="fork", user_id="u", channel="console")
+            correction_id = result.output[1].id
+            page = child.get_page(**identity)
+            corrections = [
+                message
+                for message in page.messages
+                if message.id == correction_id
+            ]
+            assert len(corrections) == 1
+            assert corrections[0].content[1].file_url == reference
+            snapshot = child.read_runtime_state(**identity)
+            context = snapshot.state["agent"]["state"]["context"]
+            wire = await DashScopeChatFormatter().format(
+                [Msg.model_validate(m) for m in context],
+            )
+            corrections = [
+                m
+                for m in wire
+                if m["role"] == "user" and "use green" in str(m["content"])
+            ]
+            assert len(corrections) == 1
+            assert "steer.txt" in str(corrections[0])
+        finally:
+            child.close()
     store.close()
 
 
@@ -165,27 +235,33 @@ async def test_stop_during_commit_drains_context_before_snapshot(tmp_path):
     )
     recorder = TranscriptRecorder(store=store, request=request)
     await recorder.start()
-    control = SteerControl(recorder)
+    control = RunInbox(recorder)
     agent = Agent("test", "help", ControlledModel(control))
     control.agent = agent
     control.envelope = Envelope("s")
     control.envelope.bind_turn(recorder.turn_id, "u1", "scope")
-    await control.accept("c", [{"type": "text", "text": "fix"}])
+    await submit_steer(control, "c", [{"type": "text", "text": "fix"}])
     entered, release = asyncio.Event(), asyncio.Event()
     original = recorder.apply_steers
 
-    async def delayed(messages, step):
-        await original(messages, step)
+    async def delayed(messages, step, **kwargs):
+        await original(messages, step, **kwargs)
         entered.set()
         await release.wait()
 
     recorder.apply_steers = delayed
 
     async def apply():
-        return [event async for event in control.apply(agent)]
+        return [event async for event in read_at_sdk_boundary(control)]
 
     task = asyncio.create_task(apply())
-    await entered.wait()
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+    finally:
+        if not entered.is_set():
+            release.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     task.cancel()
     await asyncio.sleep(0)
     task.cancel()
@@ -195,8 +271,9 @@ async def test_stop_during_commit_drains_context_before_snapshot(tmp_path):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert store.list_steers(session_id="s")[0]["status"] == "applied"
-    assert agent.state.context[-1].role == "user"
-    assert agent.state.context[-1].content[0].text == "fix"
+    wire = await DashScopeChatFormatter().format(agent.state.context)
+    assert wire[-1]["role"] == "user"
+    assert "fix" in str(wire[-1]["content"])
     assert control.envelope.response.output[-1].role == "user"
     await control.close("cancelled")
     assert store.list_steers(session_id="s")[0]["status"] == "applied"
@@ -217,12 +294,13 @@ async def test_tool_round_finishes_before_steer_enters_context(tmp_path):
     )
     recorder = TranscriptRecorder(store=store, request=request)
     await recorder.start()
-    control = SteerControl(recorder)
+    control = RunInbox(recorder)
     completed = []
 
     async def tool_one():
         """Finish the first tool and submit a correction."""
-        await control.accept(
+        await submit_steer(
+            control,
             "c",
             [{"type": "text", "text": "after both tools"}],
         )
@@ -241,7 +319,7 @@ async def test_tool_round_finishes_before_steer_enters_context(tmp_path):
 
     class ToolModel(ControlledModel):
         async def __call__(self, messages, **kwargs):
-            self.inputs.append([m.model_dump() for m in messages])
+            self.inputs.append(await DashScopeChatFormatter().format(messages))
             if len(self.inputs) == 1:
                 return ChatResponse(
                     content=[
@@ -251,7 +329,8 @@ async def test_tool_round_finishes_before_steer_enters_context(tmp_path):
                     is_last=True,
                 )
             assert sorted(completed) == ["one", "two"]
-            assert messages[-1].role == "user"
+            assert self.inputs[-1][-1]["role"] == "user"
+            assert "after both tools" in str(self.inputs[-1][-1]["content"])
             return ChatResponse(content=[TextBlock(text="done")], is_last=True)
 
     model = ToolModel(control)
@@ -271,10 +350,11 @@ async def test_tool_round_finishes_before_steer_enters_context(tmp_path):
                 for fn in (tool_one, tool_two)
             ],
         ),
-        middlewares=[SteerMiddleware(control)],
+        middlewares=[SteeringMiddleware(control)],
     )
     control.envelope = envelope = Envelope("s")
     envelope.bind_turn(recorder.turn_id, "u1", "scope")
+    control.agent = agent
     async for item in AgentExecutor(agent, envelope).run(
         [
             Msg(
@@ -303,7 +383,6 @@ async def test_workspace_stop_at_steer_output_settles_history(
     monkeypatch,
 ):
     catalog = TranscriptCatalog(tmp_path)
-    controls = []
     streams = []
 
     class Runtime(workspace_module.Runtime):
@@ -311,19 +390,19 @@ async def test_workspace_stop_at_steer_output_settles_history(
             pass
 
         async def run(self, request):
-            control = current_steer.get()
-            controls.append(control)
+            control = request._run_inbox
             model = ControlledModel(control)
             agent = Agent(
                 "test",
                 "help",
                 model,
-                middlewares=[SteerMiddleware(control)],
+                middlewares=[SteeringMiddleware(control)],
                 react_config=ReActConfig(max_iters=3),
             )
             envelope = Envelope("s")
             envelope.bind_turn(control.turn_id, "u1", "scope")
             control.envelope = envelope
+            control.agent = agent
             reply_stream = agent.reply_stream
 
             def retain_source(**kwargs):
@@ -358,24 +437,22 @@ async def test_workspace_stop_at_steer_output_settles_history(
         workspace_dir=tmp_path,
         transcript_store=catalog,
         session=None,
-        _app_services=None,
-        steer_runs={},
+        app_services=None,
         finalize_turn_usage=AsyncMock(),
     )
     identity = dict(session_id="s", user_id="u", channel="console")
-    stream = workspace_module.Workspace._stream_query(
-        workspace,
-        AgentRequest(
-            **identity,
-            input=[
-                Message(
-                    id="u1",
-                    role="user",
-                    content=[TextContent(text="go")],
-                ),
-            ],
-        ),
+    request = AgentRequest(
+        **identity,
+        input=[
+            Message(
+                id="u1",
+                role="user",
+                content=[TextContent(text="go")],
+            ),
+        ],
     )
+    control = request._run_inbox = RunInbox()
+    stream = workspace_module.Workspace._stream_query(workspace, request)
     try:
         async for obj in stream:
             if (
@@ -386,19 +463,20 @@ async def test_workspace_stop_at_steer_output_settles_history(
                 break
         else:
             pytest.fail("steer boundary not reached")
-        control = controls[0]
         assert not control.lock.locked()
         await asyncio.wait_for(stream.aclose(), 2)
         assert all(source.ag_frame is None for source in streams)
-        assert not workspace.steer_runs
+        assert control.closed and not control.pending
         assert not catalog._handles
         receipt = catalog.list_steers(**identity)[0]
-        assert receipt["status"] == "failed"
+        assert receipt["status"] == "applied"
         page = catalog.get_page(**identity)
-        assert page.messages[0].metadata["qwenpaw_turn_state"]["status"] == (
-            "canceled"
+        assert (
+            page.messages[0].metadata["qwenpaw_turn_state"]["status"]
+            == "canceled"
         )
-        assert [m.role for m in page.messages] == ["user", "assistant"]
+        assert [m.role for m in page.messages] == ["user", "assistant", "user"]
+        assert page.messages[-1].id == receipt["user_message_id"]
         catalog.close()
         catalog = TranscriptCatalog(tmp_path)
         assert [m.id for m in catalog.get_page(**identity).messages] == [
@@ -410,7 +488,10 @@ async def test_workspace_stop_at_steer_output_settles_history(
 
 
 @pytest.mark.asyncio
-async def test_new_attachment_during_boundary_stays_in_next_batch(tmp_path):
+async def test_new_attachment_during_boundary_stays_in_next_batch(
+    tmp_path,
+    monkeypatch,
+):
     store = TranscriptStore(tmp_path / "s.db")
     request = SimpleNamespace(
         session_id="s",
@@ -421,58 +502,59 @@ async def test_new_attachment_during_boundary_stays_in_next_batch(tmp_path):
     )
     recorder = TranscriptRecorder(store=store, request=request)
     await recorder.start()
-    control = SteerControl(recorder)
+    control = RunInbox(recorder)
     agent = Agent("test", "help", ControlledModel(control))
     control.agent = agent
     envelope = Envelope("s")
     envelope.bind_turn(recorder.turn_id, "u1", "scope")
     control.envelope = envelope
 
-    async def boundary():
-        yield Message(
-            id="a1",
-            role="assistant",
-            content=[TextContent(text="before")],
-            status=RunStatus.Completed,
-        )
-
-    envelope.close_input_segment = boundary
-    await control.accept("first", [{"type": "text", "text": "first"}])
-    stream = control.apply(agent)
+    file = tmp_path / "next.txt"
+    file.write_text("NEXT_ATTACHMENT", encoding="utf-8")
+    await submit_steer(
+        control,
+        "next",
+        [
+            {"type": "text", "text": "next"},
+            {"type": "file", "file_url": str(file), "file_name": "next.txt"},
+        ],
+    )
     try:
-        item = await anext(stream)
-        await recorder.observe(item.output)
-        file = tmp_path / "next.txt"
-        file.write_text("NEXT_ATTACHMENT", encoding="utf-8")
-        await asyncio.wait_for(
-            control.accept(
-                "next",
-                [
-                    {"type": "text", "text": "next"},
-                    {
-                        "type": "file",
-                        "file_url": str(file),
-                        "file_name": "next.txt",
-                    },
-                ],
-            ),
-            2,
+        from qwenpaw.agents import utils as media
+
+        process_attachment = media.process_file_and_media_blocks_in_message
+
+        async def read_while_another_input_arrives(message):
+            await asyncio.wait_for(
+                submit_steer(
+                    control,
+                    "last",
+                    [{"type": "text", "text": "also check the date"}],
+                ),
+                2,
+            )
+            await process_attachment(message)
+
+        monkeypatch.setattr(
+            media,
+            "process_file_and_media_blocks_in_message",
+            read_while_another_input_arrives,
         )
-        async for item in stream:
-            await recorder.observe(item.output)
-        receipts = store.list_steers(session_id="s")
-        assert [r["status"] for r in receipts] == ["applied", "accepted"]
-        assert [r["client_message_id"] for r in control.pending] == ["next"]
-        async for item in control.apply(agent):
-            await recorder.observe(item.output)
+        async for item in read_at_sdk_boundary(control):
+            await recorder.observe(item)
+        assert list(control.pending) == ["last"]
+        async for item in read_at_sdk_boundary(control):
+            await recorder.observe(item)
         await recorder.finish("completed")
         page = store.get_page(session_id="s", user_id="u", channel="console")
-        assert [m.role for m in page.messages] == ["assistant", "user", "user"]
-        assert page.messages[-1].content[-1].file_url == str(file)
-        assert "next.txt" in str(agent.state.context[-1].metadata)
+        assert [m.role for m in page.messages] == ["user", "user"]
+        assert [r["status"] for r in store.list_steers(session_id="s")] == [
+            "applied",
+            "applied",
+        ]
+        assert page.messages[-1].content[0].text == "also check the date"
         assert not control.pending
     finally:
-        await stream.aclose()
         store.close()
 
 
@@ -490,8 +572,8 @@ async def test_stop_drains_accepted_attachment_before_settling(tmp_path):
         ),
     )
     await recorder.start()
-    control = SteerControl(recorder)
-    control.agent = Agent("test", "help", ControlledModel(control))
+    control = RunInbox(recorder)
+    agent = control.agent = Agent("test", "help", ControlledModel(control))
     control.envelope = Envelope("s")
     entered, release = asyncio.Event(), asyncio.Event()
     original = recorder.steer_io
@@ -507,7 +589,8 @@ async def test_stop_drains_accepted_attachment_before_settling(tmp_path):
     attachment = tmp_path / "pending.txt"
     attachment.write_text("PENDING", encoding="utf-8")
     submit = asyncio.create_task(
-        control.accept(
+        submit_steer(
+            control,
             "pending",
             [
                 {
@@ -533,13 +616,17 @@ async def test_stop_drains_accepted_attachment_before_settling(tmp_path):
         await asyncio.wait_for(closing, 2)
         await recorder.finish("cancelled")
         with pytest.raises(ValueError, match="no_active_turn"):
-            await control.accept("late", [{"type": "text", "text": "late"}])
+            await submit_steer(
+                control,
+                "late",
+                [{"type": "text", "text": "late"}],
+            )
         receipts = store.list_steers(session_id="s")
         assert len(receipts) == 1
         assert receipts[0]["status"] == "failed"
         assert receipts[0]["reason"] == "cancelled"
         assert not control.pending
-        assert not control.agent.state.context
+        assert not agent.state.context
         store.rebuild_projections()
         assert store.list_steers(session_id="s")[0]["status"] == "failed"
     finally:

@@ -464,7 +464,10 @@ async def test_sse_is_delivered_before_completion_and_cancel_closes_upstream():
         assert request.headers["x-qwenpaw-runtime-token"] == "boundary"
         return httpx.Response(
             200,
-            headers={"content-type": "text/event-stream"},
+            headers={
+                "content-type": "text/event-stream",
+                "X-QwenPaw-Run-Id": "A",
+            },
             stream=Stream(),
         )
 
@@ -533,6 +536,12 @@ async def test_sse_is_delivered_before_completion_and_cancel_closes_upstream():
         )
         task = transport._tasks["chat"]
         await asyncio.wait_for(delivered.wait(), timeout=1)
+        opened = next(
+            frame
+            for frame in frames
+            if frame.frame_type == RelayFrameType.RESULT_META
+        )
+        assert opened.metadata["headers"]["x-qwenpaw-run-id"] == "A"
         assert b"first" in frames[-1].payload and not complete.is_set()
         await transport._receive(
             socket,

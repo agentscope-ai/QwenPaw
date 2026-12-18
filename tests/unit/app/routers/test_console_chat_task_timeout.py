@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from unittest.mock import AsyncMock, MagicMock
 
@@ -14,12 +13,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
+from qwenpaw.app.channels.console.channel import ConsoleChannel
 from qwenpaw.app.routers import console as console_mod
 from qwenpaw.app.routers.console import (
     _background_task_cancel_error,
     _resolve_effective_stream_task_timeout,
 )
-from qwenpaw.app.task_tracker import REPLAY_END_SSE, TaskTracker
+from qwenpaw.app.sessions import REPLAY_END_SSE, SessionRegistry
 from qwenpaw.constant import DEFAULT_STREAM_TASK_TIMEOUT_SECONDS
 from qwenpaw.utils.timeout import parse_positive_timeout_seconds
 
@@ -100,7 +100,11 @@ def _clear_bg_tasks():
 @pytest.fixture
 def console_workspace(workspace_mock, monkeypatch):
     """Workspace with console channel + chat manager for /chat/task."""
-    console_channel = MagicMock(name="ConsoleChannel")
+    console_channel = ConsoleChannel(
+        process=MagicMock(),
+        enabled=True,
+        bot_prefix="",
+    )
     console_channel.resolve_session_id = MagicMock(
         return_value="console:default",
     )
@@ -121,12 +125,13 @@ def console_workspace(workspace_mock, monkeypatch):
     chat.name = "New Chat"
     chat.meta = {}
     workspace_mock.chat_manager = MagicMock(name="ChatManager")
-    workspace_mock.chat_manager.can_start_run = AsyncMock(return_value=True)
     workspace_mock.chat_manager.get_or_create_chat = AsyncMock(
         return_value=chat,
     )
+    workspace_mock.chat_manager.get_chat = AsyncMock(return_value=chat)
     workspace_mock.chat_manager.mark_chat_finished = AsyncMock()
-    workspace_mock.task_tracker = TaskTracker()
+    workspace_mock.sessions = SessionRegistry()
+    workspace_mock.wait_execution_ready = AsyncMock()
     workspace_mock.agent_id = "default"
     workspace_mock.workspace_dir = "/tmp/qwenpaw-test-workspace"
 
@@ -380,8 +385,12 @@ async def test_chat_task_is_tracked_and_reconnectable(
         yield message_sse
         buffered.set()
         await release.wait()
-        terminal = {f"object": f"response", f"status": f"completed"}
-        yield f"data: {json.dumps(terminal)}\n\n"
+        from qwenpaw.app.sessions.runtime import current_run
+        from qwenpaw.schemas import Event, RunStatus
+
+        terminal = Event(object="response", status=RunStatus.Completed)
+        current_run.get().observe_response(terminal)
+        yield f"data: {terminal.model_dump_json()}\n\n"
 
     console_workspace.console_channel.stream_one = _controlled_stream
 
@@ -398,7 +407,7 @@ async def test_chat_task_is_tracked_and_reconnectable(
         task_id = response.json()["task_id"]
 
         await asyncio.wait_for(buffered.wait(), timeout=2.0)
-        tracker = console_workspace.task_tracker
+        tracker = console_workspace.sessions
         assert await tracker.get_status("chat-1") == "running"
 
         reconnect_queue = await tracker.attach("chat-1")
@@ -413,7 +422,7 @@ async def test_chat_task_is_tracked_and_reconnectable(
 
     assert bg.status == "finished"
     assert (bg.result or {}).get("status") == "completed"
-    assert await console_workspace.task_tracker.get_status("chat-1") == "idle"
+    assert await console_workspace.sessions.get_status("chat-1") == "idle"
     console_workspace.chat_manager.mark_chat_finished.assert_awaited_once()
 
 
@@ -435,42 +444,42 @@ async def test_chat_task_rejects_duplicate_active_run(
 
     console_workspace.console_channel.stream_one = _controlled_stream
 
-    transport = ASGITransport(app=app)
     async with AsyncClient(
-        transport=transport,
+        transport=ASGITransport(app=app),
         base_url="http://test",
-    ) as ac:
-        first = await ac.post(
-            "/api/console/chat/task",
-            json=_chat_task_body(timeout=3600),
-        )
-        assert first.status_code == 200, first.text
-        first_task_id = first.json()["task_id"]
-        await asyncio.wait_for(entered.wait(), timeout=2.0)
+    ) as client:
+        try:
+            async with asyncio.timeout(3):
+                requests = [
+                    client.post(
+                        "/api/console/chat/task",
+                        json=_chat_task_body(),
+                    )
+                    for _ in range(2)
+                ]
+                responses = await asyncio.gather(*requests)
+                started, busy = sorted(responses, key=lambda r: r.status_code)
+                assert started.status_code == 200, started.text
+                assert busy.status_code == 409, busy.text
+                assert busy.json()["detail"] == (
+                    "A task is already running for this chat. "
+                    "Wait for it to finish or use a different session_id."
+                )
+                await entered.wait()
+                assert invocation_count == 1
+                run = console_workspace.sessions.active_run("chat-1")
+                assert not run.events.queues
+        finally:
+            release.set()
+            async with asyncio.timeout(2):
+                for bg in console_mod._bg_tasks.values():
+                    await bg.asyncio_task
 
-        duplicate = await ac.post(
-            "/api/console/chat/task",
-            json=_chat_task_body(timeout=3600),
-        )
-        assert duplicate.status_code == 409, duplicate.text
-        assert duplicate.json()["detail"] == (
-            "A task is already running for this chat. Wait for it to finish "
-            "or use a different session_id."
-        )
-        assert invocation_count == 1
-
-        run = console_workspace.task_tracker._runs["chat-1"]
-        assert len(run.queues) == 1
-
-        release.set()
-        bg = console_mod._bg_tasks[first_task_id]
-        assert bg.asyncio_task is not None
-        await asyncio.wait_for(bg.asyncio_task, timeout=2.0)
-
-    assert (bg.result or {}).get("status") == "completed"
+    task = console_mod._bg_tasks[started.json()["task_id"]]
+    assert task.result["status"] == "completed"
 
 
-async def test_chat_task_stop_through_tracker_reports_cancelled(
+async def test_chat_task_stop_through_registry_reports_cancelled(
     app,
     console_workspace,
 ):
@@ -503,7 +512,7 @@ async def test_chat_task_stop_through_tracker_reports_cancelled(
         task_id = response.json()["task_id"]
 
         await asyncio.wait_for(entered.wait(), timeout=2.0)
-        assert await console_workspace.task_tracker.request_stop("chat-1")
+        assert await console_workspace.sessions.request_stop("chat-1")
         await asyncio.wait_for(cancelled.wait(), timeout=2.0)
 
         bg = console_mod._bg_tasks[task_id]

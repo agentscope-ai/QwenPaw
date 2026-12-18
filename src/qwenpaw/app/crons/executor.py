@@ -3,23 +3,20 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import logging
 import re
 import uuid
 from contextlib import aclosing
 from typing import Any, AsyncGenerator, Dict
 
-from ...utils.io_utils import run_sync_io
-from ..inbox_trace_store import (
-    append_trace_from_session_delta,
-    create_trace,
-    finalize_trace,
-    read_session_messages,
-)
-from .models import CronJobSpec
-from ...security.tool_guard.execution_level import ToolExecutionLevel
 from ...schemas import RunStatus
+from ...security.tool_guard.execution_level import ToolExecutionLevel
+from ...tool_calls import CancelReason
+from ...utils.io_utils import run_async_to_completion, run_sync_io
+from ..inbox_execution import InboxExecutionTrace, stream_inbox_query
+from ..inbox_trace_store import create_trace, finalize_trace
+from ..sessions.runtime import RunRequest, foreground_tool_cancellation
+from .models import CronJobSpec
 
 logger = logging.getLogger(__name__)
 
@@ -249,13 +246,7 @@ class CronExecutor:
                 )
 
         delivery_error: str | None = None
-        baseline_messages = await read_session_messages(
-            runner=self._workspace,
-            session_id=req["session_id"],
-            user_id=req["user_id"],
-            channel=target_channel,
-        )
-        baseline_count = len(baseline_messages)
+        trace = InboxExecutionTrace()
 
         await create_trace(
             run_id,
@@ -276,7 +267,7 @@ class CronExecutor:
 
         final_no_content = False
 
-        async def _run() -> AsyncGenerator[Any, None]:
+        async def _run(_payload: Any) -> AsyncGenerator[Any, None]:
             nonlocal delivery_error, final_no_content
 
             async def _deliver(event: Any) -> None:
@@ -315,7 +306,14 @@ class CronExecutor:
                         "backend; select Default for this agent",
                     )
             final_event: Any | None = None
-            async with aclosing(self._workspace.stream_query(req)) as stream:
+            async with aclosing(
+                stream_inbox_query(
+                    self._workspace,
+                    req,
+                    trace,
+                    scheduled=True,
+                ),
+            ) as stream:
                 async for event in stream:
                     yield event
                     if job.dispatch.silent:
@@ -341,85 +339,65 @@ class CronExecutor:
                 )
 
         async def _run_tracked() -> None:
-            tracker = getattr(self._workspace, "task_tracker", None)
-            if _chat_spec is None or tracker is None:
-                if tracker is not None and delivery is not None:
-                    with tracker.channel_handoff_safe_scope():
-                        async with aclosing(_run()) as events:
-                            async for _ in events:
-                                pass
-                    return
-                async with aclosing(_run()) as events:
+            sessions = getattr(self._workspace, "sessions", None)
+            if sessions is None:
+                async with aclosing(_run(None)) as events:
                     async for _ in events:
                         pass
                 return
 
-            error: BaseException | None = None
-
-            def _to_sse(event: Any) -> str:
-                if hasattr(event, "model_dump_json"):
-                    data = event.model_dump_json()
-                else:
-                    data = json.dumps(
-                        {"text": str(event)},
-                        ensure_ascii=True,
-                    )
-                return f"data: {data}\n\n"
-
-            async def _tracked_stream(_payload: Any):
-                nonlocal error
-                try:
-                    async with aclosing(_run()) as events:
-                        async for event in events:
-                            yield _to_sse(event)
-                except asyncio.CancelledError as exc:
-                    error = exc
-                    raise
-                except Exception as exc:
-                    error = exc
-                    raise
-
-            queue, is_new_run = await tracker.attach_or_start(
-                _chat_spec.id,
-                None,
-                _tracked_stream,
-                owner=self._workspace,
-                on_finished=chat_manager.mark_chat_finished,
-                channel_id=target_channel,
-                channel_handoff_safe=delivery is not None,
+            if _chat_spec is not None:
+                key = chat_id = _chat_spec.id
+            else:
+                # A job without a visible chat still owns its delivery route.
+                key, chat_id = await sessions.resolve_direct_target(
+                    self._workspace,
+                    req["session_id"],
+                    req["user_id"],
+                    target_channel,
+                )
+            run = sessions.start_if_idle(
+                key,
+                RunRequest(
+                    None,
+                    _run,
+                    owner=self._workspace,
+                    finished=chat_manager.mark_chat_finished
+                    if chat_id
+                    else None,
+                    replayable=chat_id is not None,
+                    channel_id=target_channel,
+                    stop_user=target_user_id or None,
+                    handoff_safe=delivery is not None,
+                    cancel_tools=foreground_tool_cancellation(
+                        getattr(self._workspace, "app_services", None),
+                        self._workspace,
+                        req["session_id"],
+                    ),
+                ),
             )
-            if not is_new_run:
-                await tracker.detach_subscriber(_chat_spec.id, queue)
+            if run is None:
                 raise RuntimeError(
                     "A task is already running for this cron chat",
                 )
 
-            async for _ in tracker.stream_from_queue(
-                queue,
-                _chat_spec.id,
-                cancel_run=True,
-            ):
-                pass
-            if error is not None:
-                raise error
-
-        from ...token_usage.model_wrapper import isolated_turn_usage
+            try:
+                await run.wait()
+            except asyncio.CancelledError:
+                run.stop_work(CancelReason.AGENT)
+                await run_async_to_completion(run.wait())
+                raise
+            if run.error is not None:
+                raise run.error
+            if run.outcome == "cancelled":
+                raise asyncio.CancelledError
 
         try:
-            with isolated_turn_usage():
-                await asyncio.wait_for(
-                    _run_tracked(),
-                    timeout=job.runtime.timeout_seconds,
-                )
-            await append_trace_from_session_delta(
-                run_id=run_id,
-                runner=self._workspace,
-                session_id=req["session_id"],
-                user_id=req["user_id"],
-                channel=target_channel,
-                baseline_count=baseline_count,
+            await asyncio.wait_for(
+                _run_tracked(),
+                timeout=job.runtime.timeout_seconds,
             )
-            await finalize_trace(run_id, status="success")
+            await finalize_trace(run_id, status="success", trace=trace)
             if job.dispatch.silent:
                 delivery_status = "suppressed"
             elif delivery_error:
@@ -441,17 +419,10 @@ class CronExecutor:
                 job.id,
                 job.runtime.timeout_seconds,
             )
-            await append_trace_from_session_delta(
-                run_id=run_id,
-                runner=self._workspace,
-                session_id=req["session_id"],
-                user_id=req["user_id"],
-                channel=target_channel,
-                baseline_count=baseline_count,
-            )
             await finalize_trace(
                 run_id,
                 status="timeout",
+                trace=trace,
                 error=f"timed out after {job.runtime.timeout_seconds}s",
             )
             raise CronExecutionTimeout(
@@ -460,32 +431,18 @@ class CronExecutor:
             ) from None
         except asyncio.CancelledError:
             logger.info("cron execute: job_id=%s cancelled", job.id)
-            await append_trace_from_session_delta(
-                run_id=run_id,
-                runner=self._workspace,
-                session_id=req["session_id"],
-                user_id=req["user_id"],
-                channel=target_channel,
-                baseline_count=baseline_count,
-            )
             await finalize_trace(
                 run_id,
                 status="cancelled",
+                trace=trace,
                 error="execution cancelled",
             )
             raise
         except Exception as e:  # pylint: disable=broad-except
-            await append_trace_from_session_delta(
-                run_id=run_id,
-                runner=self._workspace,
-                session_id=req["session_id"],
-                user_id=req["user_id"],
-                channel=target_channel,
-                baseline_count=baseline_count,
-            )
             await finalize_trace(
                 run_id,
                 status="error",
+                trace=trace,
                 error=repr(e),
             )
             raise

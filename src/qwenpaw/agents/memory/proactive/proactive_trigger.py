@@ -3,10 +3,11 @@
 
 import asyncio
 import logging
+from contextvars import Context
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Dict, Optional, Any
 
-from ....runtime.turn_context import detached_turn_context
+from ....checkpoints.runtime import RUNTIME
 from .proactive_types import ProactiveConfig
 from .proactive_responder import generate_proactive_response
 from .proactive_utils import (
@@ -63,7 +64,7 @@ def enable_proactive_for_session(
     if session_id not in proactive_tasks or proactive_tasks[session_id].done():
         task = asyncio.create_task(
             _run_trigger_loop(session_id),
-            context=detached_turn_context(),
+            context=Context(),
         )
         proactive_tasks[session_id] = task
 
@@ -79,24 +80,31 @@ async def disable_proactive_for_session(
     entry from both ``proactive_tasks`` and ``proactive_configs``,
     and returns a human-readable confirmation message.
     """
-    # Cancel the running task if it exists
-    if session_id in proactive_tasks:
-        task = proactive_tasks[session_id]
-        if not task.done():
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-        del proactive_tasks[session_id]
-
-    # Remove config to free memory and signal the loop to exit
+    task = proactive_tasks.pop(session_id, None)
     proactive_configs.pop(session_id, None)
-
-    # Clean up workspace reference
     proactive_workspaces.pop(session_id, None)
+    if task is not None and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
     return "Proactive mode disabled."
+
+
+def rebind_proactive_workspace(workspace) -> None:
+    """Move future checks to the published instance of the same runtime."""
+    for key, previous in proactive_workspaces.items():
+        if (
+            previous is not workspace
+            and previous.sessions is workspace.sessions
+        ):
+            proactive_workspaces[key] = workspace
+
+
+async def stop_workspace_monitors(workspace) -> None:
+    """Release timers that still belong to the retiring workspace."""
+    for key in list(proactive_workspaces):
+        if proactive_workspaces.get(key) is workspace:
+            await disable_proactive_for_session(key)
 
 
 async def _run_trigger_loop(
@@ -237,15 +245,28 @@ async def _handle_proactive_trigger(
             logger.info("Last Proactive Message Unresponded, skipping")
             return now_utc
 
+    if (
+        proactive_workspaces.get(session_id) is not workspace
+        or await workspace.sessions.has_active_tasks()
+    ):
+        return last_trigger_attempt
     logger.info("Triggering proactive response now")
 
     # Update attempt time
     new_attempt_time = now_utc
     config.running_task_id = f"proactive_{now_utc.timestamp()}"
 
+    async def investigate():
+        await RUNTIME.wait_for_background_access(workspace)
+        if proactive_workspaces.get(session_id) is workspace:
+            return await generate_proactive_response(workspace)
+        return None
+
     try:
-        responder_task = asyncio.create_task(
-            generate_proactive_response(workspace),
+        responder_task = workspace.sessions.start_background_task(
+            f"proactive:{session_id}",
+            lambda: asyncio.create_task(investigate()),
+            owner=workspace,
         )
 
         proactive_msg = await responder_task
@@ -257,11 +278,13 @@ async def _handle_proactive_trigger(
                 f"{msg_preview}...",
             )
 
+    except asyncio.CancelledError:
+        if asyncio.current_task().cancelling():
+            raise
     except Exception as e:
         logger.error(f"Error in proactive responder: {e}")
     finally:
-        if session_id in proactive_configs:
-            proactive_configs[session_id].running_task_id = None
+        config.running_task_id = None
 
     return new_attempt_time
 
@@ -270,28 +293,15 @@ async def proactive_trigger_loop(
     session_id: str,
 ) -> None:
     """Background loop that polls every 30s to detect idle periods."""
-    # Removed unused global declaration. Only reading from dict.
-
     last_trigger_attempt: Optional[datetime] = None
-
-    # Get the workspace that was stored when proactive was enabled
-    workspace = proactive_workspaces.get(session_id)
-    if workspace is None:
-        logger.error(
-            "No workspace found for session %s in proactive_workspaces. "
-            "Proactive was likely enabled without passing a workspace.",
-            session_id,
-        )
-        return
 
     while True:
         try:
             await asyncio.sleep(30)
-
-            if session_id not in proactive_configs:
-                continue
-
-            config = proactive_configs[session_id]
+            workspace = proactive_workspaces.get(session_id)
+            config = proactive_configs.get(session_id)
+            if workspace is None or config is None:
+                return
             if not config.enabled:
                 continue
 
