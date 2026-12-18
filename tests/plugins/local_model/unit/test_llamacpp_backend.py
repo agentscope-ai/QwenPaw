@@ -1937,3 +1937,245 @@ def test_the_server_dies_with_a_sigkilled_provider(tmp_path: Path) -> None:
         if parent.poll() is None:
             parent.kill()
             parent.wait()
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout_bytes", "expected_parts", "unexpected_parts"),
+    [
+        (
+            137,
+            (
+                "\n".join(f"line {index}" for index in range(1, 31))
+                + "\nfatal: failed to load model: out of memory\n"
+            ).encode("utf-8"),
+            ("exit code 137", "fatal: failed to load model: out of memory"),
+            ("line 1\n",),
+        ),
+        (
+            2,
+            ("x" * 10000 + "tail-marker\n").encode("utf-8"),
+            ("exit code 2", "tail-marker"),
+            ("x" * 9000,),
+        ),
+        (
+            127,
+            b"",
+            ("exit code 127", "No server output was captured"),
+            (),
+        ),
+        (
+            1,
+            None,
+            ("exit code 1", "No server output was captured"),
+            (),
+        ),
+    ],
+    ids=["bounded_tail", "byte_limit", "empty_output", "no_stdout"],
+)
+async def test_early_exit_message_reports_process_output(
+    monkeypatch,
+    tmp_path,
+    returncode: int,
+    stdout_bytes: bytes | None,
+    expected_parts: tuple[str, ...],
+    unexpected_parts: tuple[str, ...],
+) -> None:
+    """Early server exit reports exit code and bounded current-process logs."""
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    process = _FakeServerProcess()
+    process.returncode = returncode
+    process.stdout = (
+        io.BytesIO(stdout_bytes) if stdout_bytes is not None else None
+    )
+
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    monkeypatch.setattr(backend, "_resolve_server_port", lambda _port: 9001)
+    monkeypatch.setattr(downloader_module, "process_options", lambda: {})
+    monkeypatch.setattr(subprocess, "Popen", lambda *_a, **_k: process)
+
+    with pytest.raises(RuntimeError) as excinfo:
+        await backend.setup_server(model, "A")
+
+    message = str(excinfo.value)
+    for expected in expected_parts:
+        assert expected in message
+    for unexpected in unexpected_parts:
+        assert unexpected not in message
+
+
+async def test_repeated_equal_length_failure_still_reports_error(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """Repeated equal-length failures still report logs; empty runs do not."""
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "bad.gguf"
+    model.write_bytes(b"NOT_A_GGUF")
+    error_text = "error: failed to load model: invalid GGUF magic\n"
+    runs = [
+        (1, error_text.encode("utf-8"), error_text),
+        (1, error_text.encode("utf-8"), error_text),
+        (1, b"", None),
+    ]
+    run_index = 0
+
+    def fake_popen(*_args, **_kwargs):
+        nonlocal run_index
+        code, output, log_overwrite = runs[run_index]
+        run_index += 1
+        if log_overwrite is not None:
+            backend.server_log_path.write_text(log_overwrite, encoding="utf-8")
+        process = _FakeServerProcess(pid=4320 + run_index)
+        process.returncode = code
+        process.stdout = io.BytesIO(output)
+        return process
+
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    monkeypatch.setattr(backend, "_resolve_server_port", lambda _port: 9001)
+    monkeypatch.setattr(downloader_module, "process_options", lambda: {})
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+
+    # First failure reports the error.
+    with pytest.raises(RuntimeError) as first_exc:
+        await backend.setup_server(model, "bad-model")
+    assert "exit code 1" in str(first_exc.value)
+    assert "invalid GGUF magic" in str(first_exc.value)
+
+    # Second failure overwrites llama-server.log with the exact same length
+    # and must still report the error instead of an empty log.
+    with pytest.raises(RuntimeError) as second_exc:
+        await backend.setup_server(model, "bad-model")
+    assert "exit code 1" in str(second_exc.value)
+    assert "invalid GGUF magic" in str(second_exc.value)
+
+    # Third failure emits no output while the previous log file remains on
+    # disk; it must not leak the previous run's error.
+    with pytest.raises(RuntimeError) as third_exc:
+        await backend.setup_server(model, "bad-model")
+    assert "invalid GGUF magic" not in str(third_exc.value)
+    assert "No server output was captured" in str(third_exc.value)
+
+
+async def test_setup_validates_replacement_port_before_stopping_server(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """An unavailable target port must fail before stopping the live server."""
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    running = _FakeServerProcess(pid=4321)
+    backend._server_process = running
+    backend._server_port = 51000
+    backend._server_model_name = "A"
+
+    before_restart_calls: list[int] = []
+    shutdown_calls: list[bool] = []
+
+    async def fake_shutdown() -> None:
+        shutdown_calls.append(True)
+
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    monkeypatch.setattr(
+        backend,
+        "_is_port_available",
+        lambda port, *_a, **_k: port != 51001,
+    )
+    monkeypatch.setattr(backend, "shutdown_server", fake_shutdown)
+
+    with pytest.raises(ValueError, match="unavailable: 51001"):
+        await backend.setup_server(
+            model,
+            "B",
+            port=51001,
+            before_restart=before_restart_calls.append,
+        )
+
+    assert before_restart_calls == []
+    assert shutdown_calls == []
+    assert backend._server_process is running
+    assert backend._server_port == 51000
+    assert backend._server_model_name == "A"
+
+
+async def test_setup_reuses_same_port_and_prevalidates_free_replacement_port(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    """Same-port switch waits for shutdown; new free port validates once."""
+    backend = _build_downloader(monkeypatch)
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    first = _FakeServerProcess(pid=1001)
+    backend._server_process = first
+    backend._server_port = 51000
+    backend._server_model_name = "A"
+
+    events: list[str] = []
+    created: list[_FakeServerProcess] = []
+    next_pid = 2000
+
+    def fake_resolve_port(requested_port: int | None) -> int:
+        events.append(f"resolve:{requested_port}")
+        assert requested_port is not None
+        return requested_port
+
+    async def fake_shutdown() -> None:
+        events.append("shutdown")
+        backend._reset_server_state()
+
+    async def fake_create(**_kwargs):
+        nonlocal next_pid
+        next_pid += 1
+        process = _FakeServerProcess(pid=next_pid)
+        created.append(process)
+        return process
+
+    async def fake_ready() -> bool:
+        return True
+
+    monkeypatch.setattr(
+        backend,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    monkeypatch.setattr(backend, "_resolve_server_port", fake_resolve_port)
+    monkeypatch.setattr(backend, "shutdown_server", fake_shutdown)
+    monkeypatch.setattr(backend, "_create_server_process", fake_create)
+    monkeypatch.setattr(backend, "server_ready", fake_ready)
+
+    # Switching models on the same port must stop first, then resolve port.
+    same_port_result = await backend.setup_server(
+        model,
+        "B",
+        port=51000,
+        before_restart=lambda pid: events.append(f"before_restart:{pid}"),
+    )
+    assert same_port_result.port == 51000
+    assert events == ["before_restart:1001", "shutdown", "resolve:51000"]
+
+    # Switching to a different free port validates once before stopping.
+    events.clear()
+    new_port_result = await backend.setup_server(
+        model,
+        "C",
+        port=51002,
+        before_restart=lambda pid: events.append(f"before_restart:{pid}"),
+    )
+    assert new_port_result.port == 51002
+    assert events == ["resolve:51002", "before_restart:2001", "shutdown"]
+    assert len(created) == 2
