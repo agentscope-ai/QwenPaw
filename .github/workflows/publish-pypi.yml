@@ -53,7 +53,8 @@ jobs:
 
       - name: Build console frontend
         run: |
-          cd console && npm ci && npm run build
+          (cd console && npm ci && npm run build)
+          bash scripts/pack/build_harness_frontends.sh codex
 
       - name: Copy console build into package
         run: |

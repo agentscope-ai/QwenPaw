@@ -32,24 +32,19 @@ describe("host card SDK contract", () => {
     const { result, rerender } = renderHook(() =>
       HostResponseCard(responseProps),
     );
-    const responseElement = result.current;
-    // The response card is wrapped so tool cards learn whether the turn
-    // ended; its content must stay memoized behind that wrapper.
-    const responseContent = responseElement.props.children.props.children[0];
+    // The turn boundary and last-response provider wrap the memoized card.
+    const responseContent = () =>
+      result.current.props.children.props.children[0].props.children;
+    const responseType = responseContent().type;
 
     expect(requestElement.type).toBe(HostRequestCard(requestProps).type);
     rerender();
-    expect(responseContent.type).toBe(
-      result.current.props.children.props.children[0].type,
-    );
+    expect(responseContent().type).toBe(responseType);
     expect(requestElement.type).toHaveProperty(
       "$$typeof",
       Symbol.for("react.memo"),
     );
-    expect(responseContent.type).toHaveProperty(
-      "$$typeof",
-      Symbol.for("react.memo"),
-    );
+    expect(responseType).toHaveProperty("$$typeof", Symbol.for("react.memo"));
   });
 
   it.each([

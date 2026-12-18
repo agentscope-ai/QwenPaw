@@ -195,7 +195,13 @@ export function AgentModal({
         />
       )}
       <Form form={form} layout="vertical" autoComplete="off">
-        <AgentBackendFields form={form} open={open} />
+        {editingAgent ? (
+          <AgentBackendFields form={form} open={open} />
+        ) : (
+          <Form.Item name="backend" hidden>
+            <Input />
+          </Form.Item>
+        )}
 
         {editingAgent && (
           <Form.Item name="id" label={t("agent.id")}>

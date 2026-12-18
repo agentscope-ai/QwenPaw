@@ -44,13 +44,17 @@ class TextStream:
         self._message: Message | None = None
         self._text = ""
 
-    def push(self, kind: MessageType, text: str) -> list[Any]:
+    def push(
+        self, kind: MessageType, text: str, *, model: str | None = None,
+    ) -> list[Any]:
         emitted: list[Any] = []
         if self._kind is not None and self._kind != kind:
             emitted.extend(self.finish())
         if self._message is None:
             self._kind = kind
             self._message = _new_message(kind, Role.ASSISTANT)
+            if isinstance(model, str) and model and len(model) <= 256:
+                self._message.metadata = {"model_name": model}
             emitted.append(self._message.model_copy(deep=True))
         self._text += text
         emitted.append(
@@ -205,6 +209,16 @@ class ToolStream:
                 if key not in {"arguments"} and value is not None
             },
         )
+        if (
+            status == RunStatus.Completed
+            and "output_evidence" in payload
+            and not event.text
+        ):
+            if output:
+                # The terminal item omitted stdout; this item's deltas survived.
+                payload["output_evidence"] = "streamed"
+            elif payload["output_evidence"] == "unverified":
+                payload["output"] = None
         return DataContent(
             type=ContentType.DATA,
             data=payload,

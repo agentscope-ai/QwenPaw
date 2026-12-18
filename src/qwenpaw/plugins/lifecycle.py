@@ -737,13 +737,20 @@ class PluginLifecycle:
     async def update_config(
         self,
         plugin_id: str,
-        new_config: dict[str, Any],
+        new_config: dict[str, Any] | Callable[[dict[str, Any]], dict[str, Any]],
         *,
         confirm_legacy: bool = False,
         interrupt_tasks: bool = False,
     ) -> ConfigUpdateReport:
         """Rebuild contributions from *new_config* without reimporting."""
         async with self._loader.plugin_lifecycle(plugin_id):
+            if callable(new_config):
+                from copy import deepcopy
+
+                instance = self.get_instance(plugin_id)
+                new_config = new_config(
+                    deepcopy(instance.config or {}) if instance else {},
+                )
             async with self.activity(plugin_id).mutation(
                 interrupt_tasks=interrupt_tasks,
             ):

@@ -8,12 +8,13 @@ import uuid
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from qwenpaw.app.chats.api import (
     ChatForkRequest,
+    check_harness_admission,
     fork_chat_at_turn,
     get_fork_capability,
 )
@@ -28,22 +29,83 @@ from qwenpaw.plugins.harnesses import (
     HarnessRunRequest,
     HarnessRuntimeCapabilities,
     HarnessSkillDefinition,
+    HarnessThreadBinding,
 )
 from qwenpaw.plugins.resources import ResourceOwner, ResourceScope
 from qwenpaw.plugins.storage import PluginStorage
 from qwenpaw.plugins.testing import PluginTestHost
 from plugins.harness.codex.adapter import CodexBackend
-from plugins.harness.codex.app_server import CodexAppServerClient
+from plugins.harness.codex.app_server import (
+    CodexAppServerClient,
+    CodexAppServerError,
+)
 from plugins.harness.codex.discovery import (
-    bundled_cli_candidate,
     resolve_codex_binary_info,
 )
+
+
+def test_command_receipts_remain_distinct_through_public_history():
+    from qwenpaw.app.chats.harness_history import _public_value
+    from qwenpaw.runtime.backends.streaming import ToolStream
+    from qwenpaw.schemas import AgentResponse
+
+    tools = ToolStream(AgentResponse())
+
+    def item(item_id, method, **fields):
+        return CodexBackend._convert_notification(
+            {
+                "method": method,
+                "params": {
+                    "item": {
+                        "id": item_id,
+                        "type": "commandExecution",
+                        **fields,
+                    }
+                },
+            }
+        )
+
+    for key in ("snapshot", "stream", "empty", "missing"):
+        tools.start(item(key, "item/started"))
+    for key, delta in (
+        ("stream", "one"),
+        ("snapshot", "two"),
+        ("stream", "!"),
+    ):
+        tools.progress(
+            CodexBackend._convert_notification(
+                {
+                    "method": "item/commandExecution/outputDelta",
+                    "params": {"itemId": key, "delta": delta},
+                }
+            )
+        )
+    for key, fields, output, evidence in (
+        ("empty", {"aggregatedOutput": ""}, "", "reported"),
+        ("stream", {"aggregatedOutput": None}, "one!", "streamed"),
+        ("snapshot", {"aggregatedOutput": "two!"}, "two!", "reported"),
+        ("missing", {}, None, "unverified"),
+    ):
+        _, message = tools.complete(item(key, "item/completed", **fields))
+        public = _public_value(message.content[0].model_dump_json(), "tool")["tool"]
+        assert (
+            public["call_id"],
+            public["output"],
+            public["output_evidence"],
+        ) == (
+            key,
+            output,
+            evidence,
+        )
 
 
 class CodexProcess:
     """JSON lines at the process boundary, consumed by the real RPC client."""
 
-    def __init__(self, args, environment):
+    injection_error = None
+
+    def __init__(self, args, environment, threads=None):
+        self.threads = threads if threads is not None else {}
         self.args, self.environment = args, environment
         self.requests, self.decisions = [], []
         self.lines, self.exited = asyncio.Queue(), asyncio.Event()
@@ -59,6 +121,9 @@ class CodexProcess:
         self.emit({"method": method, "params": {**self.current, **params}})
 
     def complete(self, *, failed=False):
+        thread = self.threads.get(self.current.get("threadId"))
+        if thread and thread["turns"]:
+            thread["turns"][-1]["status"] = "failed" if failed else "completed"
         self.notify(
             "turn/completed",
             turn={
@@ -67,6 +132,24 @@ class CodexProcess:
                 "error": {"message": "Vendor turn failed"},
             },
         )
+
+    @staticmethod
+    def historical_thread():
+        user = {
+            "id": "u",
+            "type": "userMessage",
+            "content": [{"type": "text", "text": "Old prompt"}],
+        }
+        answer = {"id": "a", "type": "agentMessage", "text": "Old answer"}
+        return {
+            "turns": [
+                {
+                    "id": "historical-turn",
+                    "status": "completed",
+                    "items": [user, answer],
+                },
+            ],
+        }
 
     def write(self, data):
         message = json.loads(data)
@@ -79,7 +162,9 @@ class CodexProcess:
         if "id" not in message:
             return
         response = {}
-        if method == "account/read":
+        if method == "initialize":
+            response = {"userAgent": "QwenPaw/0.177.3 (Linux) test"}
+        elif method == "account/read":
             response = {
                 "account": {
                     "type": "chatgpt",
@@ -96,36 +181,57 @@ class CodexProcess:
                 "data": [{"skills": [{"name": "docs", "scope": "user"}]}],
             }
         elif method == "thread/start":
-            self.counter += 1
-            response = {"thread": {"id": f"new-{self.counter}"}}
+            self.counter = len(self.threads) + 1
+            response = {
+                "thread": {
+                    "id": f"new-{self.counter}",
+                    "cwd": params["cwd"],
+                    "turns": [],
+                }
+            }
+            self.threads[response["thread"]["id"]] = response["thread"]
         elif method == "thread/fork":
-            response = {"thread": {"id": "native-" + uuid.uuid4().hex}}
+            thread_id = "native-" + uuid.uuid4().hex
+            source = self.threads.get(params["threadId"])
+            turns = []
+            if source:
+                tip = next(
+                    i
+                    for i, t in enumerate(source["turns"])
+                    if t["id"] == params["lastTurnId"]
+                )
+                turns = list(source["turns"][: tip + 1])
+            child = {"id": thread_id, "cwd": params["cwd"], "turns": turns}
+            self.threads[thread_id] = child
+            response = {"thread": child}
+        elif (
+            method in {"thread/read", "thread/resume"}
+            and params["threadId"] in self.threads
+        ):
+            response = {"thread": self.threads[params["threadId"]]}
         elif method == "thread/resume":
             response = {"thread": {"id": params["threadId"]}}
         elif method == "thread/read":
-            user = {
-                "id": "u",
-                "type": "userMessage",
-                "content": [{"type": "text", "text": "Old prompt"}],
-            }
-            answer = {"id": "a", "type": "agentMessage", "text": "Old answer"}
-            response = {
-                "thread": {
-                    "turns": [
-                        {
-                            "id": "historical-turn",
-                            "status": "completed",
-                            "items": [user, answer],
-                        },
-                    ],
-                },
-            }
+            response = {"thread": self.historical_thread()}
+        elif method == "thread/inject_items" and self.injection_error:
+            self.emit({"id": message["id"], "error": self.injection_error})
+            return
         elif method == "turn/start":
             self.previous_turn = self.current.get("turnId", "old-turn")
             self.current = {
                 "threadId": params["threadId"],
                 "turnId": f"turn-{len(self.requests)}",
             }
+            if params["threadId"] in self.threads:
+                self.threads[params["threadId"]]["turns"].append(
+                    {
+                        "id": self.current["turnId"],
+                        "status": "inProgress",
+                        "items": [
+                            {"type": "userMessage", "content": params["input"]}
+                        ],
+                    }
+                )
             response = {"turn": {"id": self.current["turnId"]}}
         self.emit({"id": message["id"], "result": response})
         if method == "turn/start":
@@ -203,6 +309,7 @@ async def make_runtime(tmp_path, monkeypatch):
         SimpleNamespace(),
     )
     processes, backends = [], []
+    threads = {}
 
     async def spawn(*args, **kwargs):
         if args[1:3] == ("mcp", "list"):
@@ -219,7 +326,7 @@ async def make_runtime(tmp_path, monkeypatch):
                 return_value=(json.dumps(records).encode(), b""),
             )
             return process
-        process = CodexProcess(args, kwargs["env"])
+        process = CodexProcess(args, kwargs["env"], threads)
         processes.append(process)
         return process
 
@@ -251,6 +358,7 @@ async def make_runtime(tmp_path, monkeypatch):
         call=call,
         backend=backend,
         processes=processes,
+        threads=threads,
         binary=binary,
     )
     for value in backends:
@@ -263,14 +371,52 @@ async def collect(backend, call, prompt="Continue", attachments=()):
         return [event async for event in backend.run_turn(call, request)]
 
 
+def test_codex_auto_discovery_uses_local_cli_before_optional_sdk(
+    tmp_path, monkeypatch
+):
+    from plugins.harness.codex import discovery
+
+    name = "codex.exe" if discovery.sys.platform == "win32" else "codex"
+    local, standalone, sdk = (
+        tmp_path / root / name for root in ("bin", "standalone", "sdk")
+    )
+    for binary in (local, standalone, sdk):
+        binary.parent.mkdir()
+        binary.touch(mode=0o755)
+    lookup = Mock(return_value=sdk)
+    monkeypatch.setattr(discovery, "bundled_cli_candidate", lookup)
+    env = {"PATH": str(local.parent)}
+    options = dict(
+        environ=env,
+        install_candidates=[(standalone, "standalone")],
+    )
+    assert resolve_codex_binary_info(**options).path == local
+    env["CODEX_BINARY"] = str(standalone)
+    assert resolve_codex_binary_info(**options).source == "environment"
+    assert resolve_codex_binary_info(str(local), **options).path == local
+    assert resolve_codex_binary_info(str(tmp_path / "bad"), **options) is None
+    env["CODEX_BINARY"] = str(tmp_path / "bad")
+    assert resolve_codex_binary_info(**options) is None
+    del env["CODEX_BINARY"]
+    local.unlink()
+    assert resolve_codex_binary_info(**options).source == "standalone"
+    lookup.assert_not_called()
+    standalone.unlink()
+    assert resolve_codex_binary_info(**options).source == "python-sdk"
+    lookup.assert_called_once_with()
+    sdk.unlink()
+    assert resolve_codex_binary_info(**options) is None
+
+
 async def test_discovery_accounts_and_models(runtime):
-    assert bundled_cli_candidate().is_file()
     assert (
         resolve_codex_binary_info(str(runtime.binary)).source == "configured"
     )
     backend, call = runtime.backend(), runtime.call()
     status = await backend.status(call)
     assert status.installed and status.authenticated
+    assert status.runtime_version == "0.177.3"
+    assert status.runtime_source == "configured"
     assert status.account == {"type": "chatgpt", "email": "a@example.test"}
     assert (await backend.start_login(call)).data[
         "authUrl"
@@ -385,6 +531,212 @@ async def test_scoped_skills_and_mcp_projection(runtime):
     )
 
 
+def test_policy_overrides_follow_current_catalog_and_do_not_forward_empty_grants():
+    from plugins.harness.codex.projection import project_runtime
+
+    server = HarnessMCPServerDefinition(
+        "project",
+        "Project",
+        "streamable_http",
+        url="http://localhost/mcp",
+        headers={"Authorization": "fixture-secret"},
+        default_policy="allow",
+        tool_policies={"merge": "deny", "comment": "ask"},
+    )
+
+    def project(value):
+        return project_runtime(
+            HarnessRuntimeCapabilities(mcp_servers=(value,))
+        )
+
+    broad = project(server)
+    assert (
+        'mcp_servers.project.disabled_tools=["merge"]'
+        in broad.config_overrides
+    )
+    assert (
+        'mcp_servers.project.tools.comment.approval_mode="prompt"'
+        in broad.config_overrides
+    )
+    updated = project(
+        replace(server, tools=("review",), tool_policies={"review": "allow"})
+    )
+    assert (
+        'mcp_servers.project.enabled_tools=["review"]'
+        in updated.config_overrides
+    )
+    empty = project(replace(server, tools=()))
+    assert "mcp_servers.project.enabled=false" in empty.config_overrides
+    assert empty.environment == {}
+
+
+async def test_old_chat_requires_matching_mapping_workspace_and_native_tip(runtime):
+    call = runtime.call()
+    old = runtime.context.workspace_dir / "harnesses" / "codex_sessions.json"
+    old.parent.mkdir()
+    old.write_text(json.dumps({json.dumps(["alice", "console", "chat"]): "old"}))
+    backend = runtime.backend()
+    binding = HarnessThreadBinding(None, "old", "last", legacy=True)
+    # Supply the native thread returned by app-server, independently of host state.
+    await backend.status(call)
+    runtime.processes[-1].threads["old"] = {
+        "id": "old", "cwd": str(call.cwd), "turns": [{"id": "last", "status": "completed"}],
+    }
+    await backend.verify_thread(call, binding=binding)
+    async with backend.prepare_turn(call, binding) as prepared:
+        assert prepared.thread_id == "old" and prepared.namespace is None
+        methods = [method for method, _ in runtime.processes[-1].requests]
+        assert methods.count("thread/resume") == 1
+        assert "thread/start" not in methods and "turn/start" not in methods
+    for wrong_call, wrong_binding, reason in (
+        (runtime.call("bob"), binding, "mapping"),
+        (replace(call, cwd=call.cwd / "different"), binding, "project"),
+        (call, replace(binding, receipt="stale"), "history"),
+    ):
+        with pytest.raises(CodexAppServerError, match=reason):
+            await backend.verify_thread(wrong_call, binding=wrong_binding)
+        methods = [method for method, _ in runtime.processes[-1].requests]
+        assert "thread/start" not in methods and "turn/start" not in methods
+
+
+async def test_account_change_blocks_chat_admission_before_dispatch(
+    tmp_path, monkeypatch
+):
+    from plugins.harness.codex import adapter as adapter_module
+    from qwenpaw.runtime.backends import execution as execution_module
+
+    context = SimpleNamespace(
+        cwd=tmp_path, session_id="chat", user_id="alice", channel="console"
+    )
+    backend = CodexBackend(
+        SimpleNamespace(state_dir=tmp_path),
+        client=SimpleNamespace(set_server_request_handler=Mock()),
+    )
+    native_id = "bound-thread"
+    account = {"type": "chatgpt", "email": "a@example.test"}
+    namespace = backend._account_namespace(account, {})
+
+    async def rpc(method, params):
+        if method == "account/read":
+            return {"account": account}
+        if method == "config/read":
+            return {"config": {}}
+        if method == "thread/read":
+            assert params == {"threadId": native_id, "includeTurns": True}
+            return {
+                "thread": {
+                    "id": native_id,
+                    "cwd": str(context.cwd),
+                    "turns": [{"id": "last-turn", "status": "completed"}],
+                },
+            }
+        pytest.fail(f"Unexpected Codex method {method}")
+
+    client = SimpleNamespace(
+        start=AsyncMock(), stop=AsyncMock(), request=AsyncMock(side_effect=rpc)
+    )
+    monkeypatch.setattr(
+        adapter_module, "CodexAppServerClient", lambda **kwargs: client
+    )
+    from qwenpaw.app.chats.harness_session import HarnessResumeState
+
+    state = HarnessResumeState(
+        binding={
+            "external_session_id": native_id,
+            "namespace": namespace,
+            "cwd": str(context.cwd),
+        },
+        receipt="last-turn",
+        revision="test-revision",
+    )
+    descriptor = SimpleNamespace(
+        status="available",
+        capabilities=SimpleNamespace(
+            session_handoff=True, verified_resume=True, approval_presets=(),
+        ),
+    )
+    sent = AsyncMock()
+    workspace = SimpleNamespace(
+        config=object(),
+        chat_harness=AsyncMock(return_value="codex"),
+        harness_project=AsyncMock(return_value=context.cwd),
+        transcript_store=SimpleNamespace(
+            harness_resume_state=lambda **kwargs: state, record_delivery=sent
+        ),
+    )
+    execution = execution_module.BackendExecution(
+        context.cwd,
+        workspace=workspace,
+        registry=SimpleNamespace(describe=lambda _: descriptor),
+    )
+
+    async def verify(harness, operation, *, cwd, binding, **identity):
+        assert (harness, operation) == ("codex", "verify_thread")
+        assert identity["session_id"] == context.session_id
+        assert cwd == context.cwd
+        await backend.verify_thread(context, binding=binding)
+
+    async def read_test_state(operation, **kwargs):
+        return operation(**kwargs)
+
+    monkeypatch.setattr(execution_module, "run_sync_io", read_test_state)
+    monkeypatch.setattr(execution, "call", verify)
+    workspace.backend_runtime = execution
+    chat = SimpleNamespace(
+        meta={},
+        session_id=context.session_id,
+        user_id=context.user_id,
+        channel=context.channel,
+    )
+    assert (await check_harness_admission(workspace, chat))["issue"] is None
+
+    client.request.reset_mock()
+    account = {"type": "chatgpt", "email": "b@example.test"}
+    result = await check_harness_admission(workspace, chat)
+    assert result["issue"]["code"] == "harness_resume_unverified"
+    assert result["issue"]["replacement"] == {
+        "revision": "test-revision",
+        "project": str(context.cwd),
+    }
+    assert [call.args[0] for call in client.request.call_args_list] == [
+        "account/read",
+        "config/read",
+    ]
+    sent.assert_not_called()
+
+
+async def test_unsent_upstream_fork_verifies_parent_before_saving_child(runtime):
+    call = runtime.call()
+    backend = runtime.backend()
+    await backend.status(call)
+    child = {
+        "id": "child",
+        "cwd": str(call.cwd),
+        "turns": [{"id": "inherited", "status": "completed"}],
+        "forkedFromId": "parent",
+    }
+    runtime.processes[-1].threads["child"] = child
+    binding = HarnessThreadBinding(
+        None, "child", "inherited", legacy=True, legacy_fork_parent="parent"
+    )
+    saved = runtime.context.state_dir / "codex_sessions.json"
+    with pytest.raises(CodexAppServerError, match="fork parent"):
+        await backend.verify_thread(
+            call, binding=replace(binding, legacy_fork_parent="other")
+        )
+    await backend.verify_thread(call, binding=binding)
+    assert not saved.exists()
+    async with backend.prepare_turn(call, binding) as prepared:
+        assert prepared.thread_id == "child"
+    assert json.loads(saved.read_text()) == {
+        json.dumps(["alice", "console", "chat"]): "child"
+    }
+    assert all(
+        name not in {"thread/start", "turn/start"}
+        for proc in runtime.processes for name, _ in proc.requests
+    )
+
+
 async def test_legacy_session_reopens_with_same_identity_and_clears(runtime):
     old = runtime.context.workspace_dir / "harnesses" / "codex_sessions.json"
     old.parent.mkdir()
@@ -441,6 +793,25 @@ async def test_legacy_session_reopens_with_same_identity_and_clears(runtime):
     await second.bind_session(call, child)
     await collect(second, call)
     assert ("thread/resume", {"threadId": child}) in process.requests
+    # The old map records no account or worktree. A managed takeover must
+    # rebuild from public history until the host has a verified binding.
+    async with second.prepare_turn(call, None) as managed:
+        assert managed.thread_id != "native-old"
+        assert "thread/resume" not in dict(runtime.processes[-1].requests)
+    binding = HarnessThreadBinding(managed.namespace, managed.thread_id)
+    await second.verify_thread(call, binding=binding)
+    checked = [method for method, _ in runtime.processes[-1].requests]
+    assert "thread/read" in checked
+    assert not {"turn/start", "thread/resume", "thread/start"}.intersection(
+        checked
+    )
+    with pytest.raises(CodexAppServerError, match="history no longer matches"):
+        await second.verify_thread(
+            call,
+            binding=HarnessThreadBinding(
+                managed.namespace, managed.thread_id, "stale"
+            ),
+        )
     await second.reset_session(call)
     assert await second.history(call) == ()
     await collect(second, call)
@@ -483,6 +854,15 @@ async def test_approval_and_other_rpc_can_progress(runtime, outcome, expected):
         await asyncio.gather(task, return_exceptions=True)
 
 
+async def test_read_only_cannot_be_elevated_by_native_approval(runtime):
+    approve = AsyncMock(return_value="approved")
+    call = runtime.call(_request_approval=approve)
+    call.settings["sandbox"] = "read-only"
+    await collect(runtime.backend(), call, "approve")
+    assert runtime.processes[-1].decisions == [{"decision": "decline"}]
+    approve.assert_not_awaited()
+
+
 async def test_cancel_then_continue_and_close_reaps_client(runtime):
     backend, call = runtime.backend(), runtime.call()
     ready = asyncio.Event()
@@ -513,6 +893,167 @@ async def test_cancel_then_continue_and_close_reaps_client(runtime):
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_queued_native_frames_survive_burst_and_eof(runtime):
+    from plugins.harness.codex.app_server import CodexAppServerError
+
+    backend, call = runtime.backend(), runtime.call()
+    stream = backend.run_turn(call, HarnessRunRequest("wait"))
+    assert (await anext(stream)).kind == HarnessEventKind.SESSION_BOUND
+    assert (await anext(stream)).kind == HarnessEventKind.TURN_BOUNDARY
+    assert (await anext(stream)).text == "Working"
+    process = runtime.processes[-1]
+    # Exceed both the former frame count and the in-memory spill threshold.
+    for index in range(1250):
+        process.notify(
+            "item/agentMessage/delta",
+            itemId="answer",
+            delta=f"{index}:" + "x" * 600,
+        )
+    process.lines.put_nowait(b"")
+    pieces = []
+    with pytest.raises(CodexAppServerError, match="exited"):
+        async with asyncio.timeout(12):
+            async for item in stream:
+                pieces.append(item.text)
+    assert pieces == [f"{index}:" + "x" * 600 for index in range(1250)]
+
+
+@pytest.mark.parametrize(
+    ("method", "top_id", "nested_id"),
+    [
+        ("turn/started", None, "different"),
+        ("turn/completed", None, "different"),
+        ("turn/completed", "current", "different"),
+        ("turn/completed", None, None),
+    ],
+)
+async def test_prepared_turn_closes_owned_process_on_unmatched_lifecycle(
+    runtime, method, top_id, nested_id
+):
+    backend, call = runtime.backend(), runtime.call()
+    with pytest.raises(CodexAppServerError, match="outcome is unknown"):
+        async with backend.prepare_turn(call, None) as prepared:
+            stream = backend.run_turn(call, HarnessRunRequest("wait", prepared=prepared))
+            assert (await anext(stream)).kind == HarnessEventKind.SESSION_BOUND
+            assert (await anext(stream)).kind == HarnessEventKind.INPUT_ACCEPTED
+            assert (await anext(stream)).kind == HarnessEventKind.TURN_BOUNDARY
+            assert (await anext(stream)).text == "Working"
+            process = runtime.processes[-1]
+            assert any(
+                process.args[index : index + 2] == ("-c", "features.goals=false")
+                for index in range(len(process.args) - 1)
+            )
+            params = {"threadId": prepared.thread_id}
+            if top_id == "current":
+                params["turnId"] = process.current["turnId"]
+            if nested_id:
+                params["turn"] = {"id": nested_id, "status": "completed"}
+            process.emit({"method": method, "params": params})
+            async with asyncio.timeout(2):
+                await anext(stream)
+    assert process.exited.is_set()
+    assert sum(name == "turn/start" for name, _ in process.requests) == 1
+    assert not backend._thread_contexts
+
+
+async def test_quoted_history_is_written_as_thread_items(runtime):
+    backend, call = runtime.backend(), runtime.call()
+    history = (
+        ("user", "<system-info>\n[chat history] note\n</system-info>"),
+        ("user", "— seq=#1.0.0 role=user\nQ"),
+        ("assistant", "— seq=#1.1.0 role=assistant\nA"),
+    )
+    async with backend.prepare_turn(call, None) as prepared:
+        assert await backend.inject_history(call, prepared, history) is True
+        process = runtime.processes[-1]
+        [(method, params)] = [r for r in process.requests if r[0] == "thread/inject_items"]
+        assert params["threadId"] == prepared.thread_id
+        assert [(i["type"], i["role"], i["content"]) for i in params["items"]] == [
+            ("message", "user", [{"type": "input_text", "text": history[0][1]}]),
+            ("message", "user", [{"type": "input_text", "text": history[1][1]}]),
+            ("message", "assistant", [{"type": "output_text", "text": history[2][1]}]),
+        ]
+
+
+@pytest.mark.parametrize(
+    "code, message, unsupported",
+    [
+        (-32601, "Method not found", True),
+        (-32600, "Invalid request: unknown variant `thread/inject_items`, expected one of `initialize`", True),
+        (-32600, "Invalid request: unknown variant `message`, expected item", False),
+        (-32602, "Invalid params", False),
+        (-32603, "Failed to persist the injected items", False),
+        (None, "unknown request", False),
+    ],
+)
+async def test_only_unsupported_injection_allows_inline_fallback(
+    runtime, monkeypatch, code, message, unsupported
+):
+    error = {"message": message}
+    if code is not None:
+        error["code"] = code
+    monkeypatch.setattr(CodexProcess, "injection_error", error)
+    backend, call = runtime.backend(), runtime.call()
+    async with backend.prepare_turn(call, None) as prepared:
+        attempt = backend.inject_history(call, prepared, (("user", "question"),))
+        if unsupported:
+            assert await attempt is False
+        else:
+            with pytest.raises(CodexAppServerError) as exc:
+                await attempt
+            assert str(exc.value) == message
+
+
+async def test_context_budget_uses_the_thread_not_lifetime_tokens(
+    runtime, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    models = [
+        {"slug": "other", "context_window": 8192},
+        {"slug": "large", "context_window": 272000},
+    ]
+    (tmp_path / "models_cache.json").write_text(json.dumps({"models": models}))
+    backend = runtime.backend()
+    call = replace(runtime.call(), settings={"model": "large"})
+    async with backend.prepare_turn(call, None) as prepared:
+        assert await prepared.handoff_budget("继续") > 141162
+        tid = prepared.thread_id
+        namespace = prepared.namespace
+    binding = HarnessThreadBinding(namespace, tid)
+    async with backend.prepare_turn(call, binding) as prepared:
+        assert await prepared.handoff_budget("继续") <= 128 * 1024
+        process = runtime.processes[-1]
+        for thread, used in ((tid, 120000), ("other", 199999)):
+            process.notify(
+                "thread/tokenUsage/updated",
+                threadId=thread,
+                tokenUsage={
+                    "modelContextWindow": 200000,
+                    "last": {"totalTokens": used},
+                    "total": {"totalTokens": 900000},
+                },
+            )
+        await prepared.handle.request("config/read", {})
+        assert 90000 < await prepared.handoff_budget("继续") < 130000
+        assert await prepared.handoff_budget("x" * 150000) == 0
+
+
+async def test_unknown_codex_terminal_preserves_uncertainty(runtime):
+    backend = runtime.backend()
+    stream = backend.run_turn(runtime.call(), HarnessRunRequest("wait"))
+    assert (await anext(stream)).kind == HarnessEventKind.SESSION_BOUND
+    assert (await anext(stream)).kind == HarnessEventKind.TURN_BOUNDARY
+    assert (await anext(stream)).text == "Working"
+    process = runtime.processes[-1]
+    process.notify(
+        "turn/completed",
+        turn={"id": process.current["turnId"], "status": "new-vendor-state"},
+    )
+    tail = [e async for e in stream]
+    assert len(tail) == 1 and tail[0].kind == HarnessEventKind.ERROR
+    assert tail[0].data.get("terminal") is not True
 
 
 async def test_actual_zip_manifest_registration_and_host_call(
@@ -609,9 +1150,20 @@ async def test_migrated_session_continues_same_native_thread(
     legacy_backend_continuation,
     channel,
 ):
+    def seed_native(root, native):
+        runtime.threads[native] = {
+            "id": native,
+            "cwd": str(root),
+            **CodexProcess.historical_thread(),
+        }
+
     def verify(native):
         requests = runtime.processes[-1].requests
-        assert ("thread/resume", {"threadId": native}) in requests
+        assert [
+            params["threadId"]
+            for method, params in requests
+            if method == "thread/resume"
+        ] == [native]
         assert not any(method == "thread/start" for method, _ in requests)
         assert (
             next(
@@ -620,4 +1172,4 @@ async def test_migrated_session_continues_same_native_thread(
             == native
         )
 
-    await legacy_backend_continuation("codex", channel, verify)
+    await legacy_backend_continuation("codex", channel, verify, seed_native)

@@ -2,6 +2,7 @@
 # pylint: disable=protected-access
 """Tests for asynchronous chat-title generation."""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -59,7 +60,9 @@ async def test_title_generation_keeps_thinking_out_of_persisted_title(
         **kwargs,
     ):
         assert received_model is model
-        assert messages[-1].content[0].text == "How do I deploy QwenPaw?"
+        assert json.loads(messages[-1].content[0].text) == {
+            "first_user_message": "How do I deploy QwenPaw?",
+        }
         seen_kwargs.update(kwargs)
         return (
             "<think>Here's a thinking process about the request.</think>\n"

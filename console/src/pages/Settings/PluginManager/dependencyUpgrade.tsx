@@ -1,4 +1,5 @@
 import { Modal } from "antd";
+import type { MessageInstance } from "antd/es/message/interface";
 import type { TFunction } from "i18next";
 import { buildAuthHeaders } from "@/api/authHeaders";
 import { getApiUrl } from "@/api/config";
@@ -9,6 +10,8 @@ import {
   PluginApiError,
   type DependencyUpgradeOperation,
   type InstallPluginResult,
+  type HarnessRuntime,
+  type RuntimeReview,
 } from "@/api/modules/plugin";
 
 const active = new Map<
@@ -274,12 +277,72 @@ function trackUpgrade(
   return task;
 }
 
+function confirmRuntime(runtime: HarnessRuntime, t: TFunction) {
+  const codex = runtime === "codex";
+  return new Promise<boolean>((resolve) => {
+    Modal.confirm({
+      title: codex ? "Codex CLI" : "Claude Agent",
+      content: codex ? (
+        t("pluginManager.codexCliNotice")
+      ) : (
+        <>
+          <p>{t("pluginManager.claudeAgentNotice")}</p>
+          <a
+            href="https://www.anthropic.com/legal/commercial-terms"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {t("pluginManager.claudeAgentTerms")}
+          </a>
+          {" · "}
+          <a
+            href="https://code.claude.com/docs/en/legal-and-compliance"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Claude Code CLI
+          </a>
+        </>
+      ),
+      okText: t("common.confirm"),
+      cancelText: t("common.cancel"),
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false),
+      afterClose: () => resolve(false),
+    });
+  });
+}
+
 export async function runPluginInstall<T>(
-  install: () => Promise<T>,
+  install: (runtimeReview?: RuntimeReview) => Promise<T>,
   t: TFunction,
+  message?: Pick<MessageInstance, "loading">,
 ): Promise<T | InstallPluginResult | null> {
   try {
-    return await install();
+    if (!message) return await install();
+    try {
+      return await install("check");
+    } catch (error) {
+      const failure = error as PluginApiError | null;
+      if (
+        failure?.code !== "HARNESS_RUNTIME_CONFIRMATION_REQUIRED" ||
+        !failure.runtime
+      )
+        throw error;
+      const runtime = failure.runtime;
+      if (!(await confirmRuntime(runtime, t))) return null;
+      const hide = message.loading(
+        t("pluginManager.preparingRuntime", {
+          runtime: runtime === "codex" ? "Codex CLI" : "Claude Agent SDK",
+        }),
+        0,
+      );
+      try {
+        return await install(runtime);
+      } finally {
+        hide();
+      }
+    }
   } catch (error) {
     const failure = error as PluginApiError | null;
     if (

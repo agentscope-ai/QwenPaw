@@ -21,10 +21,12 @@ export function useInstallModal(
   const [localInstalling, setLocalInstalling] = useState(false);
   const [urlInstalling, setUrlInstalling] = useState(false);
   const [localSel, setLocalSel] = useState<LocalSelection | null>(null);
+  const [localError, setLocalError] = useState("");
   const [dragOver, setDragOver] = useState(false);
   const [form] = Form.useForm<{ source: string }>();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploading = useRef(false);
 
   useEffect(() => {
     const cancel = () => setDragOver(false);
@@ -42,6 +44,7 @@ export function useInstallModal(
     if (localInstalling || urlInstalling) return;
     setInstallOpen(false);
     setLocalSel(null);
+    setLocalError("");
     setDragOver(false);
     form.resetFields();
   }, [localInstalling, urlInstalling, form]);
@@ -49,7 +52,10 @@ export function useInstallModal(
   const handleZipPicked = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
-      if (file) setLocalSel({ kind: "zip", name: file.name, file });
+      if (file) {
+        setLocalError("");
+        setLocalSel({ kind: "zip", name: file.name, file });
+      }
       e.target.value = "";
     },
     [],
@@ -99,7 +105,9 @@ export function useInstallModal(
   );
 
   const handleInstallLocal = useCallback(async () => {
-    if (!localSel) return;
+    if (!localSel || uploading.current) return;
+    uploading.current = true;
+    setLocalError("");
     setLocalInstalling(true);
     try {
       let uploadFile: File;
@@ -118,17 +126,26 @@ export function useInstallModal(
         });
       }
 
-      const result = await runPluginInstall(() => uploadPlugin(uploadFile), t);
+      const result = await runPluginInstall(
+        (runtimeReview) => uploadPlugin(uploadFile, runtimeReview),
+        t,
+        message,
+      );
       if (result === null) return;
-      message.success(`${t("pluginManager.installSuccess")}: ${result.name}`);
+      if (result.status === "failed") {
+        message.error(`${result.name} · ${t("agent.backend.states.failed")}`);
+      } else {
+        message.success(`${t("pluginManager.installSuccess")}: ${result.name}`);
+      }
       setInstallOpen(false);
       setLocalSel(null);
       await onSuccess(result);
     } catch (err) {
-      message.error(
+      setLocalError(
         pluginErrorMessage(err, t("pluginManager.installFailed"), t),
       );
     } finally {
+      uploading.current = false;
       setLocalInstalling(false);
     }
   }, [localSel, message, t, onSuccess]);
@@ -143,9 +160,17 @@ export function useInstallModal(
     const source = values.source.trim();
     setUrlInstalling(true);
     try {
-      const result = await runPluginInstall(() => installPlugin(source), t);
+      const result = await runPluginInstall(
+        (runtimeReview) => installPlugin(source, { runtimeReview }),
+        t,
+        message,
+      );
       if (result === null) return;
-      message.success(`${t("pluginManager.installSuccess")}: ${result.name}`);
+      if (result.status === "failed") {
+        message.error(`${result.name} · ${t("agent.backend.states.failed")}`);
+      } else {
+        message.success(`${t("pluginManager.installSuccess")}: ${result.name}`);
+      }
       setInstallOpen(false);
       form.resetFields();
       await onSuccess(result);
@@ -158,7 +183,10 @@ export function useInstallModal(
     }
   }, [form, message, t, onSuccess]);
 
-  const clearSelection = useCallback(() => setLocalSel(null), []);
+  const clearSelection = useCallback(() => {
+    setLocalSel(null);
+    setLocalError("");
+  }, []);
   const browseZip = useCallback(() => fileInputRef.current?.click(), []);
 
   return {
@@ -168,6 +196,7 @@ export function useInstallModal(
     localInstalling,
     urlInstalling,
     localSel,
+    localError,
     clearSelection,
     dragOver,
     form,

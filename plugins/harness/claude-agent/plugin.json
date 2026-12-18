@@ -1,0 +1,38 @@
+{
+  "id": "qwenpaw-harness-claude-agent",
+  "name": "Claude Agent",
+  "version": "1.0.2",
+  "description": "The Claude Agent SDK includes the proprietary Claude Code CLI. Anthropic terms apply.",
+  "description_i18n": {
+    "zh-CN": "安装 Claude Agent SDK 时会一并安装专有的 Claude Code CLI，适用 Anthropic 条款。",
+    "en-US": "The Claude Agent SDK includes the proprietary Claude Code CLI. Anthropic terms apply."
+  },
+  "author": "QwenPaw Team",
+  "type": "general",
+  "entry": {
+    "backend": "main.py",
+    "frontend": "frontend/dist/index.js"
+  },
+  "sdk": {
+    "version": "1.3.0",
+    "capabilities": [
+      "harnesses"
+    ]
+  },
+  "meta": {
+    "harnesses": [
+      {
+        "id": "claude-agent",
+        "label": "Claude Agent"
+      }
+    ]
+  },
+  "pack_exclude": [
+    "tests",
+    "frontend/src",
+    "frontend/package.json",
+    "frontend/package-lock.json",
+    "frontend/tsconfig.json",
+    "frontend/vite.config.ts"
+  ]
+}

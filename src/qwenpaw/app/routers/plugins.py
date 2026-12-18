@@ -358,6 +358,49 @@ def _plugin_config_row(plugin_id: str) -> dict:
     return dict((load_config().plugins or {}).get(plugin_id) or {})
 
 
+def _runtime_review_options(request):
+    review = getattr(request, "headers", {}).get("x-qwenpaw-runtime-review")
+    return {"runtime_review": review} if review else {}
+
+
+async def _review_harness_runtime(
+    loader,
+    *,
+    runtime_review=None,
+    source_path=None,
+    plugin_id=None,
+):
+    """Console installs opt in to a prompt before the loader changes state."""
+    if not runtime_review:
+        return
+    from ...plugins.dependency_requirements import harness_runtime_notice
+
+    if source_path is None:
+        if plugin_id not in {
+            "qwenpaw-harness-codex",
+            "qwenpaw-harness-claude-agent",
+        }:
+            return
+        record = loader.get_loaded_plugin(plugin_id)
+        source_path = (
+            record.source_path
+            if record is not None
+            else await run_sync_io(loader.find_installed_plugin_dir, plugin_id)
+        )
+        if source_path is None:
+            return
+    runtime = await run_sync_io(harness_runtime_notice, loader, source_path)
+    if runtime and runtime != runtime_review:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "HARNESS_RUNTIME_CONFIRMATION_REQUIRED",
+                "runtime": runtime,
+                "message": "Confirm the Harness runtime before installation.",
+            },
+        )
+
+
 async def _load_plugin_with_optional_force_reinstall(
     loader,
     request: Request,
@@ -510,6 +553,7 @@ async def install_plugin_source(
     reload_agents: bool = True,
     pawport_owner: dict | None = None,
     recover_incomplete: bool = False,
+    runtime_review: str | None = None,
 ):
     """Install through the native plugin lifecycle used by the HTTP route."""
     request = SimpleNamespace(app=app)
@@ -566,6 +610,11 @@ async def install_plugin_source(
             source_path = await asyncio.to_thread(Path(normalized).resolve)
             if not await asyncio.to_thread(source_path.exists):
                 raise FileNotFoundError(f"Path not found: {normalized}")
+        await _review_harness_runtime(
+            loader,
+            source_path=source_path,
+            runtime_review=runtime_review,
+        )
         await _stamp_market_provenance(source_path, normalized)
         return await _load_plugin_with_optional_force_reinstall(
             loader,
@@ -651,6 +700,7 @@ async def install_plugin(
             body.source,
             app=request.app,
             force=body.force,
+            **_runtime_review_options(request),
             **_interrupt_options(body.interrupt_tasks),
         )
     except HTTPException:
@@ -731,6 +781,11 @@ async def upload_plugin(
             temp_dir,
         )
 
+        await _review_harness_runtime(
+            loader,
+            source_path=source_path,
+            **_runtime_review_options(request),
+        )
         # Load + post-load setup share one lifecycle lock.
         record = await _load_plugin_with_optional_force_reinstall(
             loader,
@@ -739,6 +794,11 @@ async def upload_plugin(
             force=force,
             **_interrupt_options(interrupt_tasks),
         )
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or damaged ZIP archive. Select a complete plugin ZIP.",
+        ) from exc
     except HTTPException:
         raise
     except (DependencyUpgradeRequired, SharedDependencyError) as exc:
@@ -925,10 +985,17 @@ async def repair_plugin_dependencies(plugin_id: str, request: Request):
             detail="Plugin loader is not ready yet.",
         )
     try:
+        await _review_harness_runtime(
+            loader,
+            plugin_id=plugin_id,
+            **_runtime_review_options(request),
+        )
         record = await loader.repair_dependencies(plugin_id)
         from ..mcp.feature_gate import reconcile_mcp_features
 
         await reconcile_mcp_features(loader, plugin_id, record=record)
+    except HTTPException:
+        raise
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except (DependencyUpgradeRequired, SharedDependencyError) as exc:

@@ -326,6 +326,9 @@ def build_plugin_catalog() -> dict[str, Any]:
     if mcp_manifest.is_file():
         manifests.append(mcp_manifest)
     for path in sorted(set(manifests)):
+        if path == bundled_dir / "optional/codex/plugin.json":
+            # This payload is for upgrading existing official installations.
+            continue
         if path == mcp_manifest:
             try:
                 manifest = read_mcp_manifest(path.parent)

@@ -38,8 +38,32 @@ export function AdvisorSetupPopover({
   children,
   placement = "topLeft",
 }: AdvisorSetupPopoverProps) {
-  const { t } = useTranslation();
   useSyncAdvisorMode();
+  return (
+    <Popover
+      arrow={false}
+      content={
+        <AdvisorSetupPanel open={open} onClose={() => onOpenChange(false)} />
+      }
+      onOpenChange={onOpenChange}
+      open={open}
+      classNames={{ root: styles.modePopover }}
+      placement={placement}
+      trigger="click"
+    >
+      {children ?? <span className={styles.advisorAnchor} aria-hidden />}
+    </Popover>
+  );
+}
+
+export function AdvisorSetupPanel({
+  open,
+  onClose,
+}: {
+  open: boolean;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
   const { state, setAdvisorMode } = useAdvisorMode();
   const providers = useEligibleProviders(open);
   const [saving, setSaving] = useState(false);
@@ -102,13 +126,13 @@ export function AdvisorSetupPopover({
       })
     : t("loop.advisorSetup.noSubagent");
 
-  const content = (
+  return (
     // Escape closes it like the mode menu. Clicking the chat input does too.
     <div
       className={styles.advisorSetup}
       data-testid="advisor-setup"
       onKeyDown={(event) => {
-        if (event.key === "Escape") onOpenChange(false);
+        if (event.key === "Escape") onClose();
       }}
     >
       <div className={styles.advisorSetupTitle}>
@@ -146,19 +170,5 @@ export function AdvisorSetupPopover({
         />
       </label>
     </div>
-  );
-
-  return (
-    <Popover
-      arrow={false}
-      content={content}
-      onOpenChange={onOpenChange}
-      open={open}
-      classNames={{ root: styles.modePopover }}
-      placement={placement}
-      trigger="click"
-    >
-      {children ?? <span className={styles.advisorAnchor} aria-hidden />}
-    </Popover>
   );
 }

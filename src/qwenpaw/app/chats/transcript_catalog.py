@@ -18,12 +18,15 @@ from ...utils.sqlite_uri import sqlite_uri
 from .repo.json_repo import JsonChatRepository
 from .models import ChatSpec, session_storage_identity
 from .legacy_status import migration_status, validate_source_binding
+from .harness_session import HarnessResumeState
 from .transcript import (
     RuntimeSnapshot,
     TranscriptCursor,
     TranscriptPage,
     TranscriptStore,
     TranscriptUserMessagePage,
+    handoff_files,
+    unlink_transcript_file,
 )
 
 logger = logging.getLogger(__name__)
@@ -222,6 +225,13 @@ class TranscriptCatalog:
                     ),
                 )
             )
+            files += tuple(
+                (
+                    path.with_name(path.name.removeprefix(_DELETING_PREFIX)),
+                    path,
+                )
+                for path in handoff_files(staged)
+            )
             if retained is None or storage_id in retained:
                 for original, staged_path in files:
                     if not staged_path.exists():
@@ -233,7 +243,7 @@ class TranscriptCatalog:
                     staged_path.replace(original)
                 continue
             for _original, staged_path in files:
-                staged_path.unlink(missing_ok=True)
+                unlink_transcript_file(staged_path)
             with self._conn:
                 self._conn.execute(
                     "DELETE FROM transcript_files WHERE storage_id = ?",
@@ -412,7 +422,10 @@ class TranscriptCatalog:
             )
             with staging as directory:
                 path = Path(directory) / target.name if directory else target
-                store = TranscriptStore(path, storage_id=storage_id)
+                store = TranscriptStore(
+                    path,
+                    storage_id=storage_id,
+                )
                 try:
                     if not (
                         store.has_session(
@@ -630,6 +643,36 @@ class TranscriptCatalog:
             with self._condition:
                 handle.running_turns.add(str(kwargs["turn_id"]))
 
+    def delivery_status(self, *, turn_id: str, **identity: Any) -> str | None:
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return None
+            return handle.store.delivery_status(
+                session_id=identity["session_id"],
+                turn_id=turn_id,
+            )
+
+    def latest_delivery_notice(self, **identity: Any) -> str | None:
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return None
+            return handle.store.latest_delivery_notice(
+                session_id=identity["session_id"]
+            )
+
+    def record_delivery(
+        self, *, turn_id: str, phase: str, data: dict, **identity: Any
+    ) -> None:
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                raise ValueError("submission transcript missing")
+            handle.store.record_delivery(
+                session_id=identity["session_id"],
+                turn_id=turn_id,
+                phase=phase,
+                data=data,
+            )
+
     def read_provider_state(self, **identity: Any) -> dict[str, Any]:
         """Read native session and Turn bindings for one conversation."""
         with self._lease(create=False, **identity) as handle:
@@ -641,6 +684,88 @@ class TranscriptCatalog:
                 }
             return handle.store.read_provider_state(
                 session_id=identity["session_id"],
+            )
+
+    def harness_resume_state(self, *, harness: str, **identity: Any) -> HarnessResumeState:
+        """Look up a Harness thread only inside the caller's conversation."""
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return HarnessResumeState()
+            return handle.store.harness_resume_state(
+                session_id=identity["session_id"],
+                harness=harness,
+            )
+
+    def legacy_harness(self, **identity):
+        with self._lease(create=False, **identity) as handle:
+            if handle:
+                return handle.store.legacy_harness(
+                    session_id=identity["session_id"]
+                )
+            return None
+
+    def authorize_harness_replacement(
+        self, *, harness, revision, cwd, **identity
+    ):
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                raise ValueError("Conversation history is unavailable.")
+            handle.store.authorize_harness_replacement(
+                session_id=identity["session_id"],
+                harness=harness,
+                revision=revision,
+                cwd=cwd,
+            )
+
+    def handoff_document(self, *, after_turn, budget, **identity):
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                raise ValueError("Conversation history is unavailable.")
+            return handle.store.handoff_document(
+                session_id=identity["session_id"],
+                after_turn=after_turn,
+                budget=budget,
+            )
+
+    def public_handoff(
+        self,
+        *,
+        budget,
+        after_turn=0,
+        foreign_only=False,
+        native_messages=False,
+        recall_tool="recall_history",
+        note_as_message=False,
+        **identity,
+    ):
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                if foreign_only:
+                    return [] if native_messages else ""
+                raise ValueError("Conversation history is unavailable.")
+            return handle.store.public_handoff(
+                session_id=identity["session_id"],
+                budget=budget,
+                after_turn=after_turn,
+                foreign_only=foreign_only,
+                native_messages=native_messages,
+                recall_tool=recall_tool,
+                note_as_message=note_as_message,
+            )
+
+    def read_public_history(self, *, session_id, user_id, channel, **arguments):
+        with self._lease(
+            create=False,
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+        ) as handle:
+            if handle is None:
+                from .harness_history import HISTORY_REFERENCE_UNAVAILABLE
+
+                raise ValueError(HISTORY_REFERENCE_UNAVAILABLE)
+            return handle.store.read_public_history(
+                session_id=session_id, **arguments
             )
 
     def read_legacy_turn_blocks(self, **identity: Any) -> dict:
@@ -1510,6 +1635,12 @@ class TranscriptCatalog:
                 result.append((session_id, channel, snapshot.state))
         return result
 
+    def regeneration_input(self, *, turn_id, **identity):
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return None
+            return handle.store.regeneration_input(turn_id=turn_id, **identity)
+
     def find_turn_for_message(self, **kwargs: Any) -> str | None:
         session_id = str(kwargs["session_id"])
         route_user = kwargs.pop("user_id", None)
@@ -1560,7 +1691,7 @@ class TranscriptCatalog:
                     (deletion.storage_id,),
                 )
             for _original, staged in reversed(deletion.files):
-                staged.unlink(missing_ok=True)
+                unlink_transcript_file(staged)
         except BaseException:
             self.restore_staged_session_deletion(deletion)
             with self._condition, self._conn:
@@ -1616,6 +1747,7 @@ class TranscriptCatalog:
                     f"{storage_id}.db-shm",
                 ),
             )
+            originals += tuple(handoff_files(self._store_path(storage_id)))
             files = tuple(
                 (path, self._staged_path(path))
                 for path in originals
@@ -1667,7 +1799,7 @@ class TranscriptCatalog:
         cleanup_complete = True
         for _original, staged in deletion.files:
             try:
-                staged.unlink(missing_ok=True)
+                unlink_transcript_file(staged)
             except OSError:
                 cleanup_complete = False
                 logger.warning(
@@ -1749,7 +1881,9 @@ class TranscriptCatalog:
                     staged = self._staged_path(
                         path.with_name(path.name + suffix),
                     )
-                    staged.unlink(missing_ok=True)
+                    unlink_transcript_file(staged)
+                for archive in handoff_files(self._staged_path(path)):
+                    unlink_transcript_file(archive)
 
     def mark_deletion_mapping_deleted(self, operation_id: str) -> None:
         """Record the logical commit after the chat mapping is removed."""

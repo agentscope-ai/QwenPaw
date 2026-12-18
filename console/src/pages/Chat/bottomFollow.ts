@@ -37,6 +37,7 @@ export function attachBottomFollow(
   let following = true;
   let savedTop = scroll.scrollTop;
   let manualUntil = 0;
+  let movingUp = false;
   let pointerDown = false;
   let frame = 0;
   let disposed = false;
@@ -63,7 +64,8 @@ export function attachBottomFollow(
     bottom();
     schedule();
   };
-  const input = () => {
+  const input = (event?: Event) => {
+    movingUp = event instanceof WheelEvent && event.deltaY < 0;
     manualUntil = performance.now() + 250;
     // Pause before the browser applies the gesture. Its scroll event decides
     // whether the reader has actually left the 24px bottom zone.
@@ -101,6 +103,7 @@ export function attachBottomFollow(
       return;
     }
     input();
+    movingUp = away;
     if (
       target !== scroll ||
       modified ||
@@ -124,7 +127,11 @@ export function attachBottomFollow(
   };
   const onScroll = () => {
     const distance = distanceFromBottom(scroll);
-    if (pointerDown || performance.now() < manualUntil) {
+    // An SDK insertion can jump to the bottom inside the gesture window.
+    // A wheel-up or PageUp cannot be a request to follow newer messages.
+    const jumpedDown = movingUp && scroll.scrollTop > savedTop &&
+      distance <= BOTTOM_THRESHOLD_PX;
+    if (pointerDown || (performance.now() < manualUntil && !jumpedDown)) {
       following = distance <= BOTTOM_THRESHOLD_PX;
       savedTop = scroll.scrollTop;
     } else if (

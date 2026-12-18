@@ -124,6 +124,7 @@ def build_scroll_components(
     agent_id: str | None = None,
     offloader: Any = None,
     history_store: HistoryStore | None = None,
+    read_chat_record: Any = None,
 ) -> ScrollComponents | None:
     """Construct the scroll strategy's components, or ``None`` if not selected.
 
@@ -241,6 +242,7 @@ def build_scroll_components(
             loop_guard=recall_loop_guard,
             page_max_bytes=trc.pruning_recent_msg_max_bytes,
             on_database_error=history.note_database_error,
+            read_chat_record=read_chat_record,
         )
         return ScrollComponents(
             context_manager=manager,

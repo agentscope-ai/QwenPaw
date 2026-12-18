@@ -3,6 +3,7 @@ import { Dropdown, Tooltip } from "antd";
 import type { MenuProps } from "antd";
 import { Check, ChevronDown, ShieldCheck, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { approvalText } from "@/features/session-settings/sessionBackend";
 
 import type { HarnessApprovalPreset } from "@/api/modules/harness";
 import { useIsMobile } from "../../../hooks/useIsMobile";
@@ -15,6 +16,12 @@ interface BackendApprovalToggleProps {
   sessionId: string;
   presets: HarnessApprovalPreset[];
   onChange: (settings: Record<string, unknown>) => void;
+  sessionControl?: {
+    inherited?: boolean;
+    name?: string;
+    selected?: string | null;
+    save: (preset: string) => void;
+  };
   className?: string;
   compact?: boolean;
 }
@@ -30,36 +37,49 @@ export default function BackendApprovalToggle({
   onChange,
   className,
   compact = false,
+  sessionControl,
 }: BackendApprovalToggleProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const defaultPreset = presets[0];
+  const localized = useMemo(
+    () => presets.map((preset) => ({ ...preset, ...approvalText(t, preset) })),
+    [presets, t],
+  );
+  const defaultPreset = localized[0];
   const [selectedId, setSelectedId] = useState(defaultPreset?.id ?? "");
   const [open, setOpen] = useState(false);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
   useEffect(() => {
+    if (sessionControl) return;
     const saved = localStorage.getItem(storageKey(backend, sessionId));
     const selected = presets.find((item) => item.id === saved) ?? presets[0];
     setSelectedId(selected?.id ?? "");
     onChangeRef.current(selected?.settings ?? {});
-  }, [backend, presets, sessionId]);
+  }, [backend, presets, sessionId, sessionControl]);
 
   const selected =
-    presets.find((item) => item.id === selectedId) ?? defaultPreset;
+    localized.find(
+      (item) =>
+        item.id === (sessionControl ? sessionControl.selected : selectedId),
+    ) ?? (sessionControl ? undefined : defaultPreset);
   const selectPreset = useCallback(
     (preset: HarnessApprovalPreset) => {
-      setSelectedId(preset.id);
       setOpen(false);
+      if (sessionControl) {
+        sessionControl.save(preset.id);
+        return;
+      }
+      setSelectedId(preset.id);
       localStorage.setItem(storageKey(backend, sessionId), preset.id);
       onChangeRef.current(preset.settings);
     },
-    [backend, sessionId],
+    [backend, sessionId, sessionControl],
   );
   const items: MenuProps["items"] = useMemo(
     () =>
-      presets.map((preset) => ({
+      localized.map((preset) => ({
         key: preset.id,
         label: (
           <div>
@@ -69,23 +89,37 @@ export default function BackendApprovalToggle({
         ),
         onClick: () => selectPreset(preset),
       })),
-    [presets, selectPreset],
+    [localized, selectPreset],
   );
 
-  if (!selected) return null;
+  if (!presets.length) return null;
+  const label = selected?.name ?? t("agent.backend.customApproval");
+  const tooltip = [
+    sessionControl
+      ? t(
+          sessionControl.inherited
+            ? "harnessSettings.harnessDefault"
+            : "harnessSettings.chatPermission",
+          { label, name: sessionControl.name ?? backend },
+        )
+      : t("agent.backend.approvalMode"),
+    selected?.description,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const trigger = (
     <button
       className={[styles.trigger, className].filter(Boolean).join(" ")}
       aria-expanded={open}
       aria-haspopup="listbox"
-      aria-label={t("agent.backend.approvalMode")}
+      aria-label={tooltip}
       onClick={isMobile ? () => setOpen((current) => !current) : undefined}
       type="button"
     >
       <ShieldCheck size={13} />
       {!compact && (
         <>
-          <span data-composer-collapse-content>{selected.name}</span>
+          <span data-composer-collapse-content>{label}</span>
           <ChevronDown data-composer-collapse-content size={12} />
         </>
       )}
@@ -126,8 +160,8 @@ export default function BackendApprovalToggle({
               </button>
             </div>
             <div className={drawerStyles.optionList} role="listbox">
-              {presets.map((preset) => {
-                const presetSelected = preset.id === selected.id;
+              {localized.map((preset) => {
+                const presetSelected = preset.id === selected?.id;
                 return (
                   <button
                     type="button"
@@ -159,9 +193,9 @@ export default function BackendApprovalToggle({
   }
 
   return (
-    <Tooltip title={t("agent.backend.approvalMode")}>
+    <Tooltip title={tooltip}>
       <Dropdown
-        menu={{ items, selectedKeys: [selected.id] }}
+        menu={{ items, selectedKeys: selected ? [selected.id] : [] }}
         trigger={["click"]}
         open={open}
         onOpenChange={setOpen}

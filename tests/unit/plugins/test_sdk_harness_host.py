@@ -1,7 +1,12 @@
 # -*- coding: utf-8 -*-
 """Harness discovery and migration through private host integration points."""
 
+import hashlib
 import json
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -108,3 +113,168 @@ async def test_offline_migration_prepares_saved_harness_without_execution(
                 ).read_bytes()
         assert (config_path.read_bytes(), agent_path.read_bytes()) == before
         assert host._loader.get_loaded_plugin("qwenpaw-harness-codex") is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "official",
+        "disabled",
+        "uninstalled",
+        "modified",
+        "race",
+        "missing",
+        "rollback",
+    ],
+)
+async def test_bundled_codex_upgrade_is_conditional_and_preserves_state(
+    tmp_path, monkeypatch, case
+):
+    from qwenpaw.installation_origin import (
+        origin_from_platform_url,
+        read_plugin_origin,
+        write_plugin_origin,
+    )
+    from qwenpaw.plugins import harness_migration as migration
+    from qwenpaw.plugins.settings import record_plugin_uninstall
+
+    plugin_id = "qwenpaw-harness-codex"
+    async with PluginTestHost(tmp_path / "host") as host:
+        plugins = host.root / "plugins"
+        plugins.mkdir(exist_ok=True)
+        installed = package(plugins, plugin_id)
+        adapter = installed / "adapter.py"
+        adapter.write_bytes(b"# upstream code\n")
+        source_url = "https://platform.agentscope.io/plugins/@qwenpaw/codex"
+        write_plugin_origin(
+            plugins, plugin_id, origin_from_platform_url(source_url, "plugin", "1.0.0")
+        )
+        fingerprint = hashlib.sha256(
+            b"adapter.py\0" + hashlib.sha256(adapter.read_bytes()).digest()
+        ).hexdigest()
+        monkeypatch.setattr(migration, "_CODEX_RELEASE_FILES", ("adapter.py",))
+        monkeypatch.setattr(migration, "_CODEX_1_0_1_HASH", fingerprint)
+
+        bundled = package(tmp_path, plugin_id)
+        manifest = bundled / "plugin.json"
+        declaration = json.loads(manifest.read_text())
+        declaration["version"] = "1.1.2"
+        manifest.write_text(json.dumps(declaration))
+        (bundled / "main.py").write_text("raise AssertionError('executed at install')")
+        frontend = bundled / migration._CODEX_FRONTEND
+        frontend.parent.mkdir(parents=True)
+        if case != "missing":
+            frontend.write_text("export {};")
+
+        if case == "modified":
+            adapter.write_text("# local changes")
+        if case == "uninstalled":
+            record_plugin_uninstall(plugin_id, plugins_dir=plugins)
+
+        @asynccontextmanager
+        async def source():
+            if case == "race":
+                adapter.write_text("# changed by a concurrent plugin update")
+            yield bundled
+
+        monkeypatch.setattr(migration, "_bundled_codex_source", source)
+        if case == "rollback":
+            async def fail_after_swap(*_args, **_kwargs):
+                assert json.loads((installed / "plugin.json").read_text())[
+                    "version"
+                ] == "1.1.2"
+                raise RuntimeError("interrupted while preparing the new record")
+
+            monkeypatch.setattr(host._loader, "_inactive_record", fail_after_swap)
+        saved = host.root / "workspaces/default/plugin-data" / plugin_id
+        saved.mkdir(parents=True, exist_ok=True)
+        binding = saved / "codex_sessions.json"
+        binding.write_text('{"test":"original-thread"}')
+        config = host.root / "config.json"
+        original_config = config.read_bytes() if config.is_file() else None
+
+        if case in {"missing", "race"}:
+            with pytest.raises(ValueError, match="Invalid bundled|changed before"):
+                await migration.upgrade_installed_codex(host._loader, {})
+        elif case == "rollback":
+            with pytest.raises(RuntimeError, match="interrupted while preparing"):
+                await migration.upgrade_installed_codex(host._loader, {})
+        else:
+            assert await migration.upgrade_installed_codex(
+                host._loader, {"enabled": case != "disabled"}
+            ) is (case == "official")
+        version = json.loads((installed / "plugin.json").read_text())["version"]
+        assert version == ("1.1.2" if case == "official" else "1.0.0")
+        assert read_plugin_origin(plugins, plugin_id) == origin_from_platform_url(
+            source_url, "plugin", version
+        )
+        assert binding.read_text() == '{"test":"original-thread"}'
+        assert (config.read_bytes() if config.is_file() else None) == original_config
+        assert host._loader.get_loaded_plugin(plugin_id) is None
+        if case == "official":
+            assert not await migration.upgrade_installed_codex(host._loader, {})
+
+
+@pytest.mark.parametrize(
+    "mode, install_sdk",
+    [
+        ("local", False),
+        ("device", False),
+        ("environment", False),
+        ("missing", True),
+        ("embedded", True),
+        ("boot", False),
+    ],
+)
+async def test_codex_only_prepares_fallback_for_missing_cli(
+    tmp_path, monkeypatch, mode, install_sdk
+):
+    import sys
+
+    from qwenpaw.plugins.architecture import PluginManifest
+    from qwenpaw.plugins.dependency_gate import GateDecision
+    from qwenpaw.plugins.python_backend import PythonBackend
+
+    source = Path(__file__).resolve().parents[3] / "plugins/harness/codex"
+    manifest = PluginManifest.model_validate_json(
+        (source / "plugin.json").read_text()
+    )
+    # Keep the install decision independent of the developer's machine.
+    directory = tmp_path / ("Codex.app" if mode == "embedded" else "bin")
+    directory.mkdir()
+    cli = directory / ("codex.exe" if sys.platform == "win32" else "codex")
+    cli.touch(mode=0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv(
+        "PATH", str(directory if mode in {"local", "embedded"} else tmp_path)
+    )
+    monkeypatch.delenv("CODEX_BINARY", raising=False)
+    if mode == "environment":
+        monkeypatch.setenv("CODEX_BINARY", str(cli))
+    settings = {}
+    if mode == "device":
+        settings["harness_defaults"] = {"codex": {"binary": str(cli)}}
+    monkeypatch.setattr(
+        "qwenpaw.config.utils.load_config",
+        lambda: SimpleNamespace(plugins={manifest.id: settings}),
+    )
+    if mode == "boot":
+
+        def no_probe():
+            pytest.fail("boot must not probe local Codex installations")
+
+        monkeypatch.setattr(
+            "qwenpaw.plugins.harness_migration.needs_codex_cli", no_probe
+        )
+    ensure = AsyncMock(return_value=GateDecision(True, True))
+    backend = PythonBackend(SimpleNamespace(ensure_dependencies=ensure))
+    description = backend.describe(source, manifest)
+    assert not description.requirements
+    await backend.prepare(
+        description, allow_install=mode != "boot", probe=False
+    )
+    assert ensure.await_args.kwargs["additional_requirements"] == (
+        ("openai-codex==0.144.4",) if install_sdk else ()
+    )

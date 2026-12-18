@@ -49,6 +49,7 @@ class HarnessAttachmentKind(str, Enum):
 class HarnessEventKind(str, Enum):
     SESSION_BOUND = "session_bound"
     TURN_BOUNDARY = "turn_boundary"
+    INPUT_ACCEPTED = "input_accepted"
     TEXT_DELTA = "text_delta"
     REASONING_DELTA = "reasoning_delta"
     TOOL_STARTED = "tool_started"
@@ -83,6 +84,40 @@ class HarnessEvent:
     data: dict[str, Any] = field(default_factory=dict)
 
 
+def public_harness_error(value: Any) -> dict[str, str] | None:
+    """Build the live and stored error from public fields, never raw provider prose."""
+    if not isinstance(value, dict):
+        return None
+    if value.get("code") == "harness_provider_quota":
+        result = {
+            "code": "harness_provider_quota",
+            "message": "The provider's usage limit has been reached.",
+        }
+        reset = value.get("reset_at")
+        if isinstance(reset, str) and re.fullmatch(
+            r"[0-9]{1,2}(?::[0-5][0-9])?(?:am|pm)? \([A-Za-z0-9_+/-]{1,64}\)",
+            reset,
+        ):
+            result["reset_at"] = reset
+            result["message"] += f" Expected reset at {reset}."
+        return result
+    if value.get("code") != "harness_provider_refusal":
+        return None
+    result = {"code": "harness_provider_refusal"}
+    message = "The provider received this request and declined to complete it."
+    if value.get("reason") == "reasoning_extraction":
+        result["reason"] = "reasoning_extraction"
+        message += " (reasoning_extraction)"
+    request_id = value.get("request_id")
+    if isinstance(request_id, str) and re.fullmatch(
+        r"req_[A-Za-z0-9]{1,96}", request_id
+    ):
+        result["request_id"] = request_id
+        message += f" Request ID: {request_id}"
+    result["message"] = message
+    return result
+
+
 @dataclass(frozen=True)
 class HarnessHistoryItem:
     kind: HarnessHistoryKind
@@ -101,10 +136,18 @@ class HarnessCommand:
 
 @dataclass(frozen=True)
 class HarnessApprovalPreset:
+    """An optional shared mode maps a chat choice across managed Harnesses."""
+
     id: str
     name: str
     description: str = ""
     settings: dict[str, Any] = field(default_factory=dict)
+    # "ask" requires approval before edits. "workspace-ask" permits edits
+    # inside the workspace without prompting.
+    mode: Literal[
+        "read-only", "ask", "workspace-ask", "workspace", "full-access"
+    ] | None = None
+    is_default: bool = False
 
 
 @dataclass(frozen=True)
@@ -132,6 +175,11 @@ class HarnessCapabilities:
     external_history: bool = False
     commands: tuple[HarnessCommand, ...] = ()
     approval_presets: tuple[HarnessApprovalPreset, ...] = ()
+    session_handoff: bool = False
+    verified_resume: bool = False
+    # The budget callback limits size only. Inline readers need only prompt.
+    handoff_transport: Literal["inline", "native", "document"] = "inline"
+    attachment_paths: bool = False
 
     def __post_init__(self):
         for attribute in fields(self):
@@ -152,8 +200,15 @@ class HarnessCapabilities:
             elif attribute.name == "fork_mode":
                 if value not in {"none", "latest", "turn"}:
                     raise SDKError("Invalid native fork mode")
+            elif attribute.name == "handoff_transport":
+                if value not in ("inline", "native", "document"):
+                    raise SDKError("Invalid handoff transport")
             elif not isinstance(value, bool):
                 raise SDKError(f"{attribute.name} must be boolean")
+        if not self.session_handoff and (
+            self.verified_resume or self.handoff_transport != "inline"
+        ):
+            raise SDKError("Handoff capabilities require session_handoff")
 
 
 @dataclass(frozen=True)
@@ -197,6 +252,8 @@ class HarnessStatus:
     runtime_source: str | None = None
     error: str | None = None
     available: bool = False
+    # Set when the runtime needs an account even if login happens in its CLI.
+    requires_authentication: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -370,6 +427,10 @@ class HarnessCallContext:
         Callable[..., Awaitable[HarnessApprovalDecision]] | None
     ) = field(default=None, repr=False, compare=False)
 
+    # Slash commands can act on the same host-owned native thread as ordinary turns.
+    managed_session: bool = False
+    thread_binding: HarnessThreadBinding | None = None
+
     async def request_approval(
         self,
         summary: HarnessApprovalSummary,
@@ -389,9 +450,74 @@ class HarnessCallContext:
 class HarnessRunRequest:
     prompt: str
     attachments: tuple[HarnessAttachment, ...] = ()
+    prepared: HarnessPreparedTurn | None = field(default=None, repr=False, compare=False)
+    # Only populated for a prepared session offering document handoff.
+    history: str = field(default="", repr=False)
+    history_path: Path | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class HarnessThreadBinding:
+    """Last native thread registered for this chat, backend and working directory."""
+
+    namespace: str | None
+    thread_id: str
+    receipt: str | None = None
+    legacy: bool = False
+    legacy_fork_parent: str | None = None
+    # Only previously delivered, read-only snapshots for this exact thread.
+    # Map their absolute paths to the original (device, inode, ctime_ns).
+    history_files: dict[str, tuple[int, int, int]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
+
+
+@dataclass(frozen=True)
+class HarnessPreparedTurn:
+    """An open submission handle and the native facts the adapter can verify."""
+
+    namespace: str | None
+    thread_id: str
+    handle: Any = field(repr=False, compare=False)
+    # Optional available bytes for this turn, independent of transport.
+    # The host asks only when delivering missing history.
+    handoff_budget: Callable[[str], Awaitable[int]] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    @staticmethod
+    def history_bytes(available_tokens: int, prompt: str) -> int:
+        """Estimate a UTF-8 budget without a tokenizer or another model call."""
+        # Allow two bytes per token for mixed text, hold back a quarter for
+        # token-dense inputs, and reserve the current question and reply.
+        return max(0, (available_tokens - 4096) * 3 // 2 - len(prompt.encode()))
+
+    def __post_init__(self):
+        if not isinstance(self.thread_id, str) or not self.thread_id.strip():
+            raise SDKError("A prepared turn requires a native thread ID")
+        if self.namespace is not None and not (
+            isinstance(self.namespace, str) and self.namespace.strip()
+        ):
+            raise SDKError("A native namespace must be nonempty when supplied")
 
 
 class HarnessBackend(Protocol):
+    """Submit all user turns via run_turn(context, request).
+
+    session_handoff adds prepare_turn(context, binding), an async context
+    manager yielding a HarnessPreparedTurn without submitting input. The host
+    passes that exact handle in request.prepared. verified_resume adds
+    verify_thread(context, *, binding), a read-only preflight. prepare_turn
+    must independently verify the current owner and branch before yielding.
+    With handoff_transport="native", inject_history(context, prepared, messages)
+    receives role-tagged history before submission. The return type is bool.
+    Return True after a confirmed write. Return False only when no item was
+    written and inline fallback is safe. Raise on partial or unknown outcomes.
+    None and all other non-boolean results abort the turn without fallback.
+    With "document", consume request.history separately from
+    prompt; history_path identifies a read-only snapshot when it did not fit.
+    """
+
     async def status(self, context: HarnessCallContext) -> HarnessStatus:
         ...
 
@@ -553,6 +679,8 @@ __all__ = [
     "HarnessSkillDefinition",
     "HarnessMCPServerDefinition",
     "HarnessBackend",
+    "HarnessThreadBinding",
+    "HarnessPreparedTurn",
     "HarnessArchiveBackend",
     "HarnessOperationNotSupportedError",
     "MCPTransport",

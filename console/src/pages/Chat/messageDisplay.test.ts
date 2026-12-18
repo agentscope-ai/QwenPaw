@@ -33,6 +33,17 @@ function message(
 }
 
 describe("message display mode", () => {
+  it.each([["declined", "stepsDeclined"], ["failed", "stepsWithFailure"]])(
+    "marks a %s command even if its answer was delivered",
+    (status, label) => {
+      expect(getCollapsedStepPresentation(AgentScopeRuntimeRunStatus.Completed, [
+        message("result", AgentScopeRuntimeMessageType.TOOL_CALL, undefined, [
+          { type: "data", data: { name: "shell", status } },
+        ]),
+      ])).toMatchObject({ status: "error", titleKey: `chat.${label}` });
+    },
+  );
+
   it("filters only reasoning messages when thinking is hidden", () => {
     const messages = [
       message("reasoning", AgentScopeRuntimeMessageType.REASONING),

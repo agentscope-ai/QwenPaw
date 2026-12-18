@@ -1322,6 +1322,101 @@ class TestUninstallPluginRoute:
         assert "disk on fire" in response.json()["detail"]
 
 
+class TestHarnessRuntimeReview:
+    @staticmethod
+    def _loader(tmp_path):
+        from qwenpaw.plugins.architecture import PluginManifest
+
+        def read(path):
+            manifest = path / "plugin.json"
+            return manifest, PluginManifest.model_validate_json(
+                manifest.read_text(encoding="utf-8"),
+            )
+
+        loader = _loader_stub([])
+        loader.read_source_manifest.side_effect = read
+        loader.find_installed_plugin_dir.return_value = tmp_path
+        return loader
+
+    @pytest.mark.parametrize(
+        "runtime,needs_cli,satisfied,notice",
+        [
+            ("codex", False, False, False),
+            ("codex", True, True, False),
+            ("codex", True, False, True),
+            ("claude-agent", False, True, True),
+        ],
+    )
+    def test_review_precedes_install_even_for_renamed_zip(
+        self, tmp_path, monkeypatch, runtime, needs_cli, satisfied, notice
+    ):
+        loader = self._loader(tmp_path)
+        client = _client(loader)
+        monkeypatch.setattr(
+            "qwenpaw.plugins.harness_migration.needs_codex_cli",
+            lambda: needs_cli,
+        )
+        monkeypatch.setattr(
+            "qwenpaw.plugins.dependency_gate.is_requirement_satisfied",
+            lambda req: satisfied,
+        )
+        manifest = (
+            Path(__file__).resolve().parents[4]
+            / "plugins" / "harness" / runtime / "plugin.json"
+        )
+        payload = _zip_bytes({"plugin.json": manifest.read_text("utf-8")})
+
+        def upload(review):
+            return client.post(
+                "/api/plugins/upload",
+                files={"file": ("renamed.zip", payload, "application/zip")},
+                headers={"X-QwenPaw-Runtime-Review": review},
+            )
+
+        response = upload("check")
+        if notice:
+            assert response.status_code == 409
+            detail = response.json()["detail"]
+            assert detail["code"] == "HARNESS_RUNTIME_CONFIRMATION_REQUIRED"
+            assert detail["runtime"] == runtime
+            loader.load_plugin_from_path.assert_not_awaited()
+            response = upload(runtime)
+        assert response.status_code == 200, response.text
+        loader.load_plugin_from_path.assert_awaited_once()
+
+    def test_codex_install_and_repair_wait_for_confirmation(
+        self, tmp_path, monkeypatch
+    ):
+        loader = self._loader(tmp_path)
+        client = _client(loader)
+        monkeypatch.setattr(
+            "qwenpaw.plugins.harness_migration.needs_codex_cli",
+            lambda: True,
+        )
+        monkeypatch.setattr(
+            "qwenpaw.plugins.dependency_gate.is_requirement_satisfied",
+            lambda req: False,
+        )
+        source = Path(__file__).resolve().parents[4] / "plugins/harness/codex"
+        shutil.copyfile(source / "plugin.json", tmp_path / "plugin.json")
+        headers = {"X-QwenPaw-Runtime-Review": "check"}
+        for response in (
+            client.post(
+                "/api/plugins/install",
+                json={"source": str(tmp_path), "force": True},
+                headers=headers,
+            ),
+            client.post(
+                "/api/plugins/qwenpaw-harness-codex/repair-dependencies",
+                headers=headers,
+            ),
+        ):
+            assert response.status_code == 409, response.text
+            assert response.json()["detail"]["runtime"] == "codex"
+        loader.load_plugin_from_path.assert_not_awaited()
+        loader.repair_dependencies.assert_not_called()
+
+
 class TestUploadPluginRoute:
     @pytest.mark.parametrize(
         "diagnostics",
@@ -1354,6 +1449,14 @@ class TestUploadPluginRoute:
         )
         assert response.status_code == 400
         assert ".zip" in response.json()["detail"]
+
+    def test_damaged_zip_is_400(self):
+        response = _client(_loader_stub([])).post(
+            "/api/plugins/upload",
+            files={"file": ("plug.zip", b"incomplete archive")},
+        )
+        assert response.status_code == 400
+        assert "damaged ZIP" in response.json()["detail"]
 
     async def test_empty_filename_is_rejected(self):
         """Probed at the handler: the multipart layer answers 422 for an

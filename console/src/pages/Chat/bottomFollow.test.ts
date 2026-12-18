@@ -56,7 +56,9 @@ describe("Chat bottom following", () => {
         now += 300;
       },
       manual: (top: number) => {
-        scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+        scroll.dispatchEvent(
+          new WheelEvent("wheel", { deltaY: top - scroll.scrollTop }),
+        );
         scroll.scrollTop = top;
         scroll.dispatchEvent(new Event("scroll"));
         flush();
@@ -291,6 +293,24 @@ describe("Chat bottom following", () => {
     s.scroll.dispatchEvent(pageUp);
     expect(pageUp.defaultPrevented).toBe(true);
     expect(s.scroll.scrollTop).toBe(-350);
+    s.control.dispose();
+  });
+  it("rejects insertion immediately after scrolling up but allows a real return", () => {
+    const s = setup(true);
+    s.flush();
+    s.manual(-180);
+    // SDK inserts a bubble before the wheel gesture's grace period expires.
+    s.scroll.scrollTop = 0;
+    s.scroll.dispatchEvent(new Event("scroll"));
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(-180);
+    expect(s.report).toHaveBeenLastCalledWith(true);
+    s.manual(0);
+    s.grow();
+    s.flush();
+    expect(s.scroll.scrollTop).toBe(0);
+    expect(s.report).toHaveBeenLastCalledWith(false);
     s.control.dispose();
   });
   it("rejects SDK insertion scroll while detached, including after completion", () => {

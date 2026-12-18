@@ -57,15 +57,22 @@ beforeAll(async () => {
   const modules = import.meta.glob<{
     Settings: React.ComponentType<HarnessSettingsProps>;
   }>("../../../../../../plugins/harness/*/frontend/src/Settings.tsx");
-  const [codex, qoder] = await Promise.all([
+  const [codex, qoder, claude] = await Promise.all([
     modules[
       "../../../../../../plugins/harness/codex/frontend/src/Settings.tsx"
     ](),
     modules[
       "../../../../../../plugins/harness/qoder/frontend/src/Settings.tsx"
     ](),
+    modules[
+      "../../../../../../plugins/harness/claude-agent/frontend/src/Settings.tsx"
+    ](),
   ]);
-  vendorSettings = { codex: codex.Settings, qoder: qoder.Settings };
+  vendorSettings = {
+    codex: codex.Settings,
+    qoder: qoder.Settings,
+    "claude-agent": claude.Settings,
+  };
 });
 
 afterAll(() => {
@@ -138,15 +145,14 @@ describe("AgentBackendFields", () => {
 
   it("offers native creation and installation without probing absent vendors", async () => {
     renderWithProviders(<BackendForm />);
-    fireEvent.click(screen.getByText("agent.backend.thirdPartyTitle"));
 
     expect(screen.getByText("agent.backend.nativeTitle")).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: "agent.backend.installPlugin" }),
-    ).toHaveAttribute(
-      "href",
-      "/market?tab=plugins&view=official&category=harness",
+    fireEvent.click(
+      screen.getByRole("button", { name: /harnessSettings.installedHarness/ }),
     );
+    expect(
+      screen.getByRole("link", { name: "harnessSettings.add" }),
+    ).toHaveAttribute("href", "/market?tab=plugins&view=official&category=harness");
     expect(screen.queryByText("Codex")).not.toBeInTheDocument();
     expect(screen.queryByText("Qoder")).not.toBeInTheDocument();
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
@@ -228,6 +234,106 @@ describe("AgentBackendFields", () => {
     expect(currentForm.getFieldValue("backend")).toBe("second");
   });
 
+  it("submits edits to both backends after switching the default there and back", async () => {
+    rows = [descriptor("codex", "first-owner")];
+    harnessRegistry.syncCatalog(rows);
+    harnessRegistry.register("first-owner", {
+      backendId: "codex",
+      SettingsComponent: ({ value, onChange }) => (
+        <input
+          aria-label="Executable"
+          value={String(value.binary ?? "")}
+          onChange={(event) =>
+            onChange({ ...value, binary: event.target.value })
+          }
+        />
+      ),
+    });
+    renderWithProviders(<BackendForm settings={{ native: true }} />);
+    const thirdParty = screen.getByRole("button", {
+      name: /harnessSettings.installedHarness/,
+    });
+    const native = screen.getByRole("button", {
+      name: /agent.backend.nativeTitle/,
+    });
+    fireEvent.click(thirdParty);
+    fireEvent.click(screen.getByRole("button", { name: "codex" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Executable" }), {
+      target: { value: "/opt/codex" },
+    });
+    fireEvent.click(native);
+    expect(screen.queryByRole("textbox", { name: "Executable" })).toBeNull();
+    expect(await currentForm.validateFields()).toEqual({
+      backend: "qwenpaw",
+      backend_settings: { native: true },
+      other_backend_settings: { codex: { binary: "/opt/codex" } },
+    });
+
+    fireEvent.click(thirdParty);
+    fireEvent.click(screen.getByRole("button", { name: "codex" }));
+    expect(screen.getByRole("textbox", { name: "Executable" })).toHaveValue(
+      "/opt/codex",
+    );
+  });
+
+  it.each([true, false])(
+    "shows the shared Claude settings and CLI account controls (signed in: %s)",
+    async (signedIn) => {
+      const Settings = vendorSettings["claude-agent"];
+      vendorFetch.mockImplementation(
+        async () =>
+          new Response(
+            JSON.stringify({
+              installed: true,
+              authenticated: signedIn,
+              runtime_path: "/sdk/claude",
+              runtime_source: "bundled",
+              account: signedIn ? { email: "user@example.org" } : null,
+              capabilities: {
+                qwenpaw_mcp_projection: true,
+                mcp_tool_allowlist: true,
+              },
+            }),
+          ),
+      );
+      renderWithProviders(
+        <Settings backendId="claude-agent" value={{}} onChange={vi.fn()} open />,
+      );
+      const path = await screen.findByText("/sdk/claude");
+      expect(screen.getByText(/proprietary Claude Code CLI/)).toBeVisible();
+      expect(
+        screen.getByRole("link", { name: "Anthropic terms" }),
+      ).toHaveAttribute(
+        "href",
+        "https://code.claude.com/docs/en/legal-and-compliance",
+      );
+      expect(path).not.toBeVisible();
+      fireEvent.click(path.closest("details")!.querySelector("summary")!);
+      expect(path).toBeVisible();
+      expect(
+        screen.getByText(/Claude Code detected · Bundled with SDK/),
+      ).toBeVisible();
+      expect(screen.getByText("QwenPaw capabilities")).toBeVisible();
+      expect(screen.getByText("Tool allowlist supported")).toBeVisible();
+      expect(
+        screen.getByText(signedIn ? /user@example.org/ : "Not connected"),
+      ).toBeVisible();
+      if (signedIn) {
+        expect(
+          screen.queryByRole("button", { name: "View sign-in steps" }),
+        ).toBeNull();
+      } else {
+        fireEvent.click(
+          screen.getByRole("button", { name: "View sign-in steps" }),
+        );
+        expect(screen.getByText(/claude auth login/)).toBeVisible();
+      }
+      expect(vendorFetch.mock.calls.map(([path]) => path)).toEqual([
+        "/harnesses/claude-agent/status",
+      ]);
+    },
+  );
+
   it.each([
     ["codex", "Codex executable", "Connect with ChatGPT"],
     ["qoder", "Qoder executable", "Connect to Qoder"],
@@ -253,11 +359,14 @@ describe("AgentBackendFields", () => {
         signal: expect.any(AbortSignal),
       });
       const edited = { ...saved, binary: `/custom/${backend}` };
-      fireEvent.change(screen.getByRole("textbox", { name: binaryLabel }), {
+      const binaryInput = screen.getByRole("textbox", { name: binaryLabel });
+      const details = binaryInput.closest("details")!;
+      if (!details.open) fireEvent.click(details.querySelector("summary")!);
+      fireEvent.change(binaryInput, {
         target: { value: edited.binary },
       });
       expect(currentForm.getFieldValue("backend_settings")).toEqual(edited);
-      fireEvent.click(screen.getByRole("button", { name: "Detect" }));
+      fireEvent.click(await screen.findByRole("button", { name: /Detect$/ }));
       await waitFor(() =>
         expect(vendorFetch).toHaveBeenLastCalledWith(
           `/harnesses/${backend}/status`,
@@ -266,6 +375,7 @@ describe("AgentBackendFields", () => {
           }),
         ),
       );
+      await waitFor(() => expect(connect).toBeEnabled());
       fireEvent.click(connect);
       await waitFor(() =>
         expect(vendorFetch).toHaveBeenCalledWith(

@@ -190,6 +190,13 @@ def test_bundled_hubs_replace_same_cdn_version_and_keep_remote_updates(
     (tool / "plugin.json").write_text(
         json.dumps({"id": "bundled-tool", "version": "1.0.0", "type": "tool"}),
     )
+    codex = bundled / "optional" / "codex"
+    codex.mkdir(parents=True)
+    (codex / "plugin.json").write_text(
+        json.dumps(
+            {"id": "qwenpaw-harness-codex", "version": "1.1.1", "type": "general"}
+        ),
+    )
     monkeypatch.setattr(
         "qwenpaw.plugins.download_catalog.__file__",
         str(tmp_path / "download_catalog.py"),
@@ -222,7 +229,8 @@ def test_bundled_hubs_replace_same_cdn_version_and_keep_remote_updates(
         result = catalog()
 
     assert all(
-        row["plugin_id"] != "local-whisper" for row in result["plugins"]
+        row["plugin_id"] not in {"local-whisper", "qwenpaw-harness-codex"}
+        for row in result["plugins"]
     )
     qwenpaw = {
         entry["version"]: entry

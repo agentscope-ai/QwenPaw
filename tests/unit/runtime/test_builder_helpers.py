@@ -14,9 +14,6 @@ import pytest
 from qwenpaw.runtime import builder as builder_mod
 
 
-# ── _resolve_react_iterations ─────────────────────────────────────────
-
-
 class TestResolveReactIterations:
     def test_plain_chat_request_keeps_the_configured_limit(self):
         assert builder_mod._resolve_react_iterations(25, {}) == 25

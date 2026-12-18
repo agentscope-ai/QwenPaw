@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
+import { useLocation, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router-dom";
 import { Alert, Button, Input, Select, Spin, Tag, Typography } from "antd";
 import { Check, Download, Package, RefreshCw, Trash2 } from "lucide-react";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -65,9 +65,16 @@ export function OfficialPluginList({
   onUninstall,
 }: OfficialPluginListProps) {
   const { t, i18n } = useTranslation();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const kindFilter = searchParams.get("category")?.toLowerCase();
   const [nameFilter, setNameFilter] = useState(initialSearch);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { state } = useLocation();
+  const kindFilter = searchParams.get("category")?.trim().toLowerCase();
+  const setKindFilter = (kind?: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (kind) next.set("category", kind);
+    else next.delete("category");
+    setSearchParams(next, { replace: true, state });
+  };
   const [viewMode, setViewMode] = useState<PluginViewMode>("card");
   const [selectedVersions, setSelectedVersions] = useState<
     Record<string, string>
@@ -110,21 +117,16 @@ export function OfficialPluginList({
     });
   }, [kindFilter, nameFilter, selectedPlugins]);
 
-  const kindOptions = useMemo(
-    () => [
-      ...new Set(
-        pluginGroups.map((group) => group.defaultVersion.kind).filter(Boolean),
-      ),
-    ],
-    [pluginGroups],
-  );
-
-  const setKindFilter = (kind?: string) => {
-    const next = new URLSearchParams(searchParams);
-    if (kind) next.set("category", kind);
-    else next.delete("category");
-    setSearchParams(next, { replace: true });
-  };
+  const kindOptions = useMemo(() => {
+    const kinds = new Map<string, string>();
+    for (const { defaultVersion } of pluginGroups) {
+      if (defaultVersion.kind) {
+        kinds.set(defaultVersion.kind.toLowerCase(), defaultVersion.kind);
+      }
+    }
+    if (kindFilter && !kinds.has(kindFilter)) kinds.set(kindFilter, kindFilter);
+    return [...kinds.values()];
+  }, [pluginGroups, kindFilter]);
 
   const renderKindTag = (entry: OfficialPluginCatalogEntry) =>
     entry.kind ? (
@@ -239,11 +241,11 @@ export function OfficialPluginList({
       <div className={toolbarStyles.filterRow}>
         <button
           type="button"
-          aria-pressed={!kindFilter}
           className={`${toolbarStyles.filterTag} ${
             !kindFilter ? toolbarStyles.filterTagActive : ""
           }`}
-          onClick={() => setKindFilter()}
+          aria-pressed={!kindFilter}
+          onClick={() => setKindFilter(undefined)}
         >
           {t("pluginManager.marketAll")}
         </button>
@@ -253,12 +255,12 @@ export function OfficialPluginList({
             <button
               type="button"
               key={kind}
-              aria-pressed={kindFilter === normalizedKind}
               className={`${toolbarStyles.filterTag} ${
                 kindFilter === normalizedKind
                   ? toolbarStyles.filterTagActive
                   : ""
               }`}
+              aria-pressed={kindFilter === normalizedKind}
               onClick={() => setKindFilter(normalizedKind)}
             >
               {t(kindLabelKey(kind), { defaultValue: kind })}
@@ -302,7 +304,15 @@ export function OfficialPluginList({
 
       <Spin spinning={loading}>
         {!loading && filteredPlugins.length === 0 && !catalogError && (
-          <Text type="secondary">{t("pluginManager.catalogEmpty")}</Text>
+          <Text type="secondary">
+            {t(
+              kindFilter === "harness"
+                ? "harnessSettings.catalogEmpty"
+                : kindFilter || nameFilter.trim()
+                ? "pluginManager.noMatchingPlugins"
+                : "pluginManager.catalogEmpty",
+            )}
+          </Text>
         )}
         {isMobile || viewMode === "card" ? (
           <div className={cardStyles.cardGrid}>

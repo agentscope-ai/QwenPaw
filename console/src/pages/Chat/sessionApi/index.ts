@@ -484,7 +484,7 @@ function buildUserCard(
 const buildResponseCard = (
   outputMessages: OutputMessage[],
   terminal?: { status?: string; error?: unknown; finished_at?: string },
-  turnId?: string,
+  position?: TranscriptPosition,
   userTimestamp = 0,
   history = false,
   steerScope?: string | null,
@@ -516,6 +516,7 @@ const buildResponseCard = (
   }));
 
   const turnUsage = extractTurnUsageFromOutputMessages(outputMessages);
+  const turnId = position?.turn_id;
   const messageId = turnId ? `history-turn:${turnId}` : stableId;
 
   return {
@@ -529,6 +530,7 @@ const buildResponseCard = (
           output: normalizedMessages,
           metadata: {
             turn_id: turnId,
+            harness: position?.harness,
             steer_scope: steerScope,
             qwenpaw_history: history,
             can_fork: canFork,
@@ -621,7 +623,7 @@ const convertMessages = (
       | { status?: string; error?: unknown; finished_at?: string }
       | undefined;
     let userTimestamp = 0;
-    let turnId: string | undefined;
+    let position: TranscriptPosition | undefined;
     let userId: string | undefined;
     if (
       sourceMessages[i].role === ROLE_USER &&
@@ -637,11 +639,12 @@ const convertMessages = (
       }
       userTimestamp = parseTimestamp(user);
       terminal = getTurnState(user);
-      turnId = getTranscriptPosition(user)?.turn_id;
+      position = getTranscriptPosition(user);
       result.push(buildUserCard(user, userId));
     }
     const startIdx = i;
-    turnId ??= getTranscriptPosition(sourceMessages[i])?.turn_id;
+    position ??= getTranscriptPosition(sourceMessages[i]);
+    const turnId = position?.turn_id;
     while (
       i < len &&
       (sourceMessages[i].role !== ROLE_USER ||
@@ -672,7 +675,7 @@ const convertMessages = (
         buildResponseCard(
           outputMsgs,
           terminal,
-          turnId,
+          position,
           userTimestamp,
           history,
           steerScope,
@@ -1348,6 +1351,12 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         };
         this.setHistoryPage(backendId, nextPage);
         if (entry) entry.historyPage = nextPage;
+        const cached = this.convertedSessionCache.get(backendId);
+        if (cached) cached.session.historyPage = nextPage;
+        // A short chat can probe above its first message on mount. An empty
+        // page must not move the reader off latest or erase cached messages.
+        if (messages.length === 0)
+          return { messages, noMore: !result.has_more };
 
         const historyWindow = this.historyWindows.get(backendId) ?? {
           pages: [entry?.messages ?? []],
@@ -1367,11 +1376,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         const visibleMessages = beforeMessageId
           ? messages
           : this.renderHistoryWindow(backendId);
-        const cached = this.convertedSessionCache.get(backendId);
-        if (cached) {
-          cached.session.messages = visibleMessages;
-          cached.session.historyPage = nextPage;
-        }
+        if (cached) cached.session.messages = visibleMessages;
         return { messages: visibleMessages, noMore: !result.has_more };
       })
       .finally(() => {

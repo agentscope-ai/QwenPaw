@@ -33,6 +33,9 @@ class Plugin:
                     tool_stream=True,
                     session_resume=True,
                     fork_mode="turn",
+                    session_handoff=True,
+                    verified_resume=True,
+                    handoff_transport="native",
                     attachments=True,
                     qwenpaw_skills_projection=True,
                     qwenpaw_mcp_projection=True,
@@ -61,13 +64,15 @@ class Plugin:
                     approval_presets=(
                         HarnessApprovalPreset(
                             "ask",
-                            "Ask before changes",
+                            "Workspace write · ask to elevate",
                             "Allow workspace changes and ask before "
                             "elevated actions.",
                             {
                                 "sandbox": "workspace-write",
                                 "approval_policy": "on-request",
                             },
+                            mode="workspace-ask",
+                            is_default=True,
                         ),
                         HarnessApprovalPreset(
                             "read-only",
@@ -77,6 +82,7 @@ class Plugin:
                                 "sandbox": "read-only",
                                 "approval_policy": "on-request",
                             },
+                            mode="read-only",
                         ),
                         HarnessApprovalPreset(
                             "workspace",
@@ -86,6 +92,7 @@ class Plugin:
                                 "sandbox": "workspace-write",
                                 "approval_policy": "never",
                             },
+                            mode="workspace",
                         ),
                         HarnessApprovalPreset(
                             "full-access",
@@ -96,6 +103,7 @@ class Plugin:
                                 "sandbox": "danger-full-access",
                                 "approval_policy": "never",
                             },
+                            mode="full-access",
                         ),
                     ),
                 ),
@@ -104,7 +112,7 @@ class Plugin:
                         "name": "binary",
                         "type": "text",
                         "label": "Codex executable",
-                        "help": "Optional standalone Codex CLI path.",
+                        "help": "Defaults to a local Codex CLI, then the SDK.",
                     },
                 ),
                 description=(

@@ -1,16 +1,21 @@
 # Codex Harness
 
-Optional `qwenpaw-harness-codex` plugin for QwenPaw SDK 1.1 / QwenPaw 2.3.0b1
+Optional `qwenpaw-harness-codex` plugin for QwenPaw SDK 1.3 / QwenPaw 2.3.0b1
 or later. It provides backend `codex`, independently of the Qoder plugin.
 
-Install this plugin explicitly through QwenPaw's plugin manager. Its pinned
-`openai-codex==0.144.4` dependency supplies the Codex executable on supported
-platforms; a standalone executable can be selected through the `binary` setting
-or `CODEX_BINARY`. Dependency preparation belongs to explicit plugin installation
-or repair, never ordinary host startup. Listing/registering the backend does not
-resolve a binary, start a process, or create the backend.
+Install this plugin through QwenPaw's plugin manager. The backend checks
+the device's `binary` setting, `CODEX_BINARY`, the backend process's `PATH`,
+and the standard standalone install directory, in that order. A specific
+path takes precedence even when it is invalid. Fix or clear that setting
+to resume automatic detection. App and editor extension binaries are excluded.
 
-After installation, select Codex for an agent. Existing Codex model, reasoning,
+When no local CLI is found and no path is pinned, explicit installation,
+update or repair prepares the optional `openai-codex==0.144.4` fallback.
+Normal startup and chat never download it. If you remove your standalone
+CLI, repair the plugin to prepare the fallback. To use a newer model,
+check the selected executable in Harness settings.
+
+After installation, select Codex for a chat or as the Agent default. Existing Codex model, reasoning,
 approval/sandbox settings and native account remain valid. The backend forwards
 text, reasoning, tools, image/file attachments, model/effort selection and the
 `compact`, `review`, `skills`, `status`, `new` and `clear` commands. Account login
