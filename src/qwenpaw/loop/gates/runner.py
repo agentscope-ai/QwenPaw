@@ -234,6 +234,7 @@ def clear_pending_gate_state(
         return
     agent._gate_pending_stop = None  # pylint: disable=protected-access
     agent._gate_pending_continue = None  # pylint: disable=protected-access
+    agent._gate_final_turn_done = False  # pylint: disable=protected-access
 
 
 __all__ = [

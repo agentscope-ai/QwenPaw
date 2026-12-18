@@ -1842,6 +1842,11 @@ class QwenPawAgent(Agent):
         tool_call: Any,
         kept_rules: Any | None = None,
     ):
+        if getattr(self, "_gate_final_turn_done", False):
+            raise RuntimeError(
+                "The iteration budget is exhausted; tool calls are no "
+                "longer available. Summarize the completed work instead.",
+            )
         """Coerce the tool input, then delegate to the base funnel.
 
         ``Agent._execute_tool_call`` is the single funnel for tool-call
@@ -1886,29 +1891,64 @@ class QwenPawAgent(Agent):
 
         pending_stop = check_pending_gates(self)
         if pending_stop is not None:
-            stop_text = pending_stop.reason or "Stopped by loop gate."
-            block_id = uuid.uuid4().hex
-            yield TextBlockStartEvent(
-                reply_id=self.state.reply_id,
-                block_id=block_id,
+            if getattr(self, "_gate_final_turn_done", False):
+                # The model already had its final tool-free turn and still
+                # did not deliver a summary (it tried another tool call) —
+                # fall back to the bare budget notice.
+                self._gate_final_turn_done = False
+                stop_text = pending_stop.reason or "Stopped by loop gate."
+                block_id = uuid.uuid4().hex
+                yield TextBlockStartEvent(
+                    reply_id=self.state.reply_id,
+                    block_id=block_id,
+                )
+                yield TextBlockDeltaEvent(
+                    reply_id=self.state.reply_id,
+                    block_id=block_id,
+                    delta=stop_text,
+                )
+                yield TextBlockEndEvent(
+                    reply_id=self.state.reply_id,
+                    block_id=block_id,
+                )
+                yield Msg(
+                    name=self.name,
+                    role="assistant",
+                    content=[
+                        TextBlock(type="text", text=stop_text),
+                    ],
+                )
+                return
+            # Give the model one final tool-free turn to summarize (#9195):
+            # the bare budget notice alone discards everything the turn
+            # accomplished. The instruction is injected as a tagged user
+            # message and the loop runs one more reasoning round; a model
+            # that ignores it falls back to the notice above.
+            self._gate_final_turn_done = True
+            self.state.context.append(
+                Msg(
+                    name="user",
+                    role="user",
+                    content=[
+                        TextBlock(
+                            type="text",
+                            text=(
+                                f"{pending_stop.reason}. The iteration "
+                                "budget is now exhausted: do not attempt "
+                                "any more tool calls. Summarize the work "
+                                "you completed and what remains, then "
+                                "stop."
+                            ),
+                        ),
+                    ],
+                    metadata={
+                        QWENPAW_MESSAGE_TAG_KEY: (
+                            LOOP_CONTINUATION_MESSAGE_TAG
+                        ),
+                    },
+                ),
             )
-            yield TextBlockDeltaEvent(
-                reply_id=self.state.reply_id,
-                block_id=block_id,
-                delta=stop_text,
-            )
-            yield TextBlockEndEvent(
-                reply_id=self.state.reply_id,
-                block_id=block_id,
-            )
-            yield Msg(
-                name=self.name,
-                role="assistant",
-                content=[
-                    TextBlock(type="text", text=stop_text),
-                ],
-            )
-            return
+            return  # one more reasoning round summarizes the turn
 
         # ModelInfo controls per-model request normalization. Only learned
         # rejections belong here; a global lookup can misclassify fallbacks.
