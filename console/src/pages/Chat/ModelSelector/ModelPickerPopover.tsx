@@ -97,6 +97,9 @@ export function ModelPickerPopover({
         transitionName="qwenpaw-picker-fade"
         autoAdjustOverflow
         classNames={{ root: styles.pickerOverlay }}
+        // Apply the closed content during the exit animation so a quick
+        // reopen mounts a new selector and refreshes its provider catalog.
+        fresh
         destroyOnHidden
         content={panel}
       >

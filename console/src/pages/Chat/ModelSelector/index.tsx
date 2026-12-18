@@ -181,12 +181,15 @@ export default function ModelSelector({
     providerName: string;
   }>({ open: false, providerId: "", providerName: "" });
 
+  // ModelChoice passes an inline onPick. Reloading on each new callback
+  // would fetch the shared catalog again whenever it updates the form.
+  const syncChatContext = !onPick;
   const handleActiveModels = useCallback(
     (activeData: ActiveModelsInfo) => {
-      if (!onPick)
+      if (syncChatContext)
         publishActiveMaxInputLength(activeData.effective_max_input_length);
     },
-    [onPick],
+    [syncChatContext],
   );
   const {
     activeModels,
