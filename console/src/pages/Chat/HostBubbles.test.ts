@@ -86,8 +86,10 @@ describe("host bubble layout styles", () => {
     expect(markerIndex).toBeGreaterThanOrEqual(0);
     expect(rule).toContain(".quoteResponse");
     // The wrapper must not forward the max-content width of wide tables and
-    // code blocks to the intrinsically sized bubble content (#8811).
+    // code blocks to the intrinsically sized bubble content (#8811), and must
+    // use border-box sizing so padding/borders do not cause horizontal overflow (#9330).
     expect(rule).toMatch(/min-width:\s*0/);
     expect(rule).toMatch(/max-width:\s*100%/);
+    expect(rule).toMatch(/box-sizing:\s*border-box/);
   });
 });
