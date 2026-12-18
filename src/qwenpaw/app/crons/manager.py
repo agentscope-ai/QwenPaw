@@ -25,6 +25,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from qwenpaw.exceptions import ConfigurationException
 
 from ...config import get_heartbeat_config
+from ...utils.io_utils import run_async_to_completion
 from ..inbox_store import append_event as append_inbox_event
 
 from ..console_push_store import append as push_store_append
@@ -428,20 +429,31 @@ class CronManager(ManagerBase):
             )
             return promoted
 
-    async def _persist_and_register(  # pylint: disable=too-many-branches
+    async def _persist_and_register(
         self,
         spec: CronJobSpec,
         *,
         previous: Optional[CronJobSpec],
         allow_gate_clear: bool = False,
     ) -> None:
-        """Persist and register atomically, restoring both sides on failure."""
+        """Finish committing or rolling back before reporting cancellation."""
         self.validate_job_spec(spec)
-        assert spec.id is not None
         if not allow_gate_clear:
             self._validate_review_gate_update(previous, spec)
 
+        # The callers hold the manager lock until the durable write and
+        # scheduler update (or rollback) have both finished.
+        await run_async_to_completion(
+            self._commit_job_registration(spec, previous),
+        )
+
+    async def _commit_job_registration(  # pylint: disable=too-many-branches
+        self,
+        spec: CronJobSpec,
+        previous: Optional[CronJobSpec],
+    ) -> None:
         job_id = spec.id
+        assert job_id is not None
         old_runtime = self._rt.get(job_id)
         old_state = self._states.get(job_id)
         await self._repo.upsert_job(spec)
