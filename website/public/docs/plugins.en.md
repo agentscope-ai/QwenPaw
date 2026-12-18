@@ -439,6 +439,8 @@ context manager yielding the base URL. The host enters it before each call and
 exits when that call ends or its stream closes. The plugin remains in use until
 the owning turn ends. In `connect`, `ctx.connection_purpose` identifies inference
 (`inference`), a connectivity check (`check`), or a multimodal capability probe (`probe`).
+Optional `after_restore` callback runs after startup attempts to prepare selected models, including
+when none are selected; use it for background work that must not race model restoration.
 
 Read `handle.published_model_ids` for the current IDs saved by `update(models=...)`.
 

@@ -809,7 +809,8 @@ async def test_accelerator_snapshot_does_not_wait_and_shares_probe(
     assert calls == ["list"]
 
     release.set()
-    task = downloader._accelerator_probe[1]
+    task = downloader._accelerator_probe.task
+    assert task is not None
     await asyncio.wait_for(asyncio.shield(task), timeout=5)
     assert await downloader.get_accelerator_snapshot() == {
         "accelerator": "metal",
@@ -855,7 +856,8 @@ async def test_version_snapshot_does_not_wait_and_shares_probe(
         assert len(calls) == 1
     finally:
         release.set()
-    task = downloader._version_probe[1]
+    task = downloader._version_probe.task
+    assert task is not None
     await asyncio.wait_for(asyncio.shield(task), timeout=5)
     assert await downloader.get_version_snapshot() == "8514"
     assert len(calls) == 1

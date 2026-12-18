@@ -800,7 +800,7 @@ async def test_auto_update_disabled_by_default_keeps_manager_lazy(tmp_path):
         assert (await host.unload("local-llamacpp")).quiescent
 
 
-async def test_activation_runs_enabled_auto_update_once(tmp_path):
+async def test_after_restore_runs_enabled_auto_update_once(tmp_path):
     data_dir = tmp_path / "local_models"
     data_dir.mkdir(parents=True)
     (data_dir / "config.json").write_text(
@@ -849,6 +849,9 @@ async def test_activation_runs_enabled_auto_update_once(tmp_path):
         provider = provider_module.LocalProvider(context)
         provider.manager = AsyncMock(return_value=fake_manager)
         provider.activate(context)
+        assert provider._auto_update_task is None
+        assert fake_manager.checks == 0
+        provider.after_restore()
         await wait_until(
             lambda: fake_manager.checks == 1
             and provider._auto_update_task is None,
@@ -1151,6 +1154,87 @@ async def test_reload_preserves_managed_model_before_and_after_restore(
         async with binding.connect("local-B"):
             assert backend.served == "local-B"
             assert backend.starts == 1
+
+
+async def test_startup_restore_completes_before_auto_update_check(
+    tmp_path,
+    monkeypatch,
+):
+    from qwenpaw.plugins._providers import restore_selected_providers
+    from qwenpaw.providers.provider_manager import ProviderManager
+
+    data_dir = tmp_path / "local_models"
+    data_dir.mkdir(parents=True)
+    (data_dir / "config.json").write_text(
+        '{"auto_update": true}',
+        encoding="utf-8",
+    )
+    async with PluginTestHost(tmp_path / "host") as host:
+        await load_backend(host, tmp_path)
+        response = await host.request(
+            "POST",
+            "/api/local-models/server",
+            json={"model_id": "local-B"},
+        )
+        assert response.status == 200
+        assert (await host.unload("local-llamacpp")).quiescent
+
+        binding, runtime = await load_backend(host, tmp_path)
+        assert runtime._auto_update_task is None
+        restore_entered = asyncio.Event()
+        release_restore = asyncio.Event()
+        order = []
+        original_ensure = Backend.ensure_server
+
+        async def gated_ensure(self, model_id, before_restart=None):
+            order.append("restore-start")
+            restore_entered.set()
+            await release_restore.wait()
+            result = await original_ensure(
+                self,
+                model_id,
+                before_restart=before_restart,
+            )
+            order.append("restore-done")
+            return result
+
+        async def record_update(self):
+            order.append("auto-update")
+            assert self.served == "local-B"
+            self.auto_updates += 1
+            return {"llamacpp": "deferred"}
+
+        tasks = []
+        real_task = binding.context.resources.task
+
+        def capture_task(operation, description="task"):
+            task = real_task(operation, description)
+            if description == "provider-restore":
+                tasks.append(task)
+            return task
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Backend, "ensure_server", gated_ensure)
+            patch.setattr(Backend, "run_auto_update_once", record_update)
+            patch.setattr(binding.context.resources, "task", capture_task)
+            restore_selected_providers(PluginRegistry())
+            assert len(tasks) == 1
+            await asyncio.wait_for(restore_entered.wait(), timeout=5)
+            await asyncio.sleep(0.05)
+            assert runtime._auto_update_task is None
+            assert order == ["restore-start"]
+            release_restore.set()
+            await asyncio.wait_for(tasks[0], timeout=5)
+        await wait_until(
+            lambda: runtime._manager.auto_updates == 1
+            and runtime._auto_update_task is None,
+        )
+        assert order == ["restore-start", "restore-done", "auto-update"]
+        assert runtime._manager.served == "local-B"
+        assert (
+            ProviderManager.get_instance().load_active_model().model
+            == "local-B"
+        )
 
 
 async def test_restore_failure_preserves_settings_and_allows_retry(

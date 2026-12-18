@@ -238,11 +238,11 @@ class _FakeLlamaCppBackend:
         self.calls.append(("transitioning", None))
         return self.transitioning
 
-    async def get_accelerator_info(self) -> dict[str, str | None]:
+    async def get_accelerator_snapshot(self) -> dict[str, str | None]:
         self.calls.append(("accelerator", None))
         return {"accelerator": "metal", "device_name": "Apple M5 Max"}
 
-    async def get_version(self) -> str:
+    async def get_version_snapshot(self) -> str:
         self.calls.append(("version", None))
         return "8514"
 
@@ -667,15 +667,15 @@ async def test_manager_reports_accelerator_and_version(
         llamacpp_backend=cast(LlamaCppBackend, backend),
     )
 
-    assert await manager.get_accelerator() == {
+    assert await manager.get_accelerator_snapshot() == {
         "accelerator": "metal",
         "device_name": "Apple M5 Max",
     }
-    assert await manager.get_version() == "8514"
+    assert await manager.get_version_snapshot() == "8514"
 
-    backend.get_version = _raise_runtime_error
+    backend.get_version_snapshot = _raise_runtime_error
     manager._llamacpp_backend = backend
-    assert await manager.get_version() is None
+    assert await manager.get_version_snapshot() is None
 
 
 async def _raise_runtime_error() -> str:
@@ -749,8 +749,55 @@ async def test_cancelled_config_write_preserves_write_order(
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await first
+        assert manager._load_config().port == manager.get_config().port == 8001
         await manager.set_port(8002)
     finally:
         release.set()
         await asyncio.gather(first, return_exceptions=True)
     assert manager._load_config().port == manager.get_config().port == 8002
+
+
+async def test_cancelled_auto_update_write_keeps_disk_and_memory_in_sync(
+    tmp_path,
+    monkeypatch,
+):
+    manager = make_manager(
+        data_dir=tmp_path,
+        model_manager=cast(ModelManager, _FakeModelManager()),
+        llamacpp_backend=cast(LlamaCppBackend, _FakeLlamaCppBackend()),
+    )
+    await manager.set_auto_update(True)
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    write = manager._write_config_file
+
+    def delayed_write(path, payload):
+        if payload["auto_update"] is False:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(5)
+        write(path, payload)
+
+    monkeypatch.setattr(manager, "_write_config_file", delayed_write)
+    disabling = asyncio.create_task(manager.set_auto_update(False))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        disabling.cancel()
+        await asyncio.sleep(0)
+        assert not disabling.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await disabling
+        assert manager.get_config().auto_update is False
+        assert manager._load_config().auto_update is False
+        await manager.set_port(8002)
+    finally:
+        release.set()
+        await asyncio.gather(disabling, return_exceptions=True)
+    persisted = json.loads(
+        (tmp_path / LocalModelManager.CONFIG_FILE_NAME).read_text(
+            encoding="utf-8",
+        ),
+    )
+    assert manager.get_config().auto_update is False
+    assert persisted["auto_update"] is False

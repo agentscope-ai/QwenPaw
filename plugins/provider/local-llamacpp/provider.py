@@ -38,6 +38,9 @@ class LocalProvider:
             "local-model-provider",
             PROVIDER_CLOSE_SECONDS,
         )
+
+    def after_restore(self):
+        """Run the first update check only after startup model restore settles."""
         try:
             enabled = self._stored_auto_update_enabled()
         except Exception as exc:  # pylint: disable=broad-except

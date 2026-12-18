@@ -14,7 +14,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError
 
-from .io_helpers import run_io
+from .io_helpers import finish, run_io
 
 from .model_types import LocalModelConfig
 from .llamacpp import LlamaCppBackend, LlamaCppServerSetupResult
@@ -168,8 +168,14 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
         """Persist a copy, publishing it in memory only after a successful write."""
         async with self._server_lifecycle_lock:
             updated = self._config.model_copy(update=updates)
-            await self._save_config(updated)
-            self._config = updated
+
+            async def persist() -> None:
+                await self._save_config(updated)
+                self._config = updated
+
+            # Keep the write and memory publication in one shielded operation:
+            # cancellation during the write must not leave them inconsistent.
+            await finish(persist())
 
     async def set_max_context_length(self, max_context_length: int) -> None:
         """Persist the max context length for future llama.cpp startups."""
@@ -272,14 +278,6 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
         """Check every installed engine once and install safe updates."""
         return {"llamacpp": await self.auto_update_llamacpp()}
 
-    async def get_accelerator(self) -> dict[str, str | None]:
-        """Return the accelerator backing the installed llama.cpp runtime."""
-        try:
-            return await self._llamacpp_backend.get_accelerator_info()
-        except (RuntimeError, ValueError, OSError) as exc:
-            logger.debug("Failed to read llama.cpp accelerator: %s", exc)
-            return {"accelerator": None, "device_name": None}
-
     async def get_accelerator_snapshot(self) -> dict[str, str | None]:
         """Return cached accelerator metadata, scheduling a background probe."""
         try:
@@ -287,16 +285,6 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
         except (RuntimeError, ValueError, OSError) as exc:
             logger.debug("Failed to read llama.cpp accelerator: %s", exc)
             return {"accelerator": None, "device_name": None}
-
-    async def get_version(self) -> str | None:
-        """Return the installed llama.cpp runtime version, when available."""
-        if not self.check_installation()[0]:
-            return None
-        try:
-            return await self._llamacpp_backend.get_version()
-        except (RuntimeError, ValueError, OSError) as exc:
-            logger.debug("Failed to read llama.cpp version: %s", exc)
-            return None
 
     async def get_version_snapshot(self) -> str | None:
         """Return the cached runtime version, scheduling a background probe."""

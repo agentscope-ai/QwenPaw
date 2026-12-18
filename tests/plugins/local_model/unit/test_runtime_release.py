@@ -17,7 +17,7 @@ from llamacpp.download_manager import (
     DownloadTaskResult,
     DownloadTaskStatus,
 )
-from llamacpp.llamacpp import LlamaCppBackend
+from llamacpp.llamacpp import LlamaCppBackend, _RuntimeProbe
 from llamacpp.runtime_release import RELEASE, RUNTIME_METADATA
 
 
@@ -34,8 +34,8 @@ def backend_for(target, directory):
     backend._version = None
     backend._probe_lock = threading.Lock()
     backend._probe_generation = 0
-    backend._accelerator_probe = None
-    backend._version_probe = None
+    backend._accelerator_probe = _RuntimeProbe("llamacpp_accelerator_probe")
+    backend._version_probe = _RuntimeProbe("llamacpp_version_probe")
     return backend
 
 

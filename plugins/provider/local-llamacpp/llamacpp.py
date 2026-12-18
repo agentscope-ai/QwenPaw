@@ -12,7 +12,15 @@ import threading
 import uuid
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Generic,
+    Iterator,
+    Optional,
+    TypeVar,
+)
 
 import httpx
 
@@ -50,6 +58,47 @@ from .runtime_release import (
 
 logger = logging.getLogger(__name__)
 
+_ProbeValue = TypeVar("_ProbeValue")
+
+
+class _RuntimeProbe(Generic[_ProbeValue]):
+    """Share one async probe per runtime generation and clear it when done."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._slot: tuple[int, asyncio.Task[_ProbeValue]] | None = None
+
+    @property
+    def task(self) -> asyncio.Task[_ProbeValue] | None:
+        """Return the current probe task, when one is in flight."""
+        slot = self._slot
+        return slot[1] if slot is not None else None
+
+    def ensure(
+        self,
+        generation: int,
+        probe: Callable[[int], Awaitable[_ProbeValue]],
+    ) -> asyncio.Task[_ProbeValue]:
+        """Return the shared task for *generation*, starting one if needed."""
+        current = self._slot
+        if (
+            current is not None
+            and current[0] == generation
+            and not current[1].done()
+        ):
+            return current[1]
+        task = asyncio.create_task(probe(generation), name=self._name)
+        self._slot = (generation, task)
+
+        def clear_probe(done: asyncio.Task[_ProbeValue]) -> None:
+            if self._slot == (generation, done):
+                self._slot = None
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(clear_probe)
+        return task
+
 
 class LlamaCppBackend(BinaryDownloads):
     """
@@ -79,14 +128,12 @@ class LlamaCppBackend(BinaryDownloads):
         # task references stay on the event loop.
         self._probe_lock = threading.Lock()
         self._probe_generation = 0
-        self._accelerator_probe: (
-            tuple[
-                int,
-                asyncio.Task[dict[str, str | None] | None],
-            ]
-            | None
-        ) = None
-        self._version_probe: tuple[int, asyncio.Task[str]] | None = None
+        self._accelerator_probe: _RuntimeProbe[
+            dict[str, str | None] | None
+        ] = _RuntimeProbe("llamacpp_accelerator_probe")
+        self._version_probe: _RuntimeProbe[str] = _RuntimeProbe(
+            "llamacpp_version_probe",
+        )
         self._progress = DownloadProgressTracker()
         self._download_controller = ProcessDownloadController(
             progress=self._progress,
@@ -426,35 +473,6 @@ class LlamaCppBackend(BinaryDownloads):
                 self._accelerator_info = info
         return info
 
-    def _ensure_accelerator_probe(
-        self,
-        generation: int,
-    ) -> asyncio.Task[dict[str, str | None] | None]:
-        """Return the shared accelerator probe for this runtime generation."""
-        current = self._accelerator_probe
-        if (
-            current is not None
-            and current[0] == generation
-            and not current[1].done()
-        ):
-            return current[1]
-        task = asyncio.create_task(
-            self._probe_accelerator(generation),
-            name="llamacpp_accelerator_probe",
-        )
-        self._accelerator_probe = (generation, task)
-
-        def clear_probe(
-            done: asyncio.Task[dict[str, str | None] | None],
-        ) -> None:
-            if self._accelerator_probe == (generation, done):
-                self._accelerator_probe = None
-            if not done.cancelled():
-                done.exception()
-
-        task.add_done_callback(clear_probe)
-        return task
-
     async def get_accelerator_snapshot(self) -> dict[str, str | None]:
         """Return cached accelerator metadata without waiting for a probe."""
         with self._probe_lock:
@@ -471,7 +489,7 @@ class LlamaCppBackend(BinaryDownloads):
                 ):
                     self._accelerator_info = info
             return dict(info)
-        self._ensure_accelerator_probe(generation)
+        self._accelerator_probe.ensure(generation, self._probe_accelerator)
         with self._probe_lock:
             info = self._accelerator_info
         if info is not None:
@@ -494,7 +512,10 @@ class LlamaCppBackend(BinaryDownloads):
                 ):
                     self._accelerator_info = info
             return dict(info)
-        task = self._ensure_accelerator_probe(generation)
+        task = self._accelerator_probe.ensure(
+            generation,
+            self._probe_accelerator,
+        )
         info = await asyncio.shield(task)
         if info is None:
             with self._probe_lock:
@@ -542,33 +563,6 @@ class LlamaCppBackend(BinaryDownloads):
             f"{(result.stdout + result.stderr)}",
         )
 
-    def _ensure_version_probe(
-        self,
-        generation: int,
-    ) -> asyncio.Task[str]:
-        """Return the shared version probe for this runtime generation."""
-        current = self._version_probe
-        if (
-            current is not None
-            and current[0] == generation
-            and not current[1].done()
-        ):
-            return current[1]
-        task = asyncio.create_task(
-            self._probe_version(generation),
-            name="llamacpp_version_probe",
-        )
-        self._version_probe = (generation, task)
-
-        def clear_probe(done: asyncio.Task[str]) -> None:
-            if self._version_probe == (generation, done):
-                self._version_probe = None
-            if not done.cancelled():
-                done.exception()
-
-        task.add_done_callback(clear_probe)
-        return task
-
     async def get_version_snapshot(self) -> str | None:
         """Return the cached runtime version without waiting for a probe."""
         with self._probe_lock:
@@ -579,7 +573,7 @@ class LlamaCppBackend(BinaryDownloads):
         installed, _ = self.check_llamacpp_installation()
         if not installed:
             return None
-        self._ensure_version_probe(generation)
+        self._version_probe.ensure(generation, self._probe_version)
         with self._probe_lock:
             return self._version
 
@@ -593,7 +587,7 @@ class LlamaCppBackend(BinaryDownloads):
         installed, message = self.check_llamacpp_installation()
         if not installed:
             raise RuntimeError(message or "llama.cpp server is not installed")
-        task = self._ensure_version_probe(generation)
+        task = self._version_probe.ensure(generation, self._probe_version)
         return await asyncio.shield(task)
 
     def _is_download_active(self) -> bool:
