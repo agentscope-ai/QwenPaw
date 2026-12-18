@@ -120,3 +120,143 @@ def test_send_update_wraps_transport_failure(error, expected):
         asyncio.run(agent._send_update(f"session", object()))
     if expected is OSError:
         assert caught.value is error
+
+
+def _content_event(
+    text: str,
+    *,
+    msg_id: str = "msg-1",
+    delta: bool = False,
+    index: int = 0,
+):
+    return SimpleNamespace(
+        object="content",
+        text=text,
+        msg_id=msg_id,
+        delta=delta,
+        index=index,
+    )
+
+
+def _collected_text(updates: list[object]) -> str:
+    parts: list[str] = []
+    for upd in updates:
+        content = getattr(upd, "content", None)
+        if content is not None and getattr(content, "text", None):
+            parts.append(content.text)
+    return "".join(parts)
+
+
+def test_envelope_tracker_strips_headline_from_complete_text():
+    tracker = _EnvelopeTracker()
+    updates = tracker.process(
+        _content_event(
+            "Masked reply: MQTT_PASSWORD=ab***.\n"
+            "⟦ share check | verified no secret-value-12345 ⟧",
+            msg_id="m-complete",
+            delta=False,
+        ),
+    )
+    assert _collected_text(updates) == "Masked reply: MQTT_PASSWORD=ab***."
+
+    only_headline = tracker.process(
+        _content_event(
+            "⟦ internal headline only ⟧",
+            msg_id="m-only",
+            delta=False,
+        ),
+    )
+    assert only_headline == []
+
+
+def test_envelope_tracker_strips_streamed_headline_and_flushes_plain_prefix():
+    tracker = _EnvelopeTracker()
+    updates: list[object] = []
+    for chunk in [
+        "Checked archive safely.",
+        "\n⟦ check | MQTT_PASS",
+        "WORD=super-secret ⟧",
+    ]:
+        updates.extend(
+            tracker.process(
+                _content_event(chunk, msg_id="m-plain", delta=True),
+            ),
+        )
+    # Final non-delta duplicate for the streamed message flushes nothing.
+    updates.extend(
+        tracker.process(
+            _content_event(
+                "Checked archive safely.\n"
+                "⟦ check | MQTT_PASSWORD=super-secret ⟧",
+                msg_id="m-plain",
+                delta=False,
+            ),
+        ),
+    )
+    updates.extend(tracker.flush())
+    rendered = _collected_text(updates)
+    assert rendered == "Checked archive safely."
+    assert "super-secret" not in rendered
+    assert "⟦" not in rendered
+
+    # Legacy HTML-comment headline split across chunks is also stripped.
+    legacy_tracker = _EnvelopeTracker()
+    legacy_updates: list[object] = []
+    for chunk in ["Visible body.\n<!", "-- ⟦ hidden ", "token ⟧ --", ">"]:
+        legacy_updates.extend(
+            legacy_tracker.process(
+                _content_event(chunk, msg_id="m-legacy", delta=True),
+            ),
+        )
+    legacy_updates.extend(legacy_tracker.flush())
+    assert _collected_text(legacy_updates) == "Visible body.\n"
+
+    # Unclosed trailing headline stays suppressed on flush.
+    unclosed_tracker = _EnvelopeTracker()
+    unclosed_updates: list[object] = []
+    for chunk in ["Body text", "\n⟦ unclosed secret-leak"]:
+        unclosed_updates.extend(
+            unclosed_tracker.process(
+                _content_event(chunk, msg_id="m-unclosed", delta=True),
+            ),
+        )
+    unclosed_updates.extend(unclosed_tracker.flush())
+    assert _collected_text(unclosed_updates) == "Body text"
+
+    # Non-headline trailing "<" prefix is preserved when flushed.
+    prefix_tracker = _EnvelopeTracker()
+    prefix_updates = prefix_tracker.process(
+        _content_event("x <", msg_id="m-prefix", delta=True),
+    )
+    prefix_updates.extend(prefix_tracker.flush())
+    assert _collected_text(prefix_updates) == "x <"
+
+
+def test_envelope_tracker_strips_headline_from_reasoning_blocks():
+    tracker = _EnvelopeTracker()
+    tracker.process(
+        SimpleNamespace(
+            object="message",
+            type=MessageType.REASONING.value,
+            id="r-1",
+            status=RunStatus.InProgress,
+        ),
+    )
+    updates = tracker.process(
+        _content_event(
+            "Internal thought\n⟦ hidden note ⟧",
+            msg_id="r-1",
+            delta=False,
+        ),
+    )
+    assert _collected_text(updates) == "Internal thought"
+
+
+def test_scroll_prompt_forbids_secret_values_in_headlines():
+    from qwenpaw.agents.context.scroll.prompt import (
+        SCROLL_SYSTEM_PROMPT,
+        SCROLL_SYSTEM_PROMPT_ZH,
+    )
+
+    assert "secret" in SCROLL_SYSTEM_PROMPT.lower()
+    assert "敏感凭据原文" in SCROLL_SYSTEM_PROMPT_ZH
