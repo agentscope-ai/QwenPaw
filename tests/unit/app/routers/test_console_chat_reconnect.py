@@ -23,6 +23,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
+from qwenpaw.app.base_path import BasePathMiddleware
 from qwenpaw.app.chats import api as chat_api
 from qwenpaw.app.chats.manager import ChatManager
 from qwenpaw.app.chats.models import ChatSpec
@@ -183,19 +184,23 @@ def test_extract_payload_preserves_user_message_metadata():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mount", ["", "/工作 台/api"])
 async def test_reconnect_with_active_run_replays_buffer_and_marker(
     app,
     console_workspace,
     monkeypatch,
+    mount,
 ):
     tracker = console_workspace.task_tracker
     app.state.relay_runs = RelayRuns()
     app.include_router(runtime_router)
+    if mount:
+        app.add_middleware(BasePathMiddleware, base_path=mount)
     monkeypatch.setenv("QWENPAW_RUNTIME_INTERNAL_TOKEN", "runtime-secret")
     client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app))
     hub = RelayLocalApi(
         lambda: (
-            "http://127.0.0.1:19088",
+            f"http://127.0.0.1:19088{mount}",
             {"X-QwenPaw-Runtime-Token": "runtime-secret"},
         ),
         client=client,

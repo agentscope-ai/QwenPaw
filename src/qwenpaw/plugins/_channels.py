@@ -469,13 +469,12 @@ def register(plugin, spec):
                     resources=self._sdk_scope,
                     config=PluginConfig(values, {"secrets": secrets}),
                     storage=storage,
-                    media=MediaStore(
+                    media=MediaStore._for_preview(
                         PluginStorage(
                             media_root,
                             plugin._storage_guard,
                             _admission=plugin._storage_admission,
                         ),
-                        "/api/files/preview/" + str(media_root),
                     ),
                 )
                 from ..utils.io_utils import run_sync_io

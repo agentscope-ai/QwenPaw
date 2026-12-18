@@ -85,11 +85,7 @@ import {
   historyPagingId,
   reconcileHistorySnapshot,
 } from "./chatHistoryRefresh";
-import {
-  getDraftStorageKey,
-  rotatePendingComposer,
-  useChatInputDraft,
-} from "./chatInputDraft";
+import { rotatePendingComposer, useChatInputDraft } from "./chatInputDraft";
 import {
   stopBackgroundQueue,
   setBackgroundAbort,
@@ -107,6 +103,7 @@ import { ApiError } from "../../api/request";
 import { agentApi } from "../../api/modules/agent";
 import { skillApi } from "../../api/modules/skill";
 import { getApiUrl } from "../../api/config";
+import { getConsoleAssetUrl } from "../../utils/runtimeBasePath";
 import { buildAuthHeaders } from "../../api/authHeaders";
 import { providerApi } from "../../api/modules/provider";
 import type { SkillSpec } from "../../api/types";
@@ -887,6 +884,8 @@ function createActiveRunSync(key: string, visit: object | null) {
     visit,
     sawRunning: false,
     resumeAttempted: false,
+    awaitingHeaders: 0,
+    executionRevision: 0,
     recovery: { attempts: 0, notified: false },
     sawOffline: !navigator.onLine,
   };
@@ -895,7 +894,7 @@ function createActiveRunSync(key: string, visit: object | null) {
 const DIRECT_SUBMISSION = Symbol("directSubmission");
 type DirectSubmission = {
   switchVersion: number;
-  onAccepted?: (sessionId?: string) => void;
+  onAccepted?: () => void;
 };
 type DirectSubmissionContext = Record<string, unknown> & {
   [DIRECT_SUBMISSION]?: () => DirectSubmission | undefined;
@@ -2259,13 +2258,12 @@ export default function ChatPage() {
       activeRunSyncRef.current = createActiveRunSync(syncKey, queueVisit);
     }
     const syncState = activeRunSyncRef.current;
-    let executionRevision = 0;
     let settleUntil = 0;
     const isCurrent = (revision: number) =>
       !controller.signal.aborted &&
       activeRunSyncRef.current === syncState &&
       queueVisitRef.current === syncState.visit &&
-      revision === executionRevision;
+      revision === syncState.executionRevision;
     const refreshMessages = async (
       revision: number,
       { requireIdle }: { requireIdle?: boolean } = {},
@@ -2324,11 +2322,16 @@ export default function ChatPage() {
       return Boolean(applied && (!requireIdle || !hasPendingLiveTurn(applied)));
     };
     const syncRun = async () => {
-      if (inFlight || controller.signal.aborted || !isChatActiveRef.current)
+      if (
+        inFlight ||
+        syncState.awaitingHeaders ||
+        controller.signal.aborted ||
+        !isChatActiveRef.current
+      )
         return;
       inFlight = true;
       try {
-        const requestRevision = executionRevision;
+        const requestRevision = syncState.executionRevision;
         const runStatus = await chatApi.getChatStatus(backendChatId, {
           agentId: selectedAgent,
           signal: controller.signal,
@@ -2410,7 +2413,7 @@ export default function ChatPage() {
     };
 
     recheckRunAfterStopFailureRef.current = () => {
-      executionRevision += 1;
+      syncState.executionRevision += 1;
       settleUntil = 0;
       syncState.resumeAttempted = false;
       if (inFlight) recheckPending = true;
@@ -2419,10 +2422,13 @@ export default function ChatPage() {
 
     const unsubscribeExecution = chatRef.current?.execution.subscribe(
       (event) => {
-        if (event.sessionId !== queueSessionId || !isCurrent(executionRevision))
+        if (
+          event.sessionId !== queueSessionId ||
+          !isCurrent(syncState.executionRevision)
+        )
           return;
         // Any new writer transition invalidates an in-flight idle snapshot.
-        executionRevision += 1;
+        syncState.executionRevision += 1;
         if (event.state === "streaming") {
           syncState.recovery = { attempts: 0, notified: false };
           syncState.resumeAttempted = false;
@@ -2766,7 +2772,12 @@ export default function ChatPage() {
     location.pathname === CHAT_BASE_PATH
       ? new URLSearchParams(location.search).get("q")
       : null;
-  const { getSubmitScope, handoverComposerDraft } = useChatInputDraft(
+  const {
+    getSubmitScope,
+    handoverComposerDraft,
+    onDraftChange,
+    onDraftConsumed,
+  } = useChatInputDraft(
     isChatActivePage && linkedDraft === null,
     selectedAgent,
     routeChatId,
@@ -4171,15 +4182,31 @@ export default function ChatPage() {
       headlineStreamFilterRef.current = createHeadlineFilterState();
 
       assertCurrentSubmission();
-      const response = await fetch(getApiUrl("/console/chat"), {
-        method: "POST",
-        headers,
-        body: JSON.stringify(requestBody),
-        signal: data.signal,
-      });
+      // The SDK's ordinary sender may have no Run handle. A running status
+      // during this POST belongs to us. Resuming it would abort the original
+      // request before the SDK can acknowledge and consume its draft.
+      const currentSync = activeRunSyncRef.current;
+      const tracksSubmission =
+        currentSync.key === `${entrySnapshot.agentId}:${fallbackLocalChatId}` &&
+        currentSync.visit === queueVisitRef.current;
+      if (tracksSubmission) {
+        currentSync.executionRevision += 1;
+        currentSync.awaitingHeaders += 1;
+      }
+      let response: Response;
+      try {
+        response = await fetch(getApiUrl("/console/chat"), {
+          method: "POST",
+          headers,
+          body: JSON.stringify(requestBody),
+          signal: data.signal,
+        });
+      } finally {
+        if (tracksSubmission) currentSync.awaitingHeaders -= 1;
+      }
 
       const localIdToResolve = fallbackLocalChatId;
-      if (response.ok) submission?.onAccepted?.(data.chatSessionId);
+      if (response.ok) submission?.onAccepted?.();
       if (response.ok && projectSessionId) {
         setPendingThinking(requestSnapshot.agentId, projectSessionId, null);
       }
@@ -5272,8 +5299,6 @@ export default function ChatPage() {
       const backendChatId = resolveBackendChatId(chatIdRef.current);
       const textarea = getActiveSenderTextarea();
       const val = data.query.trim() || textarea?.value.trim() || "";
-      const draftStorageKey = getDraftStorageKey(selectedAgent, chatId);
-      const submittedDraft = localStorage.getItem(draftStorageKey);
       const submittedFiles = new Set(pendingFileListRef.current);
       const submittedAttachments = getSubmissionAttachments(data);
       const queueAttachments =
@@ -5327,9 +5352,6 @@ export default function ChatPage() {
           ];
           const sent = await submitSteer(content);
           if (sent && queueVisitRef.current === admissionVisit) {
-            if (localStorage.getItem(draftStorageKey) === submittedDraft) {
-              localStorage.removeItem(draftStorageKey);
-            }
             pendingFileListRef.current = pendingFileListRef.current.filter(
               (file) => !submittedFiles.has(file),
             );
@@ -5379,7 +5401,6 @@ export default function ChatPage() {
         });
         if (sameVisit) {
           pendingFileListRef.current = [];
-          localStorage.removeItem(getDraftStorageKey(selectedAgent, chatId));
         } else if (
           enqueueIdentity.sessionId &&
           backendChatId &&
@@ -5416,16 +5437,8 @@ export default function ChatPage() {
             ...captureRequestContext(data.context),
             [DIRECT_SUBMISSION]: takeDirectSubmissionOnce({
               switchVersion,
-              // Match the SDK's acceptance-based cleanup and leave an
-              // interrupted draft (or newer edits) intact.
-              onAccepted: (sessionId?: string) => {
-                const key =
-                  !chatId && sessionId
-                    ? getDraftStorageKey(selectedAgent, sessionId)
-                    : draftStorageKey;
-                if (localStorage.getItem(key) === submittedDraft) {
-                  localStorage.removeItem(key);
-                }
+              // The SDK consumes the text draft separately via onDraftConsumed.
+              onAccepted: () => {
                 pendingFileListRef.current = pendingFileListRef.current.filter(
                   (file) => !submittedFiles.has(file),
                 );
@@ -5744,7 +5757,7 @@ export default function ChatPage() {
       welcome: {
         ...i18nConfig.welcome,
         nick: extNick ?? "QwenPaw",
-        avatar: extAvatar ?? `${import.meta.env.BASE_URL}qwenpaw.png`,
+        avatar: extAvatar ?? getConsoleAssetUrl("qwenpaw.png"),
         ...(extGreeting !== undefined ? { greeting: extGreeting } : {}),
         ...(extDescription !== undefined
           ? { description: extDescription }
@@ -5777,6 +5790,8 @@ export default function ChatPage() {
           handleBeforeSubmit,
         ),
         getSubmitScope,
+        onDraftChange,
+        onDraftConsumed,
         queue:
           usesQwenPawBackend && !MESSAGE_QUEUE_ENABLED && Boolean(chatLoading)
             ? {
@@ -6431,6 +6446,8 @@ export default function ChatPage() {
     submitSteer,
     hasPendingSteer,
     getSubmitScope,
+    onDraftChange,
+    onDraftConsumed,
     chatLoading,
     handleFileUpload,
     t,

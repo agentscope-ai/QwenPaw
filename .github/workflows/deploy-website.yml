@@ -63,9 +63,10 @@ jobs:
       - name: Build
         working-directory: website
         env:
-          VITE_BASE_PATH: "/"
-          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          # Next.js inlines NEXT_PUBLIC_* at build time. Fall back to the
+          # legacy VITE_* secret names so no secret rotation is required.
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || secrets.VITE_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY || secrets.VITE_SUPABASE_ANON_KEY }}
         run: pnpm run build
 
       - name: Generate contributors_data.json
@@ -136,7 +137,7 @@ jobs:
               sys.exit(0)
 
           contributors.sort(key=lambda x: x["login"].lower())
-          with open("website/dist/contributors_data.json", "w") as f:
+          with open("website/out/contributors_data.json", "w") as f:
               json.dump(contributors, f, indent=2)
           print(f"Generated contributors_data.json ({len(contributors)} contributors)")
           PYEOF
@@ -144,22 +145,21 @@ jobs:
       # Copy installation scripts so they are served from the website
       # (e.g. qwenpaw.agentscope.io/install.sh) instead of raw.githubusercontent.com,
       # which may be blocked by some firewalls.
-      - name: Copy installation scripts to dist
-        run: cp scripts/install.sh scripts/install.ps1 scripts/install.bat website/dist/
+      - name: Copy installation scripts to out
+        run: cp scripts/install.sh scripts/install.ps1 scripts/install.bat website/out/
 
-      # 404.html fallback for unknown paths (real routes from build script).
-      - name: 404 fallback for GitHub Pages
-        run: cp website/dist/index.html website/dist/404.html
+      # Next.js static export already emits out/404.html (from app/not-found.tsx),
+      # which GitHub Pages serves for unknown paths — no manual fallback needed.
 
       - name: Deploy to GitHub Pages
         if: ${{ !inputs.dry_run }}
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: website/dist
+          publish_dir: website/out
           cname: qwenpaw.agentscope.io
 
       - name: Dry-run notice
         if: ${{ inputs.dry_run }}
         run: |
-          echo "DRY-RUN: would deploy website/dist to GitHub Pages (cname qwenpaw.agentscope.io)"
+          echo "DRY-RUN: would deploy website/out to GitHub Pages (cname qwenpaw.agentscope.io)"

@@ -684,8 +684,11 @@ class RpcPeer:
             result = handler(params, notification)
             if inspect.isawaitable(result):
                 await result
-        except Exception as exc:
-            _ = exc
+        except Exception:
+            logger.exception(
+                "Unhandled error in RPC notification handler for method %r",
+                notification.method,
+            )
 
     def _cancel_incoming(self, params: object) -> None:
         """Cancel a running inbound request by protocol request ID."""

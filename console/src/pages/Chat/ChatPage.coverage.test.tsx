@@ -820,6 +820,56 @@ describe("ChatPage coverage", () => {
     expect(capturedOptions).toBeTruthy();
   });
 
+  it("does not reconnect over a direct send awaiting response headers", async () => {
+    const intervals = vi.spyOn(window, "setInterval");
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await act(async () => {});
+    const poll = intervals.mock.calls.find(
+      ([, delay]) => delay === 5000,
+    )![0] as () => void;
+    // The status check can also start just before the chat POST.
+    let finishPoll!: (status: { status: string }) => void;
+    mockGetChatStatus.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishPoll = resolve;
+        }),
+    );
+    act(() => poll());
+    let accept!: (response: Response) => void;
+    vi.mocked(fetch).mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          accept = resolve;
+        }),
+    );
+    const request = capturedOptions.api.fetch({
+      input: [{ role: "user", content: "send once" }],
+      chatSessionId: "test-session",
+    });
+    await waitFor(() => expect(accept).toBeTypeOf("function"));
+    mockGetChatStatus.mockResolvedValue({ status: "running" });
+    vi.mocked(sessionApi.refreshSession).mockResolvedValue({
+      id: "test-session",
+      name: "Running",
+      messages: [],
+      generating: true,
+    });
+    await act(async () => finishPoll({ status: "running" }));
+    await act(async () => poll());
+    expect(mockRuntimeResume).not.toHaveBeenCalled();
+    expect(sessionApi.refreshSession).not.toHaveBeenCalled();
+    await act(async () => {
+      accept(new Response(null, { status: 200 }));
+      await request;
+    });
+    await act(async () => poll());
+    expect(mockRuntimeResume).toHaveBeenCalledOnce();
+  });
+
   it("attaches an externally started run without remounting the chat", async () => {
     const setIntervalSpy = vi.spyOn(window, "setInterval");
     mockGetChatStatus.mockResolvedValue({ status: "running" });
@@ -2513,23 +2563,33 @@ describe("ChatPage coverage", () => {
     },
   );
 
-  it("clears an admitted draft only after the transport accepts it", async () => {
+  it("clears an accepted draft only when the SDK consumes the input", async () => {
     queueFeature.MESSAGE_QUEUE_ENABLED = false;
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
+    renderWithProviders(
+      <>
+        <div className="sender">
+          <textarea aria-label="composer" />
+        </div>
+        <ChatPage />
+      </>,
+      {
+        initialEntries: ["/chat/test-session"],
+      },
+    );
     await screen.findByTestId("chat-ui");
     await act(async () => {});
 
     const draftKey = getDraftStorageKey("default", "test-session");
-    localStorage.setItem(draftKey, "my draft");
+    fireEvent.input(screen.getByRole("textbox", { name: "composer" }), {
+      target: { value: "my draft" },
+    });
     const admission = await capturedOptions.sender.beforeSubmit({
       query: "my draft",
       session_id: "test-session",
       context: { captured: "keep on wire" },
     });
     expect(admission.clear).not.toBe(true);
-    expect(localStorage.getItem(draftKey)).toBe("my draft");
+    expect(localStorage.getItem(draftKey)).toContain("my draft");
 
     const transportData = {
       context: admission.context,
@@ -2551,6 +2611,8 @@ describe("ChatPage coverage", () => {
       channel: "console",
       agent_id: "default",
     });
+    expect(localStorage.getItem(draftKey)).toContain("my draft");
+    capturedOptions.sender.onDraftConsumed("my draft");
     expect(localStorage.getItem(draftKey)).toBeNull();
 
     act(() => {
