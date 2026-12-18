@@ -49,11 +49,26 @@
 
     > :global([class*="-operate-card-header"]) {
       padding-left: 2px;
+
+      > :global([class$="-operate-card-header-icon"]) {
+        font-size: var(--app-icon-md);
+        flex: 0 0 var(--app-icon-md);
+        display: flex;
+        justify-content: center;
+
+        svg {
+          transform: none;
+        }
+      }
+
+      > :global([class$="-operate-card-header-title"]) {
+        font-size: var(--app-font-secondary);
+      }
     }
   }
 
   :global([class$="-operate-card-line-body"]) {
-    margin-left: 10px;
+    margin-left: calc(2px + var(--app-icon-md) / 2);
   }
 }
 
@@ -63,24 +78,32 @@
   width: 100%;
   overflow-anchor: none;
 
-  /* Closed headers add a 1px border; keep both content baselines equal. */
+  // Nested tool and reasoning rows start 2px inside the accordion body.
+  --step-body-inset: calc(8px * var(--app-font-scale));
+
+  :global([class$="-accordion-group-body-open"]) {
+    margin-inline: var(--step-body-inset);
+  }
+
   :global([class$="-accordion-group-header-close"]),
   :global([class$="-accordion-group-header-open"]) {
     min-height: var(--app-icon-button);
     padding-block: calc(6px * var(--app-font-scale));
-    font-size: var(--app-font-caption);
+    gap: 8px;
+    font-size: var(--app-font-secondary);
     line-height: 1.5;
   }
 
   :global([class$="-accordion-group-header-close"]) {
-    padding-left: calc(8px * var(--app-font-scale));
+    // The closed header already has a 1px border.
+    padding-left: calc(var(--step-body-inset) + 1px);
   }
 
   :global([class$="-accordion-group-header-open"]) {
-    padding-left: calc(9px * var(--app-font-scale));
+    padding-left: calc(var(--step-body-inset) + 2px);
   }
 
-  :global([class$="-accordion-group-header-icon"]) {
+  :global([class*="-accordion-group-header-icon"]) {
     width: var(--app-icon-md);
     height: var(--app-icon-md);
     flex: 0 0 var(--app-icon-md);
