@@ -18,6 +18,7 @@ from qwenpaw.portability.providers.qoder import QoderMigrationProvider
 from qwenpaw.portability.providers.qoder_sessions import (
     QoderIndex,
     QoderTranscript,
+    _raw_history_items,
     read_qoder_transcript,
 )
 
@@ -240,3 +241,14 @@ async def test_provider_filters_internal_agent_tool_only_traces(
     assert [item.source_id for item in inventory.sessions] == [visible_id]
     assert inventory.ignored_session_ids == [worker_id]
     assert any("internal Agent/Experts" in item for item in inventory.warnings)
+
+
+@pytest.mark.parametrize("flag", [True, False, "false", None])
+def test_tool_result_requires_explicit_boolean(flag):
+    block = {"type": "tool_result", "tool_use_id": "x", "content": "ok"}
+    if flag is not None:
+        block["is_error"] = flag
+    item = _raw_history_items({"message": {"content": [block]}})[0]
+    assert item.data.get("is_error") is (
+        flag if isinstance(flag, bool) else None
+    )

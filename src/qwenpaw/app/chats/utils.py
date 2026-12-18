@@ -38,6 +38,7 @@ from ...constant import (
     SCROLL_MEMORY_MESSAGE_TAG,
     SYNTHETIC_USER_MESSAGE_TAGS,
 )
+from ...runtime.backends.tool_result import tool_timing
 
 # Maximum characters of a single ``tool_result`` output included in served
 # chat history when ``truncate_oversized_outputs=True``. Tool outputs such as
@@ -881,6 +882,9 @@ def agentscope_msg_to_message(
                     tool_state = tool_state.value
                 if tool_state is not None:
                     output_data["state"] = tool_state
+                if metadata["metadata"].get("third_party_backend"):
+                    timing = tool_timing(block.get("metadata") or {})
+                    output_data.update(timing)
 
                 data_content = DataContent(
                     delta=False,
