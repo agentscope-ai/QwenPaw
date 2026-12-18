@@ -25,7 +25,7 @@ import sqlite3
 import time
 import weakref
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from agentscope.message import Msg, SystemMsg, TextBlock, UserMsg
 from agentscope.model import FinishedReason
@@ -50,6 +50,9 @@ from .history import HistoryStore
 from .serialize import msg_to_entries
 from ..types import DECISION_COMPACTED, ContextWindowUnfitError
 from ...utils.tool_message_utils import _remove_unpaired_tool_messages
+
+if TYPE_CHECKING:
+    from ....config.config import ModelSlotConfig
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +102,8 @@ class ScrollContextManager:
         tool_results_dir: str | None = None,
         recall_loop_guard: Any = None,
         owns_history: bool = True,
+        summary_model: ModelSlotConfig | None = None,
+        summary_fallback_to_conversation: bool = False,
         summary_timeout_seconds: float = 300.0,
     ) -> None:
         self._history = history
@@ -113,6 +118,10 @@ class ScrollContextManager:
         self._session_id = session_id
         self._archive_session_id = archive_session_id or session_id
         self._agent_id = agent_id
+        self._summary_model = summary_model
+        self._summary_fallback_to_conversation = (
+            summary_fallback_to_conversation
+        )
         self._summary_timeout_seconds = summary_timeout_seconds
         # Kept for constructor compatibility with older integrations. Scroll
         # no longer folds live tool results at a fixed byte threshold; it
@@ -1172,17 +1181,15 @@ class ScrollContextManager:
 
     async def _generate_plain_summary(
         self,
-        agent: Any,
+        model: Any,
         prompt: str,
         *,
         max_tokens: int,
         language: str = "en",
     ) -> str:
         """Call the chat model normally; structured output is never used."""
-        if not callable(getattr(agent, "model", None)):
-            return ""
         messages = self._summary_messages(prompt, language)
-        response = await agent.model(
+        response = await model(
             messages=messages,
             tools=None,
             max_tokens=max_tokens,
@@ -1233,7 +1240,7 @@ class ScrollContextManager:
 
     async def _fit_summary_prompt(
         self,
-        agent: Any,
+        model: Any,
         records: _SummaryRecords,
         *,
         mode: SummaryMode,
@@ -1247,7 +1254,7 @@ class ScrollContextManager:
         """Fit evidence using model token accounting, with output reserved."""
         context_size = max(
             1,
-            int(getattr(agent.model, "context_size", 0) or 0),
+            int(getattr(model, "context_size", 0) or 0),
         )
         safety_tokens = max(32, min(1024, context_size // 50))
         input_budget = context_size - output_tokens - safety_tokens
@@ -1270,7 +1277,7 @@ class ScrollContextManager:
                 focus_hint=focus_hint,
                 language=language,
             )
-            tokens = await agent.model.count_tokens(
+            tokens = await model.count_tokens(
                 messages=self._summary_messages(prompt, language),
                 tools=None,
             )
@@ -1371,7 +1378,7 @@ class ScrollContextManager:
 
     async def _validated_summary_attempt(
         self,
-        agent: Any,
+        model: Any,
         prompt: str,
         *,
         output_tokens: int,
@@ -1385,7 +1392,7 @@ class ScrollContextManager:
             raise asyncio.TimeoutError
         plain_text = await asyncio.wait_for(
             self._generate_plain_summary(
-                agent,
+                model,
                 prompt,
                 max_tokens=output_tokens,
                 language=language,
@@ -1481,11 +1488,6 @@ class ScrollContextManager:
             if previous is not None
             else new_span
         )
-        context_size = max(
-            1,
-            int(getattr(agent.model, "context_size", 0) or 0),
-        )
-        output_tokens = max(256, min(4000, context_size // 4))
         durable_contents = await asyncio.to_thread(
             self._durable_folded_result_contents,
             middle,
@@ -1499,13 +1501,26 @@ class ScrollContextManager:
         updated: ContinuationSummary | None = None
         failure: Exception | None = None
         deadline = time.monotonic() + self._summary_timeout_seconds
+        model = agent.model if self._summary_model is None else None
         for attempt in range(2):
             summary_mode: SummaryMode = (
                 "update" if previous is not None else "initial"
             )
             try:
+                if model is None:
+                    from ...model_factory import (
+                        create_model_and_formatter_async,
+                    )
+
+                    model, _ = await create_model_and_formatter_async(
+                        agent_id=self._agent_id,
+                        model_slot_override=self._summary_model,
+                        agent_config=getattr(agent, "_agent_config", None),
+                    )
+                context_size = int(getattr(model, "context_size", 0) or 0)
+                output_tokens = max(256, min(4000, context_size // 4))
                 prompt, new_context = await self._fit_summary_prompt(
-                    agent,
+                    model,
                     summary_records,
                     mode=summary_mode,
                     previous=previous,
@@ -1519,7 +1534,7 @@ class ScrollContextManager:
                 if previous is not None:
                     evidence_text = previous.render() + "\n" + evidence_text
                 updated = await self._validated_summary_attempt(
-                    agent,
+                    model,
                     prompt,
                     output_tokens=output_tokens,
                     language=language,
@@ -1540,14 +1555,24 @@ class ScrollContextManager:
             except _SummaryCandidateError as exc:
                 failure = exc
                 repair_issues = (str(exc) or type(exc).__name__,)
-                if attempt == 0:
-                    self.last_compress["summary_retries"] = 1
             except Exception as exc:  # noqa: BLE001 - provider failure
-                # Authentication, rate-limit, transport, and provider errors
-                # cannot be repaired by asking the same provider again with a
-                # quality prompt. Preserve the previous valid state now.
                 failure = exc
-                break
+                if (
+                    attempt
+                    or not self._summary_fallback_to_conversation
+                    or model is agent.model
+                    or time.monotonic() >= deadline
+                ):
+                    break
+                # Refit the original evidence for the conversation window.
+                logger.warning(
+                    "scroll: summary model failed (%s); trying the "
+                    "conversation model within the remaining budget",
+                    type(exc).__name__,
+                )
+                model = agent.model
+            if attempt == 0:
+                self.last_compress["summary_retries"] = 1
 
         if updated is None:
             self._summary_update_failed = True

@@ -1309,13 +1309,41 @@ class ScrollContextConfig(BaseModel):
         ),
     )
 
+    summary_model: ModelSlotConfig | None = Field(
+        default=None,
+        description=(
+            "Optional chat model for continuation summaries. Defaults to "
+            "the current conversation model."
+        ),
+    )
+    summary_fallback_to_conversation: bool = Field(
+        default=False,
+        description=(
+            "Allow one attempt on the conversation model if the configured "
+            "summary model fails within the shared timeout."
+        ),
+    )
+
+    @field_validator("summary_model")
+    @classmethod
+    def validate_summary_model(
+        cls,
+        slot: ModelSlotConfig | None,
+    ) -> ModelSlotConfig | None:
+        """An incomplete override would silently select the default model."""
+        if slot is not None and (
+            not slot.provider_id.strip() or not slot.model.strip()
+        ):
+            raise ValueError("summary_model requires provider_id and model")
+        return slot
+
     summary_timeout_seconds: float = Field(
         default=300.0,
         gt=0,
         allow_inf_nan=False,
         description=(
             "Total continuation-summary timeout in seconds, including input "
-            "preparation, generation, validation and one quality retry. "
+            "preparation, generation, validation and any retry or fallback. "
             "Increase for slow reasoning models or long conversations."
         ),
     )

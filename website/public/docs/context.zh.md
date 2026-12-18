@@ -279,6 +279,8 @@ scroll 不再有独立的 token 工具结果 cap。所有实时 preview 都使�
       "scroll_config": {
         "db_filename": "history.db",
         "repl_timeout_s": 300,
+        "summary_model": null,
+        "summary_fallback_to_conversation": false,
         "summary_timeout_seconds": 300,
         "history_retention_days": 30,
         "allow_unsandboxed": false,
@@ -307,13 +309,19 @@ scroll 不再有独立的 token 工具结果 cap。所有实时 preview 都使�
 | `scroll_config.db_filename`                      | `"history.db"` | SQLite 文件路径：相对 agent 工作区，或绝对路径（可以在工作区外）。支持 `..`、`~` 和符号链接；反斜杠统一转换为 `/`。升级不移动数据库。备份包含 SQLite 快照；恢复时将数据库放入目标工作区，并更新恢复后的配置。 |
 | `scroll_config.tool_output_token_cap`            | `3000`         | 已废弃且会被忽略；显式配置会输出 warning。请改用 `pruning_recent_msg_max_bytes`。                                                                                                                             |
 | `scroll_config.repl_timeout_s`                   | `300`          | `recall_history_python` 单次调用超时时间。                                                                                                                                                                    |
-| `scroll_config.summary_timeout_seconds`          | `300`          | continuation summary 的总预算（秒），覆盖准备、生成、校验及一次质量重试。必须为有限正数；慢速思考模型或长会话可调大。                                                                                         |
+| `scroll_config.summary_model`                    | `null`         | 用于自动压缩及手动压缩的可选摘要模型。默认使用当前会话模型。                                                                                                                                                  |
+| `scroll_config.summary_fallback_to_conversation` | `false`        | 摘要模型提前失败时，允许用会话模型再试一次。                                                                                                                                                                  |
+| `scroll_config.summary_timeout_seconds`          | `300`          | continuation summary 的总预算（秒），覆盖准备、生成、校验及可能的重试或回退。必须为有限正数；慢速思考模型或长会话可调大。                                                                                     |
 | `scroll_config.history_retention_days`           | `30`           | 自动清理早于该天数的历史行；设为 `0` 表示永久保留。                                                                                                                                                           |
 | `scroll_config.offload_dialog`                   | `false`        | 是否额外写旧版 `dialog/*.jsonl` 归档；`history.db` 仍是真相来源。                                                                                                                                             |
 
+本地模型生成摘要较慢时，可在 `agent.json` 中将 `running.light_context_config.scroll_config.summary_model` 设为已配置的聊天模型，例如 `{"provider_id": "local", "model": "fast-chat"}`。两个字段都必须填写。Scroll 按该模型的上下文窗口裁剪输入并预留输出空间。所选服务商会收到上一份摘要和已归档对话片段（包括工具结果），正常回复仍使用原会话模型。
+
+摘要模型加载或请求失败时，Scroll 默认保留上一份有效摘要。将 `summary_fallback_to_conversation` 设为 `true` 后，可以在剩余时间内按会话模型的窗口重新适配输入，交给会话服务商再试一次。若仅是摘要内容未通过校验，则由同一模型修正一次。超时后直接结束本次更新，不再请求其他模型。
+
 ## 手动压缩
 
-Scroll 和 native 两种策略下，手动 `/compact` 都与普通消息使用相同的模型选择优先级：请求显式覆盖 → 会话模型 → Agent 默认模型 → 全局默认模型。切换会话模型后会立即对手动压缩生效，无需先发送一条普通消息。Scroll 的摘要调用仍会请求关闭 thinking。独立的长期记忆任务继续使用其自身配置的模型策略。
+除非通过 `scroll_config.summary_model` 指定 Scroll 摘要模型，否则 Scroll 和 native 两种策略下，手动 `/compact` 都与普通消息使用相同的模型选择优先级：请求显式覆盖 → 会话模型 → Agent 默认模型 → 全局默认模型。切换会话模型后会立即对手动压缩生效，无需先发送一条普通消息。Scroll 的摘要调用仍会请求关闭 thinking。独立的长期记忆任务继续使用其自身配置的模型策略。
 
 `/compact` 仍然存在。在 Scroll 策略下，它会把符合条件的较早轮次归档到持久历史，同时保留配置指定的近期尾部和活动轮次。真正归档轮次时，Scroll 也会更新 continuation summary。命令回复只报告本次发生的变化，不会在聊天记录中暴露内部驱逐索引、检索 headline 或 continuation state。可以使用 `/compact_str` 查看当前 continuation summary；归档原文仍可通过 Scroll 历史取回。
 

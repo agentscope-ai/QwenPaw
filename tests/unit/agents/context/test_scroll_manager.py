@@ -39,6 +39,7 @@ from qwenpaw.agents.context.scroll.recall_tool import (
 from qwenpaw.agents.context.types import ContextWindowUnfitError, LogEntry
 from qwenpaw.agents.memory.base_memory_manager import BaseMemoryManager
 from qwenpaw.agents.tools.utils import truncate_text_output
+from qwenpaw.config.config import ModelSlotConfig
 from qwenpaw.constant import (
     AUTO_MEMORY_SEARCH_BLOCK_IDS_KEY,
     LOOP_CONTINUATION_MESSAGE_TAG,
@@ -1146,6 +1147,140 @@ async def test_summary_fitting_loads_folded_results_only_once(
     assert "ORIGINAL-OUTCOME-7731" in prompt
 
 
+def _summary_manager(store, monkeypatch, model, **kwargs):
+    slot = ModelSlotConfig(provider_id="local", model="compact")
+    factory = AsyncMock(return_value=(model, None))
+    monkeypatch.setattr(
+        "qwenpaw.agents.model_factory.create_model_and_formatter_async",
+        factory,
+    )
+    return make_manager(store, summary_model=slot, **kwargs), factory
+
+
+async def test_summary_override_uses_own_window_and_repair(store, monkeypatch):
+    old = [user("evidence " * 1000) for _ in range(8)]
+    current = user("continue")
+    agent = FakeAgent([*old, current])
+    conversation = PlainSummaryModel([110000, 1000], [], context_size=128000)
+    agent.model = conversation
+    agent.context_config = _RealisticScrollConfig()
+    agent._split_return = (old, [current])
+    summary = PlainSummaryModel(
+        0,
+        ["invalid", _VALID_CONTINUATION_SUMMARY],
+        context_size=2000,
+    )
+    mgr, factory = _summary_manager(store, monkeypatch, summary)
+
+    await mgr.compress(agent)
+
+    factory.assert_awaited_once_with(
+        agent_id="ag1",
+        model_slot_override=ModelSlotConfig(
+            provider_id="local",
+            model="compact",
+        ),
+        agent_config=None,
+    )
+    assert agent.model is conversation
+    assert not conversation.summary_calls
+    assert not conversation.summary_input_tokens
+    assert len(summary.summary_calls) == 2
+    assert max(summary.summary_input_tokens) > 2000 - 500 - 40
+    for call in summary.summary_calls:
+        assert call["max_tokens"] == 500
+        text = "".join(m.get_text_content() for m in call["messages"])
+        assert len(text) // 20 <= 2000 - 500 - 40
+        assert call["disable_thinking"] is True
+        assert call["tools"] is None
+    assert "Fix provider discovery." in mgr.describe_summary()
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+async def test_summary_provider_failure_opt_in_fallback(
+    store,
+    monkeypatch,
+    fallback,
+):
+    old = [user("fix discovery")]
+    agent = FakeAgent(old)
+    agent.model = PlainSummaryModel(0, [_VALID_CONTINUATION_SUMMARY])
+    summary = FailingSummaryModel(10)
+    summary.context_size = 32000
+    mgr, _ = _summary_manager(
+        store,
+        monkeypatch,
+        summary,
+        summary_fallback_to_conversation=fallback,
+        summary_timeout_seconds=90,
+    )
+    mgr._persist_new(agent)
+    now = 100.0
+    monkeypatch.setattr(
+        scroll_manager_module,
+        "time",
+        SimpleNamespace(monotonic=lambda: now),
+    )
+    budgets = []
+    original = mgr._validated_summary_attempt
+
+    async def record(model, *args, **kwargs):
+        nonlocal now
+        budgets.append((kwargs["timeout"], kwargs["output_tokens"]))
+        now += 60
+        return await original(model, *args, **kwargs)
+
+    monkeypatch.setattr(mgr, "_validated_summary_attempt", record)
+    await mgr._update_continuation_summary(agent, old)
+
+    assert summary.summary_calls == 1
+    assert budgets == ([(90, 4000), (30, 256)] if fallback else [(90, 4000)])
+    assert bool(agent.model.summary_input_tokens) is fallback
+    assert len(agent.model.summary_calls) == int(fallback)
+    assert bool(mgr.describe_summary()) is fallback
+
+
+@pytest.mark.parametrize("failure", ["both", "timeout", "cancel", "setup"])
+async def test_summary_override_preserves_previous(
+    store,
+    monkeypatch,
+    failure,
+):
+    old = [user("fix discovery")]
+    agent = FakeAgent(old)
+    agent.model = FailingSummaryModel(10)
+    summary = PlainSummaryModel(0, [_VALID_CONTINUATION_SUMMARY])
+    mgr, factory = _summary_manager(
+        store,
+        monkeypatch,
+        summary,
+        summary_fallback_to_conversation=failure != "setup",
+    )
+    mgr._persist_new(agent)
+    await mgr._update_continuation_summary(agent, old)
+    previous = mgr.describe_summary()
+    assert previous
+    if failure == "setup":
+        factory.side_effect = ValueError("unknown provider")
+    elif failure == "timeout":
+        mgr._summary_timeout_seconds = 0.05
+        factory.return_value = (HangingSummaryModel(10), None)
+    elif failure == "cancel":
+        factory.return_value = (InterruptedSummaryModel(10), None)
+    else:
+        factory.return_value = (FailingSummaryModel(10), None)
+
+    if failure == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await mgr._update_continuation_summary(agent, old)
+    else:
+        await mgr._update_continuation_summary(agent, old)
+        assert mgr._summary_update_failed
+
+    assert agent.model.summary_calls == int(failure == "both")
+    assert mgr.describe_summary() == previous
+
+
 async def test_summary_retry_shares_configured_budget(
     store: HistoryStore,
     monkeypatch: pytest.MonkeyPatch,
@@ -1218,12 +1353,11 @@ async def test_summary_timeout_covers_prompt_fitting(
 
 async def test_summary_timeout_survives_agentscope_stream_conversion():
     mgr = object.__new__(ScrollContextManager)
-    agent = SimpleNamespace(model=CancelConvertingSummaryModel())
 
     with pytest.raises(asyncio.TimeoutError):
         await asyncio.wait_for(
             mgr._generate_plain_summary(
-                agent,
+                CancelConvertingSummaryModel(),
                 "summarize",
                 max_tokens=256,
             ),
@@ -1233,11 +1367,10 @@ async def test_summary_timeout_survives_agentscope_stream_conversion():
 
 async def test_non_stream_interrupted_summary_propagates_cancellation():
     mgr = object.__new__(ScrollContextManager)
-    agent = SimpleNamespace(model=InterruptedSummaryModel(1000))
 
     with pytest.raises(asyncio.CancelledError):
         await mgr._generate_plain_summary(
-            agent,
+            InterruptedSummaryModel(1000),
             "summarize",
             max_tokens=256,
         )
