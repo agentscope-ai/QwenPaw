@@ -143,6 +143,12 @@ vi.mock("./components", () => ({
   ),
 }));
 
+vi.mock("./components/MCPOAuthSection", () => ({
+  MCPOAuthSection: ({ clientKey }: { clientKey: string }) => (
+    <div data-testid="preset-oauth">{clientKey}</div>
+  ),
+}));
+
 import MCPPageBase from ".";
 
 function MCPPage() {
@@ -311,5 +317,41 @@ describe("MCPPage load recovery", () => {
         url: "https://agent-b.example/mcp",
       }),
     );
+  });
+});
+
+describe("Qichacha preset page lifecycle", () => {
+  it("keeps the authorization handoff across the client-list refresh", async () => {
+    let resolve!: (value: boolean) => void;
+    mocks.createClient.mockReturnValue(
+      new Promise<boolean>((r) => {
+        resolve = r;
+      }),
+    );
+    mocks.useMCP.mockReturnValue(state());
+    const view = render(<MCPPage />);
+    await userEvent.click(
+      screen.getByRole("button", { name: "mcp.qichacha.add" }),
+    );
+    mocks.useMCP.mockReturnValue(state({ loading: true }));
+    view.rerender(<MCPPage />);
+    mocks.useMCP.mockReturnValue(
+      state({
+        clients: [
+          {
+            ...client,
+            key: "qcc-company",
+            transport: "streamable_http",
+            url: "https://agent.qcc.com/mcp/company/stream",
+          },
+        ],
+      }),
+    );
+    view.rerender(<MCPPage />);
+    await act(async () => resolve(true));
+    expect(screen.getByTestId("preset-oauth")).toHaveTextContent("qcc-company");
+    mocks.useMCP.mockReturnValue(state({ agentId: "agent-b" }));
+    view.rerender(<MCPPage />);
+    expect(screen.queryByTestId("preset-oauth")).toBeNull();
   });
 });

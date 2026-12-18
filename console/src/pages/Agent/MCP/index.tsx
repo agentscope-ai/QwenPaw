@@ -7,6 +7,7 @@ import InlineHelp from "@/components/InlineHelp";
 import { LockKeyhole, Plus, Server, Search } from "lucide-react";
 import type { MCPClientInfo } from "../../../api/types";
 import { MCPClientCard } from "./components";
+import { QichachaPreset } from "./components/QichachaPreset";
 import { useMCP } from "./useMCP";
 import { useMCPPlugin } from "./useMCPPlugin";
 import { useTranslation } from "react-i18next";
@@ -511,6 +512,13 @@ function MCPPage({
               }
             />
           )}
+          <QichachaPreset
+            key={agentId}
+            clients={clients}
+            readOnly={readOnly || loading}
+            createClient={createClient}
+            onRefresh={refreshClients}
+          />
           {loading ? null : clients.length === 0 &&
             providerServers.length === 0 ? (
             <div className={styles.emptyState}>

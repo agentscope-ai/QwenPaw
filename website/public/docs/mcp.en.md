@@ -452,3 +452,23 @@ Built-in tool configurations are stored in the `tools.builtin_tools` field of `a
 | `async_execution` | bool   | `false` | Whether to execute the tool asynchronously (currently only `execute_shell_command` supports this)                                                                 |
 
 > **Tip:** Tool configuration is typically managed through the Console (**Agent → Tools**) without manually editing `agent.json`.
+
+### Qichacha OAuth preset
+
+In **Agent → MCP**, select **Qichacha · Enterprise data → Add and configure
+OAuth**, then authorize in the system browser. The MCP plugin must be active.
+The preset uses one Streamable HTTP endpoint,
+`https://agent.qcc.com/mcp/company/stream`, and the existing native OAuth flow;
+no API Key is requested. An existing connection with the same transport and
+exact URL is reused without changing its configuration or access policy.
+
+After authorization, review the connection's available tools and access
+permissions. Directory size and historical-data access depend on the provider's
+account entitlements; the preset does not pin a tool count or add legacy servers.
+This convenience entry is not an AgentScope marketplace listing and does not
+change the runtime's tool selection or model-context loading behavior.
+
+If the provider reports a missing `resource` authorization parameter, the card
+cannot resolve that protocol error. Native OAuth resource binding must be
+supported by the client/provider before authorization can complete. Do not paste
+credentials into the URL or use an API Key as a substitute for this OAuth flow.
