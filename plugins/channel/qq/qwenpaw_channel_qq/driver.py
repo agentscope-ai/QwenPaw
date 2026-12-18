@@ -9,6 +9,7 @@ import logging
 import re
 import uuid
 
+from qwenpaw.channel_protocol.errors import ProtocolValidationError
 from qwenpaw.channel_protocol.models import InboundEvent
 from qwenpaw.channel_protocol.response_lifecycle import ResponseResourceRef
 from qwenpaw.channel_protocol.response_policy import (
@@ -117,7 +118,10 @@ class QQDriver(SharedResponseDriver):
             for key, value in route.items()
             if key in {"sender_id", "group_openid", "channel_id", "guild_id"}
         ):
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
+            raise ProtocolValidationError(
+                "OUTBOUND_TARGET_UNKNOWN",
+                reason_code="OUTBOUND_TARGET_UNKNOWN",
+            )
         route.update(
             session_id=str(
                 meta.get("session_id")

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import uuid
 
+from qwenpaw.channel_protocol.errors import ProtocolValidationError
 from qwenpaw.channel_protocol.models import InboundEvent
 from qwenpaw.channel_protocol.response_policy import (
     ResponsePolicy,
@@ -81,7 +82,10 @@ class MQTTDriver(SharedResponseDriver):
         meta = dict(params.get("meta") or {})
         target = self._target(params["to_handle"], meta)
         if not target:
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
+            raise ProtocolValidationError(
+                "OUTBOUND_TARGET_UNKNOWN",
+                reason_code="OUTBOUND_TARGET_UNKNOWN",
+            )
         handle = "mqtt:reply:" + uuid.uuid4().hex
         await self._persist_route(handle, {"client_id": target})
         return {"response_handle": handle}

@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import uuid
 
+from qwenpaw.channel_protocol.errors import ProtocolValidationError
 from qwenpaw.channel_protocol.models import InboundEvent
 from qwenpaw.channel_protocol.response_policy import (
     ResponsePolicy,
@@ -91,7 +92,10 @@ class DiscordDriver(SharedResponseDriver):
         self._require_connected()
         route = self._target(params["to_handle"], params.get("meta") or {})
         if not route:
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
+            raise ProtocolValidationError(
+                "OUTBOUND_TARGET_UNKNOWN",
+                reason_code="OUTBOUND_TARGET_UNKNOWN",
+            )
         handle = "discord:reply:" + uuid.uuid4().hex
         native_channel = (params.get("meta") or {}).get("channel_id")
         if native_channel:

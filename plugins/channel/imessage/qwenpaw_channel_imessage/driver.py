@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import uuid
 
+from qwenpaw.channel_protocol.errors import ProtocolValidationError
 from qwenpaw.channel_protocol.models import InboundEvent
 from qwenpaw.channel_protocol.response_lifecycle import ResponseResourceRef
 from qwenpaw.channel_protocol.response_policy import (
@@ -82,7 +83,10 @@ class IMessageDriver(SharedResponseDriver):
         if session.startswith("imessage:"):
             sender = session.removeprefix("imessage:")
         if not sender.strip():
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
+            raise ProtocolValidationError(
+                "OUTBOUND_TARGET_UNKNOWN",
+                reason_code="OUTBOUND_TARGET_UNKNOWN",
+            )
         return {
             "sender": sender,
             "bot_prefix": str(meta.get("bot_prefix") or ""),
