@@ -26,7 +26,7 @@ import { MemoryModelChoice } from "./MemoryModelChoice";
 const AUTO_FIN_MAX_WINDOW_HOURS = 168;
 
 export function ReMeLightMemoryCard() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { message, modal } = useAppMessage();
   const form = Form.useFormInstance();
   const scheduleSave = useConfigAutoSave();
@@ -808,6 +808,20 @@ export function ReMeLightMemoryCard() {
             >
               <SchedulePicker disabled={!dreamCronEnabled} />
             </SettingsField>
+            {runtime && (
+              <div>
+                {t("agentConfig.lastDreamSuccess")}{" "}
+                {runtime.last_dream_success_at ? (
+                  <time dateTime={runtime.last_dream_success_at}>
+                    {new Date(runtime.last_dream_success_at).toLocaleString(
+                      i18n.language,
+                    )}
+                  </time>
+                ) : (
+                  t("agentConfig.noDreamSuccess")
+                )}
+              </div>
+            )}
             <div className={styles.memoryToggleRow}>
               <div>
                 <strong>{t("agentConfig.memoryNotifyTitle")}</strong>

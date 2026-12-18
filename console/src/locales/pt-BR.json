@@ -1523,9 +1523,11 @@
     "scheduleTimezone": "Fuso horário",
     "cronType": "Frequência",
     "cronTypeHourly": "A cada hora",
+    "cronHourInterval": "Intervalo em horas",
+    "cronMinuteOfHour": "Minuto de cada hora",
     "cronTypeDaily": "Diário",
     "cronTypeWeekly": "Semanal",
-    "cronTypeCustom": "Personalizado",
+    "cronTypeCustom": "Personalizado (cron)",
     "cronTime": "Horário",
     "cronDaysOfWeek": "Dias da semana",
     "cronDayMon": "Segunda-feira",
@@ -2808,6 +2810,8 @@
     "openDirectory": "Abrir {{name}}"
   },
   "agentConfig": {
+    "lastDreamSuccess": "Última execução bem-sucedida do Dream",
+    "noDreamSuccess": "Nenhum registro",
     "title": "Configuracao",
     "projectDirectoryTitle": "Workspace padrão do Agent",
     "projectDirectoryDescription": "Workspace padrão do Agent usado para arquivos e comandos.",

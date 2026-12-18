@@ -14,7 +14,7 @@ concurrent writes — already fixed upstream).
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -152,6 +152,42 @@ async def test_service_job_uses_scheduler_jitter(
     assert job.trigger.jitter == 60
     callback.assert_not_awaited()
     await mgr.stop()
+
+
+@pytest.mark.asyncio
+async def test_start_coalesces_missed_dream_runs(manager: CronManager):
+    now = datetime.now(timezone.utc)
+    # Keep the regular daily occurrence away from the test window.
+    cron = f"0 {(now.hour + 1) % 24} * * *"
+    completed = asyncio.Event()
+    catch_up = AsyncMock(side_effect=completed.set)
+    on_time = AsyncMock()
+    manager._workspace.memory_manager.list_cron_jobs.return_value = [
+        ServiceCronJob(
+            key="dream",
+            cron=cron,
+            callback=catch_up,
+            timezone="UTC",
+            catch_up_since=now - timedelta(days=3),
+        ),
+        ServiceCronJob(
+            key="recent",
+            cron=cron,
+            callback=on_time,
+            timezone="UTC",
+            catch_up_since=now,
+        ),
+    ]
+    await manager.start()
+    try:
+        await asyncio.wait_for(completed.wait(), timeout=5)
+        catch_up.assert_awaited_once()
+        on_time.assert_not_awaited()
+        job = manager._scheduler.get_job("_service:memory:dream")
+        assert job.next_run_time > now
+        assert job.next_run_time.minute == 0
+    finally:
+        await manager.stop()
 
 
 @pytest.mark.asyncio
