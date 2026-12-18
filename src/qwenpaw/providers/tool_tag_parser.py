@@ -255,7 +255,19 @@ def _parse_single_tool_call(raw_text: str) -> ParsedToolCall | None:
             try:
                 arguments = json.loads(arguments)
             except (json.JSONDecodeError, TypeError):
-                arguments = {}
+                # A malformed arguments string must not silently become an
+                # empty argument set — reject the call instead.
+                logger.warning(
+                    "Tool call 'arguments' is not valid JSON: %s",
+                    stripped[:200],
+                )
+                return None
+        if not isinstance(arguments, dict):
+            logger.warning(
+                "Tool call 'arguments' must be an object: %s",
+                stripped[:200],
+            )
+            return None
 
         return ParsedToolCall(
             id=_generate_call_id(),
@@ -397,18 +409,6 @@ class StreamingToolCallEvent:
     call: ParsedToolCall | None = None
 
 
-class _StreamClock:
-    """Shared arrival-position counter for one response's streams.
-
-    The text and the thinking parsers record positions from the same
-    clock, so a fragment held by one stream can be compared against a
-    call completed by the other (#9052 review).
-    """
-
-    def __init__(self) -> None:
-        self.value = 0
-
-
 # Tokens the XML body scanner reacts to. ``<tool_call>`` is included so a
 # nested structural open tag can be told apart from markup quoted inside
 # a parameter value.
@@ -469,11 +469,14 @@ class StreamingToolCallParser:
     dropping unterminated calls.
     """
 
-    def __init__(self, clock: _StreamClock | None = None) -> None:
-        self._clock = clock if clock is not None else _StreamClock()
+    def __init__(self) -> None:
         self._buffer = ""
-        # Absolute arrival position of self._buffer[0] in the response.
+        # Offset of self._buffer[0] within this stream's content. Event
+        # positions are stream-local on purpose: arrival interleaving
+        # between the text and thinking streams depends on chunk
+        # boundaries, so only same-stream offsets are chunk-invariant.
         self._buffer_pos = 0
+        self._stream_pos = 0
         self._in_tool = False
         self._scan_from = 0
         # Body format: None until the first non-whitespace body character
@@ -485,10 +488,17 @@ class StreamingToolCallParser:
         self._json_escaped = False
         # XML parameter-value tracking over the buffered body.
         self._xml_in_value = False
+        # Buffer index of an undecided ``</tool_call>`` inside a
+        # parameter value (lenient shorthand vs literal content), or None.
+        self._xml_pending_close: int | None = None
         # Markdown fence tracking for the text state.
         self._fence_in = False
         self._fence_at_line_start = True
         self._fence_backticks = 0
+        # Inline code spans (single-line backtick runs of length 1-2):
+        # markup inside a span stays literal.
+        self._inline_ticks = 0
+        self._inline_run = 0
 
     # -- JSON body scanning ---------------------------------------------
 
@@ -507,44 +517,62 @@ class StreamingToolCallParser:
                 self._json_in_string = True
         self._json_pos = max(self._json_pos, upto)
 
-    # -- Markdown fence scanning -----------------------------------------
+    # -- Markdown fence / inline-code scanning ----------------------------
 
-    def _fence_step(self, ch: str) -> None:
-        """Fold one text character into the Markdown fence state."""
+    def _text_step(self, ch: str) -> None:
+        """Fold one text character into the fence and inline-code state.
+
+        A backtick run of 3+ at a line start toggles a fence; a run of
+        1-2 opens an inline code span (single-line) whose content stays
+        literal. Inline spans never cross a newline."""
         if ch == "\n":
+            self._inline_ticks = 0
+            self._inline_run = 0
             self._fence_at_line_start = True
             self._fence_backticks = 0
             return
-        if not self._fence_at_line_start:
+        if self._inline_ticks:
+            # Inside an inline span: a backtick run of the opening length
+            # closes it; everything else is literal content.
+            if ch == "`":
+                self._inline_run += 1
+                if self._inline_run == self._inline_ticks:
+                    self._inline_ticks = 0
+                    self._inline_run = 0
+                    self._fence_at_line_start = False
+            else:
+                self._inline_run = 0
             return
         if ch == "`":
             self._fence_backticks += 1
-            if self._fence_backticks == 3:
+            if self._fence_at_line_start and self._fence_backticks == 3:
                 self._fence_in = not self._fence_in
                 self._fence_backticks = 0
                 self._fence_at_line_start = False
             return
+        if self._fence_backticks in (1, 2):
+            # The run ended below fence length: it opened an inline span
+            # instead, and the current character is span content.
+            self._inline_ticks = self._fence_backticks
+            self._inline_run = 0
+            self._fence_backticks = 0
+            self._fence_at_line_start = False
+            return
+        self._fence_backticks = 0
         if ch not in (" ", "\t"):
             self._fence_at_line_start = False
-            self._fence_backticks = 0
 
-    def _fence_hold_len(self, text: str) -> int:
-        """Trailing backtick run length (≤2) that may still grow into a
-        fence marker, i.e. the run sits at a line start (indent allowed).
-        The run's characters are not yet folded into the fence state."""
+    def _backtick_hold_len(self, text: str) -> int:
+        """Trailing backtick run length (≤2) held back from the visible
+        text: the run may still grow into a fence marker or open an
+        inline span whose content must stay literal. The run's characters
+        are not yet folded into the fence state."""
         run = 0
         i = len(text)
         while i > 0 and text[i - 1] == "`" and run < 2:
             run += 1
             i -= 1
-        if run == 0:
-            return 0
-        while i > 0 and text[i - 1] in (" ", "\t"):
-            i -= 1
-        at_line_start = (
-            self._fence_at_line_start if i == 0 else text[i - 1] == "\n"
-        )
-        return run if at_line_start else 0
+        return run
 
     # -- shared helpers ---------------------------------------------------
 
@@ -555,6 +583,7 @@ class StreamingToolCallParser:
         self._json_in_string = False
         self._json_escaped = False
         self._xml_in_value = False
+        self._xml_pending_close = None
 
     def _abandon_as_text(
         self,
@@ -614,9 +643,11 @@ class StreamingToolCallParser:
         i = 0
         n = len(self._buffer)
         while i < n:
-            if not self._fence_in and self._buffer.startswith(
-                TOOL_CALL_START,
-                i,
+            if (
+                not self._fence_in
+                and not self._inline_ticks
+                and self._fence_backticks == 0
+                and self._buffer.startswith(TOOL_CALL_START, i)
             ):
                 if visible:
                     events.append(
@@ -631,18 +662,19 @@ class StreamingToolCallParser:
                 self._in_tool = True
                 self._reset_body_state()
                 return
-            self._fence_step(self._buffer[i])
+            self._text_step(self._buffer[i])
             visible.append(self._buffer[i])
             i += 1
-        # No open tag: hold a trailing partial open tag (outside fences)
-        # or a trailing backtick run that may grow into a fence marker,
-        # and emit the rest.
+        # No open tag: hold a trailing partial open tag (outside fences
+        # and inline spans) or a trailing backtick run that may still
+        # grow into a fence marker or open an inline span, and emit the
+        # rest.
         hold_open = (
             len(_longest_tool_call_prefix_suffix(self._buffer))
-            if not self._fence_in
+            if not self._fence_in and not self._inline_ticks
             else 0
         )
-        hold = max(hold_open, self._fence_hold_len(self._buffer))
+        hold = max(hold_open, self._backtick_hold_len(self._buffer))
         emitted = "".join(visible)
         if hold:
             emitted = emitted[: len(emitted) - hold]
@@ -727,17 +759,25 @@ class StreamingToolCallParser:
             token = match.group(0)
             if token == "</tool_call>":
                 if self._xml_in_value:
-                    # Part of the value iff the value closes explicitly
-                    # later (explicit inner closing tags take precedence
-                    # over the lenient shorthand); otherwise it is the
-                    # terminator.
-                    if _XML_EXPLICIT_CLOSE_RE.search(
+                    # Lenient shorthand vs literal content: if the very
+                    # next structural token opens a new call, this close
+                    # is the terminator; any other structural token means
+                    # the value continues and the close is literal. The
+                    # lookahead never crosses into the next call.
+                    next_token = _XML_BODY_TOKEN_RE.search(
                         self._buffer,
                         match.end(),
-                    ):
+                    )
+                    if next_token is None:
+                        # Undecided — hold; finalize resolves it as the
+                        # lenient terminator.
+                        self._xml_pending_close = match.start()
+                        return
+                    if next_token.group(0) != "<tool_call>":
+                        self._xml_pending_close = None
                         self._scan_from = match.end()
                         continue
-                    return  # undecided — hold the decision
+                self._xml_pending_close = None
                 self._complete_call(events, self._buffer[: match.start()])
                 self._buffer = self._buffer[match.end() :]
                 self._buffer_pos += match.end()
@@ -762,8 +802,8 @@ class StreamingToolCallParser:
 
     def feed(self, chunk: str) -> list[StreamingToolCallEvent]:
         events: list[StreamingToolCallEvent] = []
-        base = self._clock.value
-        self._clock.value += len(chunk)
+        base = self._stream_pos
+        self._stream_pos += len(chunk)
         if not self._buffer:
             self._buffer_pos = base
         self._buffer += chunk
@@ -779,8 +819,25 @@ class StreamingToolCallParser:
         return events
 
     def finalize(self) -> list[StreamingToolCallEvent]:
+        """Flush held text and resolve pending state at stream end.
+
+        Held ordinary text — including an open tag whose body never
+        revealed a format — is delivered literally. An XML block held on
+        an undecided close completes as lenient shorthand (the model did
+        emit a terminator). A JSON body or an XML body whose terminator
+        never arrived is dropped: incomplete calls must not execute.
+        """
         events: list[StreamingToolCallEvent] = []
-        if self._buffer and not self._in_tool:
+        if self._in_tool:
+            if self._format is None:
+                self._abandon_as_text(events, len(self._buffer))
+            elif self._format == "xml" and self._xml_pending_close is not None:
+                self._complete_call(
+                    events,
+                    self._buffer[: self._xml_pending_close],
+                )
+            # else: unterminated body — dropped.
+        elif self._buffer:
             events.append(
                 StreamingToolCallEvent(
                     kind="text",

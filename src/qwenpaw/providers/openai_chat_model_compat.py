@@ -28,7 +28,6 @@ from .tool_tag_parser import (
     ParsedToolCall,
     StreamingToolCallEvent,
     StreamingToolCallParser,
-    _StreamClock,
 )
 from ..utils.tool_call_extra import (
     attach_transient_tool_call_extra,
@@ -45,12 +44,14 @@ def _visible_stream_text(
     first_call_position: int | None,
 ) -> tuple[str, int | None]:
     """Apply one stream's events: collect validated calls and return the
-    text visible under the response-wide visibility rule (#9052 review).
+    text visible under the per-stream visibility rule (#9052 review).
 
-    Only validated calls suppress text, and visibility is decided from
-    the original arrival position of the text, so a fragment buffered
-    before a call still gets delivered when it resolves later. The same
-    logic drives live streaming and finalization.
+    Only validated calls suppress text, and only within their own
+    stream: arrival interleaving between the text and thinking streams
+    depends on chunk boundaries, so same-stream content offsets are the
+    only chunk-invariant basis for visibility. A fragment buffered
+    before a same-stream call still gets delivered when it resolves
+    later. The same logic drives live streaming and finalization.
     """
     delivered = ""
     for event in events:
@@ -1017,19 +1018,18 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
         # when the provider never emitted native tool calls, so a markup
         # tail after a native call cannot duplicate it. An unterminated
         # call is dropped — incomplete calls must not execute.
-        # One shared arrival clock: positions record where each fragment
-        # or completed call arrived in the response across both streams,
-        # so a held fragment can be compared against a call completed
-        # later (#9052 review).
-        clock = _StreamClock()
-        text_parser = StreamingToolCallParser(clock)
-        think_parser = StreamingToolCallParser(clock)
-        # Validated calls in completion order; the earliest call position
-        # decides text visibility response-wide. Only validated calls
-        # suppress text, so an invalid block neither executes nor hides
-        # the reply around it.
+        # Each parser records stream-local content offsets: arrival
+        # interleaving between the streams depends on chunk boundaries,
+        # so visibility is decided per stream (#9052 review).
+        text_parser = StreamingToolCallParser()
+        think_parser = StreamingToolCallParser()
+        # Validated calls pooled for commit; per-stream first-call
+        # positions decide that stream's text visibility. Only validated
+        # calls suppress text, so an invalid block neither executes nor
+        # hides the reply around it.
         candidates: list[tuple[str, ParsedToolCall]] = []
-        first_call_position: int | None = None
+        text_first_call_position: int | None = None
+        think_first_call_position: int | None = None
         native_seen = False
         # Original identity for synthetic chunks (#9052 review): the base
         # stream accumulator adopts every non-last chunk's id, so a fresh
@@ -1134,11 +1134,14 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
                     events = think_parser.feed(
                         _battr(block, "thinking") or "",
                     )
-                    delivered, first_call_position = _visible_stream_text(
+                    (
+                        delivered,
+                        think_first_call_position,
+                    ) = _visible_stream_text(
                         events,
                         "thinking",
                         candidates,
-                        first_call_position,
+                        think_first_call_position,
                     )
                     _bset(block, "thinking", delivered)
                 elif btype == "text":
@@ -1147,11 +1150,14 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
                     )
                     text = _battr(block, "text") or ""
                     events = text_parser.feed(text)
-                    delivered, first_call_position = _visible_stream_text(
+                    (
+                        delivered,
+                        text_first_call_position,
+                    ) = _visible_stream_text(
                         events,
                         "text",
                         candidates,
-                        first_call_position,
+                        text_first_call_position,
                     )
                     _bset(block, "text", delivered)
                     # Text delivered after a recovered call stays
@@ -1176,19 +1182,23 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
         # chunks reuse the original response id: the base stream
         # accumulator adopts every non-last chunk's id, so a fresh id here
         # would overwrite the real response id.
-        think_tail, first_call_position = _visible_stream_text(
+        think_tail, think_first_call_position = _visible_stream_text(
             think_parser.finalize(),
             "thinking",
             candidates,
-            first_call_position,
+            think_first_call_position,
         )
-        text_tail, first_call_position = _visible_stream_text(
+        text_tail, text_first_call_position = _visible_stream_text(
             text_parser.finalize(),
             "text",
             candidates,
-            first_call_position,
+            text_first_call_position,
         )
         if not native_seen:
+            # Commit in content order, which is chunk-invariant where
+            # arrival order is not: reasoning-phase (thinking) calls
+            # precede reply-phase (text) calls, each in stream order.
+            candidates.sort(key=lambda item: 0 if item[0] == "thinking" else 1)
             recovered_tool_calls: list[ToolCallBlock] = []
             for source, parsed_call in candidates:
                 if source == "thinking":

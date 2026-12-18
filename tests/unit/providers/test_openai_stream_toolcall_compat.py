@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from itertools import zip_longest
 from types import SimpleNamespace
 from typing import Any
 
@@ -793,8 +794,10 @@ async def test_invalid_body_dropped_without_losing_neighbors() -> None:
     assert _recovered_names(responses)[0] == "A"
 
 
-async def test_recovered_calls_keep_stream_order_and_source_prefixes() -> None:
-    """Candidates commit in stream order with per-source id prefixes."""
+async def test_recovered_calls_keep_content_order_and_source_prefixes() -> None:
+    """Candidates commit in content order — reasoning-phase calls first,
+    then reply-phase calls, each in stream order — which is invariant to
+    chunk boundaries; per-source id prefixes are preserved."""
     model = CompatHarnessOpenAIChatModel(
         credential=OpenAICredential(
             api_key="sk-test",
@@ -821,10 +824,10 @@ async def test_recovered_calls_keep_stream_order_and_source_prefixes() -> None:
         for block in response.content
         if isinstance(block, ToolCallBlock)
     ]
-    assert [block.name for block in blocks] == ["A", "B", "C"]
+    assert [block.name for block in blocks] == ["B", "A", "C"]
     assert [block.id for block in blocks] == [
-        "text_call_0",
         "think_call_0",
+        "text_call_0",
         "text_call_1",
     ]
 
@@ -1120,3 +1123,171 @@ async def test_fenced_markdown_example_is_not_executed() -> None:
     leaked = "".join(_leaked_texts(responses))
     assert '<tool_call>{"name":"fenced","arguments":{}}</tool_call>' in leaked
     assert leaked.endswith("Done")
+
+
+_ROUND4_SCENARIOS = {
+    "json-valid": (
+        '<tool_call>{"name":"a","arguments":{"x":1}}</tool_call>',
+        ["a"],
+    ),
+    "json-malformed-args-string": (
+        '<tool_call>{"name":"a","arguments":"{\\"x\\":1"}</tool_call>',
+        [],
+    ),
+    "json-non-object-args": (
+        '<tool_call>{"name":"a","arguments":42}</tool_call>',
+        [],
+    ),
+    "json-incomplete": (
+        '<tool_call>{"name":"a","arguments":{"x":',
+        [],
+    ),
+    "json-consecutive": (
+        '<tool_call>{"name":"a","arguments":{}}</tool_call>'
+        '<tool_call>{"name":"b","arguments":{}}</tool_call>',
+        ["a", "b"],
+    ),
+    "xml-strict": (
+        "<tool_call><function=w>\n"
+        "<parameter=x>1</parameter>\n"
+        "</function></tool_call>",
+        ["w"],
+    ),
+    "xml-shorthand-consecutive": (
+        "<tool_call><function=a><parameter=x>1</tool_call>"
+        "<tool_call><function=b><parameter=y>2</parameter></function>"
+        "</tool_call>",
+        ["a", "b"],
+    ),
+    "xml-literal-close-in-value": (
+        "<tool_call><function=w>\n"
+        "<parameter=content>see </tool_call> tag</parameter>\n"
+        "</function></tool_call>",
+        ["w"],
+    ),
+    "xml-incomplete": (
+        "<tool_call><function=a><parameter=x>1",
+        [],
+    ),
+    "prose-mentions-tag": (
+        "Start with <tool_call> and supply the name.",
+        [],
+    ),
+    "inline-code-example": (
+        'run `<tool_call>{"name":"x","arguments":{}}</tool_call>` here',
+        [],
+    ),
+    "fenced-example": (
+        "Example:\n"
+        "```xml\n"
+        '<tool_call>{"name":"f","arguments":{}}</tool_call>\n'
+        "```\n"
+        "Done",
+        [],
+    ),
+}
+
+
+@pytest.mark.parametrize("scenario", sorted(_ROUND4_SCENARIOS))
+async def test_recovery_matrix_is_invariant_to_chunk_boundaries(
+    scenario: str,
+) -> None:
+    """The round-4 verification matrix (#9052 review): valid, malformed,
+    incomplete and consecutive JSON/XML calls, Markdown examples and
+    literal tags in ordinary text — the same delivery for every chunk
+    partition, and the expected calls for each scenario."""
+    markup, expected = _ROUND4_SCENARIOS[scenario]
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+    mid = len(markup) // 2
+    partitions = (
+        [markup],
+        list(markup),
+        [markup[:mid], markup[mid:]],
+    )
+    results = []
+    for parts in partitions:
+        responses = await model.parse_stream_for_test(
+            datetime.now(),
+            FakeAsyncStream([_make_chunk(content=part) for part in parts]),
+        )
+        results.append(
+            (
+                _recovered_names(responses),
+                "".join(_leaked_texts(responses)),
+            ),
+        )
+    base = results[0]
+    assert all(result == base for result in results), (scenario, results)
+    assert base[0] == expected, (scenario, base)
+
+
+async def test_two_stream_delivery_is_invariant_to_chunk_boundaries() -> None:
+    """Interleaved text and thinking streams deliver the same visibility
+    and the same call set for every chunk boundary (#9052 review):
+    visibility is per stream, and calls commit in content order."""
+    text_content = (
+        '1 < then <tool_call>{"name":"t","arguments":{}}</tool_call> tail'
+    )
+    think_content = (
+        'why <tool_call>{"name":"k","arguments":{}}</tool_call> post'
+    )
+    model = CompatHarnessOpenAIChatModel(
+        credential=OpenAICredential(
+            api_key="sk-test",
+            base_url="https://api.openai.com/v1",
+        ),
+        model="dummy",
+        stream=True,
+    )
+    results = []
+    for width in (0, 7):
+        if width == 0:
+            tparts = [text_content]
+            kparts = [think_content]
+        else:
+            tparts = [
+                text_content[i : i + width]
+                for i in range(0, len(text_content), width)
+            ]
+            kparts = [
+                think_content[i : i + width]
+                for i in range(0, len(think_content), width)
+            ]
+        chunks = [
+            _make_chunk(content=tpart, reasoning_content=kpart)
+            for tpart, kpart in zip_longest(tparts, kparts, fillvalue="")
+        ]
+        responses = await model.call_stream_for_test(FakeAsyncStream(chunks))
+        finals = [response for response in responses if response.is_last]
+        assert len(finals) == 1
+        final = finals[0]
+        think_texts = "".join(
+            block.thinking
+            for block in final.content
+            if isinstance(block, ThinkingBlock)
+        )
+        text_texts = "".join(
+            block.text
+            for block in final.content
+            if isinstance(block, TextBlock)
+        )
+        calls = [
+            (block.name, block.id)
+            for block in final.content
+            if isinstance(block, ToolCallBlock)
+        ]
+        results.append((think_texts, text_texts, calls))
+    base = results[0]
+    assert all(result == base for result in results), results
+    assert base == (
+        "why ",
+        "1 < then ",
+        [("k", "think_call_0"), ("t", "text_call_0")],
+    )
