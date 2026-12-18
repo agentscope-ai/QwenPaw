@@ -1232,9 +1232,18 @@ async def test_interrupt_reload_retains_blocked_terminal_until_public_retry(
 
 
 @pytest.mark.parametrize("operation", ["stop", "reload", "unload"])
+@pytest.mark.parametrize(
+    ("prefix", "final_text"),
+    [
+        ("visible-prefix", "visible-prefix"),
+        ("nvapi-fake", "[REDACTED]"),
+    ],
+)
 async def test_lifecycle_interrupt_closes_started_stream_once(
     tmp_path,
     operation,
+    prefix,
+    final_text,
 ):
     import json
 
@@ -1249,8 +1258,8 @@ async def test_lifecycle_interrupt_closes_started_stream_once(
         )
         .replace(
             '                if "hold-first" in text:',
-            """                yield ModelChunk(
-                    (ContentBlock(text='visible-prefix'),), id='answer',
+            f"""                yield ModelChunk(
+                    (ContentBlock(text={prefix!r}),), id='answer',
                 )
                 if 'hold-first' in text:""",
         )
@@ -1300,7 +1309,9 @@ async def test_lifecycle_interrupt_closes_started_stream_once(
         assert [row["status"] for row in rows if row["phase"] == "end"] == [
             "cancelled",
         ]
-        assert rows[-1]["text"] == "visible-prefix"
+        assert rows[-1]["text"] == final_text
+        if prefix != final_text:
+            assert all(prefix not in row["text"] for row in rows)
         events = json.loads((data / "events.json").read_text())
         assert [(event["phase"], event["status"]) for event in events] == [
             ("start", "running"),
