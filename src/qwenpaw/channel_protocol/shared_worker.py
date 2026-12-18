@@ -62,16 +62,26 @@ class ChannelRuntime:
     initial_state = "connecting"
     failed_state = "failed"
 
-    def requirements(self, boot, packet):
-        """Read pinned declarations before dependency observation or imports."""
+    def __init__(self) -> None:
+        self._verified_contract: tuple[Any, ...] | None = None
+
+    def _load_and_verify_contract(self, boot, packet):
+        """Load and validate descriptor and requirements once per runtime."""
         from .shared import SharedChannelDescriptor
 
-        root = Path(packet["code_root"])
-        if boot._hash_code_root(root) != packet["source_revision"]:
-            raise boot.BootstrapError(
-                "SOURCE_REVISION_MISMATCH",
-                "source mismatch",
-            )
+        verify_digest = bool(packet.get("verify_source_digest", True))
+        if not verify_digest and self._verified_contract is not None:
+            return self._verified_contract
+        root = boot._absolute_existing_directory(
+            packet["code_root"],
+            "code_root",
+        )
+        if verify_digest:
+            if boot._hash_code_root(root) != packet["source_revision"]:
+                raise boot.BootstrapError(
+                    "SOURCE_REVISION_MISMATCH",
+                    "source mismatch",
+                )
         path = boot._absolute_existing_file(
             packet["descriptor_path"],
             "descriptor_path",
@@ -81,7 +91,37 @@ class ChannelRuntime:
                 "DESCRIPTOR_OUTSIDE_CODE_ROOT",
                 "descriptor outside root",
             )
-        return SharedChannelDescriptor.load(path).read_requirements(root, path)
+        descriptor = SharedChannelDescriptor.load(path)
+        expected_descriptor = packet.get("expected_descriptor")
+        if (
+            expected_descriptor is not None
+            and descriptor.to_mapping() != expected_descriptor
+        ):
+            reason = (
+                "SOURCE_REVISION_MISMATCH"
+                if verify_digest
+                else "DESCRIPTOR_CHANGED"
+            )
+            raise boot.BootstrapError(reason, "descriptor mismatch")
+        requirements = descriptor.read_requirements(root, path)
+        expected_requirements = packet.get("expected_requirements")
+        if expected_requirements is not None and tuple(requirements) != tuple(
+            expected_requirements,
+        ):
+            reason = (
+                "SOURCE_REVISION_MISMATCH"
+                if verify_digest
+                else "REQUIREMENTS_CHANGED"
+            )
+            raise boot.BootstrapError(reason, "requirements mismatch")
+        contract = (root, path, descriptor, requirements)
+        self._verified_contract = contract
+        return contract
+
+    def requirements(self, boot, packet):
+        """Read pinned declarations before dependency observation or imports."""
+        _, _, _, requirements = self._load_and_verify_contract(boot, packet)
+        return requirements
 
     def identity(self, packet):
         from .models import IdentityParams
@@ -322,7 +362,7 @@ class ChannelRuntime:
 
     def verify(self, boot, packet, identity):
         from .runner_host import RunnerProtocolHost
-        from .shared import SharedChannelDescriptor
+        from .shared import validate_channel_contract
         from .outbound_budget import (
             DEFAULT_SEND_TIMEOUT,
             validate_send_timeout,
@@ -331,24 +371,10 @@ class ChannelRuntime:
         self._send_timeout = validate_send_timeout(
             packet.get("send_timeout", DEFAULT_SEND_TIMEOUT),
         )
-        root = Path(packet["code_root"])
-        if boot._hash_code_root(root) != packet["source_revision"]:
-            raise boot.BootstrapError(
-                "SOURCE_REVISION_MISMATCH",
-                "source mismatch",
-            )
-        path = boot._absolute_existing_file(
-            packet["descriptor_path"],
-            "descriptor_path",
+        root, _, descriptor, requirements = self._load_and_verify_contract(
+            boot,
+            packet,
         )
-        if not path.is_relative_to(root):
-            raise boot.BootstrapError(
-                "DESCRIPTOR_OUTSIDE_CODE_ROOT",
-                "descriptor outside root",
-            )
-        descriptor = SharedChannelDescriptor.load(path)
-        from .shared import validate_channel_contract
-
         validate_channel_contract(
             descriptor.channel_key,
             descriptor.capabilities,
@@ -356,7 +382,6 @@ class ChannelRuntime:
         self._capabilities = descriptor.capabilities
         if descriptor.channel_key != identity.channel_key:
             raise boot.BootstrapError("IDENTITY_MISMATCH", "identity mismatch")
-        requirements = descriptor.read_requirements(root, path)
         source = boot._entrypoint_source(root, descriptor.entrypoint)
         hello = RunnerProtocolHost(
             packet["source_revision"],
