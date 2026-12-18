@@ -227,6 +227,31 @@ class BaseMemoryManager(ABC):
             ),
         )
 
+    def _auto_search_result_budget(
+        self,
+        *,
+        query: str,
+        max_results: int,
+        max_context_bytes: int,
+        estimate_divisor: float = 4.0,
+    ) -> int:
+        """Reserve UTF-8 bytes for the host-authored recall wrapper.
+        Measure the actual HintBlock payload, including the query and empty
+        result placeholder. Backends must fit their own trust notice,
+        separators, retrieval text, and truncation marker in the remainder.
+        This is a text-byte budget, not an exact model-token or wire limit.
+        """
+        message = self._build_auto_memory_search_msg(
+            query=query,
+            max_results=max_results,
+            text="",
+            estimate_divisor=estimate_divisor,
+        )
+        overhead = sum(
+            len(block.hint.encode("utf-8")) for block in message.content
+        )
+        return max(0, max_context_bytes - overhead)
+
     def _get_token_estimate_divisor(self) -> float:
         """Return configured byte/token divisor for lightweight estimates."""
         try:

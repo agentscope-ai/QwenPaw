@@ -6,7 +6,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from agentscope.message import Msg, TextBlock, ToolResultState
+from agentscope.message import HintBlock, Msg, TextBlock, ToolResultState
 from agentscope.tool import ToolChunk
 
 from qwenpaw.agents.memory import base_memory_manager
@@ -619,6 +619,117 @@ class TestAutoMemorySearchSanitization:
 # ---------------------------------------------------------------------------
 # TestBaseMemoryManagerListAutoMemoryTasks
 # ---------------------------------------------------------------------------
+
+
+class TestAutoMemorySearchBudget:
+    """Measure actual host messages independently of the budget helper."""
+
+    @pytest.mark.parametrize(
+        ("query", "estimate_divisor", "remaining"),
+        [
+            pytest.param("hi", 4.0, -2048, id="large-deficit"),
+            pytest.param("hi", 4.0, -1, id="below-wrapper"),
+            pytest.param("hi", 4.0, 0, id="exact-wrapper"),
+            pytest.param("hi", 4.0, 1, id="one-byte-left"),
+            pytest.param("hi", 4.0, 256, id="ordinary-headroom"),
+            pytest.param("x" * 500, 4.0, 256, id="long-query"),
+            pytest.param(
+                "设备🧭" * 50,
+                2.0,
+                256,
+                id="utf8-custom-divisor",
+            ),
+        ],
+    )
+    def test_budget_reserves_actual_wrapper(
+        self,
+        manager,
+        query,
+        estimate_divisor,
+        remaining,
+    ):
+        wrapper = manager._build_auto_memory_search_msg(
+            query=query,
+            max_results=20,
+            text="",
+            estimate_divisor=estimate_divisor,
+        )
+        wrapper_bytes = sum(
+            len(block.hint.encode("utf-8")) for block in wrapper.content
+        )
+        limit = wrapper_bytes + remaining
+
+        budget = manager._auto_search_result_budget(
+            query=query,
+            max_results=20,
+            max_context_bytes=limit,
+            estimate_divisor=estimate_divisor,
+        )
+
+        assert budget == max(0, remaining)
+        if budget:
+            filled = manager._build_auto_memory_search_msg(
+                query=query,
+                max_results=20,
+                text="x" * budget,
+                estimate_divisor=estimate_divisor,
+            )
+            assert (
+                sum(
+                    len(block.hint.encode("utf-8")) for block in filled.content
+                )
+                <= limit
+            )
+
+    def test_budget_counts_all_host_hint_blocks(self, manager, monkeypatch):
+        message = manager._build_auto_memory_search_msg(
+            query="设备🧭",
+            max_results=2,
+            text="",
+        )
+        message.content.append(HintBlock(hint="额外的宿主提示🧭"))
+        wrapper_bytes = sum(
+            len(block.hint.encode("utf-8")) for block in message.content
+        )
+        monkeypatch.setattr(
+            manager,
+            "_build_auto_memory_search_msg",
+            MagicMock(return_value=message),
+        )
+
+        assert (
+            manager._auto_search_result_budget(
+                query="设备🧭",
+                max_results=2,
+                max_context_bytes=wrapper_bytes + 64,
+            )
+            == 64
+        )
+
+    def test_budget_default_does_not_read_config(self, manager, monkeypatch):
+        builder = MagicMock(wraps=manager._build_auto_memory_search_msg)
+        monkeypatch.setattr(manager, "_build_auto_memory_search_msg", builder)
+        monkeypatch.setattr(
+            manager,
+            "_get_token_estimate_divisor",
+            MagicMock(side_effect=AssertionError("must not read config")),
+        )
+
+        assert (
+            manager._auto_search_result_budget(
+                query="hi",
+                max_results=3,
+                max_context_bytes=0,
+            )
+            == 0
+        )
+        builder.assert_called_once_with(
+            query="hi",
+            max_results=3,
+            text="",
+            estimate_divisor=4.0,
+        )
+        manager._get_token_estimate_divisor.assert_not_called()
 
 
 class TestBaseMemoryManagerListAutoMemoryTasks:

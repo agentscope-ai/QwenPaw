@@ -4,6 +4,7 @@
 
 from dataclasses import replace
 from math import ceil
+from unittest.mock import Mock
 
 import pytest
 from agentscope.message import ToolResultState
@@ -16,14 +17,80 @@ from plugins.memory.openviking.backend.prompts import (
 )
 
 
+@pytest.fixture
+def budget_host(host_mode, monkeypatch):
+    """Simulate an older host only for selected recall boundaries."""
+    if host_mode == "without-helper":
+        monkeypatch.delattr(
+            manager_module.BaseMemoryManager,
+            "_auto_search_result_budget",
+            raising=False,
+        )
+
+
+def test_auto_search_budget_delegates_to_host(manager_factory, monkeypatch):
+    manager = manager_factory()
+    shared_budget = Mock(return_value=123)
+    monkeypatch.setattr(
+        manager_module.BaseMemoryManager,
+        "_auto_search_result_budget",
+        shared_budget,
+        raising=False,
+    )
+
+    assert (
+        manager._auto_search_result_budget(
+            query="设备🧭",
+            max_results=2,
+            max_context_bytes=1024,
+            estimate_divisor=2.0,
+        )
+        == 123
+    )
+    shared_budget.assert_called_once_with(
+        query="设备🧭",
+        max_results=2,
+        max_context_bytes=1024,
+        estimate_divisor=2.0,
+    )
+
+
+def test_auto_search_budget_does_not_hide_host_errors(
+    manager_factory,
+    monkeypatch,
+):
+    manager = manager_factory()
+    shared_budget = Mock(side_effect=RuntimeError("host budget failed"))
+    monkeypatch.setattr(
+        manager_module.BaseMemoryManager,
+        "_auto_search_result_budget",
+        shared_budget,
+        raising=False,
+    )
+
+    with pytest.raises(RuntimeError, match="host budget failed"):
+        manager._auto_search_result_budget(
+            query="hi",
+            max_results=3,
+            max_context_bytes=1024,
+        )
+    assert shared_budget.call_args.kwargs["estimate_divisor"] == 4.0
+
+
 @pytest.mark.parametrize(
     ("text", "max_bytes"),
     [
         ("记" * 100, -1),
         ("记" * 100, 0),
-        ("记" * 100, len(manager_module.TRUNCATION_MARKER.encode("utf-8")) - 1),
+        (
+            "记" * 100,
+            len(manager_module.TRUNCATION_MARKER.encode("utf-8")) - 1,
+        ),
         ("记" * 100, len(manager_module.TRUNCATION_MARKER.encode("utf-8"))),
-        ("记" * 100, len(manager_module.TRUNCATION_MARKER.encode("utf-8")) + 2),
+        (
+            "记" * 100,
+            len(manager_module.TRUNCATION_MARKER.encode("utf-8")) + 2,
+        ),
         (
             " \t\n" + "记" * 100,
             len(manager_module.TRUNCATION_MARKER.encode("utf-8")) + 3,
@@ -98,9 +165,18 @@ def _assert_bounded_recall(result, manager, source_body):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("budget_host")
 @pytest.mark.parametrize(
-    "budget_case",
-    [64, 96, 128, "below_minimum", "minimum", "above_minimum"],
+    ("host_mode", "budget_case"),
+    [
+        ("installed-host", 64),
+        ("installed-host", 96),
+        ("installed-host", 128),
+        ("installed-host", "below_minimum"),
+        ("installed-host", "minimum"),
+        ("installed-host", "above_minimum"),
+        ("without-helper", "below_minimum"),
+    ],
 )
 async def test_auto_recall_reserves_overhead_before_request(
     budget_case,
@@ -155,9 +231,28 @@ async def test_auto_recall_reserves_overhead_before_request(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("budget_host")
 @pytest.mark.parametrize(
-    ("query", "max_results", "divisor"),
-    [("hi", 3, 4.0), ("x" * 50, 3, 4.0), ("🧭" * 50, 20, 4.0), ("hi", 3, 2.0)],
+    ("host_mode", "query", "max_results", "divisor"),
+    [
+        ("installed-host", "hi", 3, 4.0),
+        ("installed-host", "x" * 50, 3, 4.0),
+        pytest.param(
+            "installed-host",
+            "🧭" * 50,
+            20,
+            4.0,
+            id="installed-host-utf8-query",
+        ),
+        ("installed-host", "hi", 3, 2.0),
+        pytest.param(
+            "without-helper",
+            "🧭" * 50,
+            20,
+            4.0,
+            id="without-helper-utf8-query",
+        ),
+    ],
 )
 async def test_auto_recall_request_budget_tracks_actual_message(
     query,
@@ -227,8 +322,17 @@ async def test_auto_recall_does_not_inject_empty_remote_results(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field", ["digest", "rendered"])
-@pytest.mark.parametrize("body", ["é" * 1000, "记忆🧭" * 1000])
+@pytest.mark.usefixtures("budget_host")
+@pytest.mark.parametrize(
+    ("host_mode", "field", "body"),
+    [
+        ("installed-host", "digest", "é" * 1000),
+        ("installed-host", "rendered", "é" * 1000),
+        ("installed-host", "digest", "记忆🧭" * 1000),
+        ("installed-host", "rendered", "记忆🧭" * 1000),
+        ("without-helper", "digest", "记忆🧭" * 1000),
+    ],
+)
 async def test_auto_recall_bounds_oversized_body_without_clipping_notice(
     field,
     body,

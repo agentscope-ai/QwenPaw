@@ -120,6 +120,10 @@ server URL, token, and server availability in the QwenPaw logs.
 - The Python packages in `requirements.txt`; the plugin installer installs
   these automatically.
 
+Automatic recall uses the host's shared budget helper when available and
+retains the existing calculation on hosts without it. This does not raise
+the minimum host version.
+
 ## Development
 
 Backend code lives in `backend/`; the Console extension lives in `frontend/`.
