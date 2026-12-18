@@ -28,6 +28,7 @@ from qwenpaw.app.mcp.schemas import (
     MCPClientCreateRequest,
     MCPClientUpdateRequest,
 )
+from qwenpaw.drivers.contracts import DriverCard
 from qwenpaw.drivers.capabilities import DriverInvocation
 from qwenpaw.drivers.storage import load_card
 from qwenpaw.plugins.testing import PluginTestHost
@@ -374,3 +375,62 @@ async def test_qwenpaw_mcp_management_and_authentication(tmp_path):
                 endpoint,
             )
             await assert_sessions_terminated(endpoint)
+
+
+async def test_mcp_stdio_startup_timeout_recovers_tools(tmp_path, monkeypatch):
+    from qwenpaw.app import driver_runtime_service
+
+    monkeypatch.setattr(
+        driver_runtime_service,
+        "_MCP_RETRY_DELAYS",
+        (0,),
+        raising=False,
+    )
+    async with PluginTestHost(tmp_path / "host") as host:
+        await host.load(PLUGIN)
+        host._http_app.state.plugin_loader = host._loader
+        host._http_app.include_router(mcp.router, prefix="/api")
+        workspace = await host._workspace("test")
+        service = LazyDriverService(workspace)
+        workspace._service_manager.services["driver_manager"] = service
+        async with local_peer(tmp_path / "peer", "stdio") as endpoint:
+            await service.card_store.save(DriverCard("echo", "mcp", endpoint))
+        connection = host._loader.registry._driver_protocols["mcp"].spec.create
+        client = sys.modules[connection.__module__].StdIOStatefulClient
+        connect = client.connect
+        retrying, release = asyncio.Event(), asyncio.Event()
+        attempts = 0
+
+        async def slow_first(self, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                return await connect(self, timeout=0)
+            retrying.set()
+            await release.wait()
+            return await connect(self, **kwargs)
+
+        monkeypatch.setattr(client, "connect", slow_first)
+        try:
+            await service.start()
+            assert not await service.list_capabilities()
+            await asyncio.wait_for(retrying.wait(), 3)
+            release.set()
+            async with asyncio.timeout(15):
+                while not await service.list_capabilities():
+                    await asyncio.sleep(0.02)
+            result = await host.request(
+                "GET",
+                "/api/mcp/tools/echo",
+                user_id="alice",
+                headers={"X-Agent-Id": "test"},
+            )
+            assert result.status == 200, result.text
+            assert {tool["name"] for tool in result.json()} == {
+                "echo",
+                "process_info",
+            }
+            assert attempts == 2
+        finally:
+            release.set()
+            await service.shutdown_all()

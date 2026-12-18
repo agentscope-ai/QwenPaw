@@ -36,6 +36,12 @@ conditions are separate, so disabling every source need not disable manual-edit 
 
 ### Recovery
 
+If an enabled stdio server times out on its first connection during workspace
+startup, QwenPaw retries in the background after 2, 4, 8, 16 and 30 seconds.
+A workspace runs at most two recovery attempts at once. After five more
+timeouts it logs a warning and stops; fix the server and reload its configuration
+to try again. Editing or disabling a source supersedes its pending recovery.
+
 If installation or enabling fails, the original MCP page remains visible with retry.
 First check the displayed error and logs. Repair missing local dependencies with the
 normal application installer; startup does not run pip/uv. Retry the explicit operation

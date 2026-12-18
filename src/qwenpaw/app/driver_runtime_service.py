@@ -8,13 +8,14 @@ import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
+from typing import NamedTuple
 
 from ..drivers.capabilities import (
     DriverInvocationResult,
     DriverRuntimeInfo,
     parse_capability_id,
 )
-from ..drivers.contracts import coerce_card, validate_card
+from ..drivers.contracts import DriverCard, coerce_card, validate_card
 from ..drivers.credentials.store import AsyncCredentialStore
 from ..drivers.errors import (
     DriverNotFoundError,
@@ -37,6 +38,13 @@ from .mcp_plugin_migration import configured_mcp_card
 logger = logging.getLogger(__name__)
 
 _MCP_STARTUP_CONCURRENCY = 4
+_MCP_RETRY_DELAYS = (2, 4, 8, 16, 30)
+
+
+class _MCPRetry(NamedTuple):
+    card: DriverCard
+    revision: int
+    task: asyncio.Task
 
 
 class LazyDriverService:  # pylint: disable=too-many-public-methods
@@ -67,6 +75,9 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
         self._stopped = False
         self._started = False
         self._start_task = None
+        self._mcp_retries = {}
+        self._mcp_retry_slots = asyncio.Semaphore(2)
+        self._published = asyncio.Event()
         self._reload_owner = None
         self._reload_protocols = {}
         self._reload_baseline = None
@@ -245,6 +256,7 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
         self._reload_baseline = None
         self._reload_owner = None
         self._reload_protocols = {}
+        self._published.set()
 
     async def _migrate_legacy_config(self):
         """Convert the sources accepted by workspace admission."""
@@ -376,6 +388,9 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
         cards = [card for card in cards if card.enabled]
 
         async def start_source(card):
+            pending = self._mcp_retries.get(card.name)
+            if pending and pending.card == card:
+                return
             try:
                 if preparing:
                     manager = await self._runtime(
@@ -383,9 +398,12 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
                         ensure=False,
                         preparing=True,
                     )
-                    await manager.refresh_driver(card.name)
+                    await manager.refresh_driver(
+                        card.name,
+                        on_open_timeout=self._schedule_mcp_retry,
+                    )
                 else:
-                    await self._refresh(card, ensure=False)
+                    await self._refresh(card, ensure=False, startup=True)
             except Exception as exc:
                 logger.warning(
                     "Could not start Driver %r in workspace %r: %s",
@@ -420,8 +438,85 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
             if sync is not None:
                 await sync(True)
 
+    def _schedule_mcp_retry(self, manager, card, revision):
+        if (
+            self._stopped
+            or card.protocol != "mcp"
+            or not card.enabled
+            or (card.endpoint.get("transport") or "stdio") != "stdio"
+            or not self._available("mcp")
+        ):
+            return
+        previous = self._mcp_retries.get(card.name)
+        if previous:
+            if previous.revision == revision:
+                return
+            previous.task.cancel()
+        task = asyncio.create_task(
+            self._recover_mcp(manager, card, revision),
+            name=f"mcp-startup-retry:{card.name}",
+        )
+        self._mcp_retries[card.name] = _MCPRetry(card, revision, task)
+
+    async def _recover_mcp(self, manager, card, revision):
+        task = asyncio.current_task()
+
+        def admitted():
+            retry = self._mcp_retries.get(card.name)
+            return bool(
+                retry
+                and retry.task is task
+                and not self._stopped
+                and self._available("mcp")
+                and workspace_is_current(self._registry, self._workspace),
+            )
+
+        try:
+            # Prepared workspaces cannot publish tools before reload commits.
+            if self._reload_owner is not None:
+                await self._published.wait()
+            for delay in _MCP_RETRY_DELAYS:
+                await asyncio.sleep(delay)
+                async with self._mcp_retry_slots:
+                    try:
+                        if await manager.retry_open(card, revision, admitted):
+                            logger.info("Recovered MCP Driver %r", card.name)
+                        return
+                    except TimeoutError:
+                        continue
+            logger.warning(
+                "MCP Driver %r still timed out after %d startup retries; "
+                "automatic retries stopped",
+                card.name,
+                len(_MCP_RETRY_DELAYS),
+            )
+        except Exception as exc:
+            logger.warning(
+                "Stopped startup recovery of MCP Driver %r: %s",
+                card.name,
+                driver_error_diagnostic(exc),
+            )
+        finally:
+            entry = self._mcp_retries.get(card.name)
+            if entry and entry.task is task:
+                del self._mcp_retries[card.name]
+            await self._reclaim()
+
+    async def _cancel_mcp_retries(self, *names):
+        tasks = []
+        for name in names:
+            entry = self._mcp_retries.pop(name, None)
+            if entry:
+                task = entry.task
+                task.cancel()
+                tasks.append(task)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def deactivate_protocol(self, protocol):
         self._inactive.add(protocol)
+        if protocol == "mcp":
+            await self._cancel_mcp_retries(*self._mcp_retries)
         if protocol == "mcp" and self._reload_owner is None:
             sync = getattr(self._workspace, "sync_mcp_features", None)
             if sync is not None:
@@ -564,6 +659,7 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
             manager = self._manager
             if (
                 manager is not None
+                and not self._mcp_retries
                 and not self._operations
                 and not manager.has_owned_sources
             ):
@@ -573,6 +669,7 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
 
     async def shutdown_all(self):
         self._stopped = True
+        await self._cancel_mcp_retries(*self._mcp_retries)
         if (
             self._start_task is not None
             and self._start_task is not asyncio.current_task()
@@ -613,6 +710,7 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
         card = coerce_card(card)
         validate_card(card)
         async with self._operation(card.protocol):
+            await self._cancel_mcp_retries(card.name)
             await self.request_monitoring(card.protocol)
             if card.enabled:
                 manager = await self._runtime(card.protocol)
@@ -622,8 +720,17 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
                 if self._manager:
                     await self._manager.close_driver(card.name)
 
-    async def _refresh(self, card, *, ensure=True, reload=False):
+    async def _refresh(
+        self,
+        card,
+        *,
+        ensure=True,
+        reload=False,
+        startup=False,
+    ):
         async with self._operation(card.protocol):
+            if not startup:
+                await self._cancel_mcp_retries(card.name)
             if self._configured(card):
                 self._monitoring.add(card.protocol)
                 await self._reconcile_watcher()
@@ -631,6 +738,11 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
                 manager = await self._runtime(card.protocol, ensure=ensure)
                 if reload:
                     return await manager.reload_driver(card.name)
+                if startup:
+                    return await manager.refresh_driver(
+                        card.name,
+                        on_open_timeout=self._schedule_mcp_retry,
+                    )
                 return await manager.refresh_driver(card.name)
             if self._manager:
                 await self._manager.close_driver(card.name)
@@ -649,6 +761,7 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
 
     async def sync_driver_policy(self, card, *, persist=True):
         self._guard()
+        await self._cancel_mcp_retries(card.name)
         if self._manager and self._available(card.protocol):
             await self._manager.sync_driver_policy(card, persist=persist)
         elif persist:
@@ -656,6 +769,7 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
 
     async def delete_driver(self, name):
         self._guard()
+        await self._cancel_mcp_retries(name)
         for protocol in tuple(self._monitoring):
             await self.request_monitoring(protocol)
         if self._manager:
@@ -679,6 +793,8 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
             await self._reclaim()
 
     async def close_driver(self, name, *, session_scope=""):
+        if not session_scope:
+            await self._cancel_mcp_retries(name)
         if self._manager:
             await self._manager.close_driver(name, session_scope=session_scope)
             await self._reclaim()
