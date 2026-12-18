@@ -18,6 +18,7 @@ import { projectDirectoryApi } from "../../../../api/modules/projectDirectory";
 import ProjectSelectModal from "../../../../components/ProjectSelectModal";
 import TimezoneAtlas from "./TimezoneAtlas";
 import { AgentModelCard } from "./AgentModelCard";
+import { AutoTitleModelChoice } from "./AutoTitleModelChoice";
 import { useMemoryBackends } from "../../../../plugins/memoryBackends";
 import { useAgentStore } from "../../../../stores/agentStore";
 import {
@@ -266,6 +267,15 @@ export function ReactAgentCard({
         tooltip={t("agentConfig.autoGenerateSessionTitleTooltip")}
       >
         <RuntimeSwitch aria-label={t("agentConfig.autoGenerateSessionTitle")} />
+      </SettingsField>
+
+      <SettingsField
+        className={styles.runtimeToggle}
+        label={t("agentConfig.autoGenerateSessionTitleModel")}
+        name={["auto_title_config", "model"]}
+        tooltip={t("agentConfig.autoGenerateSessionTitleModelTooltip")}
+      >
+        <AutoTitleModelChoice />
       </SettingsField>
 
       <Collapse

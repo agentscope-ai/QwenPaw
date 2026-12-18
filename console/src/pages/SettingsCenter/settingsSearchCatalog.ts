@@ -38,6 +38,7 @@ export const SETTINGS_SEARCH_GROUPS: SettingsSearchGroup[] = [
       "agentConfig.projectDirectoryTitle",
       "codingMode.title",
       "agentConfig.autoGenerateSessionTitle",
+      "agentConfig.autoGenerateSessionTitleModel",
       "agentConfig.shellCommandTimeout",
       "agentConfig.shellCommandExecutable",
       "agentConfig.memoryManagerBackend",
