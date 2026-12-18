@@ -11,7 +11,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, AsyncGenerator, Callable
 
-from agentscope.message import ToolCallBlock
+from agentscope.message import TextBlock, ThinkingBlock, ToolCallBlock
 from agentscope.model import OpenAIChatModel
 from agentscope.model._model_response import ChatResponse
 
@@ -25,8 +25,9 @@ from .adapters.usage import (
 from .completion_reason import CompletionReasonMixin
 
 from .tool_tag_parser import (
-    parse_tool_calls_from_text,
-    text_contains_tool_call_tag,
+    ParsedToolCall,
+    StreamingToolCallEvent,
+    StreamingToolCallParser,
 )
 from ..utils.tool_call_extra import (
     attach_transient_tool_call_extra,
@@ -34,6 +35,41 @@ from ..utils.tool_call_extra import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _visible_stream_text(
+    events: list[StreamingToolCallEvent],
+    source: str,
+    candidates: list[tuple[str, ParsedToolCall]],
+    first_call_position: int | None,
+) -> tuple[str, int | None]:
+    """Apply one stream's events: collect validated calls and return the
+    text visible under the per-stream visibility rule (#9052 review).
+
+    Only validated calls suppress text, and only within their own
+    stream: arrival interleaving between the text and thinking streams
+    depends on chunk boundaries, so same-stream content offsets are the
+    only chunk-invariant basis for visibility. A fragment buffered
+    before a same-stream call still gets delivered when it resolves
+    later. The same logic drives live streaming and finalization.
+    """
+    delivered = ""
+    for event in events:
+        if event.kind == "tool_call":
+            call = event.call
+            if call is None:  # the parser never emits calls without one
+                continue
+            candidates.append((source, call))
+            if (
+                first_call_position is None
+                or event.position < first_call_position
+            ):
+                first_call_position = event.position
+        elif (
+            first_call_position is None or event.position < first_call_position
+        ):
+            delivered += event.text
+    return delivered, first_call_position
 
 
 def _battr(block: Any, key: str, default: Any = None) -> Any:
@@ -974,6 +1010,35 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
         sanitized_response = _SanitizedStream(response)
         next_think_tool_call_id = 0
         next_text_tool_call_id = 0
+        # Streaming markup recovery state (#9004): a <tool_call> block can
+        # split across any number of deltas, so text and thinking blocks
+        # feed stateful parsers whose confirmed text streams through and
+        # whose completed call bodies buffer for a response-level commit.
+        # Recovered candidates commit on the final chunk only, and only
+        # when the provider never emitted native tool calls, so a markup
+        # tail after a native call cannot duplicate it. An unterminated
+        # call is dropped — incomplete calls must not execute.
+        # Each parser records stream-local content offsets: arrival
+        # interleaving between the streams depends on chunk boundaries,
+        # so visibility is decided per stream (#9052 review).
+        text_parser = StreamingToolCallParser()
+        think_parser = StreamingToolCallParser()
+        # Validated calls pooled for commit; per-stream first-call
+        # positions decide that stream's text visibility. Only validated
+        # calls suppress text, so an invalid block neither executes nor
+        # hides the reply around it.
+        candidates: list[tuple[str, ParsedToolCall]] = []
+        text_first_call_position: int | None = None
+        think_first_call_position: int | None = None
+        native_seen = False
+        # Original identity for synthetic chunks (#9052 review): the base
+        # stream accumulator adopts every non-last chunk's id, so a fresh
+        # id on a synthesized chunk would overwrite the real response id;
+        # finalize blocks reuse the source block ids so accumulation
+        # appends the held tails to the original blocks.
+        last_response_id: str | None = None
+        last_thinking_block_id: str | None = None
+        last_text_block_id: str | None = None
 
         async for parsed in super()._parse_stream_response(
             start_datetime=start_datetime,
@@ -1051,69 +1116,133 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
                 for b in parsed.content
             )
 
-            recovered_tool_calls: list[ToolCallBlock] = []
-            if not has_tool_use:
-                # --- 1. Scan thinking blocks ---
-                for block in parsed.content:
-                    btype = _battr(block, "type")
-                    if btype != "thinking":
-                        continue
-                    thinking_text = _battr(block, "thinking") or ""
-                    if not text_contains_tool_call_tag(thinking_text):
-                        continue
+            # Response-level arbitration state (#9004): markup candidates
+            # buffer across deltas and commit only on the final chunk, and
+            # only when the provider never signalled native tool calls.
+            # ``text_parser`` / ``think_parser`` are streaming state
+            # machines that hold partial markup tails between deltas.
+            last_response_id = getattr(parsed, "id", None) or last_response_id
+            native_seen = native_seen or has_tool_use
+            new_content: list | None = None
 
-                    think_parsed = parse_tool_calls_from_text(thinking_text)
-                    if not think_parsed.tool_calls:
-                        continue
-
-                    _bset(block, "thinking", think_parsed.text_before.strip())
-
-                    for tool_call in think_parsed.tool_calls:
-                        recovered_tool_calls.append(
-                            ToolCallBlock(
-                                id=f"think_call_{next_think_tool_call_id}",
-                                name=tool_call.name,
-                                input=tool_call.raw_arguments,
-                            ),
-                        )
-                        next_think_tool_call_id += 1
-
-                # --- 2. Scan text/content blocks ---
-                new_content: list | None = None
-                for i, block in enumerate(parsed.content):
-                    if _battr(block, "type") != "text":
-                        continue
+            for i, block in enumerate(parsed.content):
+                btype = _battr(block, "type")
+                if btype == "thinking":
+                    last_thinking_block_id = (
+                        getattr(block, "id", None) or last_thinking_block_id
+                    )
+                    events = think_parser.feed(
+                        _battr(block, "thinking") or "",
+                    )
+                    (
+                        delivered,
+                        think_first_call_position,
+                    ) = _visible_stream_text(
+                        events,
+                        "thinking",
+                        candidates,
+                        think_first_call_position,
+                    )
+                    _bset(block, "thinking", delivered)
+                elif btype == "text":
+                    last_text_block_id = (
+                        getattr(block, "id", None) or last_text_block_id
+                    )
                     text = _battr(block, "text") or ""
-                    if not text_contains_tool_call_tag(text):
-                        continue
-
-                    text_parsed = parse_tool_calls_from_text(text)
-                    clean_text = text_parsed.text_before.strip()
-                    _bset(block, "text", clean_text)
-
-                    if text_parsed.tool_calls:
-                        for tool_call in text_parsed.tool_calls:
-                            recovered_tool_calls.append(
-                                ToolCallBlock(
-                                    id=f"text_call_{next_text_tool_call_id}",
-                                    name=tool_call.name,
-                                    input=tool_call.raw_arguments,
-                                ),
-                            )
-                            next_text_tool_call_id += 1
-
-                    # If the text block is now empty, mark it for removal.
-                    if not clean_text:
+                    events = text_parser.feed(text)
+                    (
+                        delivered,
+                        text_first_call_position,
+                    ) = _visible_stream_text(
+                        events,
+                        "text",
+                        candidates,
+                        text_first_call_position,
+                    )
+                    _bset(block, "text", delivered)
+                    # Text delivered after a recovered call stays
+                    # suppressed, so a fully suppressed block disappears.
+                    if not delivered:
                         if new_content is None:
                             new_content = list(parsed.content)
                         new_content[i] = None  # type: ignore[index]
 
-                if new_content is not None:
-                    parsed.content = [b for b in new_content if b is not None]
-
-                if recovered_tool_calls:
-                    parsed.content = (
-                        list(parsed.content) + recovered_tool_calls
-                    )
+            if new_content is not None:
+                parsed.content = [b for b in new_content if b is not None]
 
             yield parsed
+
+        # The stream is complete. Finalization follows the same delivery
+        # rules as live streaming (#9052 review): held text resolves with
+        # its original arrival position, so a fragment buffered before a
+        # call is still delivered. Recovered candidates commit in
+        # completion order — but only when the provider never emitted a
+        # native tool call, so a markup tail after a native call cannot
+        # duplicate it. Unterminated calls were never emitted. Synthetic
+        # chunks reuse the original response id: the base stream
+        # accumulator adopts every non-last chunk's id, so a fresh id here
+        # would overwrite the real response id.
+        think_tail, think_first_call_position = _visible_stream_text(
+            think_parser.finalize(),
+            "thinking",
+            candidates,
+            think_first_call_position,
+        )
+        text_tail, text_first_call_position = _visible_stream_text(
+            text_parser.finalize(),
+            "text",
+            candidates,
+            text_first_call_position,
+        )
+        if not native_seen:
+            # Commit in content order, which is chunk-invariant where
+            # arrival order is not: reasoning-phase (thinking) calls
+            # precede reply-phase (text) calls, each in stream order.
+            candidates.sort(key=lambda item: 0 if item[0] == "thinking" else 1)
+            recovered_tool_calls: list[ToolCallBlock] = []
+            for source, parsed_call in candidates:
+                if source == "thinking":
+                    call_id = f"think_call_{next_think_tool_call_id}"
+                    next_think_tool_call_id += 1
+                else:
+                    call_id = f"text_call_{next_text_tool_call_id}"
+                    next_text_tool_call_id += 1
+                recovered_tool_calls.append(
+                    ToolCallBlock(
+                        id=call_id,
+                        name=parsed_call.name,
+                        input=parsed_call.raw_arguments,
+                    ),
+                )
+            if recovered_tool_calls:
+                recovered_response = ChatResponse(
+                    content=recovered_tool_calls,
+                    is_last=False,
+                )
+                if last_response_id:
+                    recovered_response.id = last_response_id
+                yield recovered_response
+        # Deliver each parser's held tail as its own block of the original
+        # content type (#9052 review): a thinking tail stays a thinking
+        # block instead of being merged into the user-visible reply, and
+        # reusing the source block id makes AgentScope accumulation append
+        # the tail to the block it was held from.
+        finalize_blocks: list[TextBlock | ThinkingBlock] = []
+        if think_tail:
+            think_tail_block = ThinkingBlock(thinking=think_tail)
+            if last_thinking_block_id:
+                think_tail_block.id = last_thinking_block_id
+            finalize_blocks.append(think_tail_block)
+        if text_tail:
+            text_tail_block = TextBlock(text=text_tail)
+            if last_text_block_id:
+                text_tail_block.id = last_text_block_id
+            finalize_blocks.append(text_tail_block)
+        if finalize_blocks:
+            finalize_response = ChatResponse(
+                content=finalize_blocks,
+                is_last=False,
+            )
+            if last_response_id:
+                finalize_response.id = last_response_id
+            yield finalize_response
