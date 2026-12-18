@@ -535,7 +535,7 @@ async def test_existing_node_requires_explicit_disconnect(
             )
             return
         assert callback.status_code == 200
-        assert "解除绑定" in callback.text
+        assert "Disconnect node" in callback.text
         assert status["status"] == "recovery_required"
         assert node_id not in callback.text
         assert (await client.post(api + "/logout")).status_code == 200

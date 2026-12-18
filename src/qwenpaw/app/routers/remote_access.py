@@ -306,14 +306,10 @@ async def callback(
         raise _error(exc) from exc
     message = "Platform connected. Return to QwenPaw."
     if result.status == "recovery_required":
-        language = request.headers.get("accept-language", "").lower()
         message = (
-            "Platform 登录成功，但本机缺少旧节点凭据。请返回 QwenPaw，"
-            "在 Platform 账号中选择“解除绑定”，确认后重新登录。"
-            if language.startswith("zh")
-            else "Signed in to Platform, but the local node credential is "
-            "missing. Return to QwenPaw, select Disconnect node under "
-            "Platform account, then sign in again."
+            "Signed in to Platform, but the local node credential is missing. "
+            "Return to QwenPaw, select Disconnect node under Platform account, "
+            "then sign in again."
         )
     return HTMLResponse(
         "<!doctype html><meta charset=utf-8>"
