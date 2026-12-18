@@ -114,6 +114,11 @@ class SessionSaveHook(LifecycleHook):
                     agent_id=ctx.workspace.agent_id,
                     agent_state=getattr(ctx.agent, "state", None),
                     archived_messages=archived_cron_messages(ctx),
+                    context_manager=getattr(
+                        ctx.agent,
+                        "_context_manager",
+                        None,
+                    ),
                 )
             restore_cron_context(ctx)
             proxy = StateProxy()
