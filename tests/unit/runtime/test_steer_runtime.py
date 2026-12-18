@@ -3,6 +3,7 @@
 
 import asyncio
 from contextlib import aclosing
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -127,7 +128,14 @@ async def test_normal_exit_continues_same_run_with_steer_in_model_input(
         result.output[-1].metadata["after_user_message_id"]
         == result.output[1].id
     )
-    assert store.list_steers(session_id="s")[0]["status"] == "applied"
+    receipt = store.list_steers(session_id="s")[0]
+    assert receipt["status"] == "applied"
+    assert (
+        datetime.fromisoformat(
+            result.output[1].metadata["timestamp"],
+        ).timestamp()
+        == receipt["created_at"]
+    )
     if attachment:
         assert result.output[1].content[1].file_url == str(file)
         assert "steer.txt" in str(model.inputs[1])

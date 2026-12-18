@@ -46,8 +46,9 @@ function readViewport(scroller: HTMLElement) {
 
 function observeViewport(scroller: HTMLElement) {
   let viewport = readViewport(scroller);
+  let navigationPinned = false;
   const restore = () => {
-    if (!scroller.clientHeight) return;
+    if (navigationPinned || !scroller.clientHeight) return;
     const { anchor, scrollTop } = viewport;
     const element = anchor && scroller.children.namedItem(anchor.id);
     let next = anchor ? 0 : scrollTop;
@@ -72,6 +73,7 @@ function observeViewport(scroller: HTMLElement) {
   };
 
   const handleScroll = () => {
+    if (navigationPinned) return;
     const previousTop = viewport.scrollTop;
     const clampedTop = clampReverseScroll(scroller, previousTop);
     if (
@@ -88,8 +90,24 @@ function observeViewport(scroller: HTMLElement) {
   // The SDK is about to swap the history window. Do not restore the old
   // anchor before the browser dispatches its asynchronous scroll event.
   const followLatest = () => {
+    navigationPinned = false;
     viewport = { scrollTop: 0 };
   };
+  // Navigation pins a nested user bubble; the outer response anchor must
+  // not compete with it while streaming changes the response height.
+  const navigate = () => {
+    navigationPinned = true;
+  };
+  const releaseNavigation = () => {
+    if (!navigationPinned) return;
+    navigationPinned = false;
+    viewport = readViewport(scroller);
+  };
+  scroller.addEventListener("chat-history-navigated", navigate);
+  scroller.addEventListener(
+    "chat-history-navigation-cancelled",
+    releaseNavigation,
+  );
   const resizeObserver = new ResizeObserver(restore);
   const updateChildren = () => {
     restore();
@@ -108,6 +126,11 @@ function observeViewport(scroller: HTMLElement) {
     },
     disconnect() {
       resizeObserver.disconnect();
+      scroller.removeEventListener("chat-history-navigated", navigate);
+      scroller.removeEventListener(
+        "chat-history-navigation-cancelled",
+        releaseNavigation,
+      );
       scroller.removeEventListener("scroll", handleScroll);
       scroller.removeEventListener(SCROLL_TO_LATEST_EVENT, followLatest);
     },

@@ -853,6 +853,7 @@ it("keeps streaming content and all attachment previews through steer receipt st
   expect(previousLinks.map((a) => a.getAttribute("href"))).toEqual(
     expectedUrls,
   );
+  let steerNode: HTMLElement | undefined;
   for (const [revision, status] of [
     "submitting",
     "unknown",
@@ -876,6 +877,33 @@ it("keeps streaming content and all attachment previews through steer receipt st
       ]),
     );
     const row = view.getByLabelText("chat.steer.user");
+    if (steerNode) expect(row).toBe(steerNode);
+    steerNode = row;
+    for (const delta of ["first delta", "second delta"]) {
+      view.rerender(
+        chat(
+          <HostResponseCard
+            id="t-stable"
+            data={
+              {
+                ...data,
+                output: [
+                  {
+                    ...data.output[0],
+                    content: [{ type: "text", text: delta }],
+                  },
+                ],
+              } as never
+            }
+          />,
+        ),
+      );
+      expect(view.getByLabelText("chat.steer.user")).toBe(row);
+      expect(view.getByText(delta)).toBe(original);
+    }
+    view.rerender(
+      chat(<HostResponseCard id="t-stable" data={data as never} />),
+    );
     expect(
       Array.from(row.querySelectorAll("a"), (a) => a.getAttribute("href")),
     ).toEqual(expectedUrls);
