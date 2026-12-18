@@ -182,6 +182,13 @@ tools, and security details.
 
 ---
 
+### Managing Tool Permissions
+
+On an MCP client card, open **Tools & Permissions** and search by tool name.
+The panel stays open and keeps your search while permission changes are saved automatically.
+
+---
+
 ### Advanced Options
 
 #### Transport Types
