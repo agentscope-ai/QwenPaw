@@ -23,11 +23,16 @@ import {
   openAuthorizationUrl,
 } from "@/utils/communityAuthorization";
 import { communityErrorKey } from "@/utils/communityError";
+import { isHostedConsole } from "@/features/platform-access/api";
+import { usePlatformAccess } from "@/features/platform-access/store";
+import { syncHostedCommunityAccount } from "@/features/platform-access/unifyCommunity";
 import styles from "./index.module.less";
 
 export default function CommunitySettings() {
   const { t } = useTranslation();
   const { message, modal } = useAppMessage();
+  const platformConnection = usePlatformAccess((state) => state.connection);
+  const refreshPlatform = usePlatformAccess((state) => state.refresh);
   const [status, setStatus] = useState<CommunityConnectionStatus | null>(null);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -151,6 +156,38 @@ export default function CommunitySettings() {
   const unavailable =
     status?.status === "not_configured" ||
     status?.status === "unsupported_remote";
+  const hostedPlatformReady = !!(
+    isHostedConsole &&
+    platformConnection?.logged_in &&
+    platformConnection.account_id
+  );
+  const managedByPlatform =
+    !!status?.managed_by_platform || hostedPlatformReady;
+  const platformOnly = isHostedConsole || managedByPlatform;
+  const platformAccountName =
+    platformConnection?.account_name || status?.account?.display_name;
+  useEffect(() => {
+    if (isHostedConsole) {
+      void refreshPlatform().catch(() => {});
+    }
+  }, [refreshPlatform]);
+  useEffect(() => {
+    if (hostedPlatformReady) {
+      void refresh(true);
+    }
+  }, [hostedPlatformReady, platformConnection?.account_id, refresh]);
+  useEffect(() => {
+    if (hostedPlatformReady && status && status.status !== "connected") {
+      void syncHostedCommunityAccount(platformConnection)
+        .then(() => refresh(true))
+        .catch(() => {});
+    }
+  }, [
+    hostedPlatformReady,
+    platformConnection?.account_id,
+    refresh,
+    status?.status,
+  ]);
   return (
     <div className={styles.page}>
       <PageHeader parent={t("nav.settings")} current={t("community.title")} />
@@ -177,6 +214,20 @@ export default function CommunitySettings() {
                 message={t(`community.${status.status}`)}
               />
             )}
+            {managedByPlatform && (
+              <Alert
+                showIcon
+                type="info"
+                message={t("community.platformManaged")}
+              />
+            )}
+            {isHostedConsole && !hostedPlatformReady && !status.account && (
+              <Alert
+                showIcon
+                type="info"
+                message={t("community.platformLoginRequired")}
+              />
+            )}
             <Card title={t("community.account")}>
               <Space direction="vertical" size="middle">
                 {status.account ? (
@@ -188,17 +239,19 @@ export default function CommunitySettings() {
                   </Space>
                 ) : (
                   <Typography.Text type="secondary">
-                    {t("community.disconnected")}
+                    {managedByPlatform
+                      ? platformAccountName || t("community.platformConnecting")
+                      : t("community.disconnected")}
                   </Typography.Text>
                 )}
-                {status.status === "expired" && (
+                {status.status === "expired" && !managedByPlatform && (
                   <Alert
                     type="warning"
                     showIcon
                     message={t("community.expired")}
                   />
                 )}
-                {pending ? (
+                {!platformOnly && pending ? (
                   <Space wrap>
                     <Typography.Text>{t("community.waiting")}</Typography.Text>
                     <Button
@@ -226,7 +279,7 @@ export default function CommunitySettings() {
                       {t("common.cancel")}
                     </Button>
                   </Space>
-                ) : (
+                ) : platformOnly ? null : (
                   <Space wrap>
                     {(!status.password_login_supported ||
                       status.local_login_supported) && (
@@ -254,7 +307,7 @@ export default function CommunitySettings() {
                     )}
                   </Space>
                 )}
-                {status.password_login_supported && (
+                {!platformOnly && status.password_login_supported && (
                   <form
                     className={styles.passwordForm}
                     onSubmit={(event) => {

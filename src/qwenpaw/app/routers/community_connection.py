@@ -14,6 +14,10 @@ from ..community_connection import (
     CommunityConnectionError,
     CommunityConnectionService,
 )
+from .remote_access import (
+    is_hosted_platform_request,
+    platform_base_for_request,
+)
 
 router = APIRouter(prefix="/community/connection", tags=["community"])
 
@@ -24,6 +28,9 @@ def get_service(request: Request) -> CommunityConnectionService:
     if service is None:
         service = CommunityConnectionService()
         request.app.state.community_connection_service = service
+    platform_url = platform_base_for_request(request)
+    if platform_url is not None:
+        service.set_platform_origin(platform_url)
     return service
 
 
@@ -97,6 +104,34 @@ async def connect_with_password(request: Request):
 @router.delete("/password")
 async def clear_saved_password(request: Request):
     return await call(get_service(request).clear_credentials())
+
+
+class PlatformSession(BaseModel):
+    access_token: SecretStr = SecretStr("")
+    refresh_token: SecretStr = SecretStr("")
+    expires_in: int = 0
+    platform_url: str
+
+
+@router.post("/platform")
+async def connect_with_platform(request: Request):
+    if not is_hosted_platform_request(request):
+        raise HTTPException(403, detail="platform_session_unavailable")
+    content_type = request.headers.get("content-type", "")
+    if content_type.partition(";")[0].strip().lower() != "application/json":
+        raise HTTPException(415, detail="json_content_type_required")
+    try:
+        body = PlatformSession.model_validate(await request.json())
+    except (ValueError, ValidationError) as exc:
+        raise HTTPException(422, detail="platform_session_required") from exc
+    return await call(
+        get_service(request).connect_platform_session(
+            access_token=body.access_token.get_secret_value(),
+            refresh_token=body.refresh_token.get_secret_value(),
+            expires_in=body.expires_in,
+            platform_url=body.platform_url,
+        ),
+    )
 
 
 @router.get("")

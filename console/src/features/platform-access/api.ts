@@ -11,6 +11,10 @@ export function hostedPlatformOrigin(origin: string): string | null {
 const hostedOrigin = hostedPlatformOrigin(window.location.origin);
 export const isHostedConsole = hostedOrigin !== null;
 
+export function hostedPlatformBaseUrl(): string | null {
+  return hostedOrigin;
+}
+
 export interface PlatformConnection {
   status:
     | "not_connected"
@@ -104,6 +108,13 @@ export const platformAccessApi = {
   bind: () => access("/bind", "POST", {}),
   disconnect: () => access<{ remote_cleanup_confirmed: boolean }>("", "DELETE"),
   mobile: () => access<MobileLogin>("/mobile", "POST", {}),
+  communitySession: () =>
+    access<{
+      access_token: string;
+      refresh_token: string;
+      expires_in: number;
+      token_type: string;
+    }>("/community-token", "POST"),
   mobileStatus: (id: string) =>
     access<MobileLoginStatus>(`/mobile/${encodeURIComponent(id)}`),
   approve: (id: string, verification_code: string) =>

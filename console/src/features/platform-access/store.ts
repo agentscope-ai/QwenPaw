@@ -5,6 +5,7 @@ import {
   platformAccessApi,
   type PlatformConnection,
 } from "./api";
+import { syncHostedCommunityAccount } from "./unifyCommunity";
 
 interface PlatformAccessState {
   connection: PlatformConnection | null;
@@ -26,7 +27,12 @@ export const usePlatformAccess = create<PlatformAccessState>((set) => ({
     const promise = platformAccessApi
       .status()
       .then((connection) => {
-        if (getApiToken() === token) set({ connection });
+        if (getApiToken() === token) {
+          set({ connection });
+          if (isHostedConsole) {
+            void syncHostedCommunityAccount(connection).catch(() => {});
+          }
+        }
         return connection;
       })
       .catch((error) => {
