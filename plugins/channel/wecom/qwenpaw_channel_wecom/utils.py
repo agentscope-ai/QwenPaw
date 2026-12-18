@@ -15,6 +15,17 @@ logger = logging.getLogger(__name__)
 _WECOM_IMAGE_MAX_SIZE = 1.9 * 1024 * 1024  # 1.9 MB
 
 
+_TABLE_DELIMITER_CELL = re.compile(r"^:?-+:?$")
+
+
+def _is_delimiter_row(line: str) -> bool:
+    """Return whether the row has pipe-delimited Markdown separators."""
+    if "|" not in line:
+        return False
+    cells = line.strip().removeprefix("|").removesuffix("|").split("|")
+    return all(_TABLE_DELIMITER_CELL.fullmatch(cell.strip()) for cell in cells)
+
+
 def format_markdown_tables(text: str) -> str:
     """Format GFM markdown tables for WeCom compatibility.
 
@@ -44,8 +55,12 @@ def format_markdown_tables(text: str) -> str:
             result.append(line)
             i += 1
             continue
-        # Detect table start (line with |) when not inside a code fence
-        if "|" in line:
+        # A delimiter row distinguishes a Markdown table from prose with pipes.
+        if (
+            "|" in line
+            and i + 1 < len(lines)
+            and _is_delimiter_row(lines[i + 1])
+        ):
             # Collect table lines
             table_lines: List[str] = []
             while (
