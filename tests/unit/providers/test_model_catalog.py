@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -719,3 +721,213 @@ def test_stale_ota_cache_does_not_override_upgraded_zhipu_windows(
     model_catalog._read_json.cache_clear()
     model_catalog.read_catalog_cached.cache_clear()
     assert codingplan.get_context_size(f"glm-5.2") == 131_072
+
+
+def test_update_model_metadata_ignores_non_field_documentation_provenance(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-field documentation provenance like model_card must not crash."""
+    cache_path = tmp_path / f"model_info.remote.json"
+    monkeypatch.setattr(model_catalog, f"METADATA_CACHE_PATH", cache_path)
+    payload = json.dumps(
+        {
+            f"anthropic": {
+                f"models": {
+                    f"claude-opus-5-5": {
+                        f"limit": {f"context": 1_000_000, f"output": 128_000},
+                    },
+                },
+            },
+            f"zhipuai": {
+                f"models": {
+                    f"glm-5.3-flashx": {
+                        f"limit": {f"context": 1_000_000, f"output": 131_072},
+                    },
+                    f"glm-5.9-preview": {
+                        f"limit": {f"context": 1_500_000, f"output": 131_072},
+                        f"modalities": {f"input": [f"text", f"image"]},
+                    },
+                },
+            },
+        },
+    ).encode(f"utf-8")
+    monkeypatch.setattr(
+        model_catalog,
+        f"_download_bytes",
+        lambda _url, _timeout: payload,
+    )
+
+    model_catalog.update_model_metadata()
+
+    refreshed = model_catalog._read_document(cache_path)
+    anthropic_models = {
+        model.id: model for model in refreshed.providers[f"anthropic"].models
+    }
+    opus = anthropic_models[f"claude-opus-5-5"]
+    assert opus.max_input_length == 1_000_000
+    assert opus.thinking_control is not None
+    assert f"model_card" in opus.capability_provenance
+    assert f"thinking_control" in opus.capability_provenance
+
+    zhipu_models = {
+        model.id: model for model in refreshed.providers[f"zhipu-cn"].models
+    }
+    flashx = zhipu_models[f"glm-5.3-flashx"]
+    assert f"model_card" in flashx.capability_provenance
+    preview = zhipu_models[f"glm-5.9-preview"]
+    assert preview.supports_image is True
+    assert preview.supports_audio is False
+    assert preview.supports_video is False
+
+    codingplan = ProviderManager().get_provider(f"zhipu-cn-codingplan")
+    assert codingplan is not None
+    assert codingplan.get_context_size(f"glm-5.9-preview") == 1_500_000
+
+    # Non-field and reserved provenance keys must not be copied into fields.
+    card_only = ModelInfo(
+        id=f"doc-only",
+        name=f"doc-only",
+        capability_provenance={
+            f"model_card": {f"source": f"documentation"},
+            f"id": {f"source": f"documentation"},
+        },
+    )
+    copied_fields: dict[str, object] = {}
+    provenance = model_catalog._apply_documented_provenance(
+        card_only,
+        copied_fields,
+    )
+    assert copied_fields == {}
+    assert set(provenance) == {f"model_card", f"id"}
+
+
+def test_update_model_metadata_skips_invalid_remote_model_entry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One invalid remote model entry must not abort the entire refresh."""
+    cache_path = tmp_path / f"model_info.remote.json"
+    monkeypatch.setattr(model_catalog, f"METADATA_CACHE_PATH", cache_path)
+    payload = json.dumps(
+        {
+            f"alibaba-cn": {
+                f"models": {
+                    f"qwen-bad": {
+                        f"family": f"qwen",
+                        f"limit": {f"context": 256_000, f"output": 32_768},
+                    },
+                    f"qwen-good": {
+                        f"family": f"qwen",
+                        f"limit": {f"context": 1_000_000, f"output": 65_536},
+                    },
+                },
+            },
+        },
+    ).encode(f"utf-8")
+    monkeypatch.setattr(
+        model_catalog,
+        f"_download_bytes",
+        lambda _url, _timeout: payload,
+    )
+
+    real_model_info = model_catalog.ModelInfo
+
+    def guarded_model_info(**kwargs: object) -> ModelInfo:
+        if kwargs.get(f"id") == f"qwen-bad":
+            return real_model_info(
+                id=f"qwen-bad",
+                name=f"qwen-bad",
+                max_input_length=1,
+            )
+        return real_model_info(**kwargs)
+
+    monkeypatch.setattr(model_catalog, f"ModelInfo", guarded_model_info)
+
+    model_catalog.update_model_metadata()
+
+    refreshed = model_catalog._read_document(cache_path)
+    dashscope = refreshed.providers[f"dashscope"]
+    model_ids = [model.id for model in dashscope.models]
+    assert model_ids == [f"qwen-good"]
+    assert dashscope.template_model_ids == [f"qwen-good"]
+
+
+def test_update_model_metadata_preserves_cache_when_all_remote_fields_invalid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Invalid remote rows must not overwrite the previous good cache."""
+    cache_path = tmp_path / f"model_info.remote.json"
+    monkeypatch.setattr(model_catalog, f"METADATA_CACHE_PATH", cache_path)
+
+    good_payload = json.dumps(
+        {
+            f"zhipuai": {
+                f"models": {
+                    f"glm-5.9-preview": {
+                        f"limit": {f"context": 1_500_000, f"output": 131_072},
+                        f"modalities": {f"input": [f"text", f"image"]},
+                    },
+                },
+            },
+        },
+    ).encode(f"utf-8")
+    monkeypatch.setattr(
+        model_catalog,
+        f"_download_bytes",
+        lambda _url, _timeout: good_payload,
+    )
+    model_catalog.update_model_metadata()
+
+    before_bytes = cache_path.read_bytes()
+    codingplan = ProviderManager().get_provider(f"zhipu-cn-codingplan")
+    assert codingplan is not None
+    assert codingplan.get_context_size(f"glm-5.9-preview") == 1_500_000
+
+    # Expire the cache so the next call fetches the broken remote payload.
+    expired = time.time() - (model_catalog.METADATA_REFRESH_INTERVAL + 60)
+    os.utime(cache_path, (expired, expired))
+
+    # Every remote field is invalid (including empty/unknown modality lists),
+    # while the IDs match packaged cards carrying documentation-backed fields.
+    bad_payload = json.dumps(
+        {
+            f"anthropic": {
+                f"models": {
+                    f"claude-opus-5-5": {
+                        f"limit": {f"context": f"bad", f"output": 0},
+                        f"tool_call": f"yes",
+                        f"modalities": {f"input": []},
+                        f"release_date": f"not-a-date",
+                    },
+                },
+            },
+            f"zhipuai": {
+                f"models": {
+                    f"glm-5.3": {
+                        f"limit": {f"context": 500, f"output": -1},
+                        f"modalities": {f"input": [f"unknown", 123]},
+                    },
+                    f"glm-5.4": {
+                        f"limit": {},
+                        f"modalities": {f"input": [f"bogus"]},
+                    },
+                },
+            },
+        },
+    ).encode(f"utf-8")
+    monkeypatch.setattr(
+        model_catalog,
+        f"_download_bytes",
+        lambda _url, _timeout: bad_payload,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=f"Remote catalog contains no model limits",
+    ):
+        model_catalog.update_model_metadata()
+
+    assert cache_path.read_bytes() == before_bytes
+    assert codingplan.get_context_size(f"glm-5.9-preview") == 1_500_000
