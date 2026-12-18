@@ -47,6 +47,6 @@ class TestWeComMarkdownTables(unittest.TestCase):
                     "| a | b |\n| --- | --- |\n| 1 | 2 |",
                     prose,
                     second,
-                )
+                ),
             ),
         )
