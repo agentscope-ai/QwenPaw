@@ -8,6 +8,7 @@ import importlib
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -53,6 +54,9 @@ class Backend:
         self.fail_close = False
         self.port = 43111
         self.removed = []
+        self.auto_update = False
+        self.auto_updates = 0
+        self.auto_update_gate = None
 
     async def start(self, data_dir):
         self.data_dir = data_dir
@@ -73,6 +77,30 @@ class Backend:
 
     def check_installation(self):
         return True, ""
+
+    async def get_accelerator(self):
+        return {"accelerator": "cpu", "device_name": None}
+
+    async def get_accelerator_snapshot(self):
+        return {"accelerator": None, "device_name": None}
+
+    async def get_version(self):
+        return None
+
+    async def get_version_snapshot(self):
+        return None
+
+    def get_config(self):
+        return SimpleNamespace(auto_update=self.auto_update)
+
+    async def set_auto_update(self, enabled):
+        self.auto_update = bool(enabled)
+
+    async def run_auto_update_once(self):
+        self.auto_updates += 1
+        if self.auto_update_gate is not None:
+            await self.auto_update_gate.wait()
+        return {"llamacpp": "up-to-date"}
 
     def is_server_transitioning(self):
         return False
@@ -138,6 +166,14 @@ async def load_backend(host, tmp_path, *, data_dir=None):
         lambda: setattr(manager, "LocalModelManager", original),
     )
     return binding, runtime
+
+
+async def wait_until(predicate, timeout=5.0):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate():
+        if asyncio.get_running_loop().time() >= deadline:
+            raise AssertionError("condition was not met before timeout")
+        await asyncio.sleep(0.01)
 
 
 async def call_model(model, call):
@@ -753,6 +789,167 @@ async def test_bundle_load_does_not_import_backend_or_download_packages(
         assert (await host.unload("local-llamacpp")).quiescent
 
 
+async def test_auto_update_disabled_by_default_keeps_manager_lazy(tmp_path):
+    async with PluginTestHost(tmp_path / "host") as host:
+        _binding, runtime = await load_backend(host, tmp_path)
+        task = runtime._auto_update_task
+        if task is not None:
+            await asyncio.wait_for(task, timeout=5)
+        assert runtime._manager is None
+        assert runtime._auto_update_task is None
+        assert (await host.unload("local-llamacpp")).quiescent
+
+
+async def test_activation_runs_enabled_auto_update_once(tmp_path):
+    data_dir = tmp_path / "local_models"
+    data_dir.mkdir(parents=True)
+    (data_dir / "config.json").write_text(
+        '{"auto_update": true}',
+        encoding="utf-8",
+    )
+
+    class FakeManager:
+        checks = 0
+        closed = False
+
+        async def run_auto_update_once(self):
+            self.checks += 1
+            return {"llamacpp": "up-to-date"}
+
+        async def close(self):
+            self.closed = True
+
+    class FakeStorage:
+        @staticmethod
+        def read_json(name, default):
+            if name == "data-root.json":
+                return {"data_dir": str(data_dir)}
+            return default
+
+        @staticmethod
+        def path(name):
+            return data_dir / name
+
+    class FakeResources:
+        @staticmethod
+        def connection(*_args, **_kwargs):
+            return None
+
+    async with PluginTestHost(tmp_path / "host") as host:
+        _binding, runtime = await load_backend(host, tmp_path)
+        package = type(runtime).__module__.rsplit(".", 1)[0]
+        provider_module = importlib.import_module(package + ".provider")
+        fake_manager = FakeManager()
+        context = SimpleNamespace(
+            config={},
+            storage=FakeStorage(),
+            resources=FakeResources(),
+            plugin_id="local-llamacpp",
+        )
+        provider = provider_module.LocalProvider(context)
+        provider.manager = AsyncMock(return_value=fake_manager)
+        provider.activate(context)
+        await wait_until(
+            lambda: fake_manager.checks == 1
+            and provider._auto_update_task is None,
+        )
+        await asyncio.sleep(0.1)
+        assert fake_manager.checks == 1
+        await provider.close()
+        assert (await host.unload("local-llamacpp")).quiescent
+
+
+async def test_enabling_auto_update_checks_once_and_stop_retries(tmp_path):
+    async with PluginTestHost(tmp_path / "host") as host:
+        _binding, runtime = await load_backend(host, tmp_path)
+        task = runtime._auto_update_task
+        if task is not None:
+            await asyncio.wait_for(task, timeout=5)
+        assert runtime._manager is None
+
+        response = await host.request(
+            "PUT",
+            "/api/local-models/config",
+            json={"auto_update": True},
+        )
+        assert response.status == 200
+        await wait_until(
+            lambda: runtime._manager.auto_updates == 1
+            and runtime._auto_update_task is None,
+        )
+        await asyncio.sleep(0.1)
+        assert runtime._manager.auto_updates == 1
+
+        await runtime.start_server("local-A")
+        await runtime.stop_server()
+        await wait_until(lambda: runtime._manager.auto_updates == 2)
+        await wait_until(lambda: runtime._auto_update_task is None)
+        assert runtime._manager.auto_updates == 2
+        assert (await host.unload("local-llamacpp")).quiescent
+
+
+async def test_rejected_shutdown_preserves_background_auto_update_task(
+    tmp_path,
+):
+    async with PluginTestHost(tmp_path / "host") as host:
+        binding, runtime = await load_backend(host, tmp_path)
+        task = runtime._auto_update_task
+        if task is not None:
+            await asyncio.wait_for(task, timeout=5)
+        await runtime.start_server("local-A")
+        manager = await runtime.manager()
+        gate = asyncio.Event()
+        manager.auto_update_gate = gate
+
+        response = await host.request(
+            "PUT",
+            "/api/local-models/config",
+            json={"auto_update": True},
+        )
+        assert response.status == 200
+        await wait_until(
+            lambda: manager.auto_updates == 1
+            and runtime._auto_update_task is not None,
+        )
+        auto_update_task = runtime._auto_update_task
+        try:
+            async with agent_turn():
+                async with binding.connect("local-A"):
+                    with pytest.raises(PluginBusyError):
+                        await runtime.close()
+                    assert runtime._auto_update_task is auto_update_task
+                    assert not auto_update_task.done()
+        finally:
+            gate.set()
+        await asyncio.wait_for(auto_update_task, timeout=5)
+        assert manager.auto_updates == 1
+        assert (await host.unload("local-llamacpp")).quiescent
+
+
+async def test_failed_close_restarts_background_auto_update_task(tmp_path):
+    async with PluginTestHost(tmp_path / "host") as host:
+        _binding, runtime = await load_backend(host, tmp_path)
+        manager = await runtime.manager()
+        await manager.set_auto_update(True)
+        runtime.request_auto_update_check()
+        await wait_until(
+            lambda: manager.auto_updates == 1
+            and runtime._auto_update_task is None,
+        )
+
+        manager.fail_close = True
+        with pytest.raises(RuntimeError, match="process remains alive"):
+            await runtime.close()
+        assert not runtime.closed
+
+        await wait_until(
+            lambda: manager.auto_updates == 2
+            and runtime._auto_update_task is None,
+        )
+        manager.fail_close = False
+        assert (await host.unload("local-llamacpp")).quiescent
+
+
 async def test_local_dataclasses_preserve_management_http_responses(tmp_path):
     from unittest.mock import AsyncMock
     from qwenpaw.providers.model_info import ModelInfo
@@ -777,7 +974,13 @@ async def test_local_dataclasses_preserve_management_http_responses(tmp_path):
         )
         config = await host.request("GET", "/api/local-models/config")
         assert config.status == 200
-        assert config.json() == {"max_context_length": 65536, "port": 43111}
+        assert config.json() == {
+            "max_context_length": 65536,
+            "port": 43111,
+            "gpu_acceleration": True,
+            "auto_update": False,
+            "engine": "llamacpp",
+        }
         models = await host.request("GET", "/api/local-models/models")
         assert models.status == 200
         assert models.json()[0]["source"] == "huggingface"

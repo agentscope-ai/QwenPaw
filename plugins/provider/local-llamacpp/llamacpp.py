@@ -8,6 +8,7 @@ import os
 import shutil
 import socket
 import subprocess
+import threading
 import uuid
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -71,6 +72,21 @@ class LlamaCppBackend(BinaryDownloads):
         self._server_port: int | None = None
         self._server_model_name: str | None = None
         self._server_transitioning = False
+        self._accelerator_info: dict[str, str | None] | None = None
+        self._version: str | None = None
+        # Probes run in worker threads and can finish from a different task
+        # than the one that started them. The lock guards cache generations;
+        # task references stay on the event loop.
+        self._probe_lock = threading.Lock()
+        self._probe_generation = 0
+        self._accelerator_probe: (
+            tuple[
+                int,
+                asyncio.Task[dict[str, str | None] | None],
+            ]
+            | None
+        ) = None
+        self._version_probe: tuple[int, asyncio.Task[str]] | None = None
         self._progress = DownloadProgressTracker()
         self._download_controller = ProcessDownloadController(
             progress=self._progress,
@@ -128,6 +144,10 @@ class LlamaCppBackend(BinaryDownloads):
     def is_server_transitioning(self) -> bool:
         """Return whether the llama.cpp server is starting or stopping."""
         return self._server_transitioning
+
+    def is_download_active(self) -> bool:
+        """Return whether a llama.cpp runtime download is still running."""
+        return self._is_download_active()
 
     def cancel_download(self) -> None:
         """Request cancellation of the current llama.cpp download."""
@@ -194,6 +214,10 @@ class LlamaCppBackend(BinaryDownloads):
             raise RuntimeError(
                 "A llama.cpp download is already in progress.",
             )
+        # The installed runtime is about to be replaced, so cached probe
+        # results no longer describe what is on disk and in-flight probes
+        # must not publish their result into the new generation.
+        self._invalidate_runtime_probes()
 
         staging_dir = dest_dir.parent / f".llamacpp-{uuid.uuid4().hex}"
         filename = self._build_filename(tag)
@@ -231,6 +255,7 @@ class LlamaCppBackend(BinaryDownloads):
         max_context_length: int | None = None,
         port: int | None = None,
         before_restart: Callable[[int], None] | None = None,
+        gpu_acceleration: bool | None = None,
     ) -> LlamaCppServerSetupResult:
         """Setup llama.cpp server and return the runtime port and model info.
 
@@ -240,6 +265,7 @@ class LlamaCppBackend(BinaryDownloads):
             max_context_length: Optional context window passed to llama.cpp
             port: Optional fixed server port. None means auto select.
             before_restart: Check whether the running process can be replaced.
+            gpu_acceleration: Whether llama.cpp may offload layers to the GPU.
         """
         resolved_model_path, resolved_mmproj_path = await run_io(
             self._prepare_model_files,
@@ -288,6 +314,7 @@ class LlamaCppBackend(BinaryDownloads):
                 model_name=model_name,
                 port=port,
                 max_context_length=max_context_length,
+                gpu_acceleration=gpu_acceleration,
             )
 
             self._server_process = process
@@ -339,18 +366,147 @@ class LlamaCppBackend(BinaryDownloads):
                 else {}
             ),
         )
-        return [
-            line.strip()
-            for line in (result.stdout + result.stderr).splitlines()
-            if line.strip() and not line.startswith("ggml")
-        ][1:]
+        devices = []
+        for raw_line in (result.stdout + result.stderr).splitlines():
+            line = raw_line.strip()
+            if (
+                not line
+                or line.startswith("ggml")
+                or line.startswith("Available devices")
+                or ":" not in line
+            ):
+                continue
+            devices.append(line)
+        return devices
 
-    async def get_version(self) -> str:
-        """get llama.cpp server version using `llama-server --version`."""
-        installed, message = self.check_llamacpp_installation()
-        if not installed:
-            raise RuntimeError(message or "llama.cpp server is not installed")
+    def _invalidate_runtime_probes(self) -> None:
+        """Detach existing probe results from a replaced runtime."""
+        with self._probe_lock:
+            self._probe_generation += 1
+            self._accelerator_info = None
+            self._version = None
 
+    async def _probe_accelerator(
+        self,
+        generation: int,
+    ) -> dict[str, str | None] | None:
+        """Probe one runtime generation, publishing only if still current."""
+        try:
+            devices = await self.list_devices()
+        except (RuntimeError, subprocess.SubprocessError, OSError) as exc:
+            logger.debug("Failed to list llama.cpp devices: %s", exc)
+            return None
+
+        info: dict[str, str | None] = {
+            "accelerator": "cpu",
+            "device_name": None,
+        }
+        for line in devices:
+            name, _, detail = line.partition(":")
+            device_name = detail.split("(", maxsplit=1)[0].strip()
+            name = name.strip().upper()
+            if name.startswith("MTL"):
+                info = {
+                    "accelerator": "metal",
+                    "device_name": device_name or None,
+                }
+                break
+            if name.startswith("CUDA"):
+                # The managed runtime ships Metal and CUDA builds. Unknown
+                # backends (for example a custom Vulkan build) are reported
+                # as CPU rather than claiming an accelerator the API cannot
+                # represent.
+                info = {
+                    "accelerator": "cuda",
+                    "device_name": device_name or None,
+                }
+                break
+        with self._probe_lock:
+            if generation == self._probe_generation:
+                self._accelerator_info = info
+        return info
+
+    def _ensure_accelerator_probe(
+        self,
+        generation: int,
+    ) -> asyncio.Task[dict[str, str | None] | None]:
+        """Return the shared accelerator probe for this runtime generation."""
+        current = self._accelerator_probe
+        if (
+            current is not None
+            and current[0] == generation
+            and not current[1].done()
+        ):
+            return current[1]
+        task = asyncio.create_task(
+            self._probe_accelerator(generation),
+            name="llamacpp_accelerator_probe",
+        )
+        self._accelerator_probe = (generation, task)
+
+        def clear_probe(
+            done: asyncio.Task[dict[str, str | None] | None],
+        ) -> None:
+            if self._accelerator_probe == (generation, done):
+                self._accelerator_probe = None
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(clear_probe)
+        return task
+
+    async def get_accelerator_snapshot(self) -> dict[str, str | None]:
+        """Return cached accelerator metadata without waiting for a probe."""
+        with self._probe_lock:
+            info = self._accelerator_info
+            generation = self._probe_generation
+        if info is not None:
+            return dict(info)
+        if not self.check_llamacpp_installation()[0]:
+            info = {"accelerator": "cpu", "device_name": None}
+            with self._probe_lock:
+                if (
+                    generation == self._probe_generation
+                    and self._accelerator_info is None
+                ):
+                    self._accelerator_info = info
+            return dict(info)
+        self._ensure_accelerator_probe(generation)
+        with self._probe_lock:
+            info = self._accelerator_info
+        if info is not None:
+            return dict(info)
+        return {"accelerator": None, "device_name": None}
+
+    async def get_accelerator_info(self) -> dict[str, str | None]:
+        """Return the active GPU backend and device name, when available."""
+        with self._probe_lock:
+            info = self._accelerator_info
+            generation = self._probe_generation
+        if info is not None:
+            return dict(info)
+        if not self.check_llamacpp_installation()[0]:
+            info = {"accelerator": "cpu", "device_name": None}
+            with self._probe_lock:
+                if (
+                    generation == self._probe_generation
+                    and self._accelerator_info is None
+                ):
+                    self._accelerator_info = info
+            return dict(info)
+        task = self._ensure_accelerator_probe(generation)
+        info = await asyncio.shield(task)
+        if info is None:
+            with self._probe_lock:
+                info = self._accelerator_info
+        return (
+            dict(info)
+            if info is not None
+            else {"accelerator": None, "device_name": None}
+        )
+
+    async def _probe_version(self, generation: int) -> str:
+        """Read the runtime version and publish it for its generation."""
         try:
             result = await run_io(
                 subprocess.run,
@@ -376,11 +532,69 @@ class LlamaCppBackend(BinaryDownloads):
                 # slice, which breaks once the build number is not 4 digits.
                 tokens = line.removeprefix(prefix).split()
                 if tokens:
-                    return tokens[0]
+                    version = tokens[0]
+                    with self._probe_lock:
+                        if generation == self._probe_generation:
+                            self._version = version
+                    return version
         raise RuntimeError(
             "Unexpected version output from llama.cpp server: "
             f"{(result.stdout + result.stderr)}",
         )
+
+    def _ensure_version_probe(
+        self,
+        generation: int,
+    ) -> asyncio.Task[str]:
+        """Return the shared version probe for this runtime generation."""
+        current = self._version_probe
+        if (
+            current is not None
+            and current[0] == generation
+            and not current[1].done()
+        ):
+            return current[1]
+        task = asyncio.create_task(
+            self._probe_version(generation),
+            name="llamacpp_version_probe",
+        )
+        self._version_probe = (generation, task)
+
+        def clear_probe(done: asyncio.Task[str]) -> None:
+            if self._version_probe == (generation, done):
+                self._version_probe = None
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(clear_probe)
+        return task
+
+    async def get_version_snapshot(self) -> str | None:
+        """Return the cached runtime version without waiting for a probe."""
+        with self._probe_lock:
+            version = self._version
+            generation = self._probe_generation
+        if version is not None:
+            return version
+        installed, _ = self.check_llamacpp_installation()
+        if not installed:
+            return None
+        self._ensure_version_probe(generation)
+        with self._probe_lock:
+            return self._version
+
+    async def get_version(self) -> str:
+        """get llama.cpp server version using `llama-server --version`."""
+        with self._probe_lock:
+            version = self._version
+            generation = self._probe_generation
+        if version is not None:
+            return version
+        installed, message = self.check_llamacpp_installation()
+        if not installed:
+            raise RuntimeError(message or "llama.cpp server is not installed")
+        task = self._ensure_version_probe(generation)
+        return await asyncio.shield(task)
 
     def _is_download_active(self) -> bool:
         """Return whether the background download thread is active."""
@@ -393,6 +607,7 @@ class LlamaCppBackend(BinaryDownloads):
         model_name: str,
         port: int,
         max_context_length: int | None,
+        gpu_acceleration: bool | None = None,
     ) -> subprocess.Popen:
         self.log_dir.mkdir(parents=True, exist_ok=True)
         command = [
@@ -408,7 +623,7 @@ class LlamaCppBackend(BinaryDownloads):
             "--log-file",
             str(self.log_dir / "llama-server.log"),
             "--gpu-layers",
-            "auto",
+            "auto" if gpu_acceleration is not False else "0",
         ]
         logger.info(
             "Start llama.cpp server with command:\n  > %s",
@@ -445,6 +660,10 @@ class LlamaCppBackend(BinaryDownloads):
                     str(resolved_mmproj_path),
                 ],
             )
+            if gpu_acceleration is False:
+                # llama.cpp offloads the multimodal projector by default even
+                # when the language model has no GPU layers.
+                command.append("--no-mmproj-offload")
 
         logger.info(
             "Setting up llama.cpp server for model %s at path %s%s",
@@ -665,6 +884,7 @@ class LlamaCppBackend(BinaryDownloads):
             )
 
         # A successful swap is complete even if old-file cleanup is delayed.
+        self._invalidate_runtime_probes()
         shutil.rmtree(backup_dir, ignore_errors=True)
 
         return (

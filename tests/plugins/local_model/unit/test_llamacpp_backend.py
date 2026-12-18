@@ -681,16 +681,344 @@ Available devices:
 
 
 @pytest.mark.asyncio
+async def test_get_accelerator_info_detects_metal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    downloader = _build_downloader(monkeypatch)
+    calls: list[str] = []
+
+    async def fake_list_devices() -> list[str]:
+        calls.append("list")
+        return ["MTL0: Apple M5 Max (110100 MiB, 110100 MiB free)"]
+
+    monkeypatch.setattr(
+        downloader,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    monkeypatch.setattr(downloader, "list_devices", fake_list_devices)
+
+    expected = {"accelerator": "metal", "device_name": "Apple M5 Max"}
+    assert await downloader.get_accelerator_info() == expected
+    # The probe is cached so repeated status polls do not spawn a process.
+    assert await downloader.get_accelerator_info() == expected
+    assert calls == ["list"]
+
+
+@pytest.mark.asyncio
+async def test_get_accelerator_info_ignores_unknown_backends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    downloader = _build_downloader(monkeypatch)
+
+    async def fake_list_devices() -> list[str]:
+        return ["Vulkan0: AMD Radeon (16384 MiB, 16384 MiB free)"]
+
+    monkeypatch.setattr(
+        downloader,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    monkeypatch.setattr(downloader, "list_devices", fake_list_devices)
+
+    assert await downloader.get_accelerator_info() == {
+        "accelerator": "cpu",
+        "device_name": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_get_accelerator_info_reports_cpu_without_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    downloader = _build_downloader(monkeypatch)
+
+    async def fail_list_devices() -> list[str]:
+        raise AssertionError("devices must not be probed without a runtime")
+
+    monkeypatch.setattr(
+        downloader,
+        "check_llamacpp_installation",
+        lambda: (False, "llama.cpp is not installed"),
+    )
+    monkeypatch.setattr(downloader, "list_devices", fail_list_devices)
+
+    assert await downloader.get_accelerator_info() == {
+        "accelerator": "cpu",
+        "device_name": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_get_accelerator_info_retries_after_temporary_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    downloader = _build_downloader(monkeypatch)
+    calls: list[str] = []
+
+    async def flaky_list_devices() -> list[str]:
+        calls.append("list")
+        if len(calls) == 1:
+            raise RuntimeError("temporary device probe failure")
+        return ["MTL0: Apple M5 Max (110100 MiB, 110100 MiB free)"]
+
+    monkeypatch.setattr(
+        downloader,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    monkeypatch.setattr(downloader, "list_devices", flaky_list_devices)
+
+    assert await downloader.get_accelerator_info() == {
+        "accelerator": None,
+        "device_name": None,
+    }
+    assert await downloader.get_accelerator_info() == {
+        "accelerator": "metal",
+        "device_name": "Apple M5 Max",
+    }
+    assert calls == ["list", "list"]
+
+
+@pytest.mark.asyncio
+async def test_accelerator_snapshot_does_not_wait_and_shares_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    downloader = _build_downloader(monkeypatch)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[str] = []
+
+    async def slow_list_devices() -> list[str]:
+        calls.append("list")
+        started.set()
+        await release.wait()
+        return ["MTL0: Apple M5 Max (110100 MiB, 110100 MiB free)"]
+
+    monkeypatch.setattr(
+        downloader,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    monkeypatch.setattr(downloader, "list_devices", slow_list_devices)
+
+    pending = {"accelerator": None, "device_name": None}
+    assert await downloader.get_accelerator_snapshot() == pending
+    await asyncio.wait_for(started.wait(), timeout=5)
+    assert await downloader.get_accelerator_snapshot() == pending
+    assert calls == ["list"]
+
+    release.set()
+    task = downloader._accelerator_probe[1]
+    await asyncio.wait_for(asyncio.shield(task), timeout=5)
+    assert await downloader.get_accelerator_snapshot() == {
+        "accelerator": "metal",
+        "device_name": "Apple M5 Max",
+    }
+    assert calls == ["list"]
+
+
+@pytest.mark.asyncio
+async def test_version_snapshot_does_not_wait_and_shares_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    downloader = _build_downloader(monkeypatch)
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[list[str]] = []
+
+    def slow_run(
+        command: list[str],
+        **_kwargs: Any,
+    ) -> subprocess.CompletedProcess:
+        calls.append(command)
+        started.set()
+        assert release.wait(timeout=5)
+        return subprocess.CompletedProcess(
+            args=command,
+            returncode=0,
+            stdout="",
+            stderr="version: 8514 (406f4e3f6)\n",
+        )
+
+    monkeypatch.setattr(
+        downloader,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    monkeypatch.setattr(downloader_module.subprocess, "run", slow_run)
+
+    try:
+        assert await downloader.get_version_snapshot() is None
+        assert await asyncio.to_thread(started.wait, 5)
+        assert await downloader.get_version_snapshot() is None
+        assert len(calls) == 1
+    finally:
+        release.set()
+    task = downloader._version_probe[1]
+    await asyncio.wait_for(asyncio.shield(task), timeout=5)
+    assert await downloader.get_version_snapshot() == "8514"
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_stale_accelerator_probe_cannot_overwrite_new_runtime_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    downloader = _build_downloader(monkeypatch)
+    downloader.target_dir = tmp_path / "install"
+    downloader.__dict__["_download_controller"] = _FakeDownloadController()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[str] = []
+
+    async def changing_devices() -> list[str]:
+        calls.append("list")
+        if len(calls) == 1:
+            started.set()
+            await release.wait()
+            return ["MTL0: Old GPU (1024 MiB, 1024 MiB free)"]
+        return ["CUDA0: New GPU (2048 MiB, 2048 MiB free)"]
+
+    monkeypatch.setattr(
+        downloader,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    monkeypatch.setattr(downloader, "list_devices", changing_devices)
+    probe = asyncio.create_task(downloader.get_accelerator_info())
+    await asyncio.wait_for(started.wait(), timeout=5)
+
+    downloader.start_download(
+        base_url="https://example.com/releases",
+        tag="b1234",
+    )
+    release.set()
+    assert await asyncio.wait_for(probe, timeout=5) == {
+        "accelerator": "metal",
+        "device_name": "Old GPU",
+    }
+    assert downloader._accelerator_info is None
+
+    assert await downloader.get_accelerator_info() == {
+        "accelerator": "cuda",
+        "device_name": "New GPU",
+    }
+    assert calls == ["list", "list"]
+
+
+@pytest.mark.asyncio
+async def test_stale_version_probe_cannot_overwrite_new_runtime_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    downloader = _build_downloader(monkeypatch)
+    downloader.target_dir = tmp_path / "install"
+    downloader.__dict__["_download_controller"] = _FakeDownloadController()
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[list[str]] = []
+
+    def changing_version(
+        command: list[str],
+        **_kwargs: Any,
+    ) -> subprocess.CompletedProcess:
+        calls.append(command)
+        if len(calls) == 1:
+            started.set()
+            assert release.wait(timeout=5)
+            version = "8514"
+        else:
+            version = "9000"
+        return subprocess.CompletedProcess(
+            args=command,
+            returncode=0,
+            stdout="",
+            stderr=f"version: {version} (deadbeef)\n",
+        )
+
+    monkeypatch.setattr(
+        downloader,
+        "check_llamacpp_installation",
+        lambda: (True, ""),
+    )
+    monkeypatch.setattr(downloader_module.subprocess, "run", changing_version)
+    probe = asyncio.create_task(downloader.get_version())
+    assert await asyncio.to_thread(started.wait, 5)
+
+    downloader.start_download(
+        base_url="https://example.com/releases",
+        tag="b1234",
+    )
+    release.set()
+    assert await asyncio.wait_for(probe, timeout=5) == "8514"
+    assert downloader._version is None
+
+    assert await downloader.get_version() == "9000"
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("gpu_acceleration", "projector", "gpu_layers", "projector_flag"),
+    [
+        (False, None, "0", None),
+        (True, "mmproj.gguf", "auto", None),
+        (False, "mmproj.gguf", "0", "--no-mmproj-offload"),
+        (None, "mmproj.gguf", "auto", None),
+    ],
+)
+async def test_create_server_process_builds_gpu_command(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    gpu_acceleration: bool | None,
+    projector: str | None,
+    gpu_layers: str,
+    projector_flag: str | None,
+) -> None:
+    downloader = _build_downloader(monkeypatch)
+    commands: list[list[str]] = []
+
+    def fake_popen(command, **_kwargs):
+        commands.append(list(command))
+        return _FakeServerProcess()
+
+    monkeypatch.setattr(downloader_module.subprocess, "Popen", fake_popen)
+    await downloader._create_server_process(
+        tmp_path / "demo.gguf",
+        tmp_path / projector if projector else None,
+        "demo-model",
+        9001,
+        4096,
+        gpu_acceleration=gpu_acceleration,
+    )
+
+    command = commands[0]
+    assert command[command.index("--gpu-layers") + 1] == gpu_layers
+    if projector_flag is None:
+        assert "--no-mmproj-offload" not in command
+    else:
+        assert projector_flag in command
+    if projector is not None:
+        assert command[command.index("--mmproj") + 1] == str(
+            tmp_path / projector,
+        )
+
+
+@pytest.mark.asyncio
 async def test_get_version_reads_stderr_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     downloader = _build_downloader(monkeypatch)
+    calls: list[list[str]] = []
 
     def fake_run(
         command: list[str],
         **_kwargs: Any,
     ) -> subprocess.CompletedProcess:
         del _kwargs
+        calls.append(command)
         return subprocess.CompletedProcess(
             args=command,
             returncode=0,
@@ -728,6 +1056,9 @@ built with AppleClang 15.0.0.15000309 for Darwin arm64""",
     )
 
     assert await downloader.get_version() == "8514"
+    # Status polling reuses the cached value instead of spawning the runtime.
+    assert await downloader.get_version() == "8514"
+    assert len(calls) == 1
 
 
 @pytest.mark.asyncio
@@ -735,13 +1066,23 @@ async def test_get_version_raises_when_command_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     downloader = _build_downloader(monkeypatch)
+    attempts = 0
 
     def fake_run(
         command: list[str],
         **_kwargs: Any,
     ) -> subprocess.CompletedProcess:
         del _kwargs
-        raise OSError("boom")
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("boom")
+        return subprocess.CompletedProcess(
+            args=command,
+            returncode=0,
+            stdout="",
+            stderr="version: 8514 (406f4e3f6)\n",
+        )
 
     monkeypatch.setattr(
         downloader,
@@ -756,6 +1097,8 @@ async def test_get_version_raises_when_command_fails(
 
     with pytest.raises(RuntimeError, match="boom"):
         await downloader.get_version()
+    assert await downloader.get_version() == "8514"
+    assert attempts == 2
 
 
 @pytest.mark.asyncio
@@ -1033,6 +1376,11 @@ def test_finalize_download_result_moves_staging_dir(
     tmp_path: Path,
 ) -> None:
     downloader = _build_downloader(monkeypatch)
+    downloader._accelerator_info = {
+        "accelerator": "metal",
+        "device_name": "Old GPU",
+    }
+    downloader._version = "8514"
     staging_dir = tmp_path / "staging"
     final_dir = tmp_path / "final"
     staging_dir.mkdir()
@@ -1052,6 +1400,8 @@ def test_finalize_download_result_moves_staging_dir(
     assert downloaded_bytes is None
     assert not staging_dir.exists()
     assert (final_dir / "bin" / "server").read_text() == "tar-binary"
+    assert downloader._accelerator_info is None
+    assert downloader._version is None
 
 
 def test_finalize_download_result_returns_failed_result_on_fs_error(
