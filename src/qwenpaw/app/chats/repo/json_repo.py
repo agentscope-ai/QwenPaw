@@ -90,6 +90,7 @@ class JsonChatRepository(BaseChatRepository):
                 self._path,
                 result.model_dump(mode="json"),
                 sort_keys=True,
+                retry_windows_replace=True,
             )
         return result
 
@@ -179,6 +180,7 @@ class JsonChatRepository(BaseChatRepository):
             self._path,
             chats_file.model_dump(mode="json"),
             sort_keys=True,
+            retry_windows_replace=True,
         )
 
     async def save(self, chats_file: ChatsFile) -> None:
