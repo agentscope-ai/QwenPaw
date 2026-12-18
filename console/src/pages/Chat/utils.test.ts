@@ -1,6 +1,7 @@
 import { describe, it, test, expect, vi } from "vitest";
 import {
   extractCopyableText,
+  extractTranscriptTurnId,
   extractUserMessageText,
   buildModelError,
   toStoredName,
@@ -8,7 +9,6 @@ import {
   toDisplayUrl,
   getActiveSenderTextarea,
   getSenderTextareaFromTarget,
-  clearSubmittedSenderInput,
 } from "./utils";
 import type { CopyableResponse } from "./utils";
 
@@ -144,6 +144,28 @@ describe("extractCopyableText", () => {
   });
 });
 
+describe("extractTranscriptTurnId", () => {
+  it("reads the turn from a historical response id", () => {
+    expect(extractTranscriptTurnId({ id: "history-response:turn-2" })).toBe(
+      "turn-2",
+    );
+  });
+
+  it("falls back to transcript position metadata", () => {
+    expect(
+      extractTranscriptTurnId({
+        output: [
+          {
+            metadata: {
+              qwenpaw_transcript_position: { turn_id: "turn-3" },
+            },
+          },
+        ],
+      }),
+    ).toBe("turn-3");
+  });
+});
+
 // ---------------------------------------------------------------------------
 // extractUserMessageText
 // ---------------------------------------------------------------------------
@@ -232,33 +254,6 @@ describe("getSenderTextareaFromTarget", () => {
     expect(
       getSenderTextareaFromTarget(document.querySelector("#editor")),
     ).toBeNull();
-    document.body.innerHTML = "";
-  });
-});
-
-describe("clearSubmittedSenderInput", () => {
-  it("clears the real textarea value and dispatches an input event", () => {
-    document.body.innerHTML = `
-      <div class="sender"><textarea>send me</textarea></div>
-    `;
-    const textarea = document.querySelector("textarea") as HTMLTextAreaElement;
-    const onInput = vi.fn();
-    textarea.addEventListener("input", onInput);
-
-    expect(clearSubmittedSenderInput("send me")).toBe(true);
-    expect(textarea.value).toBe("");
-    expect(onInput).toHaveBeenCalledOnce();
-    document.body.innerHTML = "";
-  });
-
-  it("does not erase text typed for the next message", () => {
-    document.body.innerHTML = `
-      <div class="sender"><textarea>next message</textarea></div>
-    `;
-    const textarea = document.querySelector("textarea") as HTMLTextAreaElement;
-
-    expect(clearSubmittedSenderInput("sent message")).toBe(false);
-    expect(textarea.value).toBe("next message");
     document.body.innerHTML = "";
   });
 });

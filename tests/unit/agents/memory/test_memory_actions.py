@@ -3,14 +3,18 @@
 """Tests for optional memory actions exposed by ReMe."""
 
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
+import shlex
+from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from reme.config import parse_kwargs
 
 from qwenpaw.agents.memory.reme_light_memory_manager import (
     ReMeLightMemoryManager,
+    _validate_reme_action_kwargs,
 )
+from qwenpaw.agents.memory.reme_tags import TagIndexUnavailableError
 
 
 def _job(*, parameters=None, enable_serve=True):
@@ -47,8 +51,114 @@ async def test_list_actions_only_exposes_servable_jobs() -> None:
 
     actions = await manager.list_actions()
 
-    assert set(actions) == {"status", "undo_reindex"}
+    assert set(actions) == {"status", "undo_reindex", "list_tag_files"}
     assert actions["status"]["description"] == "test action"
+
+
+@pytest.fixture
+def list_tags_manager():
+    manager = _manager_with_jobs(
+        {
+            "list_tags": _job(
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "page": {"type": "integer"},
+                        "page_size": {"type": "integer"},
+                    },
+                },
+            ),
+        },
+    )
+    index = SimpleNamespace(is_healthy=True)
+    manager._reme.context.components = {
+        "file_store": {
+            "default": SimpleNamespace(require_tag_index=lambda: index),
+        },
+    }
+    return manager, index
+
+
+@pytest.mark.asyncio
+async def test_list_tags_raises_the_tag_index_error_before_the_job(
+    list_tags_manager,
+):
+    """The list entry point must fail like the file entry point.
+
+    ReMe 0.4.2.0 raises a plain RuntimeError from its tag index, so mocking
+    TagIndexUnavailableError at the route hid the fact that /memory/tags never
+    produced it.  Check the real manager path.
+    """
+    manager, index = list_tags_manager
+    index.is_healthy = False
+
+    with pytest.raises(TagIndexUnavailableError):
+        await manager.run_action("list_tags", page=1, page_size=50)
+    manager._run_reme_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_list_tags_maps_a_late_unhealthy_index_to_the_tag_error(
+    list_tags_manager,
+):
+    manager, index = list_tags_manager
+
+    async def fail_job(*args, **kwargs):
+        del args, kwargs
+        index.is_healthy = False
+        raise RuntimeError("tag index is unavailable")
+
+    manager._run_reme_job = AsyncMock(side_effect=fail_job)
+
+    with pytest.raises(TagIndexUnavailableError):
+        await manager.run_action("list_tags", page=1, page_size=50)
+
+
+@pytest.mark.asyncio
+async def test_list_tags_maps_a_failed_job_response_when_index_is_unhealthy(
+    list_tags_manager,
+):
+    manager, index = list_tags_manager
+
+    async def fail_job(*args, **kwargs):
+        del args, kwargs
+        index.is_healthy = False
+        return SimpleNamespace(
+            success=False,
+            answer="RuntimeError: tag index is unavailable",
+            metadata={},
+        )
+
+    manager._run_reme_job = AsyncMock(side_effect=fail_job)
+
+    with pytest.raises(TagIndexUnavailableError):
+        await manager.run_action("list_tags", page=1, page_size=50)
+
+
+@pytest.mark.asyncio
+async def test_list_tags_keeps_an_unrelated_failed_job_response(
+    list_tags_manager,
+):
+    manager, _ = list_tags_manager
+    failed = SimpleNamespace(success=False, answer="disk full", metadata={})
+    manager._run_reme_job = AsyncMock(return_value=failed)
+
+    result = await manager.run_action("list_tags", page=1, page_size=50)
+
+    assert result is failed
+
+
+@pytest.mark.asyncio
+async def test_tag_file_action_validates_pagination_before_reading_index():
+    manager = _manager_with_jobs({})
+    for kwargs in [
+        {"tag": "赵六", "page": 0},
+        {"tag": "赵六", "page_size": 101},
+        {"tag": ""},
+    ]:
+        with pytest.raises(ValueError):
+            await manager.run_action("list_tag_files", **kwargs)
+    manager._run_reme_job.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -143,6 +253,77 @@ async def test_run_action_marks_llm_jobs_and_rejects_hidden_jobs() -> None:
     )
     with pytest.raises(ValueError, match="Unknown or unavailable"):
         await manager.run_action("hidden")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["write", "daily_write"])
+async def test_run_action_forwards_note_name_without_job_name_collision(
+    action,
+) -> None:
+    manager = _manager_with_jobs(
+        {
+            action: _job(
+                parameters={
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}},
+                    "required": ["name"],
+                },
+            ),
+        },
+    )
+    manager._run_reme_job = MethodType(
+        ReMeLightMemoryManager._run_reme_job,
+        manager,
+    )
+    response = SimpleNamespace(success=True, answer="saved", metadata={})
+    manager._reme.run_job = AsyncMock(return_value=response)
+    manager._append_reme_job_result_to_inbox = AsyncMock(return_value=False)
+
+    result = await manager.run_action(action, name="Project facts")
+
+    assert result is response
+    manager._reme.run_job.assert_awaited_once_with(
+        action,
+        name="Project facts",
+    )
+
+
+@pytest.mark.asyncio
+async def test_auto_dream_preserves_unavailable_job_result():
+    """An unavailable digest job returns without running a follow-up job."""
+    manager = _manager_with_jobs({"auto_dream": _job()})
+    manager._run_reme_job.return_value = None
+    assert await manager.run_action("auto_dream") is None
+    manager._run_reme_job.assert_awaited_once_with(
+        "auto_dream",
+        needs_llm=True,
+        raise_on_error=True,
+        lifecycle_locked=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("key", "value_type", "invalid", "example"),
+    [
+        ("tags", "array", "[赵六]", "tags='[\"tag\"]'"),
+        ("filter", "object", "{kind:decision}", 'filter=\'{"key":"value"}\''),
+    ],
+)
+def test_invalid_json_arguments_explain_and_validate_correct_quoting(
+    key,
+    value_type,
+    invalid,
+    example,
+):
+    schema = {
+        "properties": {key: {"type": value_type}},
+        "required": [key],
+    }
+    with pytest.raises(ValueError) as exc_info:
+        _validate_reme_action_kwargs("search", schema, {key: invalid})
+    assert example in str(exc_info.value)
+    corrected = parse_kwargs(*shlex.split(example))
+    _validate_reme_action_kwargs("search", schema, corrected)
 
 
 @pytest.mark.asyncio

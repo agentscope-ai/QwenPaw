@@ -6,14 +6,18 @@ _switch_model and _show_model_info, _show_current_model (agent-specific
 vs global fallback vs none), _list_models configured-provider
 filtering, and _reset_model, with ProviderManager patched.
 """
+
 # pylint: disable=protected-access,redefined-outer-name,unused-argument
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from qwenpaw.exceptions import ProviderError
+from qwenpaw.providers.provider_manager import ProviderManager
 from qwenpaw.runtime.commands.control.base import ControlContext
 from qwenpaw.runtime.commands.control.model_handler import ModelCommandHandler
 
@@ -203,6 +207,206 @@ class TestShowCurrentModel:
             )
         assert "No Active Model" in result
 
+    async def test_disabled_agent_model_shows_global_default_fallback(
+        self,
+        handler,
+        monkeypatch,
+    ):
+        monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+        providers = {
+            f"disabled": SimpleNamespace(enabled=False),
+            f"personal": SimpleNamespace(enabled=True),
+        }
+        global_slot = SimpleNamespace(
+            provider_id=f"personal",
+            model=f"global",
+        )
+        manager = SimpleNamespace(
+            get_provider=providers.get,
+            get_active_model=lambda: global_slot,
+        )
+        with patch(
+            f"qwenpaw.providers.provider_manager.ProviderManager.get_instance",
+            return_value=manager,
+        ):
+            result = await handler._show_current_model(
+                _context(
+                    active_model=SimpleNamespace(
+                        provider_id=f"disabled",
+                        model=f"old",
+                    ),
+                ),
+            )
+        assert f"global default" in result
+        assert f"`personal`" in result
+        assert f"`global` ✓" in result
+        assert f"disabled" not in result
+
+    async def test_disabled_agent_model_without_usable_default_shows_none(
+        self,
+        handler,
+        monkeypatch,
+    ):
+        monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+        manager = SimpleNamespace(
+            get_provider=lambda _pid: SimpleNamespace(enabled=False),
+            get_active_model=lambda: None,
+        )
+        with patch(
+            f"qwenpaw.providers.provider_manager.ProviderManager.get_instance",
+            return_value=manager,
+        ):
+            result = await handler._show_current_model(
+                _context(
+                    active_model=SimpleNamespace(
+                        provider_id=f"disabled",
+                        model=f"old",
+                    ),
+                ),
+            )
+        assert f"No Active Model" in result
+
+    async def test_request_override_on_disabled_provider_is_preserved(
+        self,
+        handler,
+        monkeypatch,
+    ):
+        monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+        ctx = _context(
+            active_model=SimpleNamespace(
+                provider_id=f"personal",
+                model=f"global",
+            ),
+        )
+        ctx.payload = {f"model_slot_override": f"disabled:explicit"}
+        result = await handler._show_current_model(ctx)
+        assert f"request override" in result
+        assert f"`disabled`" in result
+        assert f"`explicit` ✓" in result
+
+    @pytest.mark.parametrize(
+        f"agent_model",
+        [
+            None,
+            SimpleNamespace(provider_id=f"disabled", model=f"old"),
+        ],
+    )
+    async def test_removed_hub_global_default_shows_no_active_model(
+        self,
+        handler,
+        monkeypatch,
+        agent_model,
+    ):
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        hub_slot = SimpleNamespace(
+            provider_id=f"hub-managed",
+            model=f"removed",
+        )
+        manager = SimpleNamespace(
+            active_model=hub_slot,
+            get_provider=lambda _pid: SimpleNamespace(enabled=False),
+            get_active_model=lambda: pytest.fail(f"should read active_model"),
+        )
+        with (
+            patch(
+                f"qwenpaw.providers.provider_manager.ProviderManager.get_instance",
+                return_value=manager,
+            ),
+            patch(
+                f"qwenpaw.providers.hub_managed.directory",
+                return_value={f"models": []},
+            ) as directory_mock,
+        ):
+            result = await handler._show_current_model(
+                _context(active_model=agent_model),
+            )
+        assert f"No Active Model" in result
+        assert f"removed" not in result
+        directory_mock.assert_called_once()
+
+    async def test_hub_directory_failure_propagates_in_show_current_model(
+        self,
+        handler,
+        monkeypatch,
+    ):
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        hub_slot = SimpleNamespace(
+            provider_id=f"hub-managed",
+            model=f"org-model",
+        )
+        manager = SimpleNamespace(
+            active_model=hub_slot,
+            get_provider=lambda _pid: SimpleNamespace(enabled=False),
+        )
+        with (
+            patch(
+                f"qwenpaw.providers.provider_manager.ProviderManager.get_instance",
+                return_value=manager,
+            ),
+            patch(
+                f"qwenpaw.providers.hub_managed.directory",
+                side_effect=ProviderError(
+                    message=(
+                        f"Organization model directory unavailable; "
+                        f"contact admin"
+                    ),
+                ),
+            ) as directory_mock,
+        ):
+            with pytest.raises(
+                ProviderError,
+                match=f"Organization model directory unavailable",
+            ):
+                await handler._show_current_model(
+                    _context(
+                        active_model=SimpleNamespace(
+                            provider_id=f"disabled",
+                            model=f"old",
+                        ),
+                    ),
+                )
+        directory_mock.assert_called_once()
+
+    async def test_available_hub_global_default_shows_current_model_once(
+        self,
+        handler,
+        monkeypatch,
+    ):
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        hub_slot = SimpleNamespace(
+            provider_id=f"hub-managed",
+            model=f"org-model",
+        )
+        manager = SimpleNamespace(
+            active_model=hub_slot,
+            get_provider=lambda _pid: SimpleNamespace(enabled=False),
+        )
+        with (
+            patch(
+                f"qwenpaw.providers.provider_manager.ProviderManager.get_instance",
+                return_value=manager,
+            ),
+            patch(
+                f"qwenpaw.providers.hub_managed.directory",
+                return_value={f"models": [{f"id": f"org-model"}]},
+            ) as directory_mock,
+        ):
+            result = await handler._show_current_model(
+                _context(
+                    active_model=SimpleNamespace(
+                        provider_id=f"disabled",
+                        model=f"old",
+                    ),
+                ),
+            )
+        assert f"global default" in result
+        assert f"`hub-managed`" in result
+        assert f"`org-model` ✓" in result
+        directory_mock.assert_called_once()
+
 
 # ---------------------------------------------------------------------------
 # _list_models
@@ -210,8 +414,8 @@ class TestShowCurrentModel:
 
 
 class TestListModels:
+    @staticmethod
     def _provider_info(
-        self,
         name="openai",
         require_api_key=True,
         api_key="k",
@@ -221,6 +425,7 @@ class TestListModels:
         def _model(mid):
             return SimpleNamespace(
                 id=mid,
+                model_type="chat",
                 supports_image=False,
                 supports_video=False,
             )
@@ -287,6 +492,168 @@ class TestListModels:
         assert "No Providers Configured" not in result
         assert "openai" in result
 
+    @classmethod
+    def _hub_list_manager(cls, tmp_path, active_slot):
+        personal_info = cls._provider_info(
+            name=f"personal",
+            models=(f"gpt-personal",),
+        )
+        disabled_info = cls._provider_info(
+            name=f"disabled",
+            api_key=f"",
+            models=(f"old",),
+        )
+        manager = ProviderManager.__new__(ProviderManager)
+        manager.root_path = tmp_path
+        manager.default_models = {f"chat": active_slot}
+        manager.builtin_providers = {
+            f"personal": SimpleNamespace(
+                enabled=True,
+                get_info=AsyncMock(return_value=personal_info),
+            ),
+            f"disabled": SimpleNamespace(
+                enabled=False,
+                get_info=AsyncMock(return_value=disabled_info),
+            ),
+        }
+        manager.custom_providers = {}
+        manager._plugin_registry = SimpleNamespace(
+            list_provider_infos=lambda: [],
+            get_provider=lambda _pid: None,
+        )
+        return manager
+
+    @staticmethod
+    def _hub_catalog_entry(model_id: str) -> dict:
+        return {
+            f"id": model_id,
+            f"name": model_id,
+            f"supports_image": False,
+            f"input_token_limit": 128000,
+            f"output_token_limit": 4096,
+            f"supports_agent_thinking": False,
+        }
+
+    @pytest.mark.parametrize(
+        f"agent_model",
+        [
+            None,
+            SimpleNamespace(provider_id=f"disabled", model=f"old"),
+        ],
+    )
+    async def test_hub_directory_outage_degrades_and_lists_personal_models(
+        self,
+        handler,
+        monkeypatch,
+        tmp_path,
+        agent_model,
+    ):
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        hub_slot = SimpleNamespace(
+            provider_id=f"hub-managed",
+            model=f"org-model",
+        )
+        manager = self._hub_list_manager(tmp_path, hub_slot)
+        with (
+            patch(
+                f"qwenpaw.providers.provider_manager"
+                f".ProviderManager.get_instance",
+                return_value=manager,
+            ),
+            patch(
+                f"qwenpaw.providers.hub_managed.directory",
+                side_effect=ProviderError(
+                    message=(
+                        f"Organization model directory unavailable; "
+                        f"contact admin"
+                    ),
+                ),
+            ) as directory_mock,
+        ):
+            result = await handler._list_models(
+                _context(active_model=agent_model),
+            )
+        assert f"personal" in result
+        assert f"`gpt-personal`" in result
+        assert f"**[ACTIVE]**" not in result
+        directory_mock.assert_called_once()
+
+    @pytest.mark.parametrize(
+        f"agent_model",
+        [
+            None,
+            SimpleNamespace(provider_id=f"disabled", model=f"old"),
+        ],
+    )
+    async def test_hub_global_default_marks_active_with_single_directory_fetch(
+        self,
+        handler,
+        monkeypatch,
+        tmp_path,
+        agent_model,
+    ):
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        hub_slot = SimpleNamespace(
+            provider_id=f"hub-managed",
+            model=f"org-model",
+        )
+        manager = self._hub_list_manager(tmp_path, hub_slot)
+        catalog = {f"models": [self._hub_catalog_entry(f"org-model")]}
+        with (
+            patch(
+                f"qwenpaw.providers.provider_manager"
+                f".ProviderManager.get_instance",
+                return_value=manager,
+            ),
+            patch(
+                f"qwenpaw.providers.hub_managed.directory",
+                return_value=catalog,
+            ) as directory_mock,
+        ):
+            result = await handler._list_models(
+                _context(active_model=agent_model),
+            )
+        assert f"`org-model` **[ACTIVE]**" in result
+        assert f"`gpt-personal`" in result
+        directory_mock.assert_called_once()
+
+    async def test_removed_hub_global_default_lists_without_active_marker(
+        self,
+        handler,
+        monkeypatch,
+        tmp_path,
+    ):
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        (tmp_path / f"hub-model-selection.json").write_text(
+            json.dumps({f"selected": [f"other-model"]}),
+            encoding=f"utf-8",
+        )
+        hub_slot = SimpleNamespace(
+            provider_id=f"hub-managed",
+            model=f"removed",
+        )
+        manager = self._hub_list_manager(tmp_path, hub_slot)
+        catalog = {f"models": [self._hub_catalog_entry(f"other-model")]}
+        with (
+            patch(
+                f"qwenpaw.providers.provider_manager"
+                f".ProviderManager.get_instance",
+                return_value=manager,
+            ),
+            patch(
+                f"qwenpaw.providers.hub_managed.directory",
+                return_value=catalog,
+            ) as directory_mock,
+        ):
+            result = await handler._list_models(_context(active_model=None))
+        assert f"`other-model`" in result
+        assert f"removed" not in result
+        assert f"**[ACTIVE]**" not in result
+        directory_mock.assert_called_once()
+
 
 # ---------------------------------------------------------------------------
 # _reset_model
@@ -333,3 +700,118 @@ class TestResetModel:
             await handler._reset_model(ctx)
         assert ctx.workspace.config.active_model is None
         assert applied["active_model"] is None
+
+
+class TestConversationOverrides:
+    @pytest.fixture
+    def context(self):
+        from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
+
+        ctx = _context()
+        ctx.workspace.config = AgentProfileConfig(
+            id="default",
+            name="Agent",
+            active_model=ModelSlotConfig(
+                provider_id="openai",
+                model="default",
+            ),
+        )
+        ctx.workspace.chat_manager = SimpleNamespace(
+            get_chat_id_by_session=AsyncMock(return_value="chat"),
+            get_chat=AsyncMock(
+                return_value=SimpleNamespace(
+                    meta={
+                        "runtime_context": {
+                            "model": {
+                                "provider_id": "openai",
+                                "model": "selected",
+                            },
+                        },
+                    },
+                ),
+            ),
+        )
+        return ctx
+
+    async def test_show_and_list_mark_the_session_model(
+        self,
+        handler,
+        context,
+    ):
+        result = await handler._show_current_model(context)
+        assert "session override" in result
+        assert "Model: `selected`" in result
+        info = TestListModels._provider_info(models=("default", "selected"))
+        manager = SimpleNamespace(
+            list_provider_info=AsyncMock(return_value=[info]),
+        )
+        with patch(
+            "qwenpaw.providers.provider_manager.ProviderManager.get_instance",
+            return_value=manager,
+        ):
+            listed = await handler._list_models(context)
+        assert "`selected` **[ACTIVE]**" in listed
+        assert "`default` **[ACTIVE]**" not in listed
+
+    async def test_request_override_wins_in_model_display(
+        self,
+        handler,
+        context,
+    ):
+        context.payload = {
+            "request_context": {
+                "model_slot_override": "other:explicit",
+            },
+        }
+        result = await handler._show_current_model(context)
+        assert "request override" in result
+        assert "`explicit`" in result
+        assert "`selected`" not in result
+
+    @pytest.mark.parametrize("reset", [False, True])
+    async def test_default_updates_preserve_and_explain_session_override(
+        self,
+        handler,
+        context,
+        reset,
+    ):
+        from qwenpaw.config.config import ModelSlotConfig
+
+        persisted = context.workspace.config.model_copy(deep=True)
+
+        async def update(_agent_id, mutator):
+            mutator(persisted)
+
+        manager = SimpleNamespace(
+            get_active_model=lambda: ModelSlotConfig(
+                provider_id="global",
+                model="global",
+            ),
+        )
+        with (
+            patch.object(
+                handler,
+                "_validate_model",
+                AsyncMock(return_value=(True, "")),
+            ),
+            patch("qwenpaw.config.config.update_agent_config_async", update),
+            patch(
+                "qwenpaw.providers.provider_manager"
+                ".ProviderManager.get_instance",
+                return_value=manager,
+            ),
+        ):
+            result = (
+                await handler._reset_model(context)
+                if reset
+                else await handler._switch_model(context, "openai:new-default")
+            )
+        assert "keeps its session override" in result
+        assert "openai:selected" in result
+        assert persisted.active_model == (
+            None
+            if reset
+            else ModelSlotConfig(provider_id="openai", model="new-default")
+        )
+        current = await handler._show_current_model(context)
+        assert "Model: `selected`" in current

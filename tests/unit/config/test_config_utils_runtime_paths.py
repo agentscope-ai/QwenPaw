@@ -52,7 +52,9 @@ import pytest
 # ``load_config()`` above happen before any test patches module state.
 import qwenpaw.agents.tools  # noqa: F401  pylint: disable=unused-import
 import qwenpaw.config.utils as cu
+from qwenpaw.browser.runtime.launch_resolve import resolve_launch
 from qwenpaw.config.config import (
+    BrowserConfig,
     Config,
     HeartbeatConfig,
     LastApiConfig,
@@ -515,6 +517,7 @@ class TestWin32DefaultBrowser:
         # win32-style relative suffix can be materialised for real.
         relative = "Google\\Chrome\\Application\\chrome.exe"
         exe = tmp_path / relative
+        exe.parent.mkdir(parents=True, exist_ok=True)
         exe.write_text("stub", encoding="utf-8")
         monkeypatch.setenv("ProgramFiles", str(tmp_path))
         monkeypatch.delenv("ProgramFiles(x86)", raising=False)
@@ -534,6 +537,7 @@ class TestWin32DefaultBrowser:
         fake_winreg["prog_id"] = "MSEdgeHTM.42"
         relative = "Microsoft\\Edge\\Application\\msedge.exe"
         exe = tmp_path / relative
+        exe.parent.mkdir(parents=True, exist_ok=True)
         exe.write_text("stub", encoding="utf-8")
         monkeypatch.setenv("ProgramFiles", str(tmp_path))
         monkeypatch.delenv("ProgramFiles(x86)", raising=False)
@@ -552,6 +556,7 @@ class TestWin32DefaultBrowser:
         plain.mkdir()
         x86.mkdir()
         exe = x86 / "Mozilla Firefox\\firefox.exe"
+        exe.parent.mkdir(parents=True, exist_ok=True)
         exe.write_text("stub", encoding="utf-8")
         monkeypatch.setenv("ProgramFiles", str(plain))
         monkeypatch.setenv("ProgramFiles(x86)", str(x86))
@@ -654,6 +659,7 @@ def _write_desktop(tmp_path, monkeypatch, name, body):
     return desktop
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Desktop Exec uses POSIX paths")
 class TestLinuxDefaultBrowserRemaining:
     def test_nonzero_exit_code_is_treated_as_no_handler(self, monkeypatch):
         _run_xdg(monkeypatch, "chrome.desktop\n", returncode=1)
@@ -674,17 +680,40 @@ class TestLinuxDefaultBrowserRemaining:
         tmp_path,
     ):
         """The resolved absolute executable must be reported verbatim."""
+        browser = tmp_path / "chromium"
+        browser.touch()
         _write_desktop(
             tmp_path,
             monkeypatch,
             "browser.desktop",
-            f"[Desktop Entry]\nExec={sys.executable} %U\n",
+            f'[Desktop Entry]\nExec="{browser}" %U\n',
         )
 
         kind, path = cu._get_linux_default_browser()
 
-        assert path == sys.executable
-        assert kind == "chromium"  # unknown name falls back to chromium
+        assert (kind, path) == ("chromium", str(browser))
+
+    def test_non_browser_handler_is_not_launched(self, monkeypatch, tmp_path):
+        handler = tmp_path / "kfmclient"
+        handler.touch()
+        bundled = "/playwright/chromium"
+        _write_desktop(
+            tmp_path,
+            monkeypatch,
+            "kfmclient_html.desktop",
+            "[Desktop Entry]\n"
+            f'Exec="{handler}" --mimetype text/html openURL %u\n',
+        )
+        system_default = cu._get_linux_default_browser()
+        for explicit in (None, "/opt/custom-browser"):
+            launch = resolve_launch(
+                BrowserConfig(executable_path=explicit),
+                in_container=False,
+                has_display=True,
+                system_default=system_default,
+                bundled_path=bundled,
+            )
+            assert launch["executable_path"] == (explicit or bundled)
 
     def test_env_wrapper_with_ime_vars_is_unwrapped(
         self,
@@ -739,30 +768,22 @@ class TestLinuxDefaultBrowserRemaining:
 
     def test_relative_exec_found_in_usr_bin(self, monkeypatch, tmp_path):
         """A bare executable name is resolved against the standard bindirs."""
-        probe = Path("/usr/bin")
-        if not probe.is_dir():
-            pytest.skip("no /usr/bin on this platform")
-        name = next(
-            (
-                p.name
-                for p in sorted(probe.iterdir())
-                if p.is_file() and os.access(p, os.X_OK)
-            ),
-            None,
+        real_is_file = Path.is_file
+        monkeypatch.setattr(
+            Path,
+            "is_file",
+            lambda p: p == Path("/usr/bin/firefox") or real_is_file(p),
         )
-        if name is None:
-            pytest.skip("no executable under /usr/bin")
         _write_desktop(
             tmp_path,
             monkeypatch,
             "browser.desktop",
-            f"[Desktop Entry]\nExec={name}\n",
+            "[Desktop Entry]\nExec=firefox\n",
         )
 
         kind, path = cu._get_linux_default_browser()
 
-        assert path == f"/usr/bin/{name}"
-        assert kind in ("chromium", "firefox")
+        assert (kind, path) == ("firefox", "/usr/bin/firefox")
 
     def test_desktop_file_without_exec_line(self, monkeypatch, tmp_path):
         _write_desktop(
@@ -780,11 +801,13 @@ class TestLinuxDefaultBrowserRemaining:
         tmp_path,
     ):
         """``$XDG_DATA_HOME`` is scanned before the system-wide directory."""
+        browser = tmp_path / "google-chrome"
+        browser.touch()
         _write_desktop(
             tmp_path,
             monkeypatch,
             "mine.desktop",
-            f"[Desktop Entry]\nExec={sys.executable}\n",
+            f'[Desktop Entry]\nExec="{browser}"\n',
         )
         real_is_file = cu.Path.is_file
 
@@ -799,7 +822,7 @@ class TestLinuxDefaultBrowserRemaining:
 
         kind, path = cu._get_linux_default_browser()
 
-        assert path == sys.executable
+        assert path == str(browser)
         assert kind == "chromium"
 
     def test_unreadable_desktop_file_is_skipped_not_fatal(
@@ -1147,8 +1170,8 @@ class TestLoadAndValidateRepairLadder:
             json.loads(json.dumps(payload)),
         )
 
-        assert config.agents.profiles["default"].workspace_dir == str(
-            wd / "workspaces" / "default",
+        assert Path(config.agents.profiles["default"].workspace_dir) == (
+            wd / "workspaces" / "default"
         )
 
 
@@ -1456,11 +1479,20 @@ class TestLastDispatchLegacyPaths:
         assert cu.read_last_dispatch("a1") is None
 
     def test_read_last_api_prefers_runtime_cache(self, monkeypatch):
-        monkeypatch.setattr(cu, "_runtime_last_api", ("127.0.0.1", 4321))
+        monkeypatch.setattr(cu, "_runtime_last_api", None)
+        cu.cache_last_api("127.0.0.1", 4321, "/live")
+
+        assert cu.read_last_api_record().base_path == "/live"
 
         assert cu.read_last_api() == ("127.0.0.1", 4321)
 
-    def test_read_last_api_falls_back_to_disk(self, monkeypatch):
+    @pytest.mark.parametrize("serving_host", [None, "127.0.0.1", "[::1]"])
+    def test_read_last_api_falls_back_to_disk(self, monkeypatch, serving_host):
+        monkeypatch.delenv("QWENPAW_INTERNAL_HOST_API_HOST", raising=False)
+        monkeypatch.delenv("QWENPAW_INTERNAL_HOST_API_PORT", raising=False)
+        if serving_host:
+            monkeypatch.setenv("QWENPAW_INTERNAL_HOST_API_HOST", serving_host)
+            monkeypatch.setenv("QWENPAW_INTERNAL_HOST_API_PORT", "8003")
         monkeypatch.setattr(cu, "_runtime_last_api", None)
         monkeypatch.setattr(
             cu,
@@ -1470,9 +1502,32 @@ class TestLastDispatchLegacyPaths:
             ),
         )
 
-        assert cu.read_last_api() == ("10.1.2.3", 8080)
+        expected = (serving_host, 8003) if serving_host else ("10.1.2.3", 8080)
+        assert cu.read_last_api() == expected
+
+    def test_read_last_api_record_inherits_mount_from_serving_process(
+        self,
+        monkeypatch,
+    ):
+        monkeypatch.setenv("QWENPAW_INTERNAL_HOST_API_HOST", "127.0.0.1")
+        monkeypatch.setenv("QWENPAW_INTERNAL_HOST_API_PORT", "8003")
+        monkeypatch.delenv(
+            "QWENPAW_INTERNAL_HOST_API_BASE_PATH",
+            raising=False,
+        )
+        monkeypatch.setenv("QWENPAW_BASE_PATH", "/review-mount")
+        monkeypatch.setattr(cu, "_runtime_last_api", None)
+
+        assert cu.read_last_api_record() == (
+            "127.0.0.1",
+            8003,
+            "/review-mount",
+        )
+        assert cu.read_last_api() == ("127.0.0.1", 8003)
 
     def test_read_last_api_without_any_value(self, monkeypatch):
+        monkeypatch.delenv("QWENPAW_INTERNAL_HOST_API_HOST", raising=False)
+        monkeypatch.delenv("QWENPAW_INTERNAL_HOST_API_PORT", raising=False)
         monkeypatch.setattr(cu, "_runtime_last_api", None)
         monkeypatch.setattr(
             cu,
@@ -1484,6 +1539,8 @@ class TestLastDispatchLegacyPaths:
 
     def test_read_last_api_partial_disk_value(self, monkeypatch):
         """A host without a port is not a usable API address."""
+        monkeypatch.delenv("QWENPAW_INTERNAL_HOST_API_HOST", raising=False)
+        monkeypatch.delenv("QWENPAW_INTERNAL_HOST_API_PORT", raising=False)
         monkeypatch.setattr(cu, "_runtime_last_api", None)
         monkeypatch.setattr(
             cu,
@@ -1505,7 +1562,7 @@ class TestLastDispatchLegacyPaths:
 
         cu.write_last_api("127.0.0.1", 5150)
 
-        assert cu._runtime_last_api == ("127.0.0.1", 5150)
+        assert cu.read_last_api() == ("127.0.0.1", 5150)
         persisted = json.loads(
             (working_dir / "config.json").read_text(encoding="utf-8"),
         )
@@ -1577,12 +1634,17 @@ class TestIsQwenpawRunning:
         assert cu.is_qwenpaw_running() is False
         assert fake_socket.created == []
 
-    def test_successful_connect(self, monkeypatch, fake_socket):
-        monkeypatch.setattr(cu, "read_last_api", lambda: ("127.0.0.1", 8000))
+    @pytest.mark.parametrize(
+        "host,family",
+        [("127.0.0.1", socket.AF_INET), ("::1", socket.AF_INET6)],
+    )
+    def test_successful_connect(self, monkeypatch, fake_socket, host, family):
+        monkeypatch.setattr(cu, "read_last_api", lambda: (host, 8000))
         fake_socket.results = [0]
 
         assert cu.is_qwenpaw_running() is True
-        assert fake_socket.probed == ("127.0.0.1", 8000)
+        assert fake_socket.probed == (host, 8000)
+        assert fake_socket.created == [(family, socket.SOCK_STREAM)]
 
     def test_refused_connect(self, monkeypatch, fake_socket):
         monkeypatch.setattr(cu, "read_last_api", lambda: ("127.0.0.1", 8000))

@@ -4,6 +4,9 @@ import { buildAuthHeaders } from "../authHeaders";
 import type {
   ChatSpec,
   ChatHistory,
+  ChatMessagePage,
+  ChatUserMessagePage,
+  ChatResolution,
   ChatDeleteResponse,
   ChatUpdateRequest,
   ChatGroup,
@@ -25,6 +28,18 @@ export interface ChatStatusResponse {
 const FILES_PREVIEW = "/files/preview";
 
 export const chatApi = {
+  resolveChat: (
+    chatId: string,
+    options?: { currentAgentId?: string; signal?: AbortSignal },
+  ) => {
+    const params = new URLSearchParams({ chat_id: chatId });
+    if (options?.currentAgentId)
+      params.set("current_agent_id", options.currentAgentId);
+    return request<ChatResolution>(`/chats/resolve?${params}`, {
+      signal: options?.signal,
+    });
+  },
+
   /** Upload a file for chat attachment. Returns URL path for content. */
   uploadFile: async (file: File): Promise<ChatUploadResponse> => {
     const formData = new FormData();
@@ -49,7 +64,7 @@ export const chatApi = {
     if (!filename) return "";
     if (filename.startsWith("http://") || filename.startsWith("https://"))
       return filename;
-    let cleaned = filename.replace(/^\/+/, "");
+    const cleaned = filename.replace(/^\/+/, "");
     const path = `${FILES_PREVIEW}/${cleaned}`;
     const url = getApiUrl(path);
 
@@ -92,11 +107,30 @@ export const chatApi = {
       body: JSON.stringify(chat),
     }),
 
+  forkCapability: (chatId: string, turnId: string, agentId?: string) =>
+    request<{ can_fork: boolean; reason: string | null }>(
+      `/chats/${encodeURIComponent(
+        chatId,
+      )}/fork-capability?turn_id=${encodeURIComponent(turnId)}`,
+      { headers: agentId ? { "X-Agent-Id": agentId } : undefined },
+    ),
+
+  forkChat: (chatId: string, turnId: string, agentId?: string) =>
+    request<ChatSpec>(`/chats/${encodeURIComponent(chatId)}/fork`, {
+      method: "POST",
+      headers: agentId ? { "X-Agent-Id": agentId } : undefined,
+      body: JSON.stringify({ turn_id: turnId }),
+    }),
+
   getChat: (
     chatId: string,
-    options?: { signal?: AbortSignal; include_app_owned?: boolean },
+    options?: {
+      signal?: AbortSignal;
+      include_app_owned?: boolean;
+      agentId?: string;
+    },
   ) => {
-    const searchParams = new URLSearchParams();
+    const searchParams = new URLSearchParams({ full_history: "false" });
     if (options?.include_app_owned !== undefined)
       searchParams.append(
         "include_app_owned",
@@ -107,6 +141,9 @@ export const chatApi = {
       `/chats/${encodeURIComponent(chatId)}${query ? `?${query}` : ""}`,
       {
         signal: options?.signal,
+        headers: options?.agentId
+          ? { "X-Agent-Id": options.agentId }
+          : undefined,
       },
     );
   },
@@ -123,6 +160,89 @@ export const chatApi = {
           ? { "X-Agent-Id": options.agentId }
           : undefined,
       },
+    );
+  },
+
+  getChatMessages: (
+    chatId: string,
+    options?: {
+      before?: string;
+      wait_for_migration?: boolean;
+      agentId?: string;
+      after_message_id?: string;
+      before_message_id?: string;
+      limit?: number;
+      signal?: AbortSignal;
+      include_app_owned?: boolean;
+    },
+  ) => {
+    const searchParams = new URLSearchParams();
+    if (options?.before) searchParams.append("before", options.before);
+    if (options?.before_message_id)
+      searchParams.append("before_message_id", options.before_message_id);
+    if (options?.after_message_id)
+      searchParams.append("after_message_id", options.after_message_id);
+    if (options?.limit !== undefined)
+      searchParams.append("limit", String(options.limit));
+    if (options?.include_app_owned !== undefined)
+      searchParams.append(
+        "include_app_owned",
+        String(options.include_app_owned),
+      );
+    if (options?.wait_for_migration)
+      searchParams.append("wait_for_migration", "true");
+    const query = searchParams.toString();
+    return request<ChatMessagePage>(
+      `/chats/${encodeURIComponent(chatId)}/messages${
+        query ? `?${query}` : ""
+      }`,
+      {
+        signal: options?.signal,
+        headers: options?.agentId
+          ? { "X-Agent-Id": options.agentId }
+          : undefined,
+      },
+    );
+  },
+
+  getChatUserMessageText: (
+    chatId: string,
+    messageId: string,
+    signal?: AbortSignal,
+  ) =>
+    request<{ text: string }>(
+      `/chats/${encodeURIComponent(chatId)}/user-messages/${encodeURIComponent(
+        messageId,
+      )}`,
+      { signal },
+    ),
+
+  getChatUserMessages: (
+    chatId: string,
+    options?: {
+      before?: string;
+      limit?: number;
+      signal?: AbortSignal;
+      include_app_owned?: boolean;
+    },
+  ) => {
+    const searchParams = new URLSearchParams();
+    if (options?.before) searchParams.append("before", options.before);
+    if (options?.limit !== undefined) {
+      searchParams.append("limit", String(options.limit));
+    }
+    if (options?.include_app_owned !== undefined) {
+      searchParams.append(
+        "include_app_owned",
+        String(options.include_app_owned),
+      );
+    }
+    const query = searchParams.toString();
+    return request<ChatUserMessagePage>(
+      `/chats/${encodeURIComponent(chatId)}/user-messages${
+        query ? `?${query}` : ""
+      }`,
+      { signal: options?.signal },
     );
   },
 
@@ -146,26 +266,30 @@ export const chatApi = {
       },
     ),
 
-  archiveChat: (chatId: string) =>
+  archiveChat: (chatId: string, agentId?: string) =>
     request<ChatSpec>(`/chats/${encodeURIComponent(chatId)}/archive`, {
       method: "POST",
+      headers: agentId ? { "X-Agent-Id": agentId } : undefined,
     }),
 
-  unarchiveChat: (chatId: string) =>
+  unarchiveChat: (chatId: string, agentId?: string) =>
     request<ChatSpec>(`/chats/${encodeURIComponent(chatId)}/unarchive`, {
       method: "POST",
+      headers: agentId ? { "X-Agent-Id": agentId } : undefined,
     }),
 
-  batchArchiveChats: (chatIds: string[]) =>
+  batchArchiveChats: (chatIds: string[], agentId?: string) =>
     request<BatchArchiveResult>("/chats/actions/batch-archive", {
       method: "POST",
       body: JSON.stringify({ chat_ids: chatIds }),
+      headers: agentId ? { "X-Agent-Id": agentId } : undefined,
     }),
 
-  batchUnarchiveChats: (chatIds: string[]) =>
+  batchUnarchiveChats: (chatIds: string[], agentId?: string) =>
     request<BatchArchiveResult>("/chats/actions/batch-unarchive", {
       method: "POST",
       body: JSON.stringify({ chat_ids: chatIds }),
+      headers: agentId ? { "X-Agent-Id": agentId } : undefined,
     }),
 
   listGroups: () => request<ChatGroup[]>("/chats/groups"),
@@ -195,10 +319,13 @@ export const chatApi = {
     ),
 
   stopChat: (chatId: string, agentId?: string) =>
-    request<void>(`/console/chat/stop?chat_id=${encodeURIComponent(chatId)}`, {
-      method: "POST",
-      ...(agentId ? { headers: { "X-Agent-Id": agentId } } : {}),
-    }),
+    request<{ stopped: boolean }>(
+      `/console/chat/stop?chat_id=${encodeURIComponent(chatId)}`,
+      {
+        method: "POST",
+        ...(agentId ? { headers: { "X-Agent-Id": agentId } } : {}),
+      },
+    ),
 };
 
 export const sessionApi = {
@@ -213,9 +340,10 @@ export const sessionApi = {
   getSession: (sessionId: string) =>
     request<ChatHistory>(`/chats/${encodeURIComponent(sessionId)}`),
 
-  deleteSession: (sessionId: string) =>
+  deleteSession: (sessionId: string, agentId?: string) =>
     request<ChatDeleteResponse>(`/chats/${encodeURIComponent(sessionId)}`, {
       method: "DELETE",
+      headers: agentId ? { "X-Agent-Id": agentId } : undefined,
     }),
 
   createSession: (session: Partial<Session>) =>
@@ -224,18 +352,24 @@ export const sessionApi = {
       body: JSON.stringify(session),
     }),
 
-  updateSession: (sessionId: string, session: ChatUpdateRequest) =>
+  updateSession: (
+    sessionId: string,
+    session: ChatUpdateRequest,
+    agentId?: string,
+  ) =>
     request<Session>(`/chats/${encodeURIComponent(sessionId)}`, {
       method: "PUT",
       body: JSON.stringify(session),
+      headers: agentId ? { "X-Agent-Id": agentId } : undefined,
     }),
 
-  batchDeleteSessions: (sessionIds: string[]) =>
+  batchDeleteSessions: (sessionIds: string[], agentId?: string) =>
     request<{ success: boolean; deleted_count: number }>(
       "/chats/batch-delete",
       {
         method: "POST",
         body: JSON.stringify(sessionIds),
+        headers: agentId ? { "X-Agent-Id": agentId } : undefined,
       },
     ),
 };

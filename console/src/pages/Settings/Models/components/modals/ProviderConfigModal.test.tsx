@@ -14,6 +14,9 @@ import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
 
+const requestMock = vi.hoisted(() => vi.fn());
+vi.mock("@/api/request", () => ({ request: requestMock }));
+
 const apiMocks = vi.hoisted(() => ({
   testProviderConnection: vi.fn(),
   configureProvider: vi.fn(),
@@ -181,7 +184,7 @@ describe("ProviderConfigModal", () => {
     it("shows revoke and test buttons only with a key and connection check", () => {
       renderModal(makeProvider({ api_key: "sk-abc" }));
       expect(
-        screen.getAllByText("models.revokeAuthorization").length,
+        screen.getAllByText("confirmation.clearLocalKey").length,
       ).toBeGreaterThan(0);
       expect(screen.getByText("models.testConnection")).toBeInTheDocument();
     });
@@ -189,7 +192,7 @@ describe("ProviderConfigModal", () => {
     it("hides revoke button when no api key is configured", () => {
       renderModal();
       expect(
-        screen.queryByText("models.revokeAuthorization"),
+        screen.queryByText("confirmation.clearLocalKey"),
       ).not.toBeInTheDocument();
     });
 
@@ -464,7 +467,7 @@ describe("ProviderConfigModal", () => {
 
   describe("revoke authorization", () => {
     async function openConfirm(user: ReturnType<typeof userEvent.setup>) {
-      await user.click(screen.getAllByText("models.revokeAuthorization")[0]);
+      await user.click(screen.getAllByText("confirmation.clearLocalKey")[0]);
       await waitFor(() => expect(confirmSpy).toHaveBeenCalled());
       const opts = confirmSpy.mock.calls[
         confirmSpy.mock.calls.length - 1
@@ -474,7 +477,7 @@ describe("ProviderConfigModal", () => {
       await opts.onOk();
     }
 
-    it("revokes through the confirm dialog (active llm provider)", async () => {
+    it("reports the cleared key without claiming the active model was cleared", async () => {
       const user = userEvent.setup();
       const { onSaved } = renderModal(makeProvider({ api_key: "sk-live" }), {
         active_llm: { provider_id: "custom-provider", model: "test-model" },
@@ -488,7 +491,7 @@ describe("ProviderConfigModal", () => {
       );
       expect(onSaved).toHaveBeenCalled();
       expect(messageMocks.success).toHaveBeenCalledWith(
-        "models.authorizationRevoked",
+        "confirmation.localKeyCleared",
       );
     });
 
@@ -501,7 +504,7 @@ describe("ProviderConfigModal", () => {
       await openConfirm(user);
 
       expect(messageMocks.success).toHaveBeenCalledWith(
-        "models.authorizationRevokedSimple",
+        "confirmation.localKeyCleared",
       );
     });
 
@@ -510,9 +513,10 @@ describe("ProviderConfigModal", () => {
       const user = userEvent.setup();
       renderModal(makeProvider({ api_key: "sk-live" }));
 
-      await openConfirm(user);
+      await expect(openConfirm(user)).rejects.toThrow("cannot revoke");
 
       expect(messageMocks.error).toHaveBeenCalledWith("cannot revoke");
+      expect(messageMocks.success).not.toHaveBeenCalled();
     });
 
     it("uses the active-llm confirm content variant", async () => {
@@ -521,12 +525,12 @@ describe("ProviderConfigModal", () => {
         active_llm: { provider_id: "custom-provider", model: "test-model" },
       });
 
-      await user.click(screen.getAllByText("models.revokeAuthorization")[0]);
+      await user.click(screen.getAllByText("confirmation.clearLocalKey")[0]);
       await waitFor(() => expect(confirmSpy).toHaveBeenCalled());
       const opts = confirmSpy.mock.calls[
         confirmSpy.mock.calls.length - 1
       ]?.[0] as { content: string };
-      expect(opts.content).toBe("models.revokeConfirmContent");
+      expect(opts.content).toBe("confirmation.clearActiveProviderKeyHint");
     });
   });
 
@@ -780,5 +784,125 @@ describe("ProviderConfigModal", () => {
       fireEvent.keyDown(textarea, { key: "a" });
       expect(textarea.value).toBe("abc");
     });
+  });
+});
+
+describe("subscription and OAuth credentials in the shared provider form", () => {
+  it("keeps OpenRouter's existing OAuth flow reachable", async () => {
+    renderModal(
+      makeProvider({
+        id: "openrouter",
+        is_custom: false,
+        supports_oauth: true,
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "modelSelector.oauthTitle" }),
+    );
+    expect(
+      await screen.findByRole("button", {
+        name: "confirmation.openAuthorization",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("reuses OAuth confirmation and cancels abandoned subscription attempts", async () => {
+    const session = {
+      active: "account",
+      connected: true,
+      sharing: true,
+      accounts: [{ id: "account", email: "test@example.com" }],
+    };
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    requestMock.mockImplementation(async (url: string) => {
+      if (url.endsWith("/start"))
+        return {
+          state: "pending-sign-in",
+          authorize_url: "https://auth.openai.com/authorize",
+        };
+      if (url.includes("/status/")) return { status: "pending" };
+      if (url.endsWith("/session")) return session;
+      return { ok: true };
+    });
+    try {
+      const { unmount } = renderModal(
+        makeProvider({
+          id: "openai-chatgpt",
+          is_custom: false,
+          freeze_url: true,
+          support_connection_check: false,
+          meta: { chatgpt_session: session },
+        }),
+      );
+      expect(screen.getByRole("switch")).toBeInTheDocument();
+      expect(
+        screen.queryByPlaceholderText("models.enterApiKeyOptional"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("models.advancedConfig"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("models.chatgpt.addAccount"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("models.chatgpt.reconnect"),
+      ).not.toBeInTheDocument();
+      const switchAccount = async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "models.chatgpt.accountActions" }),
+        );
+        fireEvent.click(
+          await screen.findByRole("menuitem", {
+            name: "models.chatgpt.changeAccount",
+          }),
+        );
+      };
+      await switchAccount();
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(requestMock).not.toHaveBeenCalled();
+      expect(
+        screen.getByText("models.chatgpt.oauthDescription"),
+      ).toBeInTheDocument();
+      const continueSignIn = () =>
+        fireEvent.click(
+          screen.getByRole("button", {
+            name: "confirmation.openAuthorization",
+          }),
+        );
+      continueSignIn();
+      await waitFor(() =>
+        expect(openSpy).toHaveBeenCalledWith(
+          "https://auth.openai.com/authorize",
+          "_blank",
+          "popup,width=600,height=700",
+        ),
+      );
+      expect(screen.getByText("test@example.com")).toBeInTheDocument();
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "confirmation.cancelAuthorization",
+        }),
+      );
+      await waitFor(() =>
+        expect(requestMock).toHaveBeenCalledWith(
+          "/providers/chatgpt/cancel/pending-sign-in",
+          { method: "POST" },
+        ),
+      );
+      expect(
+        screen.getByRole("button", { name: "models.chatgpt.accountActions" }),
+      ).toBeEnabled();
+      await switchAccount();
+      continueSignIn();
+      await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(2));
+      requestMock.mockClear();
+      unmount();
+      expect(requestMock).toHaveBeenCalledWith(
+        "/providers/chatgpt/cancel/pending-sign-in",
+        { method: "POST" },
+      );
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });

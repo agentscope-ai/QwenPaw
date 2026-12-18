@@ -1,9 +1,20 @@
 # -*- coding: utf-8 -*-
-"""Resolve persistent session thinking without mutating agent defaults."""
+"""Resolve conversation model and thinking without mutating agent defaults."""
 
 from ..config.config import ModelSlotConfig, load_agent_config
+from ..exceptions import AppBaseException
 from ..providers.provider_manager import ProviderManager
 from ..providers.provider import Provider
+from ..providers.typesafe_provider import (
+    TypeSafeEvaluationError,
+    resolve_decision_model,
+)
+from ..providers.model_selection import (
+    global_default_model_slot,
+    request_model_override,
+    resolve_disabled_provider_fallback,
+    resolve_model_slot_override,
+)
 from ..providers.dashscope_provider import DashScopeProvider
 from ..providers.gemini_provider import resolve_thinking_config
 from ..providers.openai_response_provider import (
@@ -15,6 +26,7 @@ from ..providers.adapters.anthropic import (
 )
 from ..providers.hub_managed import (
     PROVIDER_ID,
+    HubModelUnavailableError,
     hub_mode,
     managed_provider,
     managed_slot,
@@ -23,6 +35,7 @@ from ..providers.thinking import (
     ThinkingControl,
     ThinkingPreference,
     resolve_thinking,
+    model_default_thinking,
 )
 from ..utils.io_utils import run_sync_io
 
@@ -31,6 +44,7 @@ def _validate_thinking_parameters(params: dict) -> None:
     """Reject malformed display inputs without coercing user settings."""
     for key in (
         f"extra_body",
+        f"chat_template_kwargs",
         f"thinking",
         f"reasoning",
         f"thinking_config",
@@ -106,73 +120,29 @@ def _resolve_model_default_thinking(provider: Provider, model: str):
         )
         if thinking is None:
             return ThinkingPreference(level=f"off")
-    else:
-        thinking = None
-    params = {**params, **(params.get(f"extra_body") or {})}
-    thinking = thinking or params.get(f"thinking") or {}
-    reasoning = params.get(f"reasoning") or {}
-    config = params.get(f"thinking_config") or {}
-    enabled = params.get(
-        f"enable_thinking",
-        params.get(f"thinking_enable"),
+    return model_default_thinking(
+        params,
+        control,
+        default_enabled=info.thinking_enabled,
+        default_effort=info.reasoning_effort,
+        default_budget=info.thinking_budget,
+        native_anthropic=native_anthropic,
     )
-    effort = params.get(
-        f"reasoning_effort",
-        reasoning.get(
-            f"effort",
-            (params.get(f"output_config") or {}).get(
-                f"effort",
-                config.get(f"thinking_level"),
-            ),
-        ),
-    )
-    budget = params.get(
-        f"thinking_budget",
-        thinking.get(
-            f"budget_tokens",
-            config.get(f"thinking_budget"),
-        ),
-    )
-    if budget is None and effort is None and not native_anthropic:
-        if enabled is None:
-            enabled = info.thinking_enabled
-        effort = info.reasoning_effort
-    if (
-        enabled is False
-        or thinking.get(f"type") == f"disabled"
-        or reasoning.get(f"enabled") is False
-        or effort in {f"none", f"off"}
-        or budget == 0
-    ):
-        return ThinkingPreference(level=f"off")
-    if budget is None and effort in {
-        f"minimal",
-        f"low",
-        f"medium",
-        f"high",
-        f"xhigh",
-        f"max",
-    }:
-        if control.kind == f"effort" and effort in control.efforts:
-            return ThinkingPreference(level=effort)
-        return ThinkingPreference()
-    if control.kind == f"budget":
-        if budget is None and not native_anthropic:
-            budget = control.budget_default
-        if (
-            budget is not None
-            and control.budget_min is not None
-            and control.budget_max is not None
-            and control.budget_min <= budget <= control.budget_max
-        ):
-            return ThinkingPreference(level=f"budget", budget_tokens=budget)
-    return ThinkingPreference()
 
 
 def session_model(meta: dict | None) -> ModelSlotConfig | None:
     """Read the selected model owned by this conversation."""
     raw = ((meta or {}).get(f"runtime_context") or {}).get(f"model")
     return ModelSlotConfig.model_validate(raw) if raw is not None else None
+
+
+def select_chat_model(meta=None, *, model_override=None):
+    """Select a conversation override and its source using one precedence."""
+    selected = resolve_model_slot_override(model_override)
+    if selected is not None and selected.provider_id and selected.model:
+        return selected, "request"
+    selected = session_model(meta)
+    return selected, "session" if selected is not None else None
 
 
 def session_preference(
@@ -188,7 +158,7 @@ def session_preference(
     return ThinkingPreference.model_validate(raw) if raw is not None else None
 
 
-def _with_session_model(config, selected):
+def _with_session_model(config, selected, *, source: str | None = None):
     """Keep agent reasoning defaults attached to the agent's own model."""
     if selected is None:
         return config
@@ -198,7 +168,75 @@ def _with_session_model(config, selected):
     update = {f"active_model": selected}
     if default != selected:
         update.update(thinking_level=f"inherit", thinking_budget=None)
-    return config.model_copy(update=update)
+    copied = config.model_copy(update=update)
+    record_source = getattr(copied, f"record_active_model_source", None)
+    if callable(record_source):
+        record_source(source or f"session")
+    return copied
+
+
+def decision_model_configured(config) -> bool:
+    """Whether the agent has an explicit or inherited decision model."""
+    if config.backend != "qwenpaw":
+        return False
+    try:
+        provider, model = resolve_decision_model(config.decision_model)
+        provider.validate_model_selection(model, "decision")
+    except (AppBaseException, TypeSafeEvaluationError):
+        return False
+    return True
+
+
+def _resolve_hub_slot_and_provider(slot, *, explicit: bool):
+    """Resolve a Hub-managed slot and provider, returning ``(None, None)``."""
+    try:
+        resolved, catalog = managed_slot(slot, explicit=explicit)
+    except HubModelUnavailableError:
+        return None, None
+    if resolved is None:
+        return None, None
+    return resolved, managed_provider(catalog)
+
+
+def _resolve_view_slot_and_provider(
+    manager,
+    *,
+    active_model,
+    from_agent: bool,
+    model_source: str,
+    is_hub: bool,
+):
+    """Resolve the active slot, provider, and source for ``thinking_view``."""
+    slot = active_model or global_default_model_slot(manager, is_hub=is_hub)
+    if is_hub and slot and slot.provider_id == PROVIDER_ID:
+        resolved, provider = _resolve_hub_slot_and_provider(
+            slot,
+            explicit=True,
+        )
+        return resolved, provider, model_source
+    if not slot:
+        return None, None, model_source
+    provider = manager.get_provider(slot.provider_id)
+    if provider is None:
+        return None, None, model_source
+    if provider.enabled:
+        return slot, provider, model_source
+    if not from_agent:
+        return None, None, model_source
+    fallback_slot, fallback_provider = resolve_disabled_provider_fallback(
+        manager,
+        is_hub=is_hub,
+        hub_provider_id=PROVIDER_ID,
+    )
+    if fallback_slot is None:
+        return None, None, model_source
+    if is_hub and fallback_slot.provider_id == PROVIDER_ID:
+        resolved, hub_provider = _resolve_hub_slot_and_provider(
+            fallback_slot,
+            explicit=False,
+        )
+        return resolved, hub_provider, f"global"
+    return fallback_slot, fallback_provider, f"global"
 
 
 async def thinking_view(
@@ -225,35 +263,52 @@ async def thinking_view(
 
     def model_view():
         if config.backend != f"qwenpaw":
-            return None, None, ThinkingControl(), None, None, None
-        manager = ProviderManager.get_instance()
-        slot = config.active_model or manager.get_active_model()
-        if hub_mode() and slot and slot.provider_id == PROVIDER_ID:
-            slot, catalog = managed_slot(slot, explicit=True)
-            if slot is None:
-                return None, None, ThinkingControl(), None, None, None
-            provider = managed_provider(catalog)
-        else:
-            if not slot:
-                return None, None, ThinkingControl(), None, None, None
-            provider = manager.get_provider(slot.provider_id)
-            if provider is None or not provider.enabled:
-                return None, None, ThinkingControl(), None, None, None
-        info = provider.get_model_info(slot.model)
-        if info is None:
-            return None, None, ThinkingControl(), None, None, None
-        name = info.name
+            return (
+                None,
+                None,
+                ThinkingControl(),
+                None,
+                None,
+                None,
+                model_source,
+            )
+        slot, provider, resolved_source = _resolve_view_slot_and_provider(
+            ProviderManager.get_instance(),
+            active_model=config.active_model,
+            from_agent=(
+                model_override is None and config.active_model is not None
+            ),
+            model_source=model_source,
+            is_hub=hub_mode(),
+        )
+        info = provider.get_model_info(slot.model) if provider else None
+        if (
+            slot is None
+            or provider is None
+            or info is None
+            or getattr(info, f"model_type", f"chat") == f"decision"
+        ):
+            return (
+                None,
+                None,
+                ThinkingControl(),
+                None,
+                None,
+                None,
+                resolved_source,
+            )
         return (
             slot.provider_id,
             slot.model,
             provider.thinking_control(slot.model),
             provider.get_context_size(slot.model),
-            name,
+            info.name,
             (
                 _model_default_thinking(provider, slot.model)
                 if inherited.level == f"inherit"
                 else None
             ),
+            resolved_source,
         )
 
     (
@@ -263,6 +318,7 @@ async def thinking_view(
         context_size,
         model_name,
         model_default,
+        model_source,
     ) = await run_sync_io(model_view)
     model_key = f"{provider_id}:{model}" if model else f""
     if override is None and meta is not None:
@@ -274,6 +330,10 @@ async def thinking_view(
     if effective.level == f"inherit" and model_default is not None:
         effective = model_default
     return {
+        "decision_model_configured": await run_sync_io(
+            decision_model_configured,
+            config,
+        ),
         f"model_source": model_source,
         f"model": model,
         f"model_name": model_name,
@@ -294,35 +354,97 @@ async def thinking_view(
     }
 
 
-async def apply_session_thinking(ctx, config):
-    """Snapshot one session's preference before creating its runtime."""
+async def get_session_chat(ctx, *, chat=None):
+    """Find settings for runtime/control contexts or an already loaded chat.
+
+    Spawned subagents use the parent conversation even when the current
+    chat is supplied, as it is for background title generation.
+    """
     workspace = getattr(ctx, f"workspace", None)
     manager = getattr(workspace, f"chat_manager", None)
-    session_id = getattr(ctx, f"session_id", None)
+    request = getattr(ctx, "request", None)
+    if request is None:
+        request = getattr(ctx, "payload", None)
+    values = (
+        request
+        if isinstance(request, dict)
+        else {
+            name: getattr(request, name, None)
+            for name in ("request_context", "channel", "user_id")
+        }
+    )
+    # Console title tasks receive the native payload, before it is converted
+    # into the AgentRequest used by execution.
+    request_context = (
+        values.get("request_context")
+        or (values.get("meta") or {}).get("request_context")
+        or {}
+    )
+    spawned = request_context.get(f"_spawn_subagent")
+    if chat is not None and not spawned:
+        return chat
+    session_id = getattr(ctx, f"session_id", None) or getattr(
+        chat,
+        "session_id",
+        None,
+    )
     if not manager or not session_id:
-        return config
-    request = getattr(ctx, f"request", None)
-    request_context = getattr(request, f"request_context", None) or {}
-    if request_context.get(f"_spawn_subagent"):
+        return None
+    channel = (
+        values.get("channel")
+        or values.get("channel_id")
+        or getattr(chat, "channel", None)
+        or "console"
+    )
+    user_id = (
+        values.get("user_id")
+        or values.get("sender_id")
+        or getattr(ctx, "user_id", None)
+        or getattr(chat, "user_id", None)
+        or None
+    )
+    if spawned:
         session_id = request_context.get(f"parent_session_id") or session_id
+        # Console submissions keep the child's transport identity separate
+        # from the parent conversation's owner and channel.
+        channel = request_context.get("channel") or channel
+        user_id = request_context.get("user_id") or user_id
     chat_id = await manager.get_chat_id_by_session(
         session_id,
-        getattr(request, f"channel", None) or f"console",
-        getattr(request, f"user_id", None) or None,
+        channel,
+        user_id,
     )
-    chat = await manager.get_chat(chat_id) if chat_id else None
-    selected = session_model(chat.meta) if chat else None
-    config = await run_sync_io(_with_session_model, config, selected)
-    if chat:
+    return await manager.get_chat(chat_id) if chat_id else None
+
+
+async def apply_chat_model_settings(config, meta=None, *, model_override=None):
+    """Resolve thinking for the final model: request > session > defaults."""
+    selected, source = select_chat_model(meta, model_override=model_override)
+    config = await run_sync_io(
+        lambda: _with_session_model(config, selected, source=source),
+    )
+    if meta:
 
         def selected_key():
-            slot = config.active_model or (
-                ProviderManager.get_instance().get_active_model()
-            )
+            manager = ProviderManager.get_instance()
+            is_hub = hub_mode()
+            slot = config.active_model
+            if slot is None:
+                slot = global_default_model_slot(manager, is_hub=is_hub)
+            elif selected is None and not (
+                is_hub and slot.provider_id == PROVIDER_ID
+            ):
+                provider = manager.get_provider(slot.provider_id)
+                if provider is not None and not provider.enabled:
+                    slot, _ = resolve_disabled_provider_fallback(
+                        manager,
+                        is_hub=is_hub,
+                        hub_provider_id=PROVIDER_ID,
+                    )
             return f"{slot.provider_id}:{slot.model}" if slot else f""
 
         model_key = await run_sync_io(selected_key)
-        preference = session_preference(chat.meta, model_key)
+        preference = session_preference(meta, model_key)
     else:
         preference = None
     if preference is None or preference.level == f"inherit":
@@ -333,4 +455,17 @@ async def apply_session_thinking(ctx, config):
             f"thinking_budget": preference.budget_tokens,
         },
         deep=True,
+    )
+
+
+async def apply_session_thinking(ctx, config):
+    """Snapshot model and model-owned thinking for the calling request."""
+    chat = await get_session_chat(ctx)
+    request = getattr(ctx, "request", None)
+    if request is None:
+        request = getattr(ctx, "payload", None)
+    return await apply_chat_model_settings(
+        config,
+        chat.meta if chat else None,
+        model_override=request_model_override(request),
     )

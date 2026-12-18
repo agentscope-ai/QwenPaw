@@ -16,19 +16,29 @@ import {
   readPendingModel,
   resetSessionModel,
 } from "../session-settings/sessionModel";
+import { isSessionModelChangedFor } from "../session-settings/sessionModelEvents";
 import ModelSelector from "../../pages/Chat/ModelSelector";
 import { ProviderIcon } from "../../pages/Settings/Models/components/ProviderIconComponent";
 import { useTurnUsageStore } from "../../pages/Chat/turnUsageStore";
+import {
+  enqueueSessionThinkingWrite,
+  sessionThinkingScope,
+  waitForSessionThinkingWrites,
+} from "./sessionThinkingWrites";
 import styles from "./thinking.module.less";
 
 export function SessionThinking({
   agentId,
   sessionId,
   chatId,
+  compact = false,
+  onDecisionConfiguredChange,
 }: {
   agentId: string;
   sessionId: string;
   chatId?: string | null;
+  compact?: boolean;
+  onDecisionConfiguredChange?: (configured: boolean | undefined) => void;
 }) {
   const { t } = useTranslation();
   const { message } = useAppMessage();
@@ -37,31 +47,46 @@ export function SessionThinking({
   const [choosing, setChoosing] = useState(false);
   const [preview, setPreview] = useState<ThinkingPreference>();
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const generation = useRef(0);
+  const previewRevision = useRef(0);
   const revision = useRef(0);
-  const identity = `${agentId}:${sessionId}:${chatId ?? ""}`;
+  const identity = JSON.stringify([agentId, sessionId, chatId ?? null]);
+  const scope = sessionThinkingScope(agentId, sessionId, chatId);
   const identityRef = useRef(identity);
   identityRef.current = identity;
   useEffect(() => {
+    generation.current += 1;
+    onDecisionConfiguredChange?.(undefined);
     setOpen(false);
     setChoosing(false);
     setView(undefined);
     setPreview(undefined);
     setBusy(false);
+    setSaving(false);
     revision.current += 1;
     void load();
-    const refresh = () => {
-      void load();
+    const refresh = (event: Event) => {
+      if (isSessionModelChangedFor(event, { agentId, sessionId, chatId }))
+        void load();
     };
     window.addEventListener("session-model-changed", refresh);
     return () => {
+      generation.current += 1;
       revision.current += 1;
       window.removeEventListener("session-model-changed", refresh);
     };
-  }, [identity]);
+  }, [identity, onDecisionConfiguredChange]);
   async function load() {
     const version = ++revision.current;
     setBusy(true);
     try {
+      const pendingWrites = waitForSessionThinkingWrites(scope);
+      if (pendingWrites) {
+        await pendingWrites;
+        if (identityRef.current !== identity || revision.current !== version)
+          return;
+      }
       const next = await sessionThinkingApi.get(agentId, chatId, sessionId);
       if (identityRef.current !== identity || revision.current !== version)
         return;
@@ -70,19 +95,29 @@ export function SessionThinking({
           readPendingThinking(agentId, sessionId, next.model_key) ?? next.value;
       setPreview(undefined);
       setView(next);
+      onDecisionConfiguredChange?.(next.decision_model_configured);
       useTurnUsageStore
         .getState()
         .setActiveMaxInputLength(next.effective_max_input_length ?? null);
     } catch (error) {
-      if (identityRef.current === identity) message.error(String(error));
-    } finally {
       if (identityRef.current === identity && revision.current === version)
+        message.error(String(error));
+    } finally {
+      if (identityRef.current === identity && revision.current === version) {
         setBusy(false);
+        setSaving(false);
+      }
     }
+  }
+  function updatePreview(value: ThinkingPreference) {
+    previewRevision.current += 1;
+    setPreview(value);
   }
   async function save(value: ThinkingPreference) {
     if (!view || busy) return;
-    setPreview(value);
+    updatePreview(value);
+    const edit = previewRevision.current;
+    const owner = generation.current;
     const version = ++revision.current;
     if (!chatId) {
       setPendingThinking(agentId, sessionId, value, view.model_key);
@@ -90,24 +125,33 @@ export function SessionThinking({
       setPreview(undefined);
       return;
     }
-    setBusy(true);
+    setSaving(true);
     try {
-      const next = await sessionThinkingApi.set(
-        agentId,
-        chatId,
-        value,
-        view.model_key,
-      );
-      if (identityRef.current === identity && revision.current === version) {
-        setView(next);
+      const next = await enqueueSessionThinkingWrite(scope, async () => {
+        const result = await sessionThinkingApi.set(
+          agentId,
+          chatId,
+          value,
+          view.model_key,
+        );
         setPendingThinking(agentId, sessionId, null, view.model_key);
+        return result;
+      });
+      if (generation.current === owner && identityRef.current === identity) {
+        setView(next);
+        onDecisionConfiguredChange?.(next.decision_model_configured);
       }
     } catch (error) {
-      if (identityRef.current === identity) message.error(String(error));
+      if (generation.current === owner && identityRef.current === identity)
+        message.error(String(error));
     } finally {
-      if (identityRef.current === identity && revision.current === version) {
-        setBusy(false);
-        setPreview(undefined);
+      if (
+        generation.current === owner &&
+        identityRef.current === identity &&
+        revision.current === version
+      ) {
+        setSaving(false);
+        if (previewRevision.current === edit) setPreview(undefined);
       }
     }
   }
@@ -115,7 +159,7 @@ export function SessionThinking({
     !!view &&
     (view.model_source === "session" || view.value.level !== "inherit");
   async function resetModel() {
-    if (busy || !canReset) return;
+    if (busy || saving || !canReset) return;
     setBusy(true);
     try {
       await resetSessionModel(agentId, { sessionId, chatId });
@@ -135,7 +179,7 @@ export function SessionThinking({
         type="button"
         className={styles.iconButton}
         aria-label={t("thinkingControl.resetModel")}
-        disabled={busy || !canReset}
+        disabled={busy || saving || !canReset}
         onClick={() => void resetModel()}
       >
         <RotateCcw size={15} />
@@ -148,6 +192,10 @@ export function SessionThinking({
     displayedValue.level === "inherit"
       ? view?.effective ?? displayedValue
       : displayedValue;
+  const modelLabel =
+    view?.model_name ||
+    (view?.provider_id !== "hub-managed" ? view?.model : undefined) ||
+    t("modelSelector.selectModel");
   const showPicker = choosing || !view?.model;
   return (
     <ModelPickerPopover
@@ -157,7 +205,7 @@ export function SessionThinking({
         setOpen(next);
         if (!next) {
           setChoosing(false);
-          setPreview(undefined);
+          if (!saving) setPreview(undefined);
         }
         if (next) void load();
       }}
@@ -191,11 +239,11 @@ export function SessionThinking({
               />
             </>
           ) : (
-            <Spin spinning={busy}>
+            <Spin spinning={busy && !view}>
               {view?.model && (
                 <ThinkingControl
                   control={view.control}
-                  value={value}
+                  value={displayedValue}
                   effective={view.effective}
                   modelLabel={
                     view.model_name ||
@@ -206,7 +254,7 @@ export function SessionThinking({
                   }
                   resetAction={resetModelButton}
                   onChooseModel={() => setChoosing(true)}
-                  onPreview={setPreview}
+                  onPreview={updatePreview}
                   onChange={(next) => void save(next)}
                   disabled={busy}
                 />
@@ -218,23 +266,28 @@ export function SessionThinking({
     >
       <button
         type="button"
-        className={styles.trigger}
+        className={`${styles.trigger} ${compact ? styles.triggerCompact : ""}`}
         aria-expanded={open}
         aria-label={t("thinkingControl.title")}
+        title={compact ? modelLabel : undefined}
       >
         {view?.provider_id && (
           <ProviderIcon providerId={view.provider_id} size={16} />
         )}
-        {view && !view.model && <Plug size={16} aria-hidden="true" />}
-        <span>
-          {view?.model_name ||
-            (view?.provider_id !== "hub-managed" ? view?.model : undefined) ||
-            t("modelSelector.selectModel")}
-        </span>
-        {view?.model && display.level !== "inherit" && (
-          <ThinkingIndicator control={view.control} value={display} />
+        {(!view?.provider_id || (view && !view.model)) && (
+          <Plug size={16} aria-hidden="true" />
         )}
-        <ChevronDown size={12} />
+        {!compact && (
+          <>
+            <span data-composer-collapse-content>{modelLabel}</span>
+            {view?.model && display.level !== "inherit" && (
+              <span data-composer-collapse-content>
+                <ThinkingIndicator control={view.control} value={display} />
+              </span>
+            )}
+            <ChevronDown data-composer-collapse-content size={12} />
+          </>
+        )}
       </button>
     </ModelPickerPopover>
   );

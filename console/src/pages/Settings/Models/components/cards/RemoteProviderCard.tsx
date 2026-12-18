@@ -1,6 +1,7 @@
+import { ChatGPTCredentialField } from "./ChatGPTCredentialField";
 import { ProviderCredentialField } from "./ProviderCredentialField";
 import { ProviderCardStatus } from "./ProviderCardStatus";
-import { ModelCardSurface } from "./ModelCardSurface";
+import { InteractiveCard } from "@/components/interaction/InteractiveCard";
 import { ChevronRight } from "lucide-react";
 import { ProviderCloseButton } from "./ProviderCloseButton";
 import React, { useState } from "react";
@@ -32,6 +33,10 @@ export const RemoteProviderCard = React.memo(function RemoteProviderCard({
   const { message } = useAppMessage();
   const [oauthModalOpen, setOauthModalOpen] = useState(false);
 
+  const providerName =
+    provider.id === "openai-chatgpt"
+      ? t("models.providerVariants.chatgpt")
+      : provider.name;
   const isManaged = provider.id === "hub-managed";
   const needsOAuth =
     provider.supports_oauth && !provider.api_key && !provider.oauth_connected;
@@ -39,10 +44,12 @@ export const RemoteProviderCard = React.memo(function RemoteProviderCard({
   const handleDeleteProvider = (e: React.MouseEvent) => {
     e.stopPropagation();
     Modal.confirm({
+      className: styles.modelConfirmModal,
       title: t("models.deleteProvider"),
       content: t("models.deleteProviderConfirm", { name: provider.name }),
-      okText: t("common.delete"),
+      okText: t("confirmation.deleteProvider"),
       okButtonProps: { danger: true },
+      autoFocusButton: "cancel",
       cancelText: t("models.cancel"),
       onOk: async () => {
         try {
@@ -74,18 +81,23 @@ export const RemoteProviderCard = React.memo(function RemoteProviderCard({
   ) : null;
 
   return (
-    <ModelCardSurface className={styles.groupCardGlass}>
+    <InteractiveCard
+      layoutId={`provider:${provider.id}`}
+      className={styles.groupCardGlass}
+      tilt={2}
+    >
       {!isManaged && (
         <ProviderCloseButton
           ids={[provider.id]}
+          providerName={providerName}
           onSaved={onSaved}
           onConfigure={() => onOpenConfig(provider)}
         />
       )}
       {/* Header - same layout as GroupCard */}
       <div className={styles.groupCardHeader}>
-        <ProviderIcon providerId={provider.id} size={36} />
-        <span className={styles.groupCardName}>{provider.name}</span>
+        <ProviderIcon providerId={provider.id} size={36} decorative />
+        <span className={styles.groupCardName}>{providerName}</span>
       </div>
       <ProviderCardStatus
         configured={isConfigured}
@@ -100,21 +112,32 @@ export const RemoteProviderCard = React.memo(function RemoteProviderCard({
         {!isManaged && (
           <>
             <div className={styles.groupCardField}>
-              <span className={styles.groupCardFieldLabel}>Endpoint</span>
+              <span className={styles.groupCardFieldLabel}>
+                {t("models.baseURL")}
+              </span>
               <div className={styles.groupCardMono}>
                 {provider.base_url || "—"}
               </div>
             </div>
 
-            <ProviderCredentialField
-              provider={provider}
-              onEdit={onOpenConfig}
-            />
+            {provider.id === "openai-chatgpt" ? (
+              <ChatGPTCredentialField
+                provider={provider}
+                onConfigure={() => onOpenConfig(provider)}
+              />
+            ) : (
+              <ProviderCredentialField
+                key={provider.id}
+                provider={provider}
+                onSaved={onSaved}
+              />
+            )}
           </>
         )}
         <button
           type="button"
           className={styles.selectedModelsLink}
+          data-settings-target="models.manageModels"
           onClick={() => onOpenModels(provider)}
         >
           <span>
@@ -155,14 +178,15 @@ export const RemoteProviderCard = React.memo(function RemoteProviderCard({
 
       <OAuthConfirmModal
         open={oauthModalOpen}
+        className={styles.modelManageModal}
         providerId={provider.id}
-        providerName={provider.name}
+        providerName={providerName}
         onSuccess={() => {
           setOauthModalOpen(false);
           onSaved();
         }}
         onCancel={() => setOauthModalOpen(false)}
       />
-    </ModelCardSurface>
+    </InteractiveCard>
   );
 });

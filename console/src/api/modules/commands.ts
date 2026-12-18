@@ -11,6 +11,18 @@ export interface ApprovalCommandResponse {
 }
 
 export const commandsApi = {
+  isApprovalPending: async (requestId: string, rootSessionId?: string) => {
+    const query = rootSessionId
+      ? `?${new URLSearchParams({ session_id: rootSessionId })}`
+      : "";
+    const { pending_approvals } = await request<{
+      pending_approvals: Array<{ request_id: string }>;
+    }>(`/approval/list${query}`, { cache: "no-store" });
+    return pending_approvals.some(
+      (approval) => approval.request_id === requestId,
+    );
+  },
+
   /** Check if text is a system control command */
   checkCommand: async (text: string): Promise<boolean> => {
     const response = await request<CommandCheckResponse>("/commands/check", {
@@ -40,15 +52,22 @@ export const commandsApi = {
     );
 
     // Use dedicated approval API endpoint (bypasses chat/session system)
-    return request<ApprovalCommandResponse>(`/approval/${action}`, {
-      method: "POST",
-      body: JSON.stringify({
-        request_id: requestId,
-        session_id: sessionId,
-        reason: reason || undefined,
-        // scope only meaningful for approve; omitted on deny.
-        scope: action === "approve" ? scope : undefined,
-      }),
-    });
+    const response = await request<ApprovalCommandResponse>(
+      `/approval/${action}`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          request_id: requestId,
+          session_id: sessionId,
+          reason: reason || undefined,
+          // scope only meaningful for approve; omitted on deny.
+          scope: action === "approve" ? scope : undefined,
+        }),
+      },
+    );
+    if (!response.success) {
+      throw new Error(response.message);
+    }
+    return response;
   },
 };

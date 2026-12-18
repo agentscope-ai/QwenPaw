@@ -18,6 +18,8 @@ import { renderWithProviders } from "@/test/common_setup";
 // ---- Hoisted mocks ---------------------------------------------------------
 
 const mockSessionListData = vi.hoisted(() => vi.fn());
+const mockDeleteConfirmation = vi.hoisted(() => vi.fn());
+const mockActiveOwner = vi.hoisted(() => ({ generation: 1 }));
 const mockChatGroups = vi.hoisted(() => vi.fn());
 const mockCollapsedGroups = vi.hoisted(() => vi.fn());
 const mockSelectedAgent = vi.hoisted(() => ({ current: "agent-1" }));
@@ -113,17 +115,22 @@ vi.mock("../components/SessionItem", () => ({
     name,
     sessionId,
     onClick,
+    onDelete,
   }: {
     name: string;
     sessionId: string;
     onClick: (id: string) => void;
+    onDelete: (id: string) => void;
   }) => (
-    <button
-      data-testid={`session-item-${sessionId}`}
-      onClick={() => onClick(sessionId)}
-    >
-      {name}
-    </button>
+    <>
+      <button
+        data-testid={`session-item-${sessionId}`}
+        onClick={() => onClick(sessionId)}
+      >
+        {name}
+      </button>
+      <button onClick={() => onDelete(sessionId)}>Delete {name}</button>
+    </>
   ),
 }));
 
@@ -183,6 +190,7 @@ vi.mock("../api/modules/chat", () => ({
 
 vi.mock("../hooks/useAppMessage", () => ({
   useAppMessage: () => ({
+    modal: { confirm: mockDeleteConfirmation },
     message: {
       success: vi.fn(),
       error: vi.fn(),
@@ -190,6 +198,14 @@ vi.mock("../hooks/useAppMessage", () => ({
       warning: vi.fn(),
     },
   }),
+}));
+
+vi.mock("../pages/Chat/sessionApi", () => ({
+  default: {
+    getActiveOwner: () => ({ generation: mockActiveOwner.generation }),
+    isActiveOwner: (owner: typeof mockActiveOwner) =>
+      owner.generation === mockActiveOwner.generation,
+  },
 }));
 
 vi.mock("../stores/agentStore", () => ({
@@ -322,6 +338,32 @@ describe("SidebarSessionList", () => {
     });
     expect(screen.getByTestId("session-item-sess-a")).toBeTruthy();
     expect(screen.getByTestId("session-item-sess-b")).toBeTruthy();
+  });
+
+  it("deletes the named session only after confirmation in the same workspace", async () => {
+    const handleDelete = vi.fn().mockResolvedValue(undefined);
+    mockData([sessionA, sessionB], { handleDelete });
+    renderWithProviders(<SidebarSessionList />);
+
+    const trigger = await screen.findByRole("button", {
+      name: "Delete Alpha Chat",
+    });
+    fireEvent.click(trigger);
+    expect(handleDelete).not.toHaveBeenCalled();
+    const stale = mockDeleteConfirmation.mock.calls[0][0];
+    expect(stale).toMatchObject({
+      autoFocusButton: "cancel",
+      okText: "confirmation.deleteSession",
+      okButtonProps: { danger: true },
+    });
+
+    mockActiveOwner.generation++;
+    await stale.onOk();
+    expect(handleDelete).not.toHaveBeenCalled();
+
+    fireEvent.click(trigger);
+    await mockDeleteConfirmation.mock.calls[1][0].onOk();
+    expect(handleDelete).toHaveBeenCalledExactlyOnceWith(sessionA.id);
   });
 
   it("initializes older unpinned groups as collapsed", async () => {
@@ -556,8 +598,6 @@ describe("SidebarSessionList", () => {
     await waitFor(() => {
       expect(screen.getByTestId("session-item-session-11")).toBeTruthy();
     });
-    fireEvent.click(screen.getByRole("button", { name: "More" }));
-    fireEvent.click(await screen.findByText("Search conversations"));
     fireEvent.change(screen.getByPlaceholderText("Search…"), {
       target: { value: "Conversation 1" },
     });
@@ -640,8 +680,6 @@ describe("SidebarSessionList", () => {
     await waitFor(() => {
       expect(screen.getByTestId("session-item-sess-a")).toBeTruthy();
     });
-    fireEvent.click(screen.getByRole("button", { name: "More" }));
-    fireEvent.click(await screen.findByText("Search conversations"));
     const search = screen.getByPlaceholderText("Search…");
     fireEvent.change(search, { target: { value: "beta" } });
     await waitFor(() => {
@@ -672,8 +710,7 @@ describe("SidebarSessionList", () => {
       reorderGroups: vi.fn(),
     });
     renderWithProviders(<SidebarSessionList />);
-    fireEvent.click(screen.getByRole("button", { name: "More" }));
-    fireEvent.click(await screen.findByText("New group"));
+    fireEvent.click(await screen.findByRole("button", { name: "New group" }));
     const input = screen.getByPlaceholderText("Group name");
     fireEvent.change(input, { target: { value: "My Group" } });
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
@@ -733,7 +770,7 @@ describe("SidebarSessionList", () => {
     expect(screen.getByTestId("session-item-sess-b")).toBeTruthy();
   });
 
-  it("switches the grouping mode from the more menu and persists it", async () => {
+  it("cycles grouping directly without opening a menu and persists it", async () => {
     localStorage.setItem("qwenpaw_session_group_mode", "date");
     mockData([sessionA, sessionB]);
     renderWithProviders(<SidebarSessionList />);
@@ -741,15 +778,19 @@ describe("SidebarSessionList", () => {
       expect(screen.getAllByTestId("date-header").length).toBeGreaterThan(0);
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "More" }));
-    fireEvent.mouseEnter(await screen.findByText("Group by"));
-    fireEvent.click(await screen.findByText("No grouping"));
+    expect(screen.queryByText("Search conversations")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "By time" }));
+    expect(localStorage.getItem("qwenpaw_session_group_mode")).toBe("source");
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "By source" }));
 
     await waitFor(() => {
       expect(screen.queryByTestId("date-header")).toBeNull();
     });
     expect(screen.getByTestId("session-item-sess-a")).toBeTruthy();
     expect(localStorage.getItem("qwenpaw_session_group_mode")).toBe("none");
+    fireEvent.click(await screen.findByRole("button", { name: "No grouping" }));
+    expect(localStorage.getItem("qwenpaw_session_group_mode")).toBe("date");
   });
 
   it("restores the chosen grouping mode after a remount", async () => {
@@ -797,6 +838,7 @@ describe("SidebarSessionList", () => {
     });
 
     it("allocates 36px date headers in date mode", async () => {
+      localStorage.setItem("qwenpaw_session_group_mode", "date");
       mockData([sessionA]);
       renderWithProviders(<SidebarSessionList />);
       await waitFor(() => {
@@ -808,6 +850,41 @@ describe("SidebarSessionList", () => {
       expect(list.itemSize(0)).toBe(36);
       expect(list.itemSize(1)).toBe(38);
     });
+
+    it.each(["cron", "subagents"] as const)(
+      "reserves the %s header's source spacing before a conversation",
+      async (kind) => {
+        localStorage.setItem("qwenpaw_session_group_mode", "source");
+        mockData([{ ...sessionA, groupId: kind }]);
+        mockChatGroups.mockReturnValue({
+          groups: [
+            {
+              id: "default",
+              name: "Uncategorized",
+              kind: "default",
+              order: 0,
+              pinned: false,
+            },
+            { id: kind, name: kind, kind, order: 1, pinned: false },
+          ],
+          createGroup: vi.fn(),
+          renameGroup: vi.fn(),
+          pinGroup: vi.fn(),
+          deleteGroup: vi.fn(),
+          reorderGroups: vi.fn(),
+        });
+        renderWithProviders(<SidebarSessionList />);
+        await waitFor(() => {
+          expect(screen.getByTestId(`group-header-${kind}`)).toBeTruthy();
+          expect(screen.getByTestId("session-item-sess-a")).toBeTruthy();
+        });
+        const list = mockListProps.current!;
+        // The source chip is 32px high with 8px top / 2px bottom margins.
+        expect(list.itemSize(0)).toBe(36);
+        expect(list.itemSize(1)).toBe(42);
+        expect(list.itemSize(2)).toBe(38);
+      },
+    );
   });
 
   it("shows empty groups in source mode", async () => {
@@ -854,8 +931,7 @@ describe("SidebarSessionList", () => {
     });
 
     // date mode: no New group entry
-    fireEvent.click(screen.getByRole("button", { name: "More" }));
-    expect(screen.queryByText("New group")).toBeNull();
+    expect(screen.queryByRole("button", { name: "New group" })).toBeNull();
     first.unmount();
 
     // source mode: the entry appears
@@ -864,8 +940,9 @@ describe("SidebarSessionList", () => {
     await waitFor(() => {
       expect(screen.getByTestId("session-item-sess-a")).toBeTruthy();
     });
-    fireEvent.click(screen.getByRole("button", { name: "More" }));
-    expect(await screen.findByText("New group")).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: "New group" }),
+    ).toBeTruthy();
   });
 
   it("renders three date tiers and skips empty ones", async () => {

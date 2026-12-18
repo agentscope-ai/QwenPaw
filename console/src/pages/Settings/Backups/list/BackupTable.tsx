@@ -14,7 +14,6 @@ import {
   Empty,
   Modal,
   Pagination,
-  Popconfirm,
   Table,
   Tooltip,
   Typography,
@@ -26,6 +25,7 @@ import relativeTime from "dayjs/plugin/relativeTime";
 import api from "@/api";
 import { useAppMessage } from "@/hooks/useAppMessage";
 import type { BackupMeta } from "@/api/types/backup";
+import { DeleteAction } from "@/components/interaction/DeleteAction";
 import ScopeTags from "./ScopeTags";
 import styles from "./BackupTable.module.less";
 
@@ -84,14 +84,29 @@ export default function BackupTable({
 
   /** Deletes a single backup by ID and refreshes the list on success. */
   const handleDelete = async (id: string) => {
-    try {
-      await api.deleteBackups([id]);
-      message.success(t("backup.deleteSuccess"));
-      onRefresh();
-    } catch {
-      message.error(t("backup.deleteFailed"));
+    const result = await api.deleteBackups([id]);
+    if (!result.deleted.includes(id)) {
+      throw new Error(result.failed.find((entry) => entry.id === id)?.reason);
     }
+    message.success(t("backup.deleteSuccess"));
+    onRefresh();
   };
+
+  const renderDeleteAction = (backup: BackupMeta) => (
+    <DeleteAction
+      label={t("backup.deleteConfirm", { name: backup.name, id: backup.id })}
+      title={t("backup.deleteTitle")}
+      description={
+        <div className={styles.deleteSubject}>
+          <strong>{backup.name}</strong>{" "}
+          <span className={styles.deleteId}>({backup.id})</span>
+        </div>
+      }
+      warning={t("backup.deleteWarning")}
+      confirmText={t("confirmation.deleteBackup")}
+      onConfirm={() => handleDelete(backup.id)}
+    />
+  );
 
   /**
    * Shows a danger-confirmation modal warning the user about sensitive data
@@ -101,9 +116,10 @@ export default function BackupTable({
     Modal.confirm({
       title: t("backup.exportWarningTitle"),
       content: t("backup.exportWarningContent"),
-      okText: t("backup.exportConfirm"),
+      okText: t("confirmation.exportBackup"),
       cancelText: t("common.cancel"),
       okButtonProps: { danger: true },
+      autoFocusButton: "cancel",
       centered: true,
       onOk: async () => {
         try {
@@ -168,14 +184,7 @@ export default function BackupTable({
           <Button type="link" size="small" onClick={() => handleExport(record)}>
             {t("backup.export")}
           </Button>
-          <Popconfirm
-            title={t("backup.deleteConfirm")}
-            onConfirm={() => handleDelete(record.id)}
-          >
-            <Button type="link" size="small" danger>
-              {t("backup.delete")}
-            </Button>
-          </Popconfirm>
+          {renderDeleteAction(record)}
         </span>
       ),
     },
@@ -242,14 +251,7 @@ export default function BackupTable({
         <Button size="small" onClick={() => handleExport(backup)}>
           {t("backup.export")}
         </Button>
-        <Popconfirm
-          title={t("backup.deleteConfirm")}
-          onConfirm={() => handleDelete(backup.id)}
-        >
-          <Button size="small" danger>
-            {t("backup.delete")}
-          </Button>
-        </Popconfirm>
+        {renderDeleteAction(backup)}
       </div>
     </Card>
   );

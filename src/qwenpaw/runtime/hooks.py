@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..exceptions import HookCycleError
+from .._session_signals import SESSION_SAVE_SUCCEEDED_KEY, TURN_COMMIT_KEY
+from .occupancy import occupancy_conflict
 from .phases import Phase
 
 if TYPE_CHECKING:
@@ -155,6 +157,7 @@ class HookBase:
     priority: int = 100
     before: tuple[str, ...] = ()
     after: tuple[str, ...] = ()
+    owner_plugin_id: str = ""
 
     async def run(self, _ctx: HookContext) -> HookResult:  # noqa: D401
         return HookResult()
@@ -278,8 +281,42 @@ class HookRegistry:
             raise TypeError(
                 f"hook {hook.name!r} has invalid phase {hook.phase!r}",
             )
+        occupant = self._hook_named(hook.name)
+        if occupant is not None:
+            raise ValueError(
+                occupancy_conflict(
+                    "hook",
+                    hook.name,
+                    getattr(occupant, "owner_plugin_id", "") or "",
+                ),
+            )
         self._by_phase[hook.phase].append(hook)
         self._sorted_cache.pop(hook.phase, None)
+
+    def _hook_named(self, name: str) -> HookBase | None:
+        for hooks in self._by_phase.values():
+            for hook in hooks:
+                if hook.name == name:
+                    return hook
+        return None
+
+    def unregister(self, name: str, expected: Any = None) -> bool:
+        """Remove a hook only if *expected* still occupies the row."""
+        found = False
+        for phase, hooks in list(self._by_phase.items()):
+            kept = []
+            for hook in hooks:
+                if hook.name != name:
+                    kept.append(hook)
+                    continue
+                if expected is not None and hook is not expected:
+                    kept.append(hook)
+                    continue
+                found = True
+            if len(kept) != len(hooks):
+                self._by_phase[phase] = kept
+                self._sorted_cache.pop(phase, None)
+        return found
 
     def hooks_for(self, phase: Phase) -> list[HookBase]:
         """Return the topologically sorted hooks registered for ``phase``."""
@@ -290,7 +327,13 @@ class HookRegistry:
         self._sorted_cache[phase] = ordered
         return ordered
 
-    async def run(self, phase: Phase, ctx: HookContext) -> HookResult:
+    async def run(
+        self,
+        phase: Phase,
+        ctx: HookContext,
+        *,
+        _remaining=None,
+    ) -> HookResult:
         """Execute all hooks for ``phase`` in topological order.
 
         * ``SHORT_CIRCUIT`` from any hook stops the phase immediately and
@@ -298,13 +341,57 @@ class HookRegistry:
         * ``SKIP_AGENT`` is sticky: subsequent hooks still run, but the
           final result of the phase carries ``SKIP_AGENT`` so the Runtime
           can skip the two fixed agent steps.
-        * Any hook raising propagates to the runtime's ``ON_ERROR`` chain
-          via the normal exception path — the registry does **not** swallow
-          exceptions; tests rely on this contract.
+        * Host hooks (empty ``owner_plugin_id``) that raise still
+          propagate to the runtime's ``ON_ERROR`` chain.
+        * Plugin-owned hooks are isolated: the error is logged and
+          recorded on that plugin, and the phase continues.
         """
         final_action = HookAction.CONTINUE
-        for hook in self.hooks_for(phase):
-            result = await hook.run(ctx)
+        ordered = self.hooks_for(phase) if _remaining is None else _remaining
+        for index, hook in enumerate(ordered):
+            request_context = (
+                getattr(ctx.request, "request_context", None) or {}
+            )
+            pending = request_context.get(TURN_COMMIT_KEY)
+            if (
+                phase == Phase.POST_RESPONSE
+                and _remaining is None
+                and pending is not None
+                and "runtime" in pending
+            ):
+
+                async def resume(saved, remaining=ordered[index:]):
+                    ctx.extras[SESSION_SAVE_SUCCEEDED_KEY] = saved
+                    return await self.run(
+                        phase,
+                        ctx,
+                        _remaining=remaining,
+                    )
+
+                pending["post_response"] = resume
+                return HookResult(action=final_action)
+            try:
+                result = await hook.run(ctx)
+            except Exception as exc:
+                owner = getattr(hook, "owner_plugin_id", "") or ""
+                if owner:
+                    logger.error(
+                        "Plugin '%s' runtime hook '%s' failed: %s",
+                        owner,
+                        hook.name,
+                        exc,
+                        exc_info=True,
+                    )
+                    from qwenpaw.plugins.lifecycle import (
+                        note_plugin_diagnostic,
+                    )
+
+                    note_plugin_diagnostic(
+                        owner,
+                        f"runtime hook {hook.name}: {exc}",
+                    )
+                    continue
+                raise
             if result.action == HookAction.SHORT_CIRCUIT:
                 return result
             if result.action == HookAction.SKIP_AGENT:

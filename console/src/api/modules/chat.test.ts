@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { chatApi } from "./chat";
+import { chatApi, sessionApi } from "./chat";
 
 // chat.ts uses both fetch (uploadFile) and the request wrapper (others) — mock both
 vi.mock("../request", () => ({ request: vi.fn() }));
@@ -13,6 +13,19 @@ vi.mock("../authHeaders", () => ({
 
 import { request } from "../request";
 import { getApiToken } from "../config";
+
+it("resolves a deep link with an explicit alias scope and abort signal", async () => {
+  const controller = new AbortController();
+  await chatApi.resolveChat("chat/id", {
+    currentAgentId: "agent a",
+    signal: controller.signal,
+  });
+
+  expect(request).toHaveBeenCalledWith(
+    "/chats/resolve?chat_id=chat%2Fid&current_agent_id=agent+a",
+    { signal: controller.signal },
+  );
+});
 
 // ---------------------------------------------------------------------------
 // filePreviewUrl — pure function, highest ROI
@@ -183,7 +196,7 @@ describe("chatApi CRUD", () => {
   it("getChat encodes chatId and sends GET", async () => {
     await chatApi.getChat("chat/1");
     expect(request).toHaveBeenCalledWith(
-      "/chats/chat%2F1",
+      "/chats/chat%2F1?full_history=false",
       expect.objectContaining({ signal: undefined }),
     );
   });
@@ -191,7 +204,7 @@ describe("chatApi CRUD", () => {
   it("getChat can exclude PawApp-owned dialogue history", async () => {
     await chatApi.getChat("chat-1", { include_app_owned: false });
     expect(request).toHaveBeenCalledWith(
-      "/chats/chat-1?include_app_owned=false",
+      "/chats/chat-1?full_history=false&include_app_owned=false",
       expect.objectContaining({ signal: undefined }),
     );
   });
@@ -205,7 +218,7 @@ describe("chatApi CRUD", () => {
     const controller = new AbortController();
     await chatApi.getChat("chat-1", { signal: controller.signal });
     expect(request).toHaveBeenCalledWith(
-      "/chats/chat-1",
+      "/chats/chat-1?full_history=false",
       expect.objectContaining({ signal: controller.signal }),
     );
   });
@@ -217,7 +230,7 @@ describe("chatApi CRUD", () => {
       include_app_owned: true,
     });
     expect(request).toHaveBeenCalledWith(
-      "/chats/chat-1?include_app_owned=true",
+      "/chats/chat-1?full_history=false&include_app_owned=true",
       expect.objectContaining({ signal: controller.signal }),
     );
   });
@@ -245,11 +258,55 @@ describe("chatApi CRUD", () => {
     );
   });
 
+  it("getChatMessages encodes cursor, limit, and signal", async () => {
+    const controller = new AbortController();
+
+    await chatApi.getChatMessages("chat/1", {
+      before: "42:0",
+      limit: 25,
+      signal: controller.signal,
+      include_app_owned: false,
+    });
+
+    expect(request).toHaveBeenCalledWith(
+      "/chats/chat%2F1/messages?before=42%3A0&limit=25&include_app_owned=false",
+      expect.objectContaining({ signal: controller.signal }),
+    );
+  });
+
+  it("getChatUserMessages encodes cursor, limit, and signal", async () => {
+    const controller = new AbortController();
+
+    await chatApi.getChatUserMessages("chat/1", {
+      before: "cursor",
+      limit: 500,
+      signal: controller.signal,
+      include_app_owned: false,
+    });
+
+    expect(request).toHaveBeenCalledWith(
+      "/chats/chat%2F1/user-messages?before=cursor&limit=500&include_app_owned=false",
+      expect.objectContaining({ signal: controller.signal }),
+    );
+  });
+
   it("updateChat sends PUT to the correct path", async () => {
     await chatApi.updateChat("chat-1", { name: "New Name" });
     expect(request).toHaveBeenCalledWith(
       "/chats/chat-1",
       expect.objectContaining({ method: "PUT" }),
+    );
+  });
+
+  it("forkChat sends the selected turn and agent scope", async () => {
+    await chatApi.forkChat("chat/1", "turn-2", "agent-a");
+    expect(request).toHaveBeenCalledWith(
+      "/chats/chat%2F1/fork",
+      expect.objectContaining({
+        method: "POST",
+        headers: { "X-Agent-Id": "agent-a" },
+        body: JSON.stringify({ turn_id: "turn-2" }),
+      }),
     );
   });
 
@@ -278,6 +335,24 @@ describe("chatApi CRUD", () => {
         body: JSON.stringify(["id1", "id2"]),
       }),
     );
+  });
+
+  it("forwards captured agent identity for session mutations", async () => {
+    vi.mocked(request).mockClear();
+    await chatApi.archiveChat("chat-1", "agent-a");
+    await chatApi.unarchiveChat("chat-1", "agent-a");
+    await chatApi.batchArchiveChats(["chat-1"], "agent-a");
+    await chatApi.batchUnarchiveChats(["chat-1"], "agent-a");
+    await sessionApi.updateSession("chat-1", { name: "Renamed" }, "agent-a");
+    await sessionApi.deleteSession("chat-1", "agent-a");
+    await sessionApi.batchDeleteSessions(["chat-1"], "agent-a");
+
+    expect(request).toHaveBeenCalledTimes(7);
+    for (const [, options] of vi.mocked(request).mock.calls) {
+      expect(options).toEqual(
+        expect.objectContaining({ headers: { "X-Agent-Id": "agent-a" } }),
+      );
+    }
   });
 
   it("creates and renames chat groups", async () => {

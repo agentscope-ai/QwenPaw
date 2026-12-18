@@ -1,6 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { message } from "antd";
-import { ClipboardCheck, Eye, PlayCircle } from "lucide-react";
+import {
+  ClipboardCheck,
+  Eye,
+  ListChecks,
+  Pencil,
+  PlayCircle,
+  X,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {
   ExecutionAuthorizationApproval,
@@ -15,13 +22,31 @@ import {
 import OnboardingHint from "@/components/onboarding/OnboardingHint";
 import { navigateToLocator } from "@/routing/locators";
 import { resolveCreatorLocator } from "@/routing/locatorTargets";
-import { projectJsonPointer } from "@/lib/projectJsonPointer";
+import {
+  projectJsonPointer,
+  readProjectPointer,
+  type ProjectPointerRead,
+} from "@/lib/projectJsonPointer";
+import { useProjectSnapshotStore } from "@/store/projectSnapshotStore";
+import { useFileProjectReviewStore } from "@/store/fileProjectReviewStore";
+import { useDecisionFocusStore } from "@/store/decisionFocusStore";
+import { CreatorHttpError } from "@/api/creator/client";
 import i18n from "@/i18n";
 
 const BUTTON_BASE =
   "rounded-md px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-50";
 const BUTTON_PRIMARY = `${BUTTON_BASE} bg-[var(--color-text-primary)] text-[var(--color-bg-primary)] hover:opacity-90`;
 const BUTTON_GHOST = `${BUTTON_BASE} border border-[var(--color-border)] bg-[var(--color-bg-primary)] text-[var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]`;
+
+/** Structured 409 feedback rendered inline instead of a truncated toast. */
+interface ExecutionInlineError {
+  message: string;
+  blocker: string;
+  reviewIds: string[];
+  reviewBlocked: boolean;
+  promptSyncRequired: boolean;
+  targetRef: string;
+}
 
 export function authorizationApprovalPayload(
   authorization: ExecutionAuthorizationView,
@@ -35,6 +60,155 @@ export function authorizationApprovalPayload(
     maxCost: 0,
     maxCandidates: authorization.maxCandidates,
   };
+}
+
+/**
+ * Prompt fields the backend re-reads when an approval carries a project ETag
+ * (`saved_authorization_prompt`). Operations outside this map have no stored
+ * prompt to bind, so their approvals stay on the legacy transport.
+ */
+const SAVED_PROMPT_FIELDS: Record<
+  string,
+  "storyboard_prompt" | "video_prompt"
+> = {
+  image_generation: "storyboard_prompt",
+  r2v_generation: "video_prompt",
+};
+
+/**
+ * The stored prompt pointer the backend will resolve for this approval.
+ * `undefined` means the operation is not prompt-bound; `null` means it is
+ * prompt-bound but the card cannot name the exact field (must fail closed).
+ */
+export function authorizationSavedPromptPointer(
+  authorization: ExecutionAuthorizationView,
+  project: ProjectDocument | null | undefined,
+): string | null | undefined {
+  if (authorizationCheckpointPhase(authorization)) return undefined;
+  const operation =
+    typeof authorization.scope.operation === "string"
+      ? authorization.scope.operation.toLowerCase()
+      : "";
+  const field = SAVED_PROMPT_FIELDS[operation];
+  if (!field) return undefined;
+  const targetRef = authorization.targetRef ?? "";
+  if (targetRef.startsWith("element:")) {
+    const elementId = targetRef.slice("element:".length);
+    // Mirror the backend: the first timeline owning the element wins. A
+    // snapshot-only owner has no prompt the card could display.
+    const owner = Object.entries(project?.timelines?.items ?? {}).find(
+      ([, timeline]) => timeline?.elements_by_id?.[elementId] !== undefined,
+    )?.[0];
+    return owner && !owner.startsWith("snapshot:")
+      ? projectJsonPointer(
+          "timelines",
+          "items",
+          owner,
+          "elements_by_id",
+          elementId,
+          "creation",
+          field,
+        )
+      : null;
+  }
+  if (targetRef.startsWith("asset:") && operation === "image_generation") {
+    const entityId = targetRef.slice("asset:".length);
+    const entity = project?.visual?.entities?.items?.[entityId];
+    if (!entity) return null;
+    if (entity.variants.order.length === 0) {
+      // No persisted variants is a supported target, not a stale one: the
+      // backend _variant_for() returns None before reading any selector and
+      // generates from the request's explicit prompt, so the approval stays
+      // token-bound instead of failing closed.
+      return undefined;
+    }
+    const parameters = authorization.scope.parameters;
+    const requested =
+      parameters && typeof parameters === "object" && !Array.isArray(parameters)
+        ? (parameters as Record<string, unknown>)
+        : null;
+    const requestedVariant = requested?.variantId ?? null;
+    const requestedIndex = requested?.promptIndex ?? null;
+    // Mirror the backend _variant_for(): variantId and promptIndex are
+    // mutually exclusive, a valid index selects order[index] (ints and
+    // digit strings only; bools are rejected), and a single stored variant
+    // is picked only when the request names none. An explicit variantId
+    // wins even when stale. Ambiguous or unparseable selectors fail closed.
+    const parsedIndex =
+      typeof requestedIndex === "number" && Number.isFinite(requestedIndex)
+        ? Math.trunc(requestedIndex)
+        : typeof requestedIndex === "string" &&
+          /^[+-]?\d+$/.test(requestedIndex.trim())
+        ? Number(requestedIndex.trim())
+        : null;
+    let variantId: string | null = null;
+    if (typeof requestedVariant === "string" && requestedVariant) {
+      variantId = requestedIndex === null ? requestedVariant : null;
+    } else if (requestedIndex !== null) {
+      variantId =
+        parsedIndex !== null &&
+        parsedIndex >= 0 &&
+        parsedIndex < entity.variants.order.length
+          ? entity.variants.order[parsedIndex]
+          : null;
+    } else if (entity.variants.order.length === 1) {
+      variantId = entity.variants.order[0];
+    }
+    if (!variantId) return null;
+    if (!entity.variants.items[variantId]) return null;
+    return projectJsonPointer(
+      "visual",
+      "entities",
+      "items",
+      entityId,
+      "variants",
+      "items",
+      variantId,
+      "prompt",
+    );
+  }
+  return undefined;
+}
+
+/**
+ * Bind an approval to the snapshot the card is currently showing. Prompt-bound
+ * and WorkGraph approvals must fail closed when that snapshot moved (or when a
+ * prompt-bound target has no resolvable pointer); callers surface the warning
+ * instead of approving stale generation input.
+ */
+export function authorizationApprovalForSnapshot(
+  authorization: ExecutionAuthorizationView,
+  project: ProjectDocument | null | undefined,
+  projectId: string | null,
+  snapshot: {
+    projectId: string | null;
+    project: ProjectDocument | null;
+    etag: string | null;
+  },
+): ExecutionAuthorizationApproval | null {
+  const payload = authorizationApprovalPayload(authorization);
+  const promptPointer = authorizationSavedPromptPointer(authorization, project);
+  if (promptPointer === null) return null;
+  const workGraph = authorization.scope.workGraph;
+  const graphBound =
+    Boolean(workGraph) &&
+    typeof workGraph === "object" &&
+    !Array.isArray(workGraph);
+  if (promptPointer !== undefined || graphBound) {
+    if (
+      !projectId ||
+      snapshot.projectId !== projectId ||
+      snapshot.project !== project ||
+      !snapshot.etag
+    ) {
+      return null;
+    }
+    payload.projectEtag = snapshot.etag;
+    // A WorkGraph approval rebinds the graph instead of the saved prompt; the
+    // backend ignores promptPointer on that branch.
+    if (promptPointer && !graphBound) payload.promptPointer = promptPointer;
+  }
+  return payload;
 }
 
 const AUTHORIZATION_OPERATIONS = new Set([
@@ -127,16 +301,24 @@ export function authorizationParameterSummary(
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "";
   const parameters = raw as Record<string, unknown>;
   const parts: string[] = [];
+  const duration = parameters.durationSeconds;
+  const timelineDuration = parameters.timelineDurationSeconds;
+  const positiveDuration = (value: unknown): value is number =>
+    typeof value === "number" && Number.isFinite(value) && value > 0;
+  const extending = parameters.mode === "video_extend";
   if (
-    typeof parameters.durationSeconds === "number" &&
-    Number.isFinite(parameters.durationSeconds) &&
-    parameters.durationSeconds > 0
+    extending &&
+    positiveDuration(duration) &&
+    positiveDuration(timelineDuration)
   ) {
     parts.push(
-      i18n.t("executionAuth.duration", {
-        duration: parameters.durationSeconds,
+      i18n.t("executionAuth.extensionDuration", {
+        duration,
+        timelineDuration,
       }),
     );
+  } else if (positiveDuration(duration)) {
+    parts.push(i18n.t("executionAuth.duration", { duration }));
   }
   if (
     typeof parameters.resolution === "string" &&
@@ -150,13 +332,17 @@ export function authorizationParameterSummary(
   }
   const validRatio = (value: unknown): value is string =>
     typeof value === "string" && /^[1-9]\d{0,3}:[1-9]\d{0,3}$/u.test(value);
-  if (validRatio(parameters.ratio)) {
-    parts.push(i18n.t("executionAuth.ratio", { ratio: parameters.ratio }));
-  }
-  if (validRatio(parameters.aspectRatio)) {
-    parts.push(
-      i18n.t("executionAuth.frameSize", { size: parameters.aspectRatio }),
-    );
+  if (extending && parameters.ratio === "adaptive") {
+    parts.push(i18n.t("executionAuth.extensionAspectRatio"));
+  } else {
+    if (validRatio(parameters.ratio)) {
+      parts.push(i18n.t("executionAuth.ratio", { ratio: parameters.ratio }));
+    }
+    if (validRatio(parameters.aspectRatio)) {
+      parts.push(
+        i18n.t("executionAuth.frameSize", { size: parameters.aspectRatio }),
+      );
+    }
   }
   if (typeof parameters.generateAudio === "boolean") {
     parts.push(
@@ -286,20 +472,120 @@ export function authorizationJumpTarget(
 export default function ExecutionAuthorizationCard({
   authorization,
   project,
+  locked = false,
 }: {
   authorization: ExecutionAuthorizationView;
   project?: ProjectDocument | null;
+  /** A batch owns this card's decisions; edit/approve/cancel are disabled. */
+  locked?: boolean;
 }) {
   const { t } = useTranslation();
   const approve = useExecutionAuthorizationStore((state) => state.approve);
   const decline = useExecutionAuthorizationStore((state) => state.decline);
   const projectId = useExecutionAuthorizationStore((state) => state.projectId);
+  const patchProject = useProjectSnapshotStore((state) => state.patch);
+  const patching = useProjectSnapshotStore((state) => state.patching);
   const [busy, setBusy] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [editBaseline, setEditBaseline] = useState<ProjectPointerRead | null>(
+    null,
+  );
+  const [saving, setSaving] = useState(false);
+  const snapshotEtag = useProjectSnapshotStore((state) => state.etag);
+  const [inlineError, setInlineError] = useState<ExecutionInlineError | null>(
+    null,
+  );
+  // The 409 handler itself refreshes the snapshot, so a bare etag change does
+  // not prove the blocker is gone. A review block only drops after the review
+  // poll watched every blocking review leave the pending list (keeping them is
+  // what unblocks Continue). Prompt-sync gates and snapshot conflicts stay
+  // visible until the user dismisses them or an approval succeeds, so the
+  // guidance cannot flash away right after the failed click that raised it.
+  const reviewSyncLoaded = useFileProjectReviewStore(
+    (state) => state.projectId === projectId && state.lastGoodAt !== null,
+  );
+  const pendingReviewKey = useFileProjectReviewStore((state) =>
+    state.projectId === projectId
+      ? state.reviews.map((review) => review.review_id).join("|")
+      : "",
+  );
+  useEffect(() => {
+    setInlineError((current) => {
+      if (!current) return current;
+      if (current.promptSyncRequired) return current;
+      if (!current.reviewBlocked || current.reviewIds.length === 0) {
+        // Non-blocking feedback (e.g. a snapshot CAS conflict) is resolved by
+        // the refreshed snapshot itself.
+        return reviewSyncLoaded ? null : current;
+      }
+      const pending = new Set(pendingReviewKey.split("|").filter(Boolean));
+      return reviewSyncLoaded &&
+        !current.reviewIds.some((reviewId) => pending.has(reviewId))
+        ? null
+        : current;
+    });
+  }, [pendingReviewKey, reviewSyncLoaded, snapshotEtag]);
   if (authorization.status !== "PENDING") return null;
 
   const parameterSummary = authorizationParameterSummary(authorization);
   const checkpoint = authorizationCheckpointPhase(authorization);
   const jumpTarget = authorizationJumpTarget(authorization, project);
+
+  // Edit exactly the field the approval binds: the backend re-reads the saved
+  // prompt, so editing any other field would be silently dropped. Checkpoints
+  // have no prompt field and keep their own upstream editing surfaces (e.g.
+  // the blueprint script panel).
+  const savedPromptPointer = checkpoint
+    ? undefined
+    : authorizationSavedPromptPointer(authorization, project);
+  const promptField =
+    typeof savedPromptPointer === "string" ? savedPromptPointer : undefined;
+  const promptEditable = Boolean(promptField && project);
+  const promptRead =
+    promptField && project ? readProjectPointer(project, promptField) : null;
+  const promptText =
+    promptRead && typeof promptRead.value === "string" ? promptRead.value : "";
+  const baselineText =
+    typeof editBaseline?.value === "string" ? editBaseline.value : "";
+  const promptDirty = editing && draft !== baselineText;
+  const promptChanged =
+    editing &&
+    (editBaseline?.present !== promptRead?.present ||
+      editBaseline?.value !== promptRead?.value);
+
+  const startEditPrompt = () => {
+    if (locked) return;
+    setDraft(promptText);
+    setEditBaseline(promptRead);
+    setEditing(true);
+  };
+  const cancelEditPrompt = () => {
+    setEditing(false);
+    setEditBaseline(null);
+    setDraft("");
+  };
+  const savePrompt = async () => {
+    if (locked || !projectId || !promptField || !editBaseline) return;
+    setSaving(true);
+    try {
+      await patchProject(projectId, [
+        {
+          op: editBaseline.present ? "replace" : "add",
+          path: promptField,
+          before: editBaseline.value,
+          missingBefore: !editBaseline.present,
+          value: draft,
+        },
+      ]);
+      message.success(t("executionAuth.promptSaved"));
+      cancelEditPrompt();
+    } catch {
+      message.error(t("executionAuth.promptSaveFailed"));
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const openTarget = () => {
     if (!jumpTarget || !projectId) return;
@@ -312,13 +598,42 @@ export default function ExecutionAuthorizationCard({
     });
   };
 
+  const blockedByReview = Boolean(inlineError?.reviewBlocked);
+  const viewBlockingReviews = () => {
+    useDecisionFocusStore.getState().focusReviews(inlineError?.reviewIds ?? []);
+  };
+  const openPromptSyncGap = () => {
+    if (!projectId) return;
+    const elementId =
+      inlineError?.targetRef?.startsWith("element:") === true
+        ? inlineError.targetRef.slice("element:".length)
+        : "";
+    navigateToLocator(
+      projectId,
+      resolveCreatorLocator(
+        elementId ? { page: "element", elementId } : { page: "plan" },
+        project,
+      ),
+      { description: t("executionAuth.promptSyncRequired"), review: true },
+    );
+  };
+
   const continueRun = async () => {
+    if (locked || promptDirty || promptChanged || saving || patching || busy)
+      return;
     setBusy(true);
     try {
-      await approve(
-        authorization.id,
-        authorizationApprovalPayload(authorization),
+      const payload = authorizationApprovalForSnapshot(
+        authorization,
+        project,
+        projectId,
+        useProjectSnapshotStore.getState(),
       );
+      if (!payload) {
+        message.warning(t("executionAuth.approvalTargetChanged"));
+        return;
+      }
+      await approve(authorization.id, payload);
       message.success(
         t(
           checkpoint
@@ -326,13 +641,44 @@ export default function ExecutionAuthorizationCard({
             : "executionAuth.confirmed",
         ),
       );
-    } catch {
-      message.error(t("agent.executionFailed"));
+    } catch (error) {
+      if (error instanceof CreatorHttpError && error.status === 409) {
+        const details = error.details ?? {};
+        const blocker =
+          typeof details.blocker === "string" ? details.blocker : "";
+        const reviewIds = Array.isArray(details.blockingReviewIds)
+          ? details.blockingReviewIds.filter(
+              (value): value is string => typeof value === "string",
+            )
+          : [];
+        // The toast truncated this text; keep the full actionable guidance
+        // inside the card, and surface structured blockers as actions.
+        setInlineError({
+          message: error.userMessage,
+          blocker,
+          reviewIds,
+          reviewBlocked: blocker === "WAITING_REVIEW",
+          promptSyncRequired: details.promptSyncRequired === true,
+          targetRef:
+            typeof details.targetRef === "string" ? details.targetRef : "",
+        });
+        // Let the tray hoist the reviews that block this authorization above
+        // it without stealing focus yet (that waits for the user's click).
+        useDecisionFocusStore
+          .getState()
+          .noteBlockingReviews(blocker === "WAITING_REVIEW" ? reviewIds : []);
+        if (projectId) {
+          void useProjectSnapshotStore.getState().pollOnce(projectId);
+        }
+      } else {
+        message.error(t("agent.executionFailed"));
+      }
     } finally {
       setBusy(false);
     }
   };
   const cancelRun = async () => {
+    if (locked) return;
     setBusy(true);
     try {
       await decline(authorization.id, authorization.authorizationToken);
@@ -353,6 +699,17 @@ export default function ExecutionAuthorizationCard({
   return (
     <article
       data-execution-authorization-card={authorization.id}
+      data-execution-authorization-ready={
+        locked ||
+        busy ||
+        saving ||
+        patching ||
+        promptDirty ||
+        promptChanged ||
+        blockedByReview
+          ? "false"
+          : "true"
+      }
       className="rounded-xl border border-[var(--color-warning)]/50 bg-[var(--color-warning-soft)]/40 p-2.5"
     >
       {!checkpoint && (
@@ -395,6 +752,19 @@ export default function ExecutionAuthorizationCard({
                 {t("executionAuth.view")}
               </button>
             )}
+            {promptEditable && !editing && (
+              <button
+                type="button"
+                disabled={locked || busy || saving || patching}
+                onClick={startEditPrompt}
+                aria-label={t("executionAuth.editPrompt")}
+                title={t("executionAuth.editPrompt")}
+                className="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-[var(--color-text-secondary)] hover:bg-[var(--color-accent-soft)] hover:text-[var(--color-accent)]"
+              >
+                <Pencil className="h-3 w-3" />
+                {t("executionAuth.editPrompt")}
+              </button>
+            )}
           </div>
           <dl className="mt-1.5 space-y-0.5 text-[11px] leading-4">
             <div className="flex gap-1">
@@ -428,18 +798,121 @@ export default function ExecutionAuthorizationCard({
           </dl>
         </div>
       </div>
+      {editing && promptEditable && (
+        <div
+          className="mt-2 space-y-1.5"
+          data-execution-auth-prompt-editor={authorization.id}
+        >
+          <label className="block text-[10px] font-medium text-[var(--color-text-tertiary)]">
+            {t("executionAuth.promptLabel")}
+          </label>
+          <textarea
+            value={draft}
+            rows={4}
+            disabled={locked || busy || saving || patching}
+            onChange={(event) => setDraft(event.target.value)}
+            className="w-full resize-y rounded-md border border-[var(--color-border)] bg-[var(--color-bg-primary)] p-1.5 text-[11px] leading-4 text-[var(--color-text-primary)] focus:border-[var(--color-accent)] focus:outline-none"
+          />
+          <p className="text-[10px] leading-3 text-[var(--color-text-tertiary)]">
+            {t(
+              promptChanged
+                ? "executionAuth.promptChanged"
+                : "executionAuth.promptEditHint",
+            )}
+          </p>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={locked || !promptDirty || busy || saving || patching}
+              onClick={() => void savePrompt()}
+              className={BUTTON_PRIMARY}
+            >
+              {t("executionAuth.savePrompt")}
+            </button>
+            <button
+              type="button"
+              disabled={locked || busy || saving || patching}
+              onClick={cancelEditPrompt}
+              className={BUTTON_GHOST}
+            >
+              {t("executionAuth.discardEdit")}
+            </button>
+          </div>
+        </div>
+      )}
+      {inlineError && (
+        <div
+          role="alert"
+          data-execution-auth-error={authorization.id}
+          data-execution-auth-blocker={inlineError.blocker || undefined}
+          className="mt-2 rounded-md border border-[var(--color-warning)]/50 bg-[var(--color-warning-soft)]/70 p-2"
+        >
+          <div className="flex items-start gap-1.5">
+            <p className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[11px] leading-4 text-[var(--color-text-primary)]">
+              {inlineError.message}
+            </p>
+            <button
+              type="button"
+              aria-label={t("executionAuth.dismissError")}
+              title={t("executionAuth.dismissError")}
+              onClick={() => setInlineError(null)}
+              className="shrink-0 rounded p-0.5 text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            {inlineError.reviewBlocked && (
+              <button
+                type="button"
+                data-execution-auth-view-reviews=""
+                onClick={viewBlockingReviews}
+                className="flex items-center gap-1 text-[11px] font-medium text-[var(--color-accent)] hover:underline"
+              >
+                <ListChecks className="h-3 w-3" />
+                {t("executionAuth.viewPendingReviews")}
+              </button>
+            )}
+            {inlineError.promptSyncRequired && (
+              <button
+                type="button"
+                data-execution-auth-prompt-sync=""
+                onClick={openPromptSyncGap}
+                className="flex items-center gap-1 text-[11px] font-medium text-[var(--color-accent)] hover:underline"
+              >
+                <PlayCircle className="h-3 w-3" />
+                {t("executionAuth.openWorkbench")}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <button
           type="button"
-          disabled={busy}
+          disabled={
+            locked ||
+            busy ||
+            saving ||
+            patching ||
+            promptDirty ||
+            promptChanged ||
+            blockedByReview
+          }
+          title={
+            blockedByReview ? t("executionAuth.needReviewFirstHint") : undefined
+          }
+          data-execution-auth-continue=""
           onClick={() => void continueRun()}
-          className={`flex-1 ${BUTTON_PRIMARY}`}
+          className="btn-decision flex-1"
         >
-          {t("executionAuth.continue")}
+          {blockedByReview
+            ? t("executionAuth.needReviewFirst")
+            : t("executionAuth.continue")}
         </button>
         <button
           type="button"
-          disabled={busy}
+          disabled={locked || busy || saving || patching}
           onClick={() => void cancelRun()}
           className={`flex-1 ${BUTTON_GHOST}`}
         >

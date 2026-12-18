@@ -8,6 +8,7 @@ const VIEWED_PREFIX = "qwenpaw:blog:viewed:";
 const LIKED_PREFIX = "qwenpaw:blog:liked:";
 
 const pendingLikeToggles = new Set<string>();
+const pendingViewRecords = new Map<string, Promise<BlogStats | null>>();
 
 export type BlogStats = {
   views: number;
@@ -51,6 +52,14 @@ function hasViewedThisSession(slug: string): boolean {
 function markViewedThisSession(slug: string) {
   try {
     sessionStorage.setItem(viewedKey(slug), "1");
+  } catch {
+    /* ignore */
+  }
+}
+
+function unmarkViewedThisSession(slug: string) {
+  try {
+    sessionStorage.removeItem(viewedKey(slug));
   } catch {
     /* ignore */
   }
@@ -112,25 +121,41 @@ export async function fetchBlogViewCounts(
  * Record one view per browser tab session, then return latest stats.
  * Safe to call on every article mount.
  */
-export async function recordBlogView(slug: string): Promise<BlogStats | null> {
+export function recordBlogView(slug: string): Promise<BlogStats | null> {
   const sb = getSupabase();
-  if (!sb) return null;
+  if (!sb) return Promise.resolve(null);
 
-  if (hasViewedThisSession(slug)) {
-    return fetchBlogStats(slug);
-  }
+  // Overlapping calls — a remount while the article is still loading, or React
+  // running the effect twice in development — share one request: the view is
+  // added once and every caller gets the same, already incremented stats.
+  const inFlight = pendingViewRecords.get(slug);
+  if (inFlight) return inFlight;
 
-  const { data, error } = await sb.rpc("increment_blog_view", {
-    p_slug: slug,
-  });
+  if (hasViewedThisSession(slug)) return fetchBlogStats(slug);
 
-  if (error) {
-    console.warn("[blogStats] view increment failed", error.message);
-    return fetchBlogStats(slug);
-  }
-
+  // Marked before the request: without it, a call that starts before this one
+  // finishes would pass the check above and add another view.
   markViewedThisSession(slug);
-  return rowToStats(data as BlogStatsRow, slug);
+
+  // The Supabase request builder is only "thenable", not a full Promise.
+  const task: Promise<BlogStats | null> = Promise.resolve(
+    sb.rpc("increment_blog_view", { p_slug: slug }),
+  )
+    .then(({ data, error }) => {
+      if (error) {
+        console.warn("[blogStats] view increment failed", error.message);
+        // Nothing was counted, so let a later visit record this one.
+        unmarkViewedThisSession(slug);
+        return fetchBlogStats(slug);
+      }
+
+      return rowToStats(data as BlogStatsRow, slug);
+    })
+    .finally(() => {
+      pendingViewRecords.delete(slug);
+    });
+  pendingViewRecords.set(slug, task);
+  return task;
 }
 
 /** Toggle like using localStorage ownership + RPC increment/decrement. */

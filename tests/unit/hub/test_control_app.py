@@ -3,6 +3,7 @@
 
 from collections.abc import AsyncIterator, Iterator, Mapping
 import asyncio
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import gzip
@@ -109,6 +110,7 @@ def _client(
     provisioner_available: bool = True,
     runtime_port: int = 0,
     runtime_provisioner: RuntimeProvisioner | None = None,
+    client_address: tuple[str, int] = ("testclient", 50000),
 ) -> TestClient:
     database = tmp_path / "control.db"
     registry = RuntimeRegistry(database)
@@ -150,6 +152,7 @@ def _client(
             proxy_transport=proxy_transport,
             hub_config=hub_config,
         ),
+        client=client_address,
     )
 
 
@@ -1538,11 +1541,12 @@ def test_deleted_runtime_owner_returns_no_username(tmp_path: Path) -> None:
             json={"runtime_id": "orphaned-runtime"},
             headers=_headers(member_token),
         )
-        with sqlite3.connect(auth.database_path) as connection:
-            connection.execute(
-                "UPDATE hub_users SET deleted_at = ? WHERE user_id = ?",
-                ("2026-01-01T00:00:00Z", member.user_id),
-            )
+        with closing(sqlite3.connect(auth.database_path)) as connection:
+            with connection:
+                connection.execute(
+                    "UPDATE hub_users SET deleted_at = ? WHERE user_id = ?",
+                    ("2026-01-01T00:00:00Z", member.user_id),
+                )
         runtimes = client.get(
             "/api/hub/runtimes?q=orphaned-runtime",
             headers=_headers(admin_token),
@@ -1695,11 +1699,12 @@ def test_invitation_failures_map_to_distinct_statuses(
     with _client(tmp_path, hub_config=config) as client:
         admin_token = _register(client, "owner")
         database = tmp_path / "control.db"
-        with sqlite3.connect(database) as connection:
-            connection.execute(
-                "UPDATE hub_settings SET value_json = ? WHERE key = ?",
-                ('"invite"', "registration_mode"),
-            )
+        with closing(sqlite3.connect(database)) as connection:
+            with connection:
+                connection.execute(
+                    "UPDATE hub_settings SET value_json = ? WHERE key = ?",
+                    ('"invite"', "registration_mode"),
+                )
         invitations = InvitationService(
             GovernanceStore(database),
             client.app.state.auth_service,
@@ -1752,11 +1757,12 @@ def test_invitation_failures_map_to_distinct_statuses(
 
         expired_batch = issue()
         past = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-        with sqlite3.connect(database) as connection:
-            connection.execute(
-                "UPDATE hub_invites SET expires_at = ? WHERE id = ?",
-                (past, expired_batch["codes"][0]["id"]),
-            )
+        with closing(sqlite3.connect(database)) as connection:
+            with connection:
+                connection.execute(
+                    "UPDATE hub_invites SET expires_at = ? WHERE id = ?",
+                    (past, expired_batch["codes"][0]["id"]),
+                )
         expired = attempt(
             "u-expired",
             expired_batch["codes"][0]["code"],
@@ -2160,3 +2166,174 @@ def test_legacy_pawapp_grant_is_static_only(tmp_path):
             ).status_code
             == 401
         )
+
+
+def test_hub_avatar_identity_is_scoped_to_authenticated_user(hub_client):
+    """Avatar storage belongs to the Hub account, not its runtime."""
+    owner_token = _register(hub_client, "avatar-owner")
+    _, member_token = _create_user(hub_client, "avatar-member")
+    endpoint = "/api/profile/avatars"
+    data = (
+        Path(__file__).resolve().parents[3]
+        / "console/public/qwenpaw-avatar.gif"
+    ).read_bytes()
+    assert hub_client.get(endpoint).status_code == 401
+    uploaded = hub_client.post(
+        endpoint,
+        content=data,
+        headers=_headers(owner_token),
+    )
+    assert uploaded.status_code == 200
+    identifier = uploaded.json()["selected"]
+    assert (
+        hub_client.get(
+            f"{endpoint}/{identifier}",
+            headers=_headers(owner_token),
+        ).content
+        == data
+    )
+    assert (
+        hub_client.get(
+            f"{endpoint}/{identifier}",
+            headers=_headers(member_token),
+        ).status_code
+        == 404
+    )
+    assert (
+        hub_client.put(
+            f"{endpoint}/selection",
+            json={"image_id": identifier},
+            headers=_headers(member_token),
+        ).status_code
+        == 404
+    )
+    assert (
+        hub_client.get(
+            endpoint,
+            headers=_headers(member_token),
+        ).json()["history"]
+        == []
+    )
+    assert (
+        hub_client.put(
+            f"{endpoint}/selection",
+            json={"image_id": None},
+            headers=_headers(owner_token),
+        ).json()["selected"]
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "entry",
+    ["direct_https", "trusted_proxy", "untrusted_proxy", "http"],
+)
+def test_community_password_through_authenticated_hub(
+    tmp_path,
+    monkeypatch,
+    entry,
+):
+    from unittest.mock import AsyncMock
+    from qwenpaw.app import auth as runtime_auth
+    from qwenpaw.app._app import app as production_app
+    from qwenpaw.app.routers.community_connection import (
+        router as community_router,
+    )
+
+    runtime = FastAPI(middleware=production_app.user_middleware)
+    runtime.include_router(community_router, prefix="/api")
+    service = SimpleNamespace(
+        connect_password=AsyncMock(return_value={"connected": True}),
+    )
+    runtime.state.community_connection_service = service
+    monkeypatch.setattr(runtime_auth, "is_auth_enabled", lambda: True)
+    monkeypatch.setattr(runtime_auth, "has_registered_users", lambda: True)
+    monkeypatch.setattr(
+        runtime_auth,
+        "_get_config_cached",
+        lambda: (
+            SimpleNamespace(
+                security=SimpleNamespace(allow_no_auth_hosts=["127.0.0.1"]),
+            ),
+            [],
+        ),
+    )
+
+    class Provisioner(_FakeProvisioner):
+        def start(self, record, credentials):
+            # Emulate the per-runtime token delivered by the real provisioner.
+            monkeypatch.setenv(
+                "QWENPAW_RUNTIME_INTERNAL_TOKEN",
+                credentials["QWENPAW_RUNTIME_INTERNAL_TOKEN"],
+            )
+            return super().start(record, credentials)
+
+    seen = []
+
+    async def upstream(request):
+        seen.append(request)
+        assert request.url.host == "127.0.0.1"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(
+                app=runtime,
+                client=("127.0.0.1", 12345),
+            ),
+        ) as client:
+            response = await client.post(
+                str(request.url),
+                headers=request.headers,
+                content=await request.aread(),
+            )
+
+        class BodyStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield response.content
+
+        return httpx.Response(
+            response.status_code,
+            stream=BodyStream(),
+            headers={"Content-Type": "application/json"},
+        )
+
+    trusted = ["127.0.0.1/32"] if entry == "trusted_proxy" else []
+    config = HubConfig(
+        control_plane=ControlPlaneConfig(
+            public_base_url="https://public.example/base",
+            security=AccessSecurityConfig(trusted_proxy_ips=trusted),
+        ),
+    )
+    transport = httpx.MockTransport(upstream)
+    with _client(
+        tmp_path,
+        transport,
+        hub_config=config,
+        runtime_provisioner=Provisioner(),
+        client_address=("127.0.0.1", 50000),
+    ) as client:
+        token = _register(client, "owner")
+        url = (
+            "https" if entry == "direct_https" else "http"
+        ) + "://public.example/api/community/connection/password"
+        headers = {
+            **_headers(token),
+            "Origin": "https://public.example",
+            "X-Forwarded-Host": "attacker.example",
+        }
+        if entry in {"trusted_proxy", "untrusted_proxy"}:
+            headers["X-Forwarded-Proto"] = "https"
+        response = client.post(
+            url,
+            headers=headers,
+            json={"account": "test@example.invalid", "password": "dummy"},
+        )
+        assert response.status_code == 200
+        service.connect_password.assert_awaited_once_with(
+            "test@example.invalid",
+            "dummy",
+        )
+        denied = client.post(
+            url,
+            json={"account": "test@example.invalid", "password": "dummy"},
+        )
+        assert denied.status_code == 401
+        assert service.connect_password.await_count == 1

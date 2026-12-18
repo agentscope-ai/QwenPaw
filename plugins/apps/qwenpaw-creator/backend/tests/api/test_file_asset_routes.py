@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from hashlib import sha256
 
 import httpx
@@ -16,15 +17,40 @@ from api.dependencies import creator_error_handler, project_file_services
 from api.file_asset_routes import (
     _assert_supported_source_upload,
     _media_kind,
+    _media_kind_compatible,
+    _reusable_source_version,
     _validate_public_remote_url,
     router,
 )
 from api.file_media_routes import router as media_router
 from domain.errors import CreatorError, ValidationError
+from domain.enums import (
+    SpecialistRole,
+    SpecialistRunStatus,
+    TaskKind,
+    TaskStatus,
+)
+from services.media import (
+    source_memory,
+    source_observation,
+    source_video_reader,
+)
 from services.media_files.keyframe_cache import CachedKeyframe
 from services.project_files.facade import CreatorFileServices
-from services.project_files.models import Project
+from services.project_files.models import (
+    ElementLocation,
+    I2VCreation,
+    Project,
+    TimelineElement,
+    TimelineSpan,
+)
 from services.runtime_files import safe_remote_download
+from services.runtime_files.execution_models import (
+    SpecialistRunRecord,
+    TaskAttemptStatus,
+    TaskRecord,
+)
+from services.runtime_files.execution_store import ProjectExecutionStore
 
 
 class _ChunkStream(httpx.SyncByteStream):
@@ -613,3 +639,776 @@ def test_asset_uploads_steer_the_agent_once_per_ingest(
         f"asset-version:{remote.json()['assetVersionId']}",
     ]
     assert wakes == ["project-1", "project-1"]
+
+
+class _RecordingRuntime:
+    """Stand in for the process Creator runtime during asset deletion."""
+
+    def __init__(self, *, owns_run: bool) -> None:
+        self.owns_run = owns_run
+        self.calls: list[tuple[str, str, str]] = []
+
+    def cancel_specialist_run(
+        self,
+        project_id: str,
+        run_id: str,
+        *,
+        reason: str,
+    ) -> bool:
+        self.calls.append((project_id, run_id, reason))
+        return self.owns_run
+
+
+def _seed_active_source_run(
+    services: CreatorFileServices,
+    version_id: str,
+    run_id: str,
+) -> str:
+    """Create a QUEUED (active) SOURCE_INTELLIGENCE run for ``version_id``."""
+
+    snapshot = services.projects.read("project-1")
+    logical_id = snapshot.project.assets.source_versions_by_id[
+        version_id
+    ].logical_asset_id
+    executions = ProjectExecutionStore(services.root)
+    executions.create_specialist_run(
+        SpecialistRunRecord(
+            run_id=run_id,
+            project_id="project-1",
+            round_id="agent-round-del",
+            role=SpecialistRole.SOURCE_INTELLIGENCE,
+            status=SpecialistRunStatus.QUEUED,
+            target_refs=[f"asset:{logical_id}"],
+            input_generation=snapshot.generation,
+            input_etag=snapshot.etag,
+            related_run_id="agent-run-del",
+            prompt_spec_id="file_project_json.source_intelligence.v1",
+            caused_by_message_id="message-del",
+            caused_by_message_seq=1,
+            metadata={"parentActionId": "delegate-call-del"},
+        ),
+    )
+    return run_id
+
+
+def _upload_source(client, payload, key):
+    return client.post(
+        "/projects/project-1/assets",
+        headers={"Idempotency-Key": key},
+        json=payload,
+    )
+
+
+_TEXT_ASSET_PAYLOAD = {
+    "clientRequestId": "asset-del-1",
+    "kind": "text",
+    "name": "brief.txt",
+    "value": "hello creator",
+    "postIngestAction": "ATTACH_SOURCE",
+}
+
+
+@pytest.mark.parametrize(
+    "with_session",
+    [False, True],
+    ids=["no-session", "session"],
+)
+@pytest.mark.parametrize(
+    "owns_run",
+    [False, True],
+    ids=["orphan", "live-worker"],
+)
+def test_delete_asset_settles_or_defers_the_source_run(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    run_scenario,
+    with_session,
+    owns_run,
+) -> None:
+    app, services = _app(tmp_path)
+    runtime = _RecordingRuntime(owns_run=owns_run)
+    monkeypatch.setattr(
+        file_asset_routes,
+        "get_creator_agent_runtime",
+        lambda: runtime,
+    )
+    if with_session:
+        session = services.sessions.create_project_runtime("project-1").session
+    run_id = "spec-delete"
+
+    async def scenario(client):
+        created = await _upload_source(
+            client,
+            _TEXT_ASSET_PAYLOAD,
+            "asset-del-1",
+        )
+        version_id = created.json()["assetVersionId"]
+        _seed_active_source_run(services, version_id, run_id)
+        return await client.delete(
+            f"/projects/project-1/assets/{version_id}",
+            headers={"Idempotency-Key": "del-source"},
+        )
+
+    deleted = run_scenario(app, scenario)
+    assert deleted.status_code == 204
+    assert runtime.calls == [("project-1", run_id, "source_asset_deleted")]
+    run = ProjectExecutionStore(services.root).get_specialist_run(
+        "project-1",
+        run_id,
+    )
+    if owns_run:
+        assert run.status is SpecialistRunStatus.QUEUED
+    else:
+        assert run.status is SpecialistRunStatus.CANCELLED
+        assert run.metadata.get("cancelReason") == "SOURCE_ASSET_DELETED"
+
+    if with_session:
+        failed = [
+            event
+            for event in services.sessions.list_events(
+                "project-1",
+                session.session_id,
+            )
+            if event.event_type == "subagent.failed"
+        ]
+        if owns_run:
+            assert not failed
+        else:
+            assert [event.payload["runId"] for event in failed] == [run_id]
+            event = failed[0]
+            assert event.actor == "file_agent_runtime"
+            assert event.round_id == f"agent-round-{run_id}"
+            assert event.payload["cancelled"] is True
+            assert event.payload["error"] == "source_asset_deleted"
+            assert event.payload["parentActionId"] == "delegate-call-del"
+            assert (
+                event.payload["role"]
+                == SpecialistRole.SOURCE_INTELLIGENCE.value
+            )
+
+
+def test_delete_asset_settles_run_created_after_the_first_sweep(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    run_scenario,
+) -> None:
+    # A run whose durable record lands after the route's opening listing is
+    # invisible to that loop; only the post-deletion re-check can settle it
+    # and tell the frontend the activity is over.
+    app, services = _app(tmp_path)
+    runtime = _RecordingRuntime(owns_run=False)
+    monkeypatch.setattr(
+        file_asset_routes,
+        "get_creator_agent_runtime",
+        lambda: runtime,
+    )
+    session_id = services.sessions.create_project_runtime(
+        "project-1",
+    ).session.session_id
+    real_list = ProjectExecutionStore.list_specialist_runs
+    sweeps: list[list[str]] = []
+    state = {"hiding": True}
+
+    def hide_late_run(self, project_id):
+        records = real_list(self, project_id)
+        if state["hiding"]:
+            # Simulate the race: the opening sweep cannot see the run that
+            # the driver was writing at the very same moment.
+            state["hiding"] = False
+            records = [
+                record for record in records if record.run_id != "spec-late"
+            ]
+        sweeps.append([record.run_id for record in records])
+        return records
+
+    monkeypatch.setattr(
+        ProjectExecutionStore,
+        "list_specialist_runs",
+        hide_late_run,
+    )
+
+    async def scenario(client):
+        created = await _upload_source(
+            client,
+            _TEXT_ASSET_PAYLOAD,
+            "asset-del-1",
+        )
+        version_id = created.json()["assetVersionId"]
+        _seed_active_source_run(services, version_id, "spec-early")
+        _seed_active_source_run(services, version_id, "spec-late")
+        deleted = await client.delete(
+            f"/projects/project-1/assets/{version_id}",
+            headers={"Idempotency-Key": "del-late"},
+        )
+        executions = ProjectExecutionStore(services.root)
+        late = executions.get_specialist_run("project-1", "spec-late")
+        events = services.sessions.list_events("project-1", session_id)
+        return (
+            deleted,
+            late,
+            [
+                event.payload["runId"]
+                for event in events
+                if event.event_type == "subagent.failed"
+            ],
+        )
+
+    deleted, late, notified = run_scenario(app, scenario)
+    assert deleted.status_code == 204
+    assert sweeps[0] == ["spec-early"]
+    assert "spec-late" in sweeps[-1]
+    assert late.status is SpecialistRunStatus.CANCELLED
+    assert late.metadata.get("cancelReason") == "SOURCE_ASSET_DELETED"
+    assert sorted(notified) == ["spec-early", "spec-late"]
+
+
+def test_delete_asset_route_names_references_and_accepts_force(
+    tmp_path,
+    run_scenario,
+) -> None:
+    # The frontend branch depends on the route contract: a referenced asset
+    # answers a structured 409 the UI can render by name, and the same delete
+    # retried with ?force=true clears that reference instead of refusing.
+    app, services = _app(tmp_path)
+
+    async def scenario(client):
+        # The ingest guard pairs clientRequestId with the Idempotency-Key, so
+        # this asset keeps its own pair instead of reusing the shared payload.
+        created = await _upload_source(
+            client,
+            {
+                **_TEXT_ASSET_PAYLOAD,
+                "clientRequestId": "asset-in-use-1",
+            },
+            "asset-in-use-1",
+        )
+        version_id = created.json()["assetVersionId"]
+        base = services.projects.read("project-1")
+        project = base.project.model_copy(deep=True)
+        element = TimelineElement(
+            element_id="el-shot-1",
+            label="镜头一｜风雪定场",
+            span=TimelineSpan(start_tick=0, duration_tick=3000),
+            location=ElementLocation(),
+            creation=I2VCreation(
+                first_frame_version_id=version_id,
+                video_prompt="雪花落满屋檐",
+            ),
+        )
+        project.timelines.items["timeline:main"] = project.timelines.items[
+            "timeline:main"
+        ].model_copy(
+            update={"elements_by_id": {element.element_id: element}},
+        )
+        services.projects.replace(
+            "project-1",
+            project.model_copy(
+                update={
+                    "generation": base.project.generation + 1,
+                    "updated_at": datetime.now(timezone.utc),
+                },
+            ),
+            base.etag,
+        )
+
+        conflict = await client.delete(
+            f"/projects/project-1/assets/{version_id}",
+            headers={"Idempotency-Key": "del-in-use"},
+        )
+        body = conflict.json()
+        forced = await client.delete(
+            f"/projects/project-1/assets/{version_id}?force=true",
+            headers={"Idempotency-Key": "del-forced"},
+        )
+        after = services.projects.read("project-1").project
+        return conflict, body, forced, version_id, after
+
+    conflict, body, forced, version_id, after = run_scenario(app, scenario)
+
+    assert conflict.status_code == 409
+    assert body["code"] == "ASSET_IN_USE"
+    references = body["details"]["timelineReferences"]
+    assert references[0]["refKind"] == "i2v-first-frame"
+    assert references[0]["elementLabel"] == "镜头一｜风雪定场"
+    assert references[0]["detachable"] is True
+
+    assert forced.status_code == 204
+    assert version_id not in after.assets.source_versions_by_id
+    assert (
+        after.timelines.items["timeline:main"]
+        .elements_by_id["el-shot-1"]
+        .creation.first_frame_version_id
+        is None
+    )
+
+
+class _RecordingObservationCancellation:
+    """Stands in for the observation service inside the real registry."""
+
+    def __init__(self, services: CreatorFileServices) -> None:
+        self.services = services
+        self.calls: list[tuple] = []
+
+    async def cancel_for_asset(
+        self,
+        project_id: str,
+        *,
+        logical_asset_id: str | None = None,
+        version_id: str | None = None,
+    ) -> int:
+        self.calls.append((project_id, logical_asset_id, version_id))
+        # Deliberately settles nothing: the route's own durable CAS still has
+        # to converge a Task no live worker owns in this process.
+        return 0
+
+
+def _seed_standalone_observation_task(
+    services: CreatorFileServices,
+    *,
+    task_id: str,
+    logical_asset_id: str,
+    version_id: str,
+) -> str:
+    """One RUNNING observe_source_clip Task with no SpecialistRun behind it."""
+
+    executions = ProjectExecutionStore(services.root)
+    executions.create_task(
+        TaskRecord(
+            task_id=task_id,
+            project_id="project-1",
+            kind=TaskKind.OBSERVE_SOURCE_CLIP,
+            request_fingerprint=f"observe-{task_id}",
+            input_refs=[f"asset:{logical_asset_id}"],
+            metadata={
+                "targetRef": f"asset:{logical_asset_id}",
+                "assetVersionId": version_id,
+            },
+        ),
+    )
+    executions.append_attempt(
+        "project-1",
+        task_id,
+        event_id=f"{task_id}-a1-running",
+        attempt_id=f"{task_id}-a1",
+        status=TaskAttemptStatus.RUNNING,
+        input={"assetVersionId": version_id},
+    )
+    return task_id
+
+
+class _RecordingWorkerCancellation:
+    """Stands in for one media owner service inside the real registry."""
+
+    def __init__(self, services: CreatorFileServices) -> None:
+        self.services = services
+        self.calls: list[tuple] = []
+
+    async def cancel_for_asset(
+        self,
+        project_id: str,
+        *,
+        logical_asset_id: str | None = None,
+        version_id: str | None = None,
+    ) -> int:
+        self.calls.append((project_id, logical_asset_id, version_id))
+        return 0
+
+
+def test_delete_asset_revokes_media_workers_through_every_owner(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    run_scenario,
+) -> None:
+    # Settling a Task record is not cancelling its worker: the frame read and
+    # the memory build each own an in-process coroutine that would otherwise
+    # keep paying for model stages and publish artifacts built from bytes that
+    # were just deleted. Every owner has to be reached, per Task kind.
+    app, services = _app(tmp_path)
+    observations = _RecordingWorkerCancellation(services)
+    reads = _RecordingWorkerCancellation(services)
+    memories = _RecordingWorkerCancellation(services)
+    source_observation._SERVICES[str(services.root)] = observations
+    source_video_reader._SERVICES[str(services.root)] = reads
+    source_memory._SERVICES[str(services.root)] = memories
+    monkeypatch.setattr(
+        file_asset_routes,
+        "get_creator_agent_runtime",
+        lambda: None,
+    )
+
+    async def scenario(client):
+        created = await _upload_source(
+            client,
+            _TEXT_ASSET_PAYLOAD,
+            "asset-del-1",
+        )
+        version_id = created.json()["assetVersionId"]
+        logical_id = (
+            services.projects.read(
+                "project-1",
+            )
+            .project.assets.source_versions_by_id[version_id]
+            .logical_asset_id
+        )
+        deleted = await client.delete(
+            f"/projects/project-1/assets/{version_id}",
+            headers={"Idempotency-Key": "del-owner"},
+        )
+        return deleted, logical_id, version_id
+
+    try:
+        deleted, logical_id, version_id = run_scenario(app, scenario)
+    finally:
+        source_observation.clear_source_observation_service_registry()
+        source_video_reader.clear_source_video_reader_service_registry()
+        source_memory.clear_source_memory_service_registry()
+
+    assert deleted.status_code == 204
+    expected = [("project-1", logical_id, version_id)]
+    assert observations.calls == expected
+    assert (
+        reads.calls == expected
+    ), "the frame reader must be revoked through its own service"
+    assert (
+        memories.calls == expected
+    ), "the memory build must be revoked through its own service"
+
+
+def test_delete_asset_cancels_independent_observation_task(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    run_scenario,
+) -> None:
+    # A standalone media Task belongs to no SpecialistRun, so matching only
+    # Task.run_id left it RUNNING against media that had just been deleted —
+    # and its in-process worker kept running the VLM call, ready to publish an
+    # observation of footage that no longer exists.
+    app, services = _app(tmp_path)
+    # Registered through the service registry (not by patching the route's
+    # import) so the assertion is about the route's behaviour: a delete that
+    # never reaches the owning service leaves the live VLM call running.
+    observations = _RecordingObservationCancellation(services)
+    source_observation._SERVICES[str(services.root)] = observations
+    monkeypatch.setattr(
+        file_asset_routes,
+        "get_creator_agent_runtime",
+        lambda: None,
+    )
+
+    async def scenario(client):
+        created = await _upload_source(
+            client,
+            _TEXT_ASSET_PAYLOAD,
+            "asset-del-1",
+        )
+        version_id = created.json()["assetVersionId"]
+        logical_id = (
+            services.projects.read(
+                "project-1",
+            )
+            .project.assets.source_versions_by_id[version_id]
+            .logical_asset_id
+        )
+        task_id = _seed_standalone_observation_task(
+            services,
+            task_id="observe-del",
+            logical_asset_id=logical_id,
+            version_id=version_id,
+        )
+        other_id = _seed_standalone_observation_task(
+            services,
+            task_id="observe-other",
+            logical_asset_id="asset-other",
+            version_id="version-other",
+        )
+        deleted = await client.delete(
+            f"/projects/project-1/assets/{version_id}",
+            headers={"Idempotency-Key": "del-observe"},
+        )
+        executions = ProjectExecutionStore(services.root)
+        return (
+            deleted,
+            executions.get_task("project-1", task_id),
+            executions.get_task("project-1", other_id),
+            logical_id,
+            version_id,
+            list(observations.calls),
+        )
+
+    try:
+        result = run_scenario(app, scenario)
+    finally:
+        source_observation.clear_source_observation_service_registry()
+
+    deleted, task, other, logical_id, version_id, calls = result
+
+    assert deleted.status_code == 204
+    assert calls == [
+        ("project-1", logical_id, version_id),
+    ], "the live observation worker must be revoked through its service"
+    assert task.status is TaskStatus.CANCELLED
+    assert task.error == {
+        "code": "SOURCE_ASSET_DELETED",
+        "message": "Source asset was deleted",
+    }
+    assert (
+        other.status is TaskStatus.RUNNING
+    ), "a Task reading another asset must survive this deletion"
+
+
+async def _post_image(client, *, key: str, name: str, content: bytes):
+    """One composer-style multipart upload, silent towards the Agent."""
+
+    return await client.post(
+        "/projects/project-1/assets",
+        headers={"Idempotency-Key": key},
+        data={
+            "clientRequestId": key,
+            "postIngestAction": "ATTACH_SOURCE",
+            "notifyAgent": "false",
+        },
+        files={"file": (name, content, "image/png")},
+    )
+
+
+@pytest.mark.parametrize("kind", ["image", "text"])
+def test_renamed_reupload_reuses_bytes_and_keeps_the_original_asset(
+    tmp_path,
+    run_scenario,
+    kind,
+) -> None:
+    app, services = _app(tmp_path)
+    suffix = ".png" if kind == "image" else ".txt"
+    name = "开场" + suffix
+    content = _TEXT_ASSET_PAYLOAD["value"].encode()
+
+    async def upload(client, key, filename):
+        if kind == "image":
+            return await _post_image(
+                client,
+                key=key,
+                name=filename,
+                content=content,
+            )
+        return await _upload_source(
+            client,
+            {**_TEXT_ASSET_PAYLOAD, "clientRequestId": key, "name": filename},
+            key,
+        )
+
+    async def scenario(client):
+        first = await upload(client, "dup-1", name)
+        again = await upload(client, "dup-2", "开场-新名" + suffix)
+        return first, again
+
+    first, again = run_scenario(app, scenario)
+    assert first.status_code == again.status_code == 202
+    first, again = first.json(), again.json()
+    assert first["reused"] is False
+    assert again["reused"] is True
+    assert again["assetVersionId"] == first["assetVersionId"]
+    assert again["assetId"] == first["assetId"]
+    item = again["result"]["items"][0]
+    assert item["reused"] is True
+    assert item["reusedName"] == name
+
+    project = services.projects.read("project-1").project
+    assert (
+        len(project.assets.files_by_id)
+        == len(project.sources.sources.items)
+        == 1
+    )
+    assert project.generation == 1
+    (version,) = project.assets.source_versions_by_id.values()
+    assert version.name == name
+    assert version.checksum == sha256(content).hexdigest()
+    sources = (
+        services.projects.project_root("project-1") / "assets" / "sources"
+    )
+    assert len(list(sources.iterdir())) == 1
+
+
+def test_reusable_source_version_prefers_the_oldest_stored_match() -> None:
+    # Projects created before dedup can hold several versions of one content
+    # under different logical Assets. The pick decides which Asset the user
+    # and the Agent are pointed at, so it may not depend on index order.
+    files = {"file-old": {}, "file-new": {}}
+    versions = {
+        "version-new": {
+            "version_id": "version-new",
+            "checksum": "abc",
+            "file_id": "file-new",
+            "created_at": "2026-01-02T00:00:00+00:00",
+        },
+        "version-url": {
+            "version_id": "version-url",
+            "checksum": "abc",
+            # A remote registration hashes the URL, never the bytes.
+            "file_id": None,
+            "created_at": "2026-01-01T00:00:00+00:00",
+        },
+        "version-old": {
+            "version_id": "version-old",
+            "checksum": "abc",
+            "file_id": "file-old",
+            "created_at": "2026-01-01T00:00:00+00:00",
+        },
+    }
+
+    result = _reusable_source_version(
+        files=files,
+        versions=versions,
+        checksum="abc",
+    )
+    assert len(result) == 2  # version-url excluded (remote, no file_id)
+    assert result[0]["version_id"] == "version-old"
+    assert result[1]["version_id"] == "version-new"
+    assert (
+        _reusable_source_version(
+            files=files,
+            versions=versions,
+            checksum="other",
+        )
+        == []
+    )
+
+
+def test_batch_import_reuses_duplicate_within_batch(
+    tmp_path,
+    run_scenario,
+) -> None:
+    # A folder containing the same file twice enters as one Asset, while the
+    # distinct file still lands: the fold happens per item, not per request.
+    app, services = _app(tmp_path)
+
+    async def scenario(client):
+        accepted = await client.post(
+            "/projects/project-1/asset-imports",
+            headers={"Idempotency-Key": "import-dup"},
+            data={
+                "clientRequestId": "import-dup",
+                "postIngestAction": "ATTACH_SOURCE",
+            },
+            files=[
+                ("files", ("a.png", b"shared-bytes", "image/png")),
+                ("files", ("b.png", b"other-bytes", "image/png")),
+                ("files", ("a-copy.png", b"shared-bytes", "image/png")),
+            ],
+        )
+        loaded = await client.get(
+            f"/projects/project-1/asset-imports/{accepted.json()['importId']}",
+        )
+        return accepted, loaded
+
+    accepted, loaded = run_scenario(app, scenario)
+
+    assert accepted.status_code == 202
+    assert loaded.status_code == 200
+    items = loaded.json()["items"]
+    assert [item["name"] for item in items] == ["a.png", "b.png", "a-copy.png"]
+    assert (
+        items[2]["assetVersionId"] == items[0]["assetVersionId"]
+    ), "the repeated file folds onto the version the batch just published"
+    assert len({item["assetVersionId"] for item in items}) == 2
+    project = services.projects.read("project-1").project
+    assert len(project.assets.source_versions_by_id) == 2
+    assert len(project.sources.sources.items) == 2
+
+
+def test_deleted_asset_uploads_fresh_when_reuploaded(
+    tmp_path,
+    run_scenario,
+) -> None:
+    # Dedup reads the Project's live index only: once an Asset is deleted, the
+    # same bytes are new material again and must not be folded onto a ghost.
+    app, services = _app(tmp_path)
+
+    async def scenario(client):
+        first = await _post_image(
+            client,
+            key="again-1",
+            name="one.png",
+            content=b"returning-bytes",
+        )
+        version_id = first.json()["assetVersionId"]
+        deleted = await client.delete(
+            f"/projects/project-1/assets/{version_id}",
+        )
+        replay = await _post_image(
+            client,
+            key="again-2",
+            name="one.png",
+            content=b"returning-bytes",
+        )
+        return first, deleted, replay
+
+    first, deleted, replay = run_scenario(app, scenario)
+
+    assert deleted.status_code == 204
+    assert replay.status_code == 202
+    assert replay.json()["reused"] is False
+    assert replay.json()["assetVersionId"] != first.json()["assetVersionId"]
+    project = services.projects.read("project-1").project
+    assert list(project.assets.source_versions_by_id) == [
+        replay.json()["assetVersionId"],
+    ]
+    assert len(project.sources.sources.items) == 1
+
+
+@pytest.mark.parametrize(
+    ("stored", "uploaded", "compatible"),
+    [
+        ("image", "image", True),
+        ("audio", "audio", True),
+        ("video", "video", True),
+        ("image", "audio", False),
+        ("audio", "video", False),
+        ("video", "image", False),
+        ("image", "other", False),
+        *(
+            ("other", kind, True)
+            for kind in ("image", "audio", "video", "text")
+        ),
+    ],
+)
+def test_media_kind_compatibility(stored, uploaded, compatible):
+    assert (
+        _media_kind_compatible(stored=stored, uploaded=uploaded) is compatible
+    )
+
+
+@pytest.mark.parametrize(
+    ("media_kind", "checksum", "expected"),
+    [
+        (None, "abc", ["image", "audio", "other"]),
+        ("image", "abc", ["image", "other"]),
+        ("audio", "abc", ["audio", "other"]),
+        ("video", "abc", ["other"]),
+        ("document", "abc", ["other"]),
+        ("text", "abc", ["other"]),
+        ("image", "xyz", []),
+    ],
+)
+def test_reusable_source_versions_match_checksum_and_media_kind(
+    media_kind,
+    checksum,
+    expected,
+):
+    kinds = ["image", "audio", "other"]
+    versions = {
+        kind: {
+            "version_id": kind,
+            "checksum": "abc",
+            "file_id": kind,
+            "media_kind": kind,
+            "created_at": f"2026-01-0{index}T00:00:00+00:00",
+        }
+        for index, kind in enumerate(kinds, start=1)
+    }
+    found = _reusable_source_version(
+        files=dict.fromkeys(kinds, {}),
+        versions=versions,
+        checksum=checksum,
+        media_kind=media_kind,
+    )
+    assert [version["version_id"] for version in found] == expected

@@ -5,7 +5,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Dropdown, Input, Popover } from "antd";
+import { Input, Popover } from "antd";
 import type { InputRef } from "antd";
 import { useTranslation } from "react-i18next";
 import {
@@ -27,6 +27,7 @@ import type { ChatGroup } from "../../api/types/chat";
 import { useAppMessage } from "../../hooks/useAppMessage";
 import { copyText } from "../../utils/clipboard";
 import styles from "./sessionItem.module.less";
+import SessionActions from "./SessionActions";
 
 const MAX_LIST_NAME_CHARS = 100;
 const MAX_INFO_NAME_CHARS = 500;
@@ -49,6 +50,7 @@ export interface SessionItemProps {
 
   // -- State --
   active?: boolean;
+  opening?: boolean;
   disabled?: boolean;
   editing?: boolean;
   editValue?: string;
@@ -80,6 +82,7 @@ const SessionItem: React.FC<SessionItemProps> = ({
   groupId,
   groups = [],
   active,
+  opening = false,
   disabled,
   editing,
   editValue,
@@ -278,7 +281,7 @@ const SessionItem: React.FC<SessionItemProps> = ({
       {
         key: "delete",
         icon: <Trash2 size={14} />,
-        label: t("chat.contextMenu.delete", "Delete"),
+        label: t("confirmation.deleteSession", "Delete session"),
         danger: true,
         onClick: () => onDelete?.(sessionId),
       },
@@ -311,118 +314,122 @@ const SessionItem: React.FC<SessionItemProps> = ({
     .join(" ");
 
   const itemContent = (
-    <div
-      className={cls}
-      data-pinned={pinned}
-      onClick={handleClick}
-      onKeyDown={(event) => {
-        // Rename inputs and the nested actions have their own keyboard
-        // behavior; only activate when the session row itself has focus.
-        if (
-          event.target !== event.currentTarget ||
-          event.repeat ||
-          event.nativeEvent.isComposing
-        ) {
-          return;
-        }
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          handleClick();
-        }
-      }}
-      role="button"
-      aria-disabled={disabled || undefined}
-      tabIndex={disabled || editing ? -1 : 0}
-    >
-      {!editing && (
-        <span
-          className={styles.statusSlot}
-          role="img"
-          aria-label={statusAriaLabel}
-        >
-          {inProgress && <span className={styles.runningDot} />}
-          {hasUnseenResult && <span className={styles.unseenDot} />}
-          {isIdle && !hasUnseenResult && <span className={styles.idleDot} />}
-        </span>
-      )}
+    <div className={cls} data-pinned={pinned}>
+      <div
+        className={styles.primary}
+        onClick={handleClick}
+        onKeyDown={(event) => {
+          if (
+            event.target !== event.currentTarget ||
+            event.repeat ||
+            event.nativeEvent.isComposing
+          ) {
+            return;
+          }
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            handleClick();
+          }
+        }}
+        role={editing ? undefined : "button"}
+        aria-label={editing ? undefined : displayName}
+        aria-current={!editing && active ? "page" : undefined}
+        aria-busy={opening || undefined}
+        aria-disabled={!editing && disabled ? true : undefined}
+        tabIndex={editing || disabled ? -1 : 0}
+      >
+        {!editing && (
+          <span
+            className={styles.statusSlot}
+            role="img"
+            aria-label={statusAriaLabel}
+          >
+            {inProgress && <span className={styles.runningDot} />}
+            {hasUnseenResult && <span className={styles.unseenDot} />}
+            {isIdle && !hasUnseenResult && <span className={styles.idleDot} />}
+          </span>
+        )}
 
-      {/* Content area */}
-      <div className={styles.content}>
-        {editing ? (
-          <Input
-            ref={inputRef}
-            autoFocus
-            size="small"
-            value={editValue}
-            className={styles.renameInput}
-            onChange={(e) => onEditChange?.(e.target.value)}
-            onCompositionStart={() => {
-              isComposingRef.current = true;
-            }}
-            onCompositionEnd={() => {
-              isComposingRef.current = false;
-            }}
-            onPressEnter={(e) => {
-              if (!e.nativeEvent.isComposing && !isComposingRef.current) {
-                handleRenameSubmit();
-              }
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                onEditCancel?.();
-              }
-            }}
-            onBlur={() => {
-              setTimeout(() => {
-                if (!isComposingRef.current) {
+        <div className={styles.content}>
+          {editing ? (
+            <Input
+              ref={inputRef}
+              autoFocus
+              size="small"
+              value={editValue}
+              className={styles.renameInput}
+              onChange={(e) => onEditChange?.(e.target.value)}
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                isComposingRef.current = false;
+              }}
+              onPressEnter={(e) => {
+                if (!e.nativeEvent.isComposing && !isComposingRef.current) {
                   handleRenameSubmit();
                 }
-              }, 100);
-            }}
-            onClick={(e) => e.stopPropagation()}
-          />
-        ) : (
-          <MarqueeName name={displayName} />
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  onEditCancel?.();
+                }
+              }}
+              onBlur={() => {
+                setTimeout(() => {
+                  if (!isComposingRef.current) {
+                    handleRenameSubmit();
+                  }
+                }, 100);
+              }}
+              onClick={(e) => e.stopPropagation()}
+            />
+          ) : (
+            <MarqueeName name={displayName} />
+          )}
+        </div>
+
+        {!editing && opening && (
+          <span className={styles.opening}>
+            {t("chat.openingConversationShort")}
+          </span>
+        )}
+        {!editing && pinned && (
+          <span
+            className={styles.pinMark}
+            title={t("chat.group.pinned", "Pinned")}
+          >
+            <Pin size={11} />
+          </span>
         )}
       </div>
 
-      {!editing && pinned && (
-        <span
-          className={styles.pinMark}
-          title={t("chat.group.pinned", "Pinned")}
-        >
-          <Pin size={11} />
-        </span>
-      )}
-
       {!editing && (
-        <Dropdown
-          menu={{
-            items: dropdownItems,
-            onClick: ({ domEvent }) => domEvent.stopPropagation(),
-          }}
-          trigger={["click"]}
-          placement="bottomRight"
+        <SessionActions
+          items={dropdownItems}
+          name={name}
           onOpenChange={handleDropdownOpenChange}
         >
           <button
             type="button"
             aria-label={t("appCenter.moreActions", "More actions")}
+            data-press
             className={styles.moreBtn}
             onClick={(e) => e.stopPropagation()}
           >
             <MoreHorizontal size={14} />
           </button>
-        </Dropdown>
+        </SessionActions>
       )}
     </div>
   );
 
   return (
-    <Dropdown
-      menu={{ items: dropdownItems }}
-      trigger={["contextMenu"]}
+    <SessionActions
+      items={dropdownItems}
+      name={name}
+      context
       onOpenChange={handleDropdownOpenChange}
     >
       <Popover
@@ -437,7 +444,7 @@ const SessionItem: React.FC<SessionItemProps> = ({
       >
         {itemContent}
       </Popover>
-    </Dropdown>
+    </SessionActions>
   );
 };
 

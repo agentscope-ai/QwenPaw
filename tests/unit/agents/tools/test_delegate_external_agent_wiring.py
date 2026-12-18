@@ -10,6 +10,7 @@ The pure formatters over already-collected state live in
 ``test_delegate_external_agent_state.py``; the dynamic kill-deadline
 interaction lives in ``test_delegate_external_agent_timeout.py``.
 """
+
 # pylint: disable=protected-access,redefined-outer-name,unused-argument
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ import pytest
 
 from qwenpaw.agents import acp as acp_pkg
 from qwenpaw.app import agent_context
+from qwenpaw.app.mcp import feature_gate
 from qwenpaw.config import config as config_mod
 
 # Package ``tools.__init__`` re-exports the tool function under the same
@@ -100,7 +102,7 @@ def _clear_runner_states():
 
 @pytest.fixture(name="env")
 def _env_fixture():
-    """Patch the four imports the delegation tool resolves at call time.
+    """Patch the dependencies the delegation tool resolves at call time.
 
     ``_get_acp_service`` / ``_get_available_acp_runners`` /
     ``_request_context_chat_id`` / ``_current_agent_id`` all do
@@ -153,6 +155,11 @@ def _env_fixture():
         ),
         patch.object(acp_pkg, "get_acp_service", _get_service),
         patch.object(acp_pkg, "init_acp_service", _init_service),
+        patch.object(
+            feature_gate,
+            "prepare_mcp_for_use",
+            AsyncMock(return_value=True),
+        ),
     ):
         yield state
 
@@ -1083,7 +1090,10 @@ class TestStreamActionResponses:
         texts = [_chunk_text(chunk) for chunk in chunks]
         assert texts[0] == "[assistant]\nhello"
         # The closing event repeats streamed text, so only the header stays.
-        assert texts[-1] == "runner: codex working directory: /tmp/work"
+        assert (
+            texts[-1]
+            == f"runner: codex working directory: {Path('/tmp/work')}"
+        )
         assert chunks[-1].is_last is True
 
     async def test_non_text_event_ends_the_assistant_message(self):
@@ -1102,7 +1112,10 @@ class TestStreamActionResponses:
         assert texts[0] == ("[assistant]\nthinking[tool_call] read (/tmp/a)")
         # The last text delta was already streamed, so the tail keeps its
         # header only instead of repeating the assistant text.
-        assert texts[-1] == "runner: codex working directory: /tmp/work"
+        assert (
+            texts[-1]
+            == f"runner: codex working directory: {Path('/tmp/work')}"
+        )
 
     async def test_turn_without_any_event_says_so(self):
         async def run(**kwargs):

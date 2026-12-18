@@ -82,6 +82,7 @@ class QwenPawDriverApprovalGate:
                 "display": {
                     "tool_name": display_tool_name,
                     "tool_source": display_tool_source,
+                    "approval_behavior": "once",
                 },
                 "driver": {
                     "name": context.driver_name,
@@ -108,7 +109,7 @@ class QwenPawDriverApprovalGate:
             },
         )
         decision = await svc.wait_for_approval(
-            pending.request_id,
+            pending,
             TOOL_GUARD_APPROVAL_TIMEOUT_SECONDS,
         )
         if decision == ApprovalDecision.APPROVED:

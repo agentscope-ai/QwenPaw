@@ -124,17 +124,20 @@ You can customize paths and behavior via environment variables:
 | `QWENPAW_REMOTE_IMAGE_DOWNLOAD_MAX_MB` | `50`            | Remote image download limit for `view_image` in MiB. Any positive integer is accepted; invalid/nonpositive values use the default                                                                               |
 | `QWENPAW_MAX_IMAGE_PIXELS`             | unset           | Maximum inline-image pixel count (`width * height`) used for request-time proportional resizing. Unset, empty, or `0` disables resizing; invalid or negative values fail the request with a configuration error |
 | `QWENPAW_CONSOLE_STATIC_DIR`           | _(auto-detect)_ | Console frontend static files path                                                                                                                                                                              |
+| `QWENPAW_QUERY_ERROR_DUMP_DIR`         | _(system temp)_ | Directory for `qwenpaw_query_error_*.json` files, created as needed.                                                                                                                                            |
+
+Each failed query writes its own dump with the exception, its traceback, the session, user, channel and model, and the request parameters. Dumps leave out the message content and the agent state; use `/dump_history` to export a conversation. After each new dump, QwenPaw keeps the newest dumps, up to 1000 files totalling at most 50 MiB.
 
 When resizing is enabled, an image that requires resizing but cannot be processed fails the request with an explicit error. The original image is not sent as a fallback.
 
 **LLM streaming timeouts:**
 
-| Variable                                   | Default | Description                                                                                                                     |
-| ------------------------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `QWENPAW_LLM_STREAM_FIRST_CONTENT_TIMEOUT` | `30`    | Maximum cumulative upstream wait for the first content-bearing chunk; `0` disables the first-content timeout                    |
-| `QWENPAW_LLM_STREAM_IDLE_TIMEOUT`          | `30`    | Maximum cumulative upstream wait between content-bearing chunks after the first content arrives; `0` disables this idle timeout |
+| Variable                                   | Default | Description                                                                                                                        |
+| ------------------------------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `QWENPAW_LLM_STREAM_FIRST_CONTENT_TIMEOUT` | `30`    | Shared budget per attempt for upstream request startup and the first content-bearing chunk; `0` disables the first-content timeout |
+| `QWENPAW_LLM_STREAM_IDLE_TIMEOUT`          | `30`    | Maximum cumulative upstream wait between content-bearing chunks after the first content arrives; `0` disables this idle timeout    |
 
-These timeouts count only time spent waiting for the upstream stream, excluding pauses caused by downstream consumer backpressure. Empty control chunks neither switch phases nor restore a timeout budget. Environment variables are read at process startup, so restart QwenPaw after changing them.
+The two streaming timeouts count only upstream wait time, excluding rate-limiter queueing and pauses caused by downstream consumer backpressure. A rate-limiter acquire still pending after about 10 seconds logs one warning with the model, elapsed wait, and limiter state. Empty control chunks neither switch phases nor restore a timeout budget. Environment variables are read at process startup, so restart QwenPaw after changing them.
 
 **Security & Authentication:**
 
@@ -514,6 +517,25 @@ and PowerContext plugin configurations.
 | `compact_threshold_ratio` | float | `0.8`   | Threshold ratio (relative to `max_input_length`) that triggers compaction |
 | `reserve_threshold_ratio` | float | `0.1`   | Ratio of recent context to preserve after compaction for continuity       |
 
+**Decision model compaction (`light_context_config.decision_compact_config` object):**
+
+Optional enhancement for both Scroll and native compression. Uses the agent decision model, falling back to the global
+default decision model. Independent of long-term memory and the chat decision toggle; requires automatic context compaction.
+
+| Field                      | Type  | Default | Description                                                      |
+| -------------------------- | ----- | ------- | ---------------------------------------------------------------- |
+| `enabled`                  | bool  | `false` | Enable relevance-based tool-result previews                      |
+| `drop_threshold`           | float | `0.1`   | Maximum relevance probability for shortening a result, 0–1       |
+| `preserve_recent_messages` | int   | `6`     | Recent messages to preserve; the active turn is always protected |
+| `preview_chars`            | int   | `300`   | Preview characters, excluding recovery instructions              |
+| `total_timeout_seconds`    | float | `30`    | Total pass timeout, greater than 0 and at most 300 seconds       |
+| `max_state_tokens`         | int   | `25000` | Positive ReMe estimate for decision state                        |
+| `max_request_tokens`       | int   | `30000` | Positive ReMe estimate for each complete request                 |
+| `evidence_chars`           | int   | `2000`  | Positive excerpt character limit per tool result                 |
+| `max_concurrency`          | int   | `4`     | Concurrent decision requests, 1–32                               |
+
+See [Decision model compaction](./context#optional-decision-model-compaction) for recovery and fallback behavior.
+
 **Light Tool Result Pruning (`light_context_config.tool_result_pruning_config` object):**
 
 | Field                          | Type | Default | Description                                                                                                 |
@@ -526,33 +548,46 @@ and PowerContext plugin configurations.
 
 **ReMeLight Memory Configuration (`reme_light_memory_config` object):**
 
-| Field                            | Type        | Default                          | Description                                                                                                                                                                      |
-| -------------------------------- | ----------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `metadata_dir`                   | string      | `"mem_metadata"`                 | Subdirectory for ReMe persistent state                                                                                                                                           |
-| `session_dir`                    | string      | `"mem_session"`                  | Subdirectory for ReMe source conversation logs used by auto-memory                                                                                                               |
-| `mem_session_dir`                | string      | `"mem_agent"`                    | Subdirectory for ReMe internal memory-agent sessions                                                                                                                             |
-| `resource_dir`                   | string      | `"resource"`                     | Raw-asset directory used by Daily Paper and future knowledge workflows                                                                                                           |
-| `daily_dir`                      | string      | `"memory"`                       | Subdirectory for daily memory                                                                                                                                                    |
-| `digest_dir`                     | string      | `"digest"`                       | Subdirectory for digest memory                                                                                                                                                   |
-| `auto_memory_inbox_push_enabled` | bool        | `true`                           | Whether to push Auto-Memory changes and failures to the inbox                                                                                                                    |
-| `auto_dream_inbox_push_enabled`  | bool        | `true`                           | Whether to push Auto-Dream changes and failures to the inbox                                                                                                                     |
-| `daily_paper_inbox_push_enabled` | bool        | `true`                           | Whether to push Daily Paper results to the inbox                                                                                                                                 |
-| `auto_fin_inbox_push_enabled`    | bool        | `true`                           | Whether to push generated Auto Fin reports or failures to the inbox; successful skips are not pushed                                                                             |
-| `auto_memory_interval`           | int \| null | `5`                              | Auto memory every N user queries. `None` or `<= 0` disables periodic auto memory                                                                                                 |
-| `dream_cron_enabled`             | bool        | `true`                           | Whether to enable the scheduled dream-based memory optimization job                                                                                                              |
-| `dream_cron`                     | string      | `"0 23 * * *"`                   | Valid 5-field cron expression for dream-based memory optimization (required when enabled); scheduled runs start after a random delay of 0–60 seconds to avoid simultaneous calls |
-| `daily_paper_cron_enabled`       | bool        | `false`                          | Whether to enable the scheduled Daily Paper job                                                                                                                                  |
-| `daily_paper_cron`               | string      | `"0 9 * * *"`                    | Valid 5-field cron expression for Daily Paper (required when enabled)                                                                                                            |
-| `daily_paper_use_hf_mirror`      | bool        | `false`                          | Whether to fetch Daily Paper information through the Hugging Face mirror                                                                                                         |
-| `daily_paper_topics`             | string      | `""`                             | Topics to prioritize when selecting Daily Paper papers                                                                                                                           |
-| `auto_fin_cron_enabled`          | bool        | `false`                          | Whether to enable the scheduled Auto Fin job                                                                                                                                     |
-| `auto_fin_cron`                  | string      | `"0 18 * * *"`                   | Valid 5-field cron expression for Auto Fin (required when enabled)                                                                                                               |
-| `auto_fin_topics`                | string      | `"gold,robotics,semiconductors"` | Comma-separated topics used to filter CLS news                                                                                                                                   |
-| `auto_fin_window_hours`          | float       | `24`                             | Rolling number of hours of CLS telegraph news to fetch; must be between 1 and 168                                                                                                |
-| `memory_search_enabled`          | bool        | `true`                           | Whether to expose the `memory_search` tool to the agent; independent from automatic memory search                                                                                |
-| `auto_memory_search_config`      | object      | _(see below)_                    | Auto memory search configuration                                                                                                                                                 |
-| `embedding_model_config`         | object      | _(see below)_                    | Embedding model configuration                                                                                                                                                    |
-| `needs_reindex`                  | bool        | `false`                          | Runtime-maintained flag indicating that the saved vector space changed and a manual index rebuild is required                                                                    |
+| Field                            | Type                     | Default                          | Description                                                                                                                                                                                                                                                                                                                                      |
+| -------------------------------- | ------------------------ | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `metadata_dir`                   | string                   | `"mem_metadata"`                 | Subdirectory for ReMe persistent state                                                                                                                                                                                                                                                                                                           |
+| `session_dir`                    | string                   | `"mem_session"`                  | Subdirectory for ReMe source conversation logs used by auto-memory                                                                                                                                                                                                                                                                               |
+| `mem_session_dir`                | string                   | `"mem_agent"`                    | Subdirectory for ReMe internal memory-agent sessions                                                                                                                                                                                                                                                                                             |
+| `resource_dir`                   | string                   | `"resource"`                     | Raw-asset directory used by Daily Paper and future knowledge workflows                                                                                                                                                                                                                                                                           |
+| `daily_dir`                      | string                   | `"memory"`                       | Subdirectory for daily memory                                                                                                                                                                                                                                                                                                                    |
+| `digest_dir`                     | string                   | `"digest"`                       | Subdirectory for digest memory                                                                                                                                                                                                                                                                                                                   |
+| `auto_memory_inbox_push_enabled` | bool                     | `true`                           | Whether to push Auto-Memory changes and failures to the inbox                                                                                                                                                                                                                                                                                    |
+| `auto_dream_inbox_push_enabled`  | bool                     | `true`                           | Whether to push Auto-Dream changes and failures to the inbox                                                                                                                                                                                                                                                                                     |
+| `daily_paper_inbox_push_enabled` | bool                     | `true`                           | Whether to push Daily Paper results to the inbox                                                                                                                                                                                                                                                                                                 |
+| `auto_fin_inbox_push_enabled`    | bool                     | `true`                           | Whether to push generated Auto Fin reports or failures to the inbox; successful skips are not pushed                                                                                                                                                                                                                                             |
+| `auto_memory_interval`           | int \| null              | `5`                              | Auto memory every N user queries. `None` or `<= 0` disables periodic auto memory                                                                                                                                                                                                                                                                 |
+| `auto_memory_include_images`     | bool                     | `false`                          | Include conversation images in Auto-Memory when the memory model has confirmed image-input support                                                                                                                                                                                                                                               |
+| `auto_memory_generate_tags`      | bool                     | `false`                          | Generate entity tags after Auto-Memory saves a note; adds model calls. Applies to subsequent memory jobs without a restart                                                                                                                                                                                                                       |
+| `dream_cron_enabled`             | bool                     | `true`                           | Whether to enable the scheduled dream-based memory optimization job                                                                                                                                                                                                                                                                              |
+| `dream_cron`                     | string                   | `"0 23 * * *"`                   | Valid 5-field cron expression for dream-based memory optimization (required when enabled); scheduled runs start after a random delay of 0–60 seconds to avoid simultaneous calls                                                                                                                                                                 |
+| `daily_paper_cron_enabled`       | bool                     | `false`                          | Whether to enable the scheduled Daily Paper job                                                                                                                                                                                                                                                                                                  |
+| `daily_paper_cron`               | string                   | `"0 9 * * *"`                    | Valid 5-field cron expression for Daily Paper (required when enabled)                                                                                                                                                                                                                                                                            |
+| `daily_paper_use_hf_mirror`      | bool                     | `false`                          | Whether to fetch Daily Paper information through the Hugging Face mirror                                                                                                                                                                                                                                                                         |
+| `daily_paper_topics`             | string                   | `""`                             | Topics to prioritize when selecting Daily Paper papers                                                                                                                                                                                                                                                                                           |
+| `auto_fin_cron_enabled`          | bool                     | `false`                          | Whether to enable the scheduled Auto Fin job                                                                                                                                                                                                                                                                                                     |
+| `auto_fin_cron`                  | string                   | `"0 18 * * *"`                   | Valid 5-field cron expression for Auto Fin (required when enabled)                                                                                                                                                                                                                                                                               |
+| `auto_fin_topics`                | string                   | `"gold,robotics,semiconductors"` | Comma-separated topics used to filter CLS news                                                                                                                                                                                                                                                                                                   |
+| `auto_fin_window_hours`          | float                    | `24`                             | Rolling number of hours of CLS telegraph news to fetch; must be between 1 and 168                                                                                                                                                                                                                                                                |
+| `memory_search_enabled`          | bool                     | `true`                           | Whether to expose the `memory_search` tool to the agent; independent from automatic memory search                                                                                                                                                                                                                                                |
+| `auto_memory_search_config`      | object                   | _(see below)_                    | Auto memory search configuration                                                                                                                                                                                                                                                                                                                 |
+| `embedding_model_config`         | object                   | _(see below)_                    | Embedding model configuration                                                                                                                                                                                                                                                                                                                    |
+| `memory_model`                   | object \| string \| null | `null`                           | Optional model slot for memory-writing jobs (auto-memory / auto-dream / Daily Paper / Auto Fin). The canonical form is `{"provider_id": "...", "model": "..."}`; a string is always treated as a bare model name and inherits the main model's provider, including version-tagged names such as `qwen2.5:7b`. Unset uses the agent's main model. |
+| `needs_reindex`                  | bool                     | `false`                          | Runtime-maintained flag indicating that the saved vector space changed and a manual index rebuild is required                                                                                                                                                                                                                                    |
+
+Enable **Include images in auto-memory** in the Agent's memory settings to remember visual details. ReMe uses `memory_model`
+when set, otherwise the Agent's main model (or the inherited global model); a chat session's temporary model selection does not change it.
+
+When an explicit `memory_model` is configured, it can still run if the main model cannot be constructed; the main model is then omitted from the fallback chain. When both models cannot be constructed, the memory job reports an error. Unset or `null` retains the existing main-model behavior.
+
+Image support must be recognized (`supports_image: true`); unknown capability leaves images disabled. Image jobs retain
+only fallback models with confirmed image support, including the Agent's main model when used as a fallback for `memory_model`. The default ReMe
+wrapper limit is **5 images per Auto-Memory invocation**, including all conversation turns submitted together.
+LLM-backed memory jobs run sequentially, so a long Dream or Daily Paper job can delay Auto-Memory; memory searches remain independent.
 
 > `rebuild_memory_index_on_start` is no longer supported. Rebuild an index only when needed from the Console or the
 > maintenance API described in [Rebuilding the Memory Search Index](./memory#runtime-status-and-rebuilding-the-index).
@@ -732,13 +767,14 @@ QwenPaw needs an LLM provider to work. You can set it up in three ways:
 
 - **`qwenpaw init`** — interactive wizard, the easiest way
 - **Console UI** — in Settings → Models page
-- **API** — `PUT /providers/{id}` and `PUT /providers/active_llm`
+- **API** — `PUT /api/models/{id}/config` and `PUT /api/models/active`
+
+The `qwenpaw-local` provider is registered by the optional `local-llamacpp` plugin; it is not a built-in provider. See [QwenPaw Local setup](./models#QwenPaw-Local-llamacpp-Configuration).
 
 **Built-in providers:**
 
 | Provider                           | ID                       | Default Base URL                                    | API Key Prefix |
 | ---------------------------------- | ------------------------ | --------------------------------------------------- | -------------- |
-| QwenPaw Local                      | `qwenpaw-local`          | _(local)_                                           | _(none)_       |
 | Ollama                             | `ollama`                 | `http://localhost:11434`                            | _(none)_       |
 | LM Studio                          | `lmstudio`               | `http://localhost:1234/v1`                          | _(none)_       |
 | OpenRouter                         | `openrouter`             | `https://openrouter.ai/api/v1`                      | `sk-or-v1-`    |
@@ -753,7 +789,7 @@ QwenPaw needs an LLM provider to work. You can set it up in three ways:
 | DeepSeek                           | `deepseek`               | `https://api.deepseek.com`                          | `sk-`          |
 | Kimi (China)                       | `kimi-cn`                | `https://api.moonshot.cn/v1`                        | _(any)_        |
 | Kimi (International)               | `kimi-intl`              | `https://api.moonshot.ai/v1`                        | _(any)_        |
-| MiniMax (China)                    | `minimax-cn`             | `https://api.minimaxi.com/anthropic`                | _(any)_        |
+| MiniMax (China)                    | `minimax-cn`             | `https://api.minimax.cn/anthropic`                  | _(any)_        |
 | MiniMax (International)            | `minimax`                | `https://api.minimax.io/anthropic`                  | _(any)_        |
 | Zhipu (BigModel)                   | `zhipu-cn`               | `https://open.bigmodel.cn/api/paas/v4`              | _(any)_        |
 | Zhipu Coding Plan (BigModel)       | `zhipu-cn-codingplan`    | `https://open.bigmodel.cn/api/coding/paas/v4`       | _(any)_        |
@@ -789,7 +825,7 @@ Then choose which provider + model to activate:
 
 ## Tool Environment Variables
 
-Some tools and MCP services need extra API keys (e.g. `TAVILY_API_KEY` for web search). You can
+Some tools and MCP services need extra API keys (e.g. `TAVILY_API_KEY` for the Tavily MCP client). You can
 manage them in three ways:
 
 - **`qwenpaw init`** — prompts "Configure environment variables?" during setup

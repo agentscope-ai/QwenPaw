@@ -1,3 +1,5 @@
+// Exercise the retained queue implementation explicitly; production freezes it.
+vi.mock("./chatFeatures", () => ({ MESSAGE_QUEUE_ENABLED: true }));
 /**
  * CoPaw ↔ AgentScope Chat SDK host-contract tests.
  *
@@ -7,21 +9,56 @@
  * and host UI extensions. Browser E2E covers SDK rendering and transport.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { screen, waitFor, act } from "@testing-library/react";
-import { useSyncExternalStore, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import {
+  screen,
+  waitFor,
+  act,
+  fireEvent,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useSyncExternalStore,
+} from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import { renderWithProviders } from "@/test/common_setup";
 import ChatPage from "./index";
+import { LongTextPasteInput } from "./LongTextPaste";
 import { chatExtensions } from "@/plugins/registry/chatExtensions";
+import { composer } from "@/plugins/hostSdk/composer";
+import { ApiError } from "@/api/request";
+import i18n from "../../i18n";
+import type { ChatSpec } from "@/api";
+import type { IAgentScopeRuntimeWebUIMessage } from "@agentscope-ai/chat";
+import sessionApi from "./sessionApi";
+import { historyMessageWindow } from "./historyMessageWindowStore";
+import { captureResumedTurn } from "./chatHistoryRefresh";
+import { useStoppedTurnsStore } from "./stoppedTurns";
+import {
+  getPendingProjectDirectory,
+  setPendingProjectDirectory,
+} from "../../features/project-directory/pendingProjectDirectory";
+import { listenForProjectDirectoryChanges } from "../../features/project-directory/projectDirectoryChangeEvent";
 
 // ---------------------------------------------------------------------------
 // Hoisted mocks
 // ---------------------------------------------------------------------------
 const {
   mockListProviders,
+  mockPreviewModelInfo,
+  mockMessageError,
+  mockMessageWarning,
   mockGetActiveModels,
   mockUploadFile,
   mockGetChatStatus,
+  mockStopChat,
+  mockExecutionCancel,
+  mockExecutionGetActiveRun,
+  mockExecutionResume,
+  mockSdkRunListeners,
   mockFilePreviewUrl,
   mockGetApiUrl,
   mockSelectedAgent,
@@ -30,15 +67,26 @@ const {
   mockQueueEnqueue,
   mockOwnershipState,
   mockCopyText,
-  mockClearSubmittedSenderInput,
   mockBeginLoopModeSubmission,
   mockRequiresQwenPawModel,
   mockSdkInput,
+  mockResolveChat,
+  mockUnknownRoutes,
+  mockResolvedRoutes,
+  mockSdkMessages,
 } = vi.hoisted(() => ({
   mockListProviders: vi.fn(),
+  mockPreviewModelInfo: vi.fn(),
+  mockMessageError: vi.fn(),
+  mockMessageWarning: vi.fn(),
   mockGetActiveModels: vi.fn(),
   mockUploadFile: vi.fn(),
   mockGetChatStatus: vi.fn(),
+  mockStopChat: vi.fn(),
+  mockExecutionCancel: vi.fn(),
+  mockExecutionGetActiveRun: vi.fn(),
+  mockExecutionResume: vi.fn(),
+  mockSdkRunListeners: new Set<(event: any) => void>(),
   mockFilePreviewUrl: vi.fn((f: string) => `/preview/${f}`),
   mockGetApiUrl: vi.fn((p: string) => `http://localhost:3000${p}`),
   mockSelectedAgent: vi.fn(() => "default"),
@@ -47,10 +95,20 @@ const {
   mockQueueEnqueue: vi.fn(),
   mockOwnershipState: { acquire: true },
   mockCopyText: vi.fn().mockResolvedValue(undefined),
-  mockClearSubmittedSenderInput: vi.fn(),
   mockBeginLoopModeSubmission: vi.fn((text: string) => text),
   mockRequiresQwenPawModel: vi.fn(() => true),
   mockSdkInput: { loading: false, setSessionLoading: vi.fn() },
+  mockResolveChat: vi.fn(),
+  mockUnknownRoutes: new Set<string>(),
+  mockResolvedRoutes: new Map<string, ChatSpec>(),
+  mockSdkMessages: {
+    enabled: false,
+    getMessages: vi.fn(() => [] as IAgentScopeRuntimeWebUIMessage[]),
+    getSessionMessages: vi.fn(
+      (_id: string) => [] as IAgentScopeRuntimeWebUIMessage[],
+    ),
+    setSessionMessages: vi.fn(),
+  },
 }));
 
 let capturedOptions: any = null;
@@ -66,7 +124,11 @@ let observedSdkSessions: Array<{ agent: string; sessionId?: string }> = [];
 // ---------------------------------------------------------------------------
 vi.mock("../../hooks/useAppMessage", () => ({
   useAppMessage: () => ({
-    message: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+    message: {
+      success: vi.fn(),
+      error: mockMessageError,
+      warning: mockMessageWarning,
+    },
   }),
 }));
 
@@ -90,47 +152,92 @@ vi.mock("./components/ChatSessionInitializer", () => ({
   default: () => null,
 }));
 
-vi.mock("@agentscope-ai/chat", () => ({
-  AgentScopeRuntimeWebUI: vi.fn((props: any) => {
-    capturedOptions = props.options;
-    useEffect(() => {
-      const id = props.options?.session?.currentSessionId;
-      if (id) void props.options.session.api.getSession(id);
-    }, [props.options?.session?.api, props.options?.session?.currentSessionId]);
-    observedSdkSessions.push({
-      agent: mockSelectedAgent(),
-      sessionId: props.options?.session?.currentSessionId,
-    });
-    return (
-      <div data-testid="chat-ui">
-        {props.options?.theme?.rightHeader}
-        {props.options?.sender?.prefix}
-      </div>
-    );
-  }),
-  useChatAnywhereSessionsState: vi.fn(() => ({
-    sessions: [],
-    currentSessionId: null,
-    setCurrentSessionId: vi.fn(),
-    setSessions: vi.fn(),
-  })),
-  useChatAnywhereSessions: vi.fn(() => ({ createSession: vi.fn() })),
-  useChatAnywhereInput: vi.fn((select: any) =>
-    select({
-      loading: mockSdkInput.loading,
-      setSessionLoading: mockSdkInput.setSessionLoading,
-      setLoading: vi.fn(),
-      getLoading: vi.fn(() => false),
-      setDisabled: vi.fn(),
+vi.mock("@agentscope-ai/design", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@agentscope-ai/design")>();
+  const { ConfigProvider } = await import("antd");
+  return { ...actual, ConfigProvider };
+});
+
+vi.mock("@agentscope-ai/chat", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@agentscope-ai/chat")>();
+  return {
+    ...actual,
+    AgentScopeRuntimeWebUI: forwardRef((props: any, ref: any) => {
+      useImperativeHandle(ref, () => ({
+        execution: {
+          cancel: mockExecutionCancel,
+          getActiveRun: mockExecutionGetActiveRun,
+          resume: mockExecutionResume,
+          subscribe: (listener: (event: any) => void) => {
+            mockSdkRunListeners.add(listener);
+            return () => mockSdkRunListeners.delete(listener);
+          },
+        },
+        messages: mockSdkMessages.enabled
+          ? mockSdkMessages
+          : {
+              getMessages: vi.fn(() => []),
+              getSessionMessages: vi.fn(() => []),
+              removeAllMessages: vi.fn(),
+              setSessionMessages: vi.fn(),
+              updateMessage: vi.fn(),
+            },
+        input: { submit: vi.fn() },
+      }));
+      capturedOptions = props.options;
+      const actionAffix = props.options?.sender?.actionAffix;
+      useEffect(() => {
+        const id = props.options?.session?.currentSessionId;
+        if (id)
+          void props.options.session.api.getSession(id).catch(() => undefined);
+      }, [
+        props.options?.session?.api,
+        props.options?.session?.currentSessionId,
+      ]);
+      observedSdkSessions.push({
+        agent: mockSelectedAgent(),
+        sessionId: props.options?.session?.currentSessionId,
+      });
+      return (
+        <div data-testid="chat-ui">
+          {props.options?.theme?.rightHeader}
+          {props.options?.sender?.prefix}
+          {typeof actionAffix === "function"
+            ? actionAffix({ loading: mockSdkInput.loading })
+            : actionAffix}
+        </div>
+      );
     }),
-  ),
-}));
+    useChatAnywhereSessionsState: vi.fn(() => ({
+      sessions: [],
+      currentSessionId: null,
+      setCurrentSessionId: vi.fn(),
+      setSessions: vi.fn(),
+    })),
+    useChatAnywhereSessions: vi.fn(() => ({ createSession: vi.fn() })),
+    useChatAnywhereInput: vi.fn((select: any) =>
+      select({
+        loading: mockSdkInput.loading,
+        setSessionLoading: mockSdkInput.setSessionLoading,
+        setLoading: vi.fn(),
+        getLoading: vi.fn(() => mockSdkInput.loading),
+        setDisabled: vi.fn(),
+      }),
+    ),
+  };
+});
 
 vi.mock(
   "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereI18nContext",
-  () => ({
-    useChatAnywhereI18n: (select: any) => select({ setLocale: vi.fn() }),
-  }),
+  async (importOriginal) => {
+    const actual = await importOriginal<
+      typeof import("@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereI18nContext")
+    >();
+    return {
+      ...actual,
+      useChatAnywhereI18n: (select: any) => select({ setLocale: vi.fn() }),
+    };
+  },
 );
 
 vi.mock("../../features/session-settings/sessionModel", () => ({
@@ -143,16 +250,19 @@ vi.mock("../../features/session-settings/sessionModel", () => ({
 vi.mock("@/api/modules/provider", () => ({
   providerApi: {
     listProviders: mockListProviders,
+    previewModelInfo: mockPreviewModelInfo,
     getActiveModels: mockGetActiveModels,
   },
 }));
 
 vi.mock("@/api/modules/chat", () => ({
+  sessionApi: {},
   chatApi: {
+    resolveChat: mockResolveChat,
     uploadFile: mockUploadFile,
     getChatStatus: mockGetChatStatus,
     filePreviewUrl: mockFilePreviewUrl,
-    stopChat: vi.fn(() => Promise.resolve()),
+    stopChat: mockStopChat,
   },
 }));
 
@@ -192,14 +302,31 @@ vi.mock("@/contexts/ThemeContext", () => ({
   useTheme: vi.fn(() => ({ isDark: false })),
 }));
 
-vi.mock("./sessionApi", () => ({
+vi.mock("./sessionApi", async (importOriginal) => ({
+  mergeHistoryMessages: (await importOriginal<typeof import("./sessionApi")>())
+    .mergeHistoryMessages,
   default: {
+    loadUserMessageIndexPage: vi.fn(async () => ({ items: [], total: 0 })),
     onSessionIdResolved: null,
     onSessionRemoved: null,
     onSessionSelected: null,
     onSessionCreated: null,
     invalidateSessionCreation: vi.fn(),
     activateCreatedSession: vi.fn(),
+    getActiveOwner: vi.fn(() => ({
+      agentId: mockSelectedAgent(),
+      generation: 0,
+    })),
+    isActiveOwner: vi.fn(
+      (owner: { agentId: string }) => owner.agentId === mockSelectedAgent(),
+    ),
+    registerResolvedChat: vi.fn((chat: ChatSpec) => {
+      mockResolvedRoutes.set(`${mockSelectedAgent()}:${chat.id}`, chat);
+      mockResolvedRoutes.set(`${mockSelectedAgent()}:${chat.session_id}`, chat);
+    }),
+    getRouteResolutionVersion: vi.fn(() => 0),
+    isRouteRemoved: vi.fn(() => false),
+    clearRouteRemoval: vi.fn(),
     bindToOwner: vi.fn(() => ({
       getSession: (id: string) => mockSdkHistoryLoad(id),
       getSessionList: vi.fn(async () => []),
@@ -209,18 +336,31 @@ vi.mock("./sessionApi", () => ({
     })),
     getRealIdForSession: vi.fn(() => null),
     getBackendSessionId: vi.fn(() => "backend-session-1"),
-    setLastUserMessage: vi.fn(),
-    discardLastUserMessage: vi.fn(),
+    loadOlderHistory: vi.fn(async () => ({
+      messages: [],
+      noMore: true,
+    })),
+    showLatestHistory: vi.fn(() => null),
+    syncVisibleHistory: vi.fn(),
     setVisibleSession: vi.fn(),
     getSession: vi.fn(async (id: string) => ({ id, messages: [] })),
     lastActiveChatId: "last-chat-1",
+    refreshSession: vi.fn(async () => undefined),
     patchLastUserMessage: vi.fn(),
-    getSessionIdentity: vi.fn(() => ({
-      sessionId: "test-session",
-      userId: "test-user",
-      channel: "console",
-    })),
+    getSessionIdentity: vi.fn((id?: string) => {
+      const chat = mockResolvedRoutes.get(`${mockSelectedAgent()}:${id}`);
+      return {
+        sdkSessionId: chat?.id ?? id ?? "",
+        chatId: chat?.id ?? (mockUnknownRoutes.has(id ?? "") ? undefined : id),
+        sessionId:
+          chat?.session_id ??
+          (mockUnknownRoutes.has(id ?? "") ? "" : "test-session"),
+        userId: chat?.user_id ?? "test-user",
+        channel: chat?.channel ?? "console",
+      };
+    }),
     triggerResolve: vi.fn(),
+    invalidateConvertedCache: vi.fn(),
     resetWindowIdentity: vi.fn(),
     isSessionSwitching: false,
     isUnresolvedLocalSession: vi.fn(() => false),
@@ -250,7 +390,7 @@ vi.mock("./OptionsPanel/defaultConfig", () => ({
       },
     },
     welcome: {},
-    sender: {},
+    sender: { longTextUpload: false },
   })),
 }));
 
@@ -263,7 +403,9 @@ vi.mock("./components/ChatActionGroup", () => ({
 }));
 
 vi.mock("./components/ChatHeaderTitle", () => ({
-  default: () => <div data-testid="header-title" />,
+  default: ({ actions }: { actions: React.ReactNode }) => (
+    <div data-testid="header-title">{actions}</div>
+  ),
 }));
 
 vi.mock("@/api/modules/skill", () => ({
@@ -385,6 +527,7 @@ vi.mock("@/stores/messageQueueStore", async (importOriginal) => ({
   MAX_QUEUE_SIZE: 100,
   STORAGE_PREFIX: "chat.queue.",
   getLatestQueuedSessionIdForAgent: vi.fn(() => undefined),
+  recoverLegacyDraftQueue: vi.fn(() => Promise.resolve()),
   withSendLock: vi.fn(async (_key: string, fn: () => any) => fn()),
   holdOwnershipLock: vi.fn((_key: string, cb: () => void, _signal: any) => {
     if (mockOwnershipState.acquire) cb();
@@ -395,6 +538,7 @@ vi.mock("@/stores/messageQueueStore", async (importOriginal) => ({
 vi.mock("@/utils/agentBackend", () => ({
   requiresQwenPawModel: mockRequiresQwenPawModel,
   supportsAgentAttachments: vi.fn(() => true),
+  useBackendCapabilities: vi.fn(() => undefined),
 }));
 
 vi.mock("@/plugins/registry/useChatExtensions", () => ({
@@ -450,11 +594,11 @@ vi.mock("./components/ApprovalLevelToggle", () => ({
   default: () => <div data-testid="approval-toggle" />,
 }));
 
-vi.mock("./components/HarnessApprovalToggle", () => ({
+vi.mock("./components/BackendApprovalToggle", () => ({
   default: () => <div data-testid="harness-approval" />,
 }));
 
-vi.mock("./components/HarnessModelSelector", () => ({
+vi.mock("./components/BackendModelSelector", () => ({
   default: () => <div data-testid="harness-model" />,
 }));
 
@@ -477,11 +621,18 @@ vi.mock("./approvalPayload", () => ({
 vi.mock("../../api/modules/chatProjectDirectory", () => ({
   chatProjectDirectoryApi: {
     get: vi.fn(() => Promise.resolve({ project_dir: "/project" })),
+    getProjectDirs: vi.fn(() => Promise.resolve({ project_dirs: [] })),
   },
 }));
 
 vi.mock("../../api/modules/projectDirectory", () => ({
   projectDirectoryApi: {
+    getDirs: vi.fn(() =>
+      Promise.resolve({
+        project_dirs: [],
+        workspace_dir: "/home/user/workspace",
+      }),
+    ),
     get: vi.fn(() =>
       Promise.resolve({
         path: "/home/user",
@@ -563,7 +714,6 @@ vi.mock("./utils", async () => {
     getActiveSenderTextarea: vi.fn(() => null),
     getSenderTextareaFromTarget: vi.fn(() => null),
     setTextareaValue: vi.fn(),
-    clearSubmittedSenderInput: mockClearSubmittedSenderInput,
   };
 });
 
@@ -572,9 +722,30 @@ vi.mock("./utils", async () => {
 // ---------------------------------------------------------------------------
 describe("ChatPage coverage", () => {
   beforeEach(() => {
+    mockUnknownRoutes.clear();
+    mockResolvedRoutes.clear();
+    mockResolveChat.mockReset();
+    mockSetSelectedAgent.mockImplementation((id: string) => {
+      mockSelectedAgent.mockReturnValue(id);
+    });
     mockSdkInput.loading = false;
+    mockSdkMessages.enabled = false;
+    mockSdkMessages.getMessages.mockReturnValue([]);
+    mockSdkMessages.getSessionMessages.mockReset().mockReturnValue([]);
     mockGetChatStatus.mockReset();
     mockGetChatStatus.mockResolvedValue({ status: "idle" });
+    mockStopChat.mockReset();
+    mockStopChat.mockResolvedValue({ stopped: false });
+    mockExecutionCancel.mockReset();
+    mockExecutionCancel.mockResolvedValue({ status: "not-found" });
+    mockExecutionGetActiveRun.mockReset();
+    mockExecutionGetActiveRun.mockResolvedValue(undefined);
+    mockExecutionResume.mockReset();
+    mockExecutionResume.mockResolvedValue(undefined);
+    vi.mocked(sessionApi.refreshSession).mockReset();
+    vi.mocked(sessionApi.refreshSession).mockResolvedValue(undefined);
+    mockSdkRunListeners.clear();
+    useStoppedTurnsStore.setState({ stoppedSessionIds: new Set() });
     chatExtensions.__resetForTests();
     capturedOptions = null;
     observedSdkSessions = [];
@@ -601,6 +772,13 @@ describe("ChatPage coverage", () => {
         extra_models: [],
       },
     ]);
+    mockPreviewModelInfo.mockResolvedValue({
+      id: "gpt-4",
+      supports_multimodal: true,
+      supports_image: true,
+      supports_video: false,
+    });
+    mockMessageWarning.mockClear();
     mockGetActiveModels.mockResolvedValue({
       active_llm: { provider_id: "openai", model: "gpt-4" },
     });
@@ -619,8 +797,359 @@ describe("ChatPage coverage", () => {
   });
 
   afterEach(() => {
+    historyMessageWindow.end();
     chatExtensions.__resetForTests();
     vi.clearAllMocks();
+  });
+
+  it.each([true, false])(
+    "retains the live response when wheel paging enters history (running=%s)",
+    async (running) => {
+      const live: IAgentScopeRuntimeWebUIMessage = {
+        id: "live-response",
+        role: "assistant",
+        cards: [
+          {
+            code: "AgentScopeRuntimeResponseCard",
+            data: {
+              status: "in_progress",
+              metadata: { turn_id: "turn-live" },
+              output: [],
+            },
+          },
+        ],
+      };
+      captureResumedTurn([live], {});
+      mockSdkMessages.enabled = true;
+      mockSdkInput.loading = running;
+      if (!running) {
+        Object.assign(live, { history: true, msgStatus: "finished" });
+        live.cards![0].data.status = "failed";
+      }
+      const foreign = { ...live, id: "foreign-response" };
+      mockSdkMessages.getMessages.mockReturnValue([foreign]);
+      mockSdkMessages.getSessionMessages.mockImplementation((id: string) =>
+        id === "live-history" ? [live] : [],
+      );
+      const olderPage = {
+        messages: [{ id: "old-user", role: "user", cards: [] }] as never[],
+        noMore: true,
+      };
+      vi.mocked(sessionApi.loadOlderHistory)
+        .mockResolvedValueOnce(olderPage)
+        .mockResolvedValueOnce(olderPage);
+      vi.mocked(sessionApi.showLatestHistory).mockReturnValueOnce([]);
+      function SwitchableChat() {
+        const navigate = useNavigate();
+        return (
+          <>
+            <button onClick={() => navigate("/chat/other-history")}>
+              Switch history session
+            </button>
+            <ChatPage />
+          </>
+        );
+      }
+      renderWithProviders(<SwitchableChat />, {
+        initialEntries: ["/chat/live-history"],
+      });
+      const surface = await screen.findByTestId("chat-ui");
+      const scroller = document.createElement("div");
+      scroller.className =
+        "qwenpaw-chat-anywhere-message-list-bubble-scroll bubble-list-order-desc";
+      surface.append(scroller);
+      Object.defineProperties(scroller, {
+        clientHeight: { value: 500 },
+        scrollHeight: { value: 1300 },
+      });
+      scroller.getBoundingClientRect = () => new DOMRect(0, 0, 600, 500);
+      for (const [id, fromBottom, height] of [
+        ["newest", 500, 450],
+        [foreign.id, 950, 500],
+        ["oldest", 1300, 350],
+      ] as const) {
+        const bubble = document.createElement("div");
+        bubble.id = id;
+        bubble.dataset.role = "assistant";
+        bubble.getBoundingClientRect = () =>
+          new DOMRect(0, 500 - fromBottom - scroller.scrollTop, 600, height);
+        scroller.append(bubble);
+      }
+      // Let ChatPage bind its real viewport MutationObserver to this list.
+      await act(async () => {});
+      fireEvent.wheel(scroller, { deltaY: -450 });
+      expect(scroller.scrollTop).toBe(-450);
+      expect(
+        document.getElementById(foreign.id)?.getBoundingClientRect().top,
+      ).toBe(0);
+      fireEvent.scroll(scroller);
+      await waitFor(() =>
+        expect(historyMessageWindow.getSnapshot()?.onReturnToLatest).toEqual(
+          expect.any(Function),
+        ),
+      );
+      expect(sessionApi.syncVisibleHistory).toHaveBeenCalledWith(
+        "live-history",
+        [live],
+      );
+      expect(mockSdkMessages.setSessionMessages).toHaveBeenCalledWith(
+        "live-history",
+        [expect.objectContaining({ history: true }), live],
+      );
+      // A stream update while reading history must keep the detached anchor.
+      await act(async () => {
+        scroller.firstElementChild!.append(document.createTextNode("delta"));
+      });
+      expect(scroller.scrollTop).toBe(-450);
+      const loadsBeforeReturn = vi.mocked(sessionApi.loadOlderHistory).mock
+        .calls.length;
+      mockSdkMessages.setSessionMessages.mockImplementationOnce(() => {
+        // The SDK replaces its children before the asynchronous scroll event.
+        scroller.firstElementChild!.replaceWith(
+          scroller.firstElementChild!.cloneNode(true),
+        );
+      });
+      await act(async () => {
+        historyMessageWindow.getSnapshot()!.onReturnToLatest!();
+      });
+      // Deliver the scroll event after the real viewport observer has reacted.
+      fireEvent.scroll(scroller);
+      await act(async () => {});
+      expect(historyMessageWindow.getSnapshot()).toBeNull();
+      expect(scroller.scrollTop).toBe(0);
+      expect(sessionApi.loadOlderHistory).toHaveBeenCalledTimes(
+        loadsBeforeReturn,
+      );
+      expect(mockSdkMessages.setSessionMessages).toHaveBeenLastCalledWith(
+        "live-history",
+        [live],
+      );
+      // A later deliberate upward scroll must still enter history.
+      fireEvent.wheel(scroller, { deltaY: -450 });
+      fireEvent.scroll(scroller);
+      await waitFor(() =>
+        expect(historyMessageWindow.getSnapshot()).not.toBeNull(),
+      );
+      expect(sessionApi.loadOlderHistory).toHaveBeenCalledTimes(
+        loadsBeforeReturn + 1,
+      );
+      fireEvent.click(screen.getByText("Switch history session"));
+      await waitFor(() =>
+        expect(capturedOptions.session.currentSessionId).toBe("other-history"),
+      );
+      expect(historyMessageWindow.getSnapshot()).toBeNull();
+      // Mutations from the previous list must not reopen the previous window.
+      await act(async () => {
+        scroller.firstElementChild!.append(document.createTextNode("late"));
+      });
+      expect(historyMessageWindow.getSnapshot()).toBeNull();
+      expect(sessionApi.loadOlderHistory).toHaveBeenCalledTimes(
+        loadsBeforeReturn + 1,
+      );
+    },
+  );
+
+  function RouteHarness() {
+    const location = useLocation();
+    return (
+      <>
+        <output data-testid="chat-path">
+          {location.pathname + location.search}
+        </output>
+        <ChatPage />
+      </>
+    );
+  }
+
+  function routeChat(id: string): ChatSpec {
+    return {
+      id,
+      name: "Linked conversation",
+      session_id: `runtime-${id}`,
+      user_id: "linked-user",
+      channel: "console",
+      created_at: null,
+      updated_at: null,
+    };
+  }
+
+  it("waits for cold route resolution before history, queue ownership and persistence", async () => {
+    const target = "22222222-2222-4222-8222-222222222222";
+    mockUnknownRoutes.add(target);
+    let finish!: (result: { agent_id: string; chat: ChatSpec }) => void;
+    mockResolveChat.mockImplementation(
+      () =>
+        new Promise((done) => {
+          finish = done;
+        }),
+    );
+    const session = (await import("./sessionApi")).default;
+    const { holdOwnershipLock } = await import("@/stores/messageQueueStore");
+    renderWithProviders(<RouteHarness />, {
+      initialEntries: [`/chat/${target}`],
+    });
+
+    const sdk = await screen.findByTestId("chat-ui");
+    expect(sdk).toBeVisible();
+    expect(mockSdkHistoryLoad).not.toHaveBeenCalled();
+    expect(session.getSession).not.toHaveBeenCalled();
+    expect(holdOwnershipLock).not.toHaveBeenCalled();
+    expect(session.trackNavigatedSession).not.toHaveBeenCalled();
+    expect(
+      await capturedOptions.sender.beforeSubmit({
+        query: "wait",
+        fileList: [],
+      }),
+    ).toBe(false);
+    expect(mockQueueEnqueue).not.toHaveBeenCalled();
+
+    await act(async () =>
+      finish({ agent_id: "default", chat: routeChat(target) }),
+    );
+    await waitFor(() =>
+      expect(capturedOptions.session.currentSessionId).toBe(target),
+    );
+    await waitFor(() => expect(sdk).toBeVisible());
+    expect(screen.getByTestId("chat-ui")).toBe(sdk);
+    expect(screen.getByTestId("chat-path")).toHaveTextContent(
+      `/chat/${target}`,
+    );
+    expect(holdOwnershipLock).toHaveBeenCalledWith(
+      target,
+      expect.any(Function),
+      expect.any(AbortSignal),
+    );
+  });
+
+  it("preserves a foreign Agent's target without loading or saving it under the previous Agent", async () => {
+    const target = "22222222-2222-4222-8222-222222222222";
+    mockUnknownRoutes.add(target);
+    mockResolveChat.mockResolvedValue({
+      agent_id: "another-agent",
+      chat: routeChat(target),
+    });
+    const session = (await import("./sessionApi")).default;
+    const { useAgentStore } = await import("@/stores/agentStore");
+    renderWithProviders(<RouteHarness />, {
+      initialEntries: [`/chat/${target}`],
+    });
+
+    await waitFor(() => expect(mockSelectedAgent()).toBe("another-agent"));
+    await waitFor(() =>
+      expect(capturedOptions.session.currentSessionId).toBe(target),
+    );
+    expect(screen.getByTestId("chat-path")).toHaveTextContent(
+      `/chat/${target}`,
+    );
+    expect(observedSdkSessions).not.toContainEqual({
+      agent: "default",
+      sessionId: target,
+    });
+    expect(session.trackNavigatedSession).not.toHaveBeenCalledWith(
+      target,
+      expect.any(Function),
+      "default",
+    );
+    expect(useAgentStore.getState().setLastChatId).not.toHaveBeenCalledWith(
+      "default",
+      target,
+    );
+  });
+
+  it("offers missing-route recovery without retrying or creating a Chat", async () => {
+    const target = "missing-chat";
+    mockUnknownRoutes.add(target);
+    mockResolveChat.mockRejectedValue(new ApiError(404, "Chat not found"));
+    renderWithProviders(<RouteHarness />, {
+      initialEntries: [`/chat/${target}`],
+    });
+
+    const alert = await screen.findByRole("alert");
+    expect(
+      within(alert).getByRole("heading", {
+        name: i18n.t("chat.routeNotFoundTitle"),
+      }),
+    ).toBeVisible();
+    expect(alert).toHaveTextContent(i18n.t("chat.routeNotFoundDescription"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: i18n.t("common.retry") }),
+    ).toBeNull();
+    expect(screen.getByTestId("chat-ui")).not.toBeVisible();
+    expect(screen.getByTestId("chat-ui")).toBeInTheDocument();
+    expect(capturedOptions.session.currentSessionId).toBeUndefined();
+    expect(screen.getByTestId("chat-path")).toHaveTextContent(
+      `/chat/${target}`,
+    );
+    expect(mockSdkHistoryLoad).not.toHaveBeenCalled();
+
+    const createChat = vi.spyOn(capturedOptions.session.api, "createSession");
+    const newChatIntent = vi.fn();
+    window.addEventListener("qwenpaw:sidebar-new-chat", newChatIntent);
+    try {
+      // 初始化器在此宿主测试中被隔离，这里只验证交给它的恢复意图。
+      fireEvent.click(
+        within(alert).getByRole("button", { name: i18n.t("chat.newTask") }),
+      );
+      expect(newChatIntent).toHaveBeenCalledOnce();
+      expect(createChat).not.toHaveBeenCalled();
+      expect(mockResolveChat).toHaveBeenCalledOnce();
+      expect(mockSdkHistoryLoad).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("qwenpaw:sidebar-new-chat", newChatIntent);
+      createChat.mockRestore();
+    }
+  });
+
+  it("retries a failed known-session history load on the same route", async () => {
+    mockSdkHistoryLoad.mockRejectedValueOnce(
+      new ApiError(404, "Chat not found"),
+    );
+    renderWithProviders(<RouteHarness />, {
+      initialEntries: ["/chat/history-retry"],
+    });
+
+    await screen.findByRole("alert");
+    fireEvent.click(
+      screen.getByRole("button", { name: /Retry|common.retry|重试/ }),
+    );
+    await waitFor(() => expect(screen.getByTestId("chat-ui")).toBeVisible());
+    expect(mockSdkHistoryLoad).toHaveBeenCalledTimes(2);
+    expect(mockResolveChat).not.toHaveBeenCalled();
+    expect(screen.getByTestId("chat-path")).toHaveTextContent(
+      "/chat/history-retry",
+    );
+  });
+
+  it("cancels pending deep-link resolution when the user manually switches Agents", async () => {
+    const target = "22222222-2222-4222-8222-222222222222";
+    mockUnknownRoutes.add(target);
+    let finish!: (result: { agent_id: string; chat: ChatSpec }) => void;
+    mockResolveChat.mockImplementation(
+      () =>
+        new Promise((done) => {
+          finish = done;
+        }),
+    );
+    const view = renderWithProviders(<RouteHarness />, {
+      initialEntries: [`/chat/${target}`],
+    });
+    await screen.findByTestId("chat-ui");
+    const initialSignal = mockResolveChat.mock.calls[0][1].signal;
+
+    mockSelectedAgent.mockReturnValue("another-agent");
+    view.rerender(<RouteHarness />);
+    await waitFor(() =>
+      expect(screen.getByTestId("chat-path")).toHaveTextContent(/^\/chat$/),
+    );
+    await act(async () =>
+      finish({ agent_id: "default", chat: routeChat(target) }),
+    );
+
+    expect(initialSignal.aborted).toBe(true);
+    expect(mockResolveChat).toHaveBeenCalledOnce();
+    expect(mockSelectedAgent()).toBe("another-agent");
+    expect(capturedOptions.session.currentSessionId).toBeUndefined();
   });
 
   it("queues attachments when SDK loading is false but backend cleanup is still running", async () => {
@@ -710,7 +1239,7 @@ describe("ChatPage coverage", () => {
     });
     expect(capturedOptions.session.currentSessionId).toBe(target);
     const { getDraftStorageKey } = await import("./chatInputDraft");
-    const draftKey = getDraftStorageKey("default");
+    const draftKey = getDraftStorageKey("default", target);
     localStorage.setItem(draftKey, "new route draft");
     let result: unknown;
     await act(async () => {
@@ -730,7 +1259,6 @@ describe("ChatPage coverage", () => {
       mockQueueEnqueue.mock.calls.every(([queue]) => queue === source),
     ).toBe(true);
     expect(localStorage.getItem(draftKey)).toBe("new route draft");
-    expect(mockClearSubmittedSenderInput).not.toHaveBeenCalled();
     localStorage.removeItem(draftKey);
   });
 
@@ -905,7 +1433,76 @@ describe("ChatPage coverage", () => {
     );
   });
 
-  it("handles responseParser with fallback metadata", async () => {
+  it("parses folded reconnect output with ordered usage, notices and hidden headlines", async () => {
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    const parse = capturedOptions?.api?.responseParser;
+    expect(parse).toBeTypeOf("function");
+    const { wrapReplayFastForward } = await vi.importActual<
+      typeof import("./replayFastForward")
+    >("./replayFastForward");
+    const fallback = {
+      type: "model_fallback",
+      from_provider_id: "openai",
+      from_model_id: "gpt-primary",
+      to_provider_id: "anthropic",
+      to_model_id: "claude-fallback",
+      reason_kind: "rate_limited",
+    };
+    const metadata = {
+      qwenpaw_model_fallbacks: [fallback],
+      qwenpaw_media_omitted: { count: 2, reason: "provider media limit" },
+    };
+    const events = [
+      { object: "response", id: "replay", status: "in_progress", output: [] },
+      { type: "turn_usage", usage: { total_tokens: 13 } },
+      { object: "message", type: "heartbeat", metadata },
+      {
+        object: "message",
+        id: "answer",
+        type: "message",
+        role: "assistant",
+        content: [
+          { type: "text", text: "⟦ hidden headline ⟧\nvisible answer" },
+        ],
+      },
+      {
+        object: "response",
+        id: "replay",
+        status: "completed",
+        metadata,
+        output: [],
+      },
+      { type: "replay_end" },
+    ];
+    const response = wrapReplayFastForward(
+      new Response(
+        events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
+      ),
+      "materialized",
+    );
+    const frames = (await response.text()).trim().split("\n\n");
+    expect(frames).toHaveLength(3);
+    expect(JSON.parse(frames[0].slice(6)).type).toBe("turn_usage");
+    expect(JSON.parse(frames[1].slice(6)).type).toBe("heartbeat");
+    const parsed = frames.map((frame) => parse!(frame.slice(6)));
+    expect(parsed[0]).toBeNull();
+    const output = parsed[2].output;
+    expect(output).toHaveLength(3);
+    expect(
+      output.filter((item: any) => item.metadata?.qwenpaw_model_fallbacks),
+    ).toHaveLength(1);
+    expect(
+      output.filter((item: any) => item.metadata?.qwenpaw_media_omitted),
+    ).toHaveLength(1);
+    expect(JSON.stringify(output)).toContain("visible answer");
+    expect(JSON.stringify(output)).toContain("provider media limit");
+    expect(JSON.stringify(output)).not.toContain("hidden headline");
+  });
+
+  it("renders the media-omission notice into the completed output", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
@@ -917,21 +1514,18 @@ describe("ChatPage coverage", () => {
           object: "response",
           status: "completed",
           metadata: {
-            qwenpaw_model_fallbacks: [
-              {
-                type: "model_fallback",
-                from_provider_id: "openai",
-                from_model_id: "gpt-primary",
-                to_provider_id: "anthropic",
-                to_model_id: "claude-fallback",
-                reason_kind: "rate_limited",
-              },
-            ],
+            qwenpaw_media_omitted: {
+              count: 2,
+              reason: "provider media limit",
+            },
           },
           output: [],
         }),
       );
-      expect(parsed).toBeTruthy();
+      // The assertion is on what the UI receives, not on the helper:
+      // a silent drop and a rendered notice look identical otherwise.
+      expect(JSON.stringify(parsed)).toContain("did not reach the model");
+      expect(JSON.stringify(parsed)).toContain("provider media limit");
     }
   });
 
@@ -946,24 +1540,6 @@ describe("ChatPage coverage", () => {
         JSON.stringify({
           object: "response.delta",
           delta: "hello world",
-        }),
-      );
-      expect(parsed).toBeTruthy();
-    }
-  });
-
-  it("handles history clear message detection", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      // Exercise the payloadRequestsHistoryClear / messageRequestsHistoryClear paths
-      const parsed = capturedOptions.api.responseParser(
-        JSON.stringify({
-          object: "message",
-          metadata: { clear_history: true },
         }),
       );
       expect(parsed).toBeTruthy();
@@ -1162,10 +1738,284 @@ describe("ChatPage coverage", () => {
     await screen.findByTestId("chat-ui");
 
     if (capturedOptions?.api?.cancel) {
-      capturedOptions.api.cancel({ session_id: "test-session" });
+      await capturedOptions.api.cancel({ session_id: "test-session" });
       // stopChat should have been called
       await waitFor(() => expect(chatApi.stopChat).toHaveBeenCalled());
+      expect(useStoppedTurnsStore.getState().stoppedSessionIds.size).toBe(0);
     }
+  });
+
+  it("queues from the SDK input while the backend runs but the SDK is idle", async () => {
+    const { chatApi } = await import("@/api/modules/chat");
+    const { holdOwnershipLock } = await import("@/stores/messageQueueStore");
+    const { AgentScopeRuntimeWebUI } = await vi.importActual<
+      typeof import("@agentscope-ai/chat")
+    >("@agentscope-ai/chat");
+    mockGetChatStatus.mockResolvedValue({ status: "running" });
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await waitFor(() => expect(holdOwnershipLock).toHaveBeenCalled());
+    await act(async () => window.dispatchEvent(new Event("online")));
+
+    const sdkUi = renderWithProviders(
+      <AgentScopeRuntimeWebUI
+        options={{
+          ...capturedOptions,
+          sender: { ...capturedOptions.sender, allowSpeech: false },
+          theme: { narrowMode: true },
+        }}
+      />,
+    );
+    const stop = await within(sdkUi.container).findByRole("button", {
+      name: "Stop generating",
+    });
+    expect(mockSdkInput.loading).toBe(false);
+    const input = sdkUi.container.querySelector("textarea");
+    expect(input).not.toBeNull();
+    if (!input) return;
+    expect(input).toBeEnabled();
+    const user = userEvent.setup();
+    await user.type(input, "queue while disconnected");
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(mockQueueEnqueue).toHaveBeenCalledWith(
+        "test-session",
+        expect.objectContaining({ text: "queue while disconnected" }),
+      ),
+    );
+    expect(mockGetChatStatus).toHaveBeenCalled();
+    fireEvent.click(stop);
+    await waitFor(() =>
+      expect(chatApi.stopChat).toHaveBeenCalledWith("test-session", "default"),
+    );
+  });
+
+  it("hides the detached stop when the SDK run reaches a terminal state", async () => {
+    mockGetChatStatus.mockResolvedValue({ status: "running" });
+    mockExecutionGetActiveRun.mockResolvedValue({
+      getState: () => "streaming",
+    });
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+
+    await screen.findByTestId("chat-ui");
+    await act(async () => window.dispatchEvent(new Event("online")));
+    await screen.findByRole("button", { name: "Stop generating" });
+    await act(async () => {
+      for (const listener of mockSdkRunListeners) {
+        listener({ sessionId: "test-session", state: "completed" });
+      }
+    });
+
+    expect(
+      screen.queryByRole("button", { name: "Stop generating" }),
+    ).toBeNull();
+  });
+
+  it("ignores an in-flight running poll after a terminal SDK event", async () => {
+    let finishActiveRun!: (run: undefined) => void;
+    const pendingActiveRun = new Promise<undefined>((resolve) => {
+      finishActiveRun = resolve;
+    });
+    mockGetChatStatus.mockResolvedValue({ status: "running" });
+    mockExecutionGetActiveRun.mockResolvedValue({
+      getState: () => "streaming",
+    });
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+
+    await screen.findByTestId("chat-ui");
+    await act(async () => window.dispatchEvent(new Event("online")));
+    await screen.findByRole("button", { name: "Stop generating" });
+    await new Promise((resolve) => window.setTimeout(resolve, 10));
+
+    mockExecutionGetActiveRun.mockImplementationOnce(() => pendingActiveRun);
+    await act(async () => window.dispatchEvent(new Event("online")));
+    await waitFor(() =>
+      expect(mockExecutionGetActiveRun).toHaveBeenCalledTimes(2),
+    );
+    await act(async () => {
+      for (const listener of mockSdkRunListeners) {
+        listener({ sessionId: "test-session", state: "completed" });
+      }
+      finishActiveRun(undefined);
+    });
+
+    expect(
+      screen.queryByRole("button", { name: "Stop generating" }),
+    ).toBeNull();
+  });
+
+  it("recovers a later backend run without observing idle between runs", async () => {
+    mockGetChatStatus.mockResolvedValue({ status: "running" });
+    mockExecutionGetActiveRun.mockResolvedValue({
+      getState: () => "streaming",
+    });
+    vi.mocked(sessionApi.refreshSession).mockResolvedValue({
+      id: "test-session",
+      name: "External run",
+      messages: [],
+      generating: true,
+    });
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+
+    await screen.findByTestId("chat-ui");
+    await act(async () => window.dispatchEvent(new Event("online")));
+    await screen.findByRole("button", { name: "Stop generating" });
+    const now = vi.spyOn(performance, "now");
+    try {
+      const completedAt = performance.now();
+      now.mockReturnValue(completedAt);
+      await act(async () => {
+        for (const listener of mockSdkRunListeners) {
+          listener({ sessionId: "test-session", state: "completed" });
+        }
+      });
+      mockExecutionGetActiveRun.mockResolvedValue(undefined);
+      await act(async () => window.dispatchEvent(new Event("online")));
+
+      expect(
+        screen.queryByRole("button", { name: "Stop generating" }),
+      ).toBeNull();
+      expect(mockExecutionResume).not.toHaveBeenCalled();
+
+      now.mockReturnValue(completedAt + 5000);
+      await act(async () => window.dispatchEvent(new Event("online")));
+
+      expect(
+        screen.getByRole("button", { name: "Stop generating" }),
+      ).toBeVisible();
+      expect(mockExecutionResume).toHaveBeenCalledWith({
+        sessionId: "test-session",
+        source: "direct",
+      });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("allows Stop again when SDK cancellation fails but the backend is still running", async () => {
+    mockGetChatStatus.mockResolvedValue({ status: "running" });
+    mockExecutionGetActiveRun.mockResolvedValue({
+      getState: () => "disconnected",
+    });
+    vi.mocked(sessionApi.refreshSession).mockResolvedValue({
+      id: "test-session",
+      name: "Disconnected run",
+      messages: [],
+      generating: true,
+    });
+    const failure = new Error("Temporary stop failure");
+    mockStopChat.mockRejectedValueOnce(failure).mockResolvedValueOnce({
+      stopped: true,
+    });
+    mockExecutionCancel.mockImplementationOnce(async () => {
+      try {
+        await capturedOptions.api.cancel({ session_id: "test-session" });
+      } catch (error) {
+        // The SDK cancels its local run even when backend cancellation throws.
+        mockExecutionGetActiveRun.mockResolvedValue(undefined);
+        for (const listener of mockSdkRunListeners) {
+          listener({ sessionId: "test-session", state: "canceled" });
+        }
+        return { status: "failed", error, locallyCanceled: true };
+      }
+      throw new Error("Expected backend cancellation to fail");
+    });
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+
+    await screen.findByTestId("chat-ui");
+    await act(async () => window.dispatchEvent(new Event("online")));
+    expect(mockExecutionResume).toHaveBeenCalledTimes(1);
+    const pollsBeforeStop = mockGetChatStatus.mock.calls.length;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+    });
+
+    expect(mockMessageError).toHaveBeenCalledWith(failure.message);
+    expect(mockGetChatStatus).toHaveBeenCalledTimes(pollsBeforeStop + 1);
+    expect(mockExecutionResume).toHaveBeenCalledTimes(2);
+    expect(useStoppedTurnsStore.getState().stoppedSessionIds.size).toBe(0);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+    });
+    expect(mockStopChat).toHaveBeenCalledTimes(2);
+    expect(useStoppedTurnsStore.getState().stoppedSessionIds.size).toBe(1);
+    expect(
+      screen.queryByRole("button", { name: "Stop generating" }),
+    ).toBeNull();
+  });
+
+  it.each([
+    { runState: "streaming", emitRunEvent: true },
+    { runState: "disconnected", emitRunEvent: false },
+  ] as const)(
+    "restores Stop for a $runState run after completion",
+    async ({ runState, emitRunEvent }) => {
+      mockGetChatStatus.mockResolvedValue({ status: "running" });
+      mockExecutionGetActiveRun.mockResolvedValue({
+        getState: () => "streaming",
+      });
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+
+      await screen.findByTestId("chat-ui");
+      await act(async () => window.dispatchEvent(new Event("online")));
+      await screen.findByRole("button", { name: "Stop generating" });
+      await new Promise((resolve) => window.setTimeout(resolve, 10));
+      await act(async () => {
+        for (const listener of mockSdkRunListeners) {
+          listener({ sessionId: "test-session", state: "completed" });
+        }
+      });
+      expect(
+        screen.queryByRole("button", { name: "Stop generating" }),
+      ).toBeNull();
+
+      mockExecutionGetActiveRun.mockResolvedValue({
+        getState: () => runState,
+      });
+      if (emitRunEvent) {
+        await act(async () => {
+          for (const listener of mockSdkRunListeners) {
+            listener({ sessionId: "test-session", state: runState });
+          }
+        });
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 10));
+      await act(async () => window.dispatchEvent(new Event("online")));
+
+      await screen.findByRole("button", { name: "Stop generating" });
+    },
+  );
+
+  it("does not mark the turn stopped when the backend rejects Stop", async () => {
+    const { chatApi } = await import("@/api/modules/chat");
+    mockGetChatStatus.mockResolvedValue({ status: "running" });
+    mockStopChat.mockResolvedValue({ stopped: false });
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+
+    await screen.findByTestId("chat-ui");
+    await act(async () => window.dispatchEvent(new Event("online")));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Stop generating" }),
+    );
+    await waitFor(() =>
+      expect(chatApi.stopChat).toHaveBeenCalledWith("test-session", "default"),
+    );
+
+    expect(useStoppedTurnsStore.getState().stoppedSessionIds.size).toBe(0);
   });
 
   // ── reconnect callback → calls fetch ───────────────────────────────────
@@ -1181,7 +2031,7 @@ describe("ChatPage coverage", () => {
         signal: undefined,
       });
       expect(fetch).toHaveBeenCalledWith(
-        expect.stringContaining("/console/chat"),
+        expect.stringContaining("/console/chat?materialized_replay=1"),
         expect.objectContaining({
           method: "POST",
         }),
@@ -1262,16 +2112,18 @@ describe("ChatPage coverage", () => {
     await screen.findByTestId("chat-ui");
 
     const reqActions = capturedOptions?.requestActions?.list;
-    if (reqActions && reqActions.length > 1 && reqActions[1].onClick) {
-      await reqActions[1].onClick({
-        data: {
-          input: [
-            { role: "user", content: [{ type: "text", text: "user msg" }] },
-          ],
-        },
-      });
-      expect(true).toBe(true);
-    }
+    const copyAction = reqActions?.[1];
+    expect(copyAction?.icon?.type).toBe("span");
+    expect(copyAction?.onClick).toBeTypeOf("function");
+
+    await copyAction.onClick({
+      data: {
+        input: [
+          { role: "user", content: [{ type: "text", text: "user msg" }] },
+        ],
+      },
+    });
+    expect(mockCopyText).toHaveBeenCalledWith("user msg");
   });
 
   // ── requestActions: timestamp render ───────────────────────────────────
@@ -1308,7 +2160,7 @@ describe("ChatPage coverage", () => {
     );
 
     const beforeSubmit = capturedOptions?.sender?.beforeSubmit;
-    expect(capturedOptions?.sender?.queue).toBeUndefined();
+    expect(capturedOptions?.sender?.queue).toBe(false);
     expect(typeof beforeSubmit).toBe("function");
     const result = await beforeSubmit({
       query: "hello",
@@ -1434,6 +2286,42 @@ describe("ChatPage coverage", () => {
       "default",
     );
     expect(clear).not.toHaveBeenCalled();
+  });
+
+  it("preserves the latest approval target when normalizing a runtime alias", async () => {
+    const runtimeId = "9a8f4757-69c8-4179-b8a4-f02471bba385";
+    const chatId = "33b8b00e-012e-448d-ba12-5563952c45ba";
+    function NotificationRouteHarness() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button
+            onClick={() =>
+              navigate(`/chat/${runtimeId}?approval=second&agent=default`)
+            }
+          >
+            Open notification
+          </button>
+          <RouteHarness />
+        </>
+      );
+    }
+    renderWithProviders(<NotificationRouteHarness />, {
+      initialEntries: [`/chat/${runtimeId}?approval=first&agent=default`],
+    });
+    await screen.findByTestId("chat-ui");
+    fireEvent.click(screen.getByRole("button", { name: "Open notification" }));
+    const session = (await import("./sessionApi")).default;
+    vi.mocked(session.getEffectiveSessionId).mockImplementation((id) =>
+      id === runtimeId ? chatId : id,
+    );
+
+    await act(async () => session.onSessionSelected?.(runtimeId, chatId));
+
+    expect(screen.getByTestId("chat-path")).toHaveTextContent(
+      `/chat/${chatId}?approval=second&agent=default`,
+    );
+    vi.mocked(session.getEffectiveSessionId).mockImplementation((id) => id);
   });
 
   it("migrates a queued runtime alias before selecting its Chat UUID", async () => {
@@ -1605,6 +2493,34 @@ describe("ChatPage coverage", () => {
     }
   });
 
+  it("still acquires the send lock when legacy draft recovery fails", async () => {
+    const { holdOwnershipLock, recoverLegacyDraftQueue } = await import(
+      "@/stores/messageQueueStore"
+    );
+    vi.mocked(recoverLegacyDraftQueue).mockRejectedValueOnce(
+      new Error("legacy migration unavailable"),
+    );
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      renderWithProviders(<ChatPage />, { initialEntries: ["/chat"] });
+      await waitFor(() =>
+        expect(holdOwnershipLock).toHaveBeenCalledWith(
+          "draft:default",
+          expect.any(Function),
+          expect.any(AbortSignal),
+        ),
+      );
+      expect(
+        await capturedOptions.sender.beforeSubmit({
+          query: "send despite failed legacy migration",
+          fileList: [],
+        }),
+      ).toMatchObject({ proceed: true });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   // ── handleBeforeSubmit: SDK query override ─────────────────────────────
   it("returns the prepared query after the SDK captures input data", async () => {
     const { holdOwnershipLock } = await import("@/stores/messageQueueStore");
@@ -1692,17 +2608,44 @@ describe("ChatPage coverage", () => {
   });
 
   // ── sender attachments trigger renders ─────────────────────────────────
-  it("sender attachments trigger function renders tooltip", async () => {
+  it("sender attachments trigger has a localized accessible name", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
     await screen.findByTestId("chat-ui");
 
     const attachments = capturedOptions?.sender?.attachments;
-    if (attachments?.trigger) {
-      const element = attachments.trigger({ disabled: false });
-      expect(element).toBeTruthy();
-    }
+    expect(attachments?.trigger).toBeTypeOf("function");
+    const element = attachments.trigger({ disabled: false });
+    renderWithProviders(element);
+    expect(screen.getByRole("button", { name: "Attach files" })).toBeTruthy();
+  });
+
+  it("loads image capabilities when provider summaries omit models", async () => {
+    mockListProviders.mockResolvedValue([
+      { id: "openai", models: [], extra_models: [] },
+    ]);
+    mockPreviewModelInfo.mockResolvedValue({
+      id: "gpt-4",
+      supports_image: true,
+    });
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await waitFor(() =>
+      expect(mockPreviewModelInfo).toHaveBeenCalledWith("openai", "gpt-4"),
+    );
+    const onSuccess = vi.fn();
+    await act(async () => {
+      await capturedOptions.sender.attachments.customRequest({
+        file: new File(["image"], "test.png", { type: "image/png" }),
+        onSuccess,
+        onError: vi.fn(),
+      });
+    });
+    expect(onSuccess).toHaveBeenCalled();
+    expect(mockMessageWarning).not.toHaveBeenCalled();
   });
 
   // ── file upload: multimodal warning path ───────────────────────────────
@@ -1784,52 +2727,6 @@ describe("ChatPage coverage", () => {
     }
   });
 
-  // ── responseParser: payloadRequestsHistoryClear via response.output ────
-  it("responseParser detects history clear in response output array", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      const parsed = capturedOptions.api.responseParser(
-        JSON.stringify({
-          object: "response",
-          status: "completed",
-          output: [
-            {
-              type: "message",
-              role: "assistant",
-              metadata: { clear_history: true },
-              content: [{ type: "text", text: "cleared" }],
-            },
-          ],
-        }),
-      );
-      expect(parsed).toBeTruthy();
-    }
-  });
-
-  // ── responseParser: nested metadata clear_history ──────────────────────
-  it("responseParser detects nested metadata clear_history", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-
-    if (capturedOptions?.api?.responseParser) {
-      const parsed = capturedOptions.api.responseParser(
-        JSON.stringify({
-          object: "message",
-          metadata: {
-            metadata: { clear_history: true },
-          },
-        }),
-      );
-      expect(parsed).toBeTruthy();
-    }
-  });
-
   // ── customFetch: successful fetch with full request body ───────────────
   it("customFetch sends correct request body and returns response", async () => {
     const mockResponse = {
@@ -1876,7 +2773,7 @@ describe("ChatPage coverage", () => {
     }
   });
 
-  it("customFetch caches an attachment-only user turn", async () => {
+  it("customFetch sends an attachment-only user turn", async () => {
     const mockResponse = {
       ok: true,
       status: 200,
@@ -1884,8 +2781,6 @@ describe("ChatPage coverage", () => {
       json: () => Promise.resolve({}),
     };
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(mockResponse));
-    const sessionApiMock = (await import("./sessionApi")).default;
-
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
@@ -1908,25 +2803,25 @@ describe("ChatPage coverage", () => {
       signal: undefined,
     });
 
-    expect(sessionApiMock.setLastUserMessage).toHaveBeenCalledWith(
-      expect.any(Array),
-      "",
+    const request = vi
+      .mocked(fetch)
+      .mock.calls.find(
+        ([url, init]) =>
+          String(url).endsWith("/console/chat") && init?.method === "POST",
+      );
+    const body = JSON.parse(String(request?.[1]?.body));
+    expect(body.input[0].content).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({
-          type: "file",
-          file_url: "report.pdf",
-        }),
+        expect.objectContaining({ type: "file", file_url: "report.pdf" }),
       ]),
-      expect.any(String),
     );
   });
 
-  it("uses the runtime for the API but only the submitted Chat ID for pending storage", async () => {
+  it("uses the runtime identity in the backend request", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/sdk-chat-uuid"],
     });
     await screen.findByTestId("chat-ui");
-    const session = (await import("./sessionApi")).default;
     await capturedOptions.api.fetch({
       session_id: "sdk-chat-uuid",
       context: {
@@ -1938,11 +2833,6 @@ describe("ChatPage coverage", () => {
         { role: "user", content: [{ type: "text", text: "private input" }] },
       ],
     });
-    const cacheIds = vi
-      .mocked(session.setLastUserMessage)
-      .mock.calls.slice(-1)[0]?.[0];
-    expect(cacheIds).toContain("sdk-chat-uuid");
-    expect(cacheIds).not.toContain("shared-runtime");
     const request = vi
       .mocked(fetch)
       .mock.calls.find(
@@ -1954,6 +2844,56 @@ describe("ChatPage coverage", () => {
       user_id: "user-a",
     });
   });
+
+  it.each([true, false])(
+    "confirms pending directories only after a successful first request (ok=%s)",
+    async (ok) => {
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/sdk-chat-uuid"],
+      });
+      await screen.findByTestId("chat-ui");
+      setPendingProjectDirectory("default", "sdk-chat-uuid", [
+        { path: "/projects/custom", label: null },
+      ]);
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok,
+        status: ok ? 200 : 500,
+        body: null,
+      } as Response);
+      const onDirectoryChanged = vi.fn();
+      const unsubscribe = listenForProjectDirectoryChanges(onDirectoryChanged);
+      const submission = {
+        session_id: "sdk-chat-uuid",
+        input: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+      };
+      try {
+        await capturedOptions.api.fetch(submission);
+
+        expect(getPendingProjectDirectory("default", "sdk-chat-uuid")).toBe(
+          ok ? null : "/projects/custom",
+        );
+        if (ok) {
+          expect(onDirectoryChanged).toHaveBeenCalledWith(
+            "session:default:sdk-chat-uuid",
+            { preserveTabs: true },
+          );
+        } else {
+          expect(onDirectoryChanged).not.toHaveBeenCalled();
+          await capturedOptions.api.fetch(submission);
+          expect(
+            getPendingProjectDirectory("default", "sdk-chat-uuid"),
+          ).toBeNull();
+          expect(onDirectoryChanged).toHaveBeenCalledWith(
+            "session:default:sdk-chat-uuid",
+            { preserveTabs: true },
+          );
+        }
+      } finally {
+        unsubscribe();
+        setPendingProjectDirectory("default", "sdk-chat-uuid", null);
+      }
+    },
+  );
 
   // ── customFetch: with biz_params ───────────────────────────────────────
   it("customFetch merges biz_params into request body", async () => {
@@ -2031,8 +2971,8 @@ describe("ChatPage coverage", () => {
     }
   });
 
-  // ── customFetch: non-ok response discards last user message ────────────
-  it("customFetch discards last user message on non-ok response", async () => {
+  // ── customFetch: non-ok response passthrough ────────────────────────────
+  it("customFetch returns a non-ok response", async () => {
     const mockResponse = { ok: false, status: 500, body: null };
     global.fetch = vi.fn().mockResolvedValue(mockResponse) as any;
 
@@ -2050,21 +2990,15 @@ describe("ChatPage coverage", () => {
     }
   });
 
-  // ── sender longTextUpload customRequest ────────────────────────────────
-  it("sender longTextUpload customRequest is available", async () => {
+  it("uses the host paste adapter without SDK draft conversion or truncation", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
     await screen.findByTestId("chat-ui");
 
-    const longTextUpload = capturedOptions?.sender?.longTextUpload;
-    if (longTextUpload) {
-      expect(typeof longTextUpload.customRequest).toBe("function");
-      expect(typeof longTextUpload.prompt).toBe("function");
-      // Exercise the prompt function
-      const promptText = longTextUpload.prompt();
-      expect(typeof promptText).toBe("string");
-    }
+    expect(capturedOptions?.sender?.longTextUpload).toBe(false);
+    expect(capturedOptions?.sender?.maxLength).toBeUndefined();
+    expect(capturedOptions?.sender?.components?.input).toBe(LongTextPasteInput);
   });
 
   // ── sender placeholder ─────────────────────────────────────────────────
@@ -2646,32 +3580,39 @@ describe("ChatPage coverage", () => {
     expect(holdOwnershipLock).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])(
-    "preserves the draft until acceptance and keeps later edits (ok=%s)",
-    async (ok) => {
+  it.each([
+    { route: "/chat/test-session", ok: false },
+    { route: "/chat/test-session", ok: true },
+    { route: "/chat", ok: true },
+  ])(
+    "keeps later edits while direct submission is in flight ($route, ok=$ok)",
+    async ({ route, ok }) => {
       renderWithProviders(<ChatPage />, {
-        initialEntries: ["/chat/test-session"],
+        initialEntries: [route],
       });
       await screen.findByTestId("chat-ui");
       const { getDraftStorageKey } = await import("./chatInputDraft");
-      const key = getDraftStorageKey("default");
+      const key = getDraftStorageKey(
+        "default",
+        route === "/chat" ? undefined : "test-session",
+      );
       // Direct submission is available only after history and ownership settle.
-      // Submitting sooner exercises the queue path, which correctly clears its draft.
       const { holdOwnershipLock } = await import("@/stores/messageQueueStore");
       await waitFor(() =>
         expect(holdOwnershipLock).toHaveBeenCalledWith(
-          "test-session",
+          route === "/chat" ? "draft:default" : "test-session",
           expect.any(Function),
           expect.any(AbortSignal),
         ),
       );
       localStorage.setItem(key, "submitted-draft");
-      expect(
-        await capturedOptions.sender.beforeSubmit({
-          query: "hello",
-          fileList: [],
-        }),
-      ).toMatchObject({ proceed: true });
+      const admission = await capturedOptions.sender.beforeSubmit({
+        query: "hello",
+        fileList: [],
+      });
+      expect(admission).toMatchObject({ proceed: true });
+      expect(admission).not.toHaveProperty("clear", true);
+      expect(localStorage.getItem(key)).toBe("submitted-draft");
       let finish!: (response: any) => void;
       global.fetch = vi.fn(
         () =>
@@ -2684,23 +3625,243 @@ describe("ChatPage coverage", () => {
       });
       await waitFor(() => expect(finish).toBeDefined());
       expect(localStorage.getItem(key)).toBe("submitted-draft");
-      if (ok) localStorage.setItem(key, "newer-draft");
+      localStorage.setItem(key, "newer-draft");
       await act(async () => {
         finish({ ok, status: ok ? 200 : 503, body: null });
         await request;
       });
-      expect(localStorage.getItem(key)).toBe(
-        ok ? "newer-draft" : "submitted-draft",
-      );
-      if (ok) {
-        expect(mockClearSubmittedSenderInput).toHaveBeenCalledOnce();
-        expect(mockClearSubmittedSenderInput).toHaveBeenCalledWith("hello");
-      } else {
-        expect(mockClearSubmittedSenderInput).not.toHaveBeenCalled();
-      }
+      expect(localStorage.getItem(key)).toBe("newer-draft");
       localStorage.removeItem(key);
     },
   );
+
+  it("keeps a draft edited while the submission status check is pending", async () => {
+    const chatId = "75590000-0000-4000-8000-000000000002";
+    renderWithProviders(<ChatPage />, {
+      initialEntries: [`/chat/${chatId}`],
+    });
+    await screen.findByTestId("chat-ui");
+    const { holdOwnershipLock } = await import("@/stores/messageQueueStore");
+    await waitFor(() =>
+      expect(holdOwnershipLock).toHaveBeenCalledWith(
+        chatId,
+        expect.any(Function),
+        expect.any(AbortSignal),
+      ),
+    );
+    const { getDraftStorageKey } = await import("./chatInputDraft");
+    const key = getDraftStorageKey("default", chatId);
+    localStorage.setItem(key, "submitted-draft");
+    let finish!: (status: { status: string }) => void;
+    mockGetChatStatus.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const submission = capturedOptions.sender.beforeSubmit({
+      query: "hello",
+      fileList: [],
+    });
+    expect(finish).toBeDefined();
+    localStorage.setItem(key, "newer-draft");
+    finish({ status: "idle" });
+    const admission = await submission;
+    expect(admission).toMatchObject({ proceed: true });
+    expect(admission).not.toHaveProperty("clear", true);
+    expect(localStorage.getItem(key)).toBe("newer-draft");
+    localStorage.removeItem(key);
+  });
+
+  function ComposerHarness() {
+    return (
+      <>
+        <div className="sender">
+          <textarea aria-label="composer" />
+        </div>
+        <RouteHarness />
+      </>
+    );
+  }
+
+  function composerTextarea(): HTMLTextAreaElement {
+    const textarea = screen.getByRole("textbox", { name: "composer" });
+    if (!(textarea instanceof HTMLTextAreaElement)) {
+      throw new Error("composer is not a textarea");
+    }
+    return textarea;
+  }
+
+  it("imports a prompt link into a new draft and removes only q", async () => {
+    localStorage.clear();
+    const { getDraftStorageKey } = await import("./chatInputDraft");
+    const previousKey = getDraftStorageKey("default");
+    const previousDraft = JSON.stringify({
+      value: "my previous draft",
+      selectionStart: 0,
+      selectionEnd: 0,
+    });
+    localStorage.setItem(previousKey, previousDraft);
+
+    const prompt = "请接手 A+B & C\nhttps://example.test/?p=1#task";
+    const utils = await import("./utils");
+    const actual = await vi.importActual<typeof utils>("./utils");
+    await vi
+      .mocked(utils.setTextareaValue)
+      .withImplementation(actual.setTextareaValue, async () => {
+        renderWithProviders(<ComposerHarness />, {
+          initialEntries: [`/chat?q=${encodeURIComponent(prompt)}&source=demo`],
+        });
+
+        await waitFor(() => expect(composerTextarea()).toHaveValue(prompt));
+        expect(screen.getByTestId("chat-path")).toHaveTextContent(
+          "/chat?source=demo",
+        );
+        expect(localStorage.getItem(previousKey)).toBe(previousDraft);
+        const importedKey = getDraftStorageKey("default");
+        expect(importedKey).not.toBe(previousKey);
+
+        const textarea = composerTextarea();
+        textarea.value = "edited draft";
+        fireEvent.input(textarea);
+        expect(localStorage.getItem(importedKey)).toContain("edited draft");
+      });
+    localStorage.clear();
+  });
+
+  it("binds the visible draft to SDK snapshots and rejects a result after more typing", async () => {
+    localStorage.clear();
+    const utils = await import("./utils");
+    const actual = await vi.importActual<typeof utils>("./utils");
+    vi.mocked(utils.getActiveSenderTextarea).mockImplementation(
+      actual.getActiveSenderTextarea,
+    );
+    vi.mocked(utils.setTextareaValue).mockImplementation(
+      actual.setTextareaValue,
+    );
+    const rendered = renderWithProviders(<ComposerHarness />, {
+      initialEntries: ["/chat"],
+    });
+    await screen.findByTestId("chat-ui");
+    const textarea = composerTextarea();
+    textarea.focus();
+    textarea.value = "original draft";
+    fireEvent.input(textarea);
+    const snapshot = composer.read();
+    expect(snapshot).toMatchObject({
+      agentId: "default",
+      text: "original draft",
+      chatId: null,
+    });
+    textarea.value = "continued typing";
+    fireEvent.input(textarea);
+    expect(composer.replace(snapshot!, "old result")).toBe(false);
+    expect(textarea.value).toBe("continued typing");
+    expect(composer.replace(composer.read()!, "accepted result")).toBe(true);
+    expect(textarea.value).toBe("accepted result");
+    rendered.unmount();
+    expect(composer.read()).toBeNull();
+    vi.mocked(utils.getActiveSenderTextarea).mockImplementation(() => null);
+    vi.mocked(utils.setTextareaValue).mockReset();
+    localStorage.clear();
+  });
+
+  it("does not restore a legacy per-agent draft into a new chat", async () => {
+    localStorage.clear();
+    const legacy = "qwenpaw_chat_input_draft_default";
+    localStorage.setItem(
+      legacy,
+      JSON.stringify({
+        value: "stale legacy",
+        selectionStart: 0,
+        selectionEnd: 0,
+      }),
+    );
+    const { setTextareaValue } = await import("./utils");
+    vi.mocked(setTextareaValue).mockClear();
+    renderWithProviders(<ComposerHarness />, { initialEntries: ["/chat"] });
+    await screen.findByTestId("chat-ui");
+    expect(vi.mocked(setTextareaValue)).not.toHaveBeenCalledWith(
+      expect.anything(),
+      "stale legacy",
+    );
+    expect(localStorage.getItem(legacy)).toBeNull();
+    localStorage.clear();
+  });
+
+  it("keeps text typed on /chat when that chat receives a real session id", async () => {
+    localStorage.clear();
+    renderWithProviders(<ComposerHarness />, { initialEntries: ["/chat"] });
+    await screen.findByTestId("chat-ui");
+    const textarea = composerTextarea();
+    textarea.value = "follow up";
+    textarea.selectionStart = 9;
+    textarea.selectionEnd = 9;
+    fireEvent.input(textarea);
+
+    const { getDraftStorageKey } = await import("./chatInputDraft");
+    const pending = getDraftStorageKey("default");
+    expect(localStorage.getItem(pending)).toContain("follow up");
+
+    const legacy = "qwenpaw_chat_input_draft_default";
+    if (legacy !== pending) {
+      localStorage.setItem(
+        legacy,
+        JSON.stringify({
+          value: "stale legacy",
+          selectionStart: 0,
+          selectionEnd: 0,
+        }),
+      );
+    }
+
+    const realId = "75590000-0000-4000-8000-000000000099";
+    const session = (await import("./sessionApi")).default as {
+      onSessionIdResolved: ((tempId: string, realId: string) => void) | null;
+    };
+    expect(session.onSessionIdResolved).toEqual(expect.any(Function));
+    const { setTextareaValue } = await import("./utils");
+    vi.mocked(setTextareaValue).mockClear();
+    await act(async () => {
+      session.onSessionIdResolved?.("1710000000000-ab12", realId);
+    });
+
+    const sessionKey = getDraftStorageKey("default", realId);
+    await waitFor(() => {
+      expect(localStorage.getItem(sessionKey)).toContain("follow up");
+    });
+    const applied = vi
+      .mocked(setTextareaValue)
+      .mock.calls.map((call) => call[1]);
+    expect(applied).toContain("follow up");
+    expect(applied).not.toContain("");
+    expect(localStorage.getItem(sessionKey)).not.toContain("stale legacy");
+    expect(localStorage.getItem(pending)).toBeNull();
+    expect(localStorage.getItem(legacy)).toBeNull();
+    localStorage.clear();
+  });
+
+  it("does not move a blank-route draft onto a local timestamp id", async () => {
+    localStorage.clear();
+    renderWithProviders(<ComposerHarness />, { initialEntries: ["/chat"] });
+    await screen.findByTestId("chat-ui");
+    const textarea = composerTextarea();
+    textarea.value = "still drafting";
+    fireEvent.input(textarea);
+    const { getDraftStorageKey } = await import("./chatInputDraft");
+    const pending = getDraftStorageKey("default");
+    const session = (await import("./sessionApi")).default as {
+      onSessionCreated: ((sessionId: string) => void) | null;
+    };
+    await act(async () => {
+      session.onSessionCreated?.("1710000000000-ab12");
+    });
+    expect(localStorage.getItem(pending)).toContain("still drafting");
+    expect(
+      localStorage.getItem(getDraftStorageKey("default", "1710000000000-ab12")),
+    ).toBeNull();
+    localStorage.clear();
+  });
 
   // ── customFetch with session in input ──────────────────────────────────
   it("customFetch extracts session from input", async () => {

@@ -1,6 +1,6 @@
 {
   "name": "@qwenpaw-data/app-ui",
-  "version": "0.1.2",
+  "version": "1.0.3",
   "private": true,
   "type": "module",
   "scripts": {
@@ -15,7 +15,9 @@
   "devDependencies": {
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
+    "@types/react-test-renderer": "^18.3.2",
     "@vitejs/plugin-react": "^4.4.1",
+    "react-test-renderer": "^18.3.1",
     "typescript": "^5.7.3",
     "vite": "^6.3.5",
     "vitest": "^4.0.18"

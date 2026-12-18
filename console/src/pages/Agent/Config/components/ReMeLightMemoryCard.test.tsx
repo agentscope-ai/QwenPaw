@@ -1,3 +1,4 @@
+import { ConfigAutoSaveContext } from "../configAutoSaveContext";
 import { Form } from "@agentscope-ai/design";
 import {
   act,
@@ -6,17 +7,16 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import React, { useEffect, useState, type ReactNode } from "react";
 
 import { agentsApi, api } from "@/api";
+import { providerApi } from "@/api/modules/provider";
 import { useAgentStore } from "@/stores/agentStore";
 import { useEmbeddingVerificationStore } from "@/stores/embeddingVerificationStore";
 import { renderWithProviders } from "@/test/common_setup";
-import {
-  isValidDreamCronShape,
-  ReMeLightMemoryCard,
-} from "./ReMeLightMemoryCard";
+import { ReMeLightMemoryCard } from "./ReMeLightMemoryCard";
+import { isValidDreamCronShape } from "./dreamCron";
 import { EmbeddingModelCard } from "./EmbeddingModelCard";
 import { MemoryMaintenanceContext } from "../memoryMaintenanceContext";
 import { handleRerankerFieldsChange } from "../rerankerVisibility";
@@ -31,7 +31,22 @@ vi.mock("@agentscope-ai/design", async () =>
   vi.importActual<typeof import("antd")>("antd"),
 );
 
-vi.mock("react-i18next", () => ({
+// Keep the real ModelChoice/reset/form interaction. Stub only its lazy menu;
+// filtering and provider loading are covered by the shared selector suites.
+vi.mock("@/pages/Chat/ModelSelector", () => ({
+  default: ({
+    onPick,
+  }: {
+    onPick: (provider: string, model: string) => void;
+  }) => (
+    <button type="button" onClick={() => onPick("ollama", "qwen2.5:7b")}>
+      Pick test memory model
+    </button>
+  ),
+}));
+
+vi.mock("react-i18next", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react-i18next")>()),
   useTranslation: () => ({
     t: (key: string) => key,
     i18n: { resolvedLanguage: "zh-CN", language: "zh-CN" },
@@ -198,9 +213,13 @@ function RerankerVisibilityForm({
 function MemoryForm({
   withRuntimeStatus = false,
   autoFinEnabled = false,
+  includeImages = false,
+  onValuesChange,
 }: {
   withRuntimeStatus?: boolean;
   autoFinEnabled?: boolean;
+  includeImages?: boolean;
+  onValuesChange?: (changedValues: unknown) => void;
 }) {
   const [form] = Form.useForm();
   const Provider = withRuntimeStatus ? RuntimeProvider : StaticMemoryProvider;
@@ -208,9 +227,11 @@ function MemoryForm({
     <Provider>
       <Form
         form={form}
+        onValuesChange={onValuesChange}
         initialValues={{
           reme_light_memory_config: {
             auto_memory_interval: 0,
+            auto_memory_include_images: includeImages,
             dream_cron_enabled: false,
             auto_fin_cron_enabled: autoFinEnabled,
             auto_fin_cron: "0 18 * * *",
@@ -224,6 +245,48 @@ function MemoryForm({
         <ReMeLightMemoryCard />
       </Form>
     </Provider>
+  );
+}
+
+function MemoryModelForm({
+  initialModel = null,
+  onSave,
+}: {
+  initialModel?: { provider_id: string; model: string } | null;
+  onSave?: (values: Record<string, unknown>) => void;
+}) {
+  const [form] = Form.useForm();
+  return (
+    <StaticMemoryProvider>
+      <Form
+        form={form}
+        onFinish={onSave}
+        initialValues={{
+          reme_light_memory_config: {
+            auto_memory_interval: 0,
+            dream_cron_enabled: false,
+            auto_memory_search_config: { enabled: false, max_results: 5 },
+            embedding_model_config: {},
+            memory_model: initialModel,
+          },
+        }}
+      >
+        <ReMeLightMemoryCard />
+        <Form.Item noStyle shouldUpdate>
+          {() => (
+            <output data-testid="memory-model-value">
+              {JSON.stringify(
+                form.getFieldValue([
+                  "reme_light_memory_config",
+                  "memory_model",
+                ]) ?? null,
+              )}
+            </output>
+          )}
+        </Form.Item>
+        <button type="submit">Save memory settings</button>
+      </Form>
+    </StaticMemoryProvider>
   );
 }
 
@@ -433,10 +496,144 @@ function MemoryAndEmbeddingForm() {
   );
 }
 
+beforeEach(() => {
+  vi.spyOn(providerApi, "listProviders").mockResolvedValue([]);
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
   useAgentStore.setState({ selectedAgent: "default" });
   useEmbeddingVerificationStore.setState({ verificationByAgent: {} });
+});
+
+describe("memory writing model selector", () => {
+  const providers = [
+    {
+      id: "ollama",
+      name: "Ollama",
+      require_api_key: false,
+      base_url: "http://localhost:11434",
+      models: [{ id: "qwen2.5:7b", name: "Qwen 2.5 7B" }],
+      extra_models: [],
+    },
+    {
+      id: "dashscope",
+      name: "DashScope",
+      api_key: "configured-key",
+      models: [{ id: "qwen-flash", name: "Qwen Flash" }],
+      extra_models: [],
+    },
+  ] as unknown as Awaited<ReturnType<typeof api.listProviders>>;
+
+  it.each([
+    ["main", null, "agentConfig.memoryModelUseMain", true],
+    [
+      "configured",
+      { provider_id: "dashscope", model: "qwen-flash" },
+      "DashScope / Qwen Flash",
+      true,
+    ],
+    [
+      "unconfigured",
+      { provider_id: "dashscope", model: "qwen-flash" },
+      "agentConfig.memoryModelUnavailable",
+      false,
+    ],
+    [
+      "removed",
+      { provider_id: "removed", model: "old-model" },
+      "agentConfig.memoryModelUnavailable",
+      true,
+    ],
+    [
+      "inherited",
+      { provider_id: "", model: "qwen2.5:7b" },
+      "agentConfig.memoryModelInheritedProvider",
+      true,
+    ],
+  ] as const)(
+    "displays and preserves the %s selection",
+    async (_name, slot, label, configured) => {
+      vi.mocked(providerApi.listProviders).mockResolvedValue(
+        configured
+          ? providers
+          : providers.map((provider) => ({
+              ...provider,
+              api_key: "",
+              require_api_key: true,
+            })),
+      );
+      const onSave = vi.fn();
+      renderWithProviders(
+        <MemoryModelForm initialModel={slot} onSave={onSave} />,
+      );
+      expect(await screen.findByText(label)).toBeInTheDocument();
+      expect(screen.getByTestId("memory-model-value")).toHaveTextContent(
+        JSON.stringify(slot),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Save memory settings" }),
+      );
+      await waitFor(() =>
+        expect(onSave).toHaveBeenCalledWith(
+          expect.objectContaining({
+            reme_light_memory_config: expect.objectContaining({
+              memory_model: slot,
+            }),
+          }),
+        ),
+      );
+    },
+  );
+
+  it("stores an explicit provider/model object and clears it to null", async () => {
+    vi.mocked(providerApi.listProviders).mockResolvedValue(providers);
+    const onSave = vi.fn();
+    renderWithProviders(<MemoryModelForm onSave={onSave} />);
+    const selector = await screen.findByRole("button", {
+      name: "agentConfig.memoryModelLabel",
+    });
+
+    fireEvent.click(selector);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Pick test memory model" }),
+    );
+    expect(screen.getByTestId("memory-model-value")).toHaveTextContent(
+      '{"provider_id":"ollama","model":"qwen2.5:7b"}',
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save memory settings" }),
+    );
+    await waitFor(() =>
+      expect(onSave).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          reme_light_memory_config: expect.objectContaining({
+            memory_model: { provider_id: "ollama", model: "qwen2.5:7b" },
+          }),
+        }),
+      ),
+    );
+    fireEvent.click(selector);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "agentConfig.memoryModelUseMain",
+      }),
+    );
+    expect(screen.getByTestId("memory-model-value")).toHaveTextContent("null");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Save memory settings" }),
+    );
+    await waitFor(() =>
+      expect(onSave).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          reme_light_memory_config: expect.objectContaining({
+            memory_model: null,
+          }),
+        }),
+      ),
+    );
+  });
 });
 
 describe("ReMe runtime status", () => {
@@ -708,6 +905,75 @@ describe("ReMe runtime status", () => {
 });
 
 describe("long-term memory defaults", () => {
+  it("keeps tag generation off by default and persists enabling it", () => {
+    const onValuesChange = vi.fn();
+    renderWithProviders(<MemoryForm onValuesChange={onValuesChange} />);
+    const control = screen.getByRole("switch", {
+      name: "agentConfig.memoryTagsTitle",
+    });
+    expect(control).toHaveAttribute("aria-checked", "false");
+    fireEvent.click(control);
+    expect(control).toHaveAttribute("aria-checked", "true");
+    expect(onValuesChange.mock.lastCall?.[0]).toEqual({
+      reme_light_memory_config: { auto_memory_generate_tags: true },
+    });
+    fireEvent.click(control);
+    expect(onValuesChange.mock.lastCall?.[0]).toEqual({
+      reme_light_memory_config: { auto_memory_generate_tags: false },
+    });
+  });
+
+  it("persists the optional image setting through the memory form", () => {
+    const onValuesChange = vi.fn();
+    renderWithProviders(<MemoryForm onValuesChange={onValuesChange} />);
+
+    const control = screen.getByRole("switch", {
+      name: "agentConfig.memoryImagesTitle",
+    });
+    expect(control).toHaveAttribute("aria-checked", "false");
+
+    fireEvent.click(control);
+
+    expect(control).toHaveAttribute("aria-checked", "true");
+    expect(onValuesChange).toHaveBeenLastCalledWith(
+      { reme_light_memory_config: { auto_memory_include_images: true } },
+      expect.objectContaining({
+        reme_light_memory_config: expect.objectContaining({
+          auto_memory_include_images: true,
+        }),
+      }),
+    );
+  });
+
+  it("loads an enabled image setting and allows disabling it", () => {
+    const onValuesChange = vi.fn();
+    renderWithProviders(
+      <MemoryForm includeImages onValuesChange={onValuesChange} />,
+    );
+    const control = screen.getByRole("switch", {
+      name: "agentConfig.memoryImagesTitle",
+    });
+    expect(control).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(control);
+    expect(control).toHaveAttribute("aria-checked", "false");
+    expect(onValuesChange.mock.lastCall?.[0]).toEqual({
+      reme_light_memory_config: { auto_memory_include_images: false },
+    });
+  });
+
+  it("schedules autosave when auto memory is toggled programmatically", () => {
+    const onEdit = vi.fn();
+    renderWithProviders(
+      <ConfigAutoSaveContext.Provider value={onEdit}>
+        <MemoryForm />
+      </ConfigAutoSaveContext.Provider>,
+    );
+    fireEvent.click(
+      screen.getByRole("switch", { name: "agentConfig.memoryAutoRecordTitle" }),
+    );
+    expect(onEdit).toHaveBeenCalledOnce();
+  });
+
   it("renders defaults, sections, and collapsed Daily Paper settings", () => {
     renderWithProviders(<MemoryForm />);
 
@@ -785,7 +1051,9 @@ describe("long-term memory defaults", () => {
     expect(
       screen.getByText("agentConfig.autoFinWindowHours"),
     ).toBeInTheDocument();
-    expect(screen.getByDisplayValue("0 18 * * *")).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "cronJobs.cronTime: 18:00" }),
+    ).toBeDisabled();
     expect(screen.getByDisplayValue("黄金,机器人,半导体")).toBeDisabled();
     expect(screen.getByDisplayValue("24")).toBeDisabled();
     expect(
@@ -1825,5 +2093,102 @@ describe("getEmbeddingServiceFingerprint", () => {
         use_dimensions: false,
       }),
     );
+  });
+});
+
+describe("memory configuration count fields", () => {
+  function CountFieldsForm({
+    formRef,
+    interval = 5,
+  }: {
+    formRef: React.MutableRefObject<ReturnType<typeof Form.useForm>[0] | null>;
+    interval?: number | null;
+  }) {
+    const [form] = Form.useForm();
+    formRef.current = form;
+    return (
+      <StaticMemoryProvider>
+        <Form
+          form={form}
+          initialValues={{
+            reme_light_memory_config: {
+              auto_memory_interval: interval,
+              dream_cron_enabled: false,
+              auto_memory_search_config: { enabled: true, max_results: 2 },
+              embedding_model_config: persistedDashScopeEmbeddingConfig,
+              reranker_config: {
+                enabled: false,
+                candidate_multiplier: 3,
+                timeout: 10,
+              },
+            },
+          }}
+        >
+          <ReMeLightMemoryCard />
+          <EmbeddingModelCard />
+        </Form>
+      </StaticMemoryProvider>
+    );
+  }
+
+  it.each([
+    ["auto_memory_interval"],
+    ["auto_memory_search_config", "max_results"],
+    ["embedding_model_config", "dimensions"],
+    ["embedding_model_config", "max_cache_size"],
+    ["embedding_model_config", "max_input_length"],
+    ["embedding_model_config", "max_batch_size"],
+  ])("rejects a fractional count for %s before autosave", async (...fields) => {
+    const formRef = {
+      current: null as ReturnType<typeof Form.useForm>[0] | null,
+    };
+    renderWithProviders(<CountFieldsForm formRef={formRef} />);
+    const form = formRef.current!;
+    const path = ["reme_light_memory_config", ...fields];
+    await act(async () => form.setFieldValue(path, 1.5));
+    await expect(form.validateFields([path])).rejects.toMatchObject({
+      errorFields: expect.arrayContaining([
+        expect.objectContaining({
+          name: path,
+          errors: ["agentConfig.memoryPositiveIntegerRequired"],
+        }),
+      ]),
+    });
+    await act(async () => form.setFieldValue(path, 5));
+    await expect(form.validateFields([path])).resolves.toBeDefined();
+  });
+
+  it.each([null, -1])(
+    "accepts legacy disabled cadence %s",
+    async (interval) => {
+      const formRef = {
+        current: null as ReturnType<typeof Form.useForm>[0] | null,
+      };
+      renderWithProviders(
+        <CountFieldsForm formRef={formRef} interval={interval} />,
+      );
+      expect(
+        screen.getByRole("switch", {
+          name: "agentConfig.memoryAutoRecordTitle",
+        }),
+      ).not.toBeChecked();
+      await expect(
+        formRef.current!.validateFields([
+          ["reme_light_memory_config", "auto_memory_interval"],
+        ]),
+      ).resolves.toBeDefined();
+    },
+  );
+
+  it("names every memory switch including expanded external sources", () => {
+    const formRef = {
+      current: null as ReturnType<typeof Form.useForm>[0] | null,
+    };
+    renderWithProviders(<CountFieldsForm formRef={formRef} />);
+    fireEvent.click(screen.getByText("agentConfig.memoryDailyPaperTitle"));
+    fireEvent.click(screen.getByText("agentConfig.memoryAutoFinTitle"));
+    for (const toggle of screen.getAllByRole("switch")) {
+      expect(toggle).toHaveAccessibleName();
+    }
   });
 });

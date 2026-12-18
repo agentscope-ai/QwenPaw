@@ -25,9 +25,11 @@
 }
 
 .sidebar {
+  /* SidebarSessionList reserves 38px per row, including the 2px gap. */
+  height: 36px;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 2px 10px;
   border-radius: 8px;
   margin-bottom: 2px;
 
@@ -69,7 +71,35 @@
   }
 }
 
+.primary {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  border-radius: 6px;
+
+  // Use the positioned row as the click target, including its padding.
+  &[role="button"]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--app-focus-ring);
+    outline-offset: 1px;
+  }
+}
+
 /* ── Content area ─────────────────────────────────────────────────────── */
+
+.opening {
+  flex: none;
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-caption);
+}
 
 .content {
   flex: 1;
@@ -84,7 +114,7 @@
 .nameViewport {
   flex: 1;
   min-width: 0;
-  font-size: 14px;
+  font-size: var(--app-font-body);
   font-weight: 400;
   line-height: 24px;
   color: var(--app-text);
@@ -103,7 +133,7 @@
   will-change: transform;
 
   .sidebar:hover &,
-  .sidebar:focus-visible & {
+  .primary:focus-visible & {
     animation: sessionNameMarquee var(--name-marquee-duration) ease-in-out
       infinite alternate;
   }
@@ -133,11 +163,11 @@
 .infoName {
   display: -webkit-box;
   min-width: 0;
-  max-height: 66px;
+  max-height: calc(66px * var(--app-font-scale));
   overflow: hidden;
-  font-size: 15px;
+  font-size: calc(15px * var(--app-font-scale));
   font-weight: 600;
-  line-height: 22px;
+  line-height: 1.47;
   overflow-wrap: anywhere;
   text-overflow: ellipsis;
   text-wrap: pretty;
@@ -148,10 +178,10 @@
 .infoTime {
   padding-top: 1px;
   color: var(--app-text-tertiary);
-  font-size: 12px;
+  font-size: var(--app-font-caption);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
-  line-height: 20px;
+  line-height: 1.5;
   white-space: nowrap;
 }
 
@@ -161,8 +191,8 @@
   gap: 6px;
   margin-top: 10px;
   color: var(--app-text-secondary);
-  font-size: 14px;
-  line-height: 20px;
+  font-size: var(--app-font-body);
+  line-height: 1.43;
 }
 
 .infoRow {
@@ -250,11 +280,12 @@
 /* ── More button ─────────────────────────────────────────────────────── */
 
 .moreBtn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: var(--app-hit-desktop);
+  height: var(--app-hit-desktop);
   padding: 0;
   border: 0;
   border-radius: 4px;
@@ -264,7 +295,13 @@
   cursor: pointer;
   opacity: 0;
   pointer-events: none;
-  transition: all 0.15s;
+  transition:
+    background-color 0.15s,
+    color 0.15s,
+    border-color 0.15s,
+    box-shadow 0.15s,
+    opacity 0.15s,
+    transform 0.15s;
   flex-shrink: 0;
 
   &:hover {
@@ -275,16 +312,16 @@
   &:focus-visible {
     opacity: 1;
     pointer-events: auto;
-    outline: 2px solid var(--app-accent);
-    outline-offset: 1px;
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+    outline-offset: var(--app-focus-ring-offset);
   }
 }
 
-@media (hover: none), (pointer: coarse) {
+@media (hover: none), (any-pointer: coarse) {
   .moreBtn {
-    width: 32px;
-    height: 32px;
-    margin: -5px;
+    width: var(--app-hit-touch);
+    height: var(--app-hit-touch);
+    margin: -11px;
     opacity: 1;
     pointer-events: auto;
   }
@@ -295,5 +332,5 @@
 .renameInput {
   flex: 1;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--app-font-secondary);
 }
