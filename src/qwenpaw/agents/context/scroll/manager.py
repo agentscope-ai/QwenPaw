@@ -37,7 +37,13 @@ from ....constant import (
 )
 from ....utils.io_utils import run_sync_io
 from .. import _as_internals as as_internals
-from .active_turn import TurnCheckpoint, checkpoint_boundary
+from .active_turn import (
+    TurnCheckpoint,
+    checkpoint_boundary,
+    last_result_id,
+    load_checkpoints,
+    project_messages,
+)
 from .continuation_summary import (
     ContinuationSummary,
     SummaryMode,
@@ -815,8 +821,10 @@ class ScrollContextManager:
                     "result(s)",
                     active_folded,
                 )
-        if tokens > pressure_threshold and (
-            not is_forced_compaction or self._recovering_overflow
+        # A checkpoint replaces reasoning and costs a model call. Ordinary
+        # pressure alone is insufficient, even during manual /compact.
+        if self._recovering_overflow or (
+            not is_forced_compaction and tokens > effective_hard_limit
         ):
             tokens = await self._checkpoint_active_turn(
                 agent,
@@ -1632,19 +1640,28 @@ class ScrollContextManager:
         return updated
 
     def project_model_messages(self, messages: list[Msg]) -> list[Msg]:
-        """Preserve AgentScope's append-only reply, usage and durable history."""
-        if not self._turn_checkpoints:
-            return messages
-        return [
-            (
-                checkpoint.project(msg)
-                if (checkpoint := self._turn_checkpoints.get(msg.id))
-                else msg
-            )
-            for msg in messages
-        ]
+        """Return the request view without changing the stored reply."""
+        return project_messages(messages, self._turn_checkpoints)
 
-    def _checkpoint_rows_exist(self, seqs: set[int]) -> bool:
+    def _checkpoint_rows_exist(
+        self,
+        seqs: set[int],
+        msg: Msg,
+        cut: int,
+    ) -> bool:
+        # A background notification can split a reply into multiple messages
+        # with one ID. Its stored row may only contain the earlier fragment.
+        expected = {
+            block.id: (block.name, block.input)
+            for block in msg.content[:cut]
+            if block.type == "tool_call"
+        }
+        if not self._history.has_tool_inputs(
+            self._model_turn_seq[msg.id],
+            self._session_id,
+            expected,
+        ):
+            return False
         # Stay below SQLite's host parameter limit on very long runs.
         ordered = sorted(seqs)
         for i in range(0, len(ordered), 500):
@@ -1661,9 +1678,12 @@ class ScrollContextManager:
         hard_limit: int,
         target: float,
     ) -> int:
+        config = getattr(agent, "_agent_config", None)
+        light = config.running.light_context_config if config else None
         active = self._active_turn_tail(agent)
         if (
-            len(active) < 2
+            (light and not light.context_compact_config.enabled)
+            or len(active) < 2
             or active[0].role != "user"
             or active[-1].role != "assistant"
             or active[-1].id != getattr(agent.state, "reply_id", None)
@@ -1716,6 +1736,9 @@ class ScrollContextManager:
         )
         if cut is None or msg.id not in self._model_turn_seq:
             return None
+        through_id = last_result_id(msg)
+        if through_id is None:
+            return None
         previous = self._turn_checkpoints.get(msg.id)
         start = 0
         if previous:
@@ -1728,11 +1751,7 @@ class ScrollContextManager:
                 ),
                 0,
             )
-            if (
-                not start
-                or start >= cut
-                or msg.content[-1].id == previous.through_id
-            ):
+            if not start or start >= cut or through_id == previous.through_id:
                 return None
         # Every result and the original arguments must be recoverable. A
         # restored session may outlive its history retention window.
@@ -1743,8 +1762,12 @@ class ScrollContextManager:
         }
         seqs.add(self._model_turn_seq[msg.id])
         prefix = msg.model_copy(update={"content": msg.content[start:cut]})
-        through_id = msg.content[-1].id
-        if not await asyncio.to_thread(self._checkpoint_rows_exist, seqs):
+        if not await asyncio.to_thread(
+            self._checkpoint_rows_exist,
+            seqs,
+            msg,
+            cut,
+        ):
             return None
         async with asyncio.timeout(self._summary_timeout_seconds):
             summary = await self._build_summary(
@@ -1755,7 +1778,7 @@ class ScrollContextManager:
                 "Preserve completed actions, failures and remaining work "
                 "for the current task. Do not replay completed side effects.",
             )
-        if summary is None or msg.content[-1].id != through_id:
+        if summary is None or last_result_id(msg) != through_id:
             return None
         return TurnCheckpoint(
             summary,
@@ -1781,6 +1804,16 @@ class ScrollContextManager:
             self._token_estimate_margin = 0
             self._token_estimate_model_key = model_key
             self._token_estimate_context_size = agent.model.context_size
+        # Standalone /compact uses a bare AgentScope agent without the
+        # QwenPawAgent request hook. Keep its raw state for persistence.
+        if (
+            self._turn_checkpoints
+            and getattr(agent, "_context_manager", None) is not self
+        ):
+            kwargs = {
+                **kwargs,
+                "messages": self.project_model_messages(kwargs["messages"]),
+            }
         tokens = await as_internals.count_model_input_tokens(agent, kwargs)
         return self._adjust_token_estimate(tokens)
 
@@ -2545,14 +2578,7 @@ class ScrollContextManager:
             self._token_estimate_margin = estimate["margin"]
             self._token_estimate_model_key = estimate["model_key"]
             self._token_estimate_context_size = estimate["context_size"]
-        checkpoints = data.get("turn_checkpoints")
-        self._turn_checkpoints = {
-            mid: checkpoint
-            for mid, raw in (
-                checkpoints.items() if isinstance(checkpoints, dict) else ()
-            )
-            if (checkpoint := TurnCheckpoint.from_dict(raw))
-        }
+        self._turn_checkpoints = load_checkpoints(data)
         self._persisted_ids = set(data.get("persisted_ids", ()))
         self._persisted_tcids = set(data.get("persisted_tcids", ()))
         self._seen_tool_result_ids = set(

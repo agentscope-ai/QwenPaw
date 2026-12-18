@@ -205,22 +205,39 @@ async def resolve_turn_usage(
     if session is None:
         return turn, None, None
 
+    scroll: dict[str, Any] = {}
     agent_state = (
-        _agent_state_from_snapshot(runtime_state)
+        _agent_state_from_snapshot(runtime_state, scroll)
         if runtime_state is not None
         else await _load_agent_state(
             session=session,
             session_id=session_id,
             user_id=user_id,
+            scroll=scroll,
             channel=channel,
         )
     )
     if agent_state is None:
         return turn, None, None
 
+    # Usage is estimated on the model view. Return the untouched state to
+    # persist_turn_usage so the checkpoint never replaces the original reply.
+    usage_state = agent_state
+    if scroll.get("turn_checkpoints"):
+        from ..agents.context.scroll.active_turn import (
+            load_checkpoints,
+            project_messages,
+        )
+
+        messages = project_messages(
+            agent_state.context,
+            load_checkpoints(scroll),
+        )
+        usage_state = agent_state.model_copy(update={"context": messages})
+
     turn, ctx = await _resolve_usage_from_state(
         turn,
-        agent_state,
+        usage_state,
         agent_id,
         estimate_missing_usage=estimate_missing_usage,
     )
@@ -294,15 +311,22 @@ async def attach_turn_usage(
     agent_id: str,
     agent_state: Any,
     archived_messages: list[Any],
+    context_manager: Any = None,
 ) -> None:
     """Attach usage to the current turn before its state is saved."""
     turn = TokenRecordingModelWrapper.pop_usage_for_session(session_id)
     if agent_state is None:
         return
     try:
+        usage_state = agent_state
+        if hasattr(context_manager, "project_model_messages"):
+            projected = context_manager.project_model_messages(
+                agent_state.context,
+            )
+            usage_state = agent_state.model_copy(update={"context": projected})
         turn, ctx = await _resolve_usage_from_state(
             turn,
-            agent_state,
+            usage_state,
             agent_id,
         )
         messages = agent_state.context
@@ -319,6 +343,7 @@ async def _load_agent_state(
     session_id: str,
     user_id: str,
     channel: str,
+    scroll: dict | None = None,
 ) -> Any | None:
     """Load ``AgentState`` from session store."""
     try:
@@ -331,14 +356,19 @@ async def _load_agent_state(
     except Exception:
         logger.debug("get_session_state_dict skipped", exc_info=True)
         return None
-    return _agent_state_from_snapshot(state)
+    return _agent_state_from_snapshot(state, scroll)
 
 
-def _agent_state_from_snapshot(state: dict[str, Any]) -> Any | None:
+def _agent_state_from_snapshot(
+    state: dict[str, Any],
+    scroll: dict | None = None,
+) -> Any | None:
     """Parse the agent component of a persisted or pending snapshot."""
     if not state:
         return None
     agent_raw = state.get("agent", {})
+    if scroll is not None and isinstance(agent_raw.get("scroll"), dict):
+        scroll.update(agent_raw["scroll"])
     state_raw = agent_raw.get("state")
     if not isinstance(state_raw, dict):
         return None

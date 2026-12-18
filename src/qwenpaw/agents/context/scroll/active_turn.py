@@ -12,6 +12,14 @@ from ....utils.tool_call_extra import TOOL_CALL_EXTRAS_METADATA_KEY
 from .continuation_summary import ContinuationSummary
 
 
+def last_result_id(msg: Msg) -> str | None:
+    """Finalization hints may follow the last completed batch."""
+    for block in reversed(msg.content):
+        if block.type != "hint":
+            return block.id if block.type == "tool_result" else None
+    return None
+
+
 def checkpoint_boundary(
     msg: Msg,
     seen: set[str],
@@ -23,7 +31,7 @@ def checkpoint_boundary(
     every call has a final result. Unread results and recent batches become
     exact evidence in the new request, never input to the summarizer.
     """
-    if not msg.content or msg.content[-1].type != "tool_result":
+    if not last_result_id(msg):
         return None
     results, boundaries = _complete_batches(msg)
     first_unread = next(
@@ -169,3 +177,30 @@ class TurnCheckpoint:
         return msg.model_copy(
             update={"content": [*hints, hint, *tail], "metadata": metadata},
         )
+
+
+def load_checkpoints(scroll: dict) -> dict[str, TurnCheckpoint]:
+    """Decode the same checkpoint view for resume and usage snapshots."""
+    raw = scroll.get("turn_checkpoints")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        mid: checkpoint
+        for mid, value in raw.items()
+        if (checkpoint := TurnCheckpoint.from_dict(value))
+    }
+
+
+def project_messages(
+    messages: list[Msg],
+    checkpoints: dict[str, TurnCheckpoint],
+) -> list[Msg]:
+    """Preserve the original reply for execution, persistence and recall."""
+    if not checkpoints:
+        return messages
+    return [
+        checkpoint.project(msg)
+        if (checkpoint := checkpoints.get(msg.id))
+        else msg
+        for msg in messages
+    ]
