@@ -920,6 +920,177 @@ Status: in_progress
 """
 
 
+class _CheckpointModel(PlainSummaryModel):
+    count_tokens = ChatModelBase.count_tokens
+
+
+def _checkpoint_agent(store, *, responses):
+    from agentscope.state import AgentState
+    from qwenpaw.agents.react_agent import QwenPawAgent
+
+    agent = object.__new__(QwenPawAgent)
+    agent.state = AgentState(context=[user("Fix provider discovery")])
+    agent.name = "a"
+    agent._agent_config = SimpleNamespace(
+        running=SimpleNamespace(
+            light_context_config=SimpleNamespace(
+                context_compact_config=SimpleNamespace(enabled=False),
+            ),
+        ),
+    )
+    agent._context_manager = make_manager(store)
+    agent.context_config = _RealisticScrollConfig()
+    agent.context_config.compression_tool_enabled = False
+    agent._get_system_prompt = AsyncMock(return_value="system")
+    agent.toolkit = SimpleNamespace(
+        get_tool_schemas=AsyncMock(return_value=[]),
+    )
+    agent.model = _CheckpointModel(0, responses, context_size=8192)
+    _append_checkpoint_batch(agent, 0)
+    return agent
+
+
+def _append_checkpoint_batch(agent, start):
+    for n in range(start, start + 8):
+        agent.state.append_context(
+            "a",
+            [
+                ThinkingBlock(thinking=f"thought-{n}"),
+                ToolCallBlock(
+                    id=f"call-{n}",
+                    name="write_file",
+                    state="finished",
+                    input=json.dumps(
+                        {"content": "x" * 16000 if n < start + 3 else str(n)},
+                    ),
+                ),
+                ToolResultBlock(
+                    id=f"call-{n}",
+                    name="write_file",
+                    state="success",
+                    output=[TextBlock(text=f"evidence-{n}")],
+                ),
+            ],
+        )
+    agent._context_manager.acknowledge_model_input_tool_results(
+        {f"call-{n}" for n in range(start + 7)},
+    )
+
+
+async def test_checkpoint_restarts_chain_without_rewriting_reply(store):
+    from agentscope.formatter import DeepSeekChatFormatter
+    from qwenpaw.agents.model_factory import (
+        _create_file_block_support_formatter,
+    )
+    from qwenpaw.providers.capping_formatter import (
+        _CappingAnthropicFormatter,
+        _CappingOpenAIFormatter,
+    )
+
+    agent = _checkpoint_agent(store, responses=[_VALID_CONTINUATION_SUMMARY])
+    mgr = agent._context_manager
+    original = agent.state.context[-1]
+    await mgr.compress(agent)
+    assert mgr.last_compress["checkpoint"]
+    assert agent.state.context[-1] is original
+    assert (
+        "evidence-7"
+        not in agent.model.summary_calls[0]["messages"][1].get_text_content()
+    )
+    prepared = await agent._prepare_model_input()
+    assert await agent.model.count_tokens(**prepared) < 8192
+    for formatter in (
+        _create_file_block_support_formatter(
+            _CappingOpenAIFormatter,
+            provider_id="deepseek",
+        )(),
+        DeepSeekChatFormatter(),
+        _create_file_block_support_formatter(_CappingAnthropicFormatter)(),
+    ):
+        wire = await formatter.format(prepared["messages"])
+        text = json.dumps(wire)
+        assert "Fix provider discovery" in text
+        assert "DashScope passes" in text
+        assert "evidence-7" in text and "evidence-3" in text
+        assert "thought-0" not in text and "x" * 16000 not in text
+        assert all(m["role"] in ("system", "user") for m in wire)
+
+    restored = make_manager(store)
+    restored.load_state(json.loads(json.dumps(mgr.to_dict())))
+    agent._context_manager = restored
+    agent.state.append_context(
+        "a",
+        [
+            ThinkingBlock(thinking="new reasoning"),
+            ToolCallBlock(id="next", name="verify", input="{}"),
+        ],
+    )
+    restored.on_save(agent, [])
+    messages = (await agent._prepare_model_input())["messages"]
+    wire = await DeepSeekChatFormatter().format(messages)
+    assert wire[-1]["reasoning_content"] == "new reasoning"
+    assert wire[-1]["tool_calls"][0]["id"] == "next"
+    assert "thought-0" not in json.dumps(wire)
+    stored = store._conn.execute(
+        "SELECT blocks FROM conversation_history WHERE dedup_key = ?",
+        (original.id,),
+    ).fetchone()
+    blocks = json.loads(stored["blocks"])
+    assert blocks[1]["input"] == original.content[1].input
+    assert blocks[-1]["id"] == "next"
+
+
+async def test_second_checkpoint_advances_without_replaying_first(store):
+    agent = _checkpoint_agent(
+        store,
+        responses=[_VALID_CONTINUATION_SUMMARY] * 2,
+    )
+    mgr = agent._context_manager
+    await mgr.compress(agent)
+    mgr.acknowledge_model_input_tool_results({"call-7"})
+    _append_checkpoint_batch(agent, 8)
+    await mgr.compress(agent)
+    assert len(agent.model.summary_calls) == 2
+    prompt = agent.model.summary_calls[-1]["messages"][1].get_text_content()
+    assert "evidence-7" in prompt and "evidence-0" not in prompt
+    prepared = await agent._prepare_model_input()
+    assert await agent.model.count_tokens(**prepared) < 8192
+    hint = prepared["messages"][-1].content[0].hint
+    assert "evidence-15" in hint and "evidence-7" not in hint
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["pending", "unread", "summary_failure", "still_too_large"],
+)
+async def test_checkpoint_preserves_unsafe_or_failed_reply(store, reason):
+    agent = _checkpoint_agent(store, responses=[_VALID_CONTINUATION_SUMMARY])
+    mgr = agent._context_manager
+    if reason == "pending":
+        # The final result only closes one of two parallel calls.
+        agent.state.context[-1].content.insert(
+            -1,
+            ToolCallBlock(id="pending", name="verify", input="{}"),
+        )
+    elif reason == "unread":
+        mgr._seen_tool_result_ids.clear()
+    elif reason == "still_too_large":
+        agent.state.context[-1].content[-1].output = "y" * 40000
+    else:
+        agent.model._responses = ["invalid", "invalid"]
+    with pytest.raises(ContextWindowUnfitError):
+        await mgr.compress(agent)
+    if reason in ("pending", "unread"):
+        assert not agent.model.summary_calls
+    assert not mgr.last_compress.get("checkpoint")
+    assert (
+        "x" * 16000
+        in (await agent._prepare_model_input())["messages"][-1]
+        .content[1]
+        .input
+    )
+
+
 async def test_eviction_generates_plain_text_pointer_backed_summary(
     store: HistoryStore,
 ):

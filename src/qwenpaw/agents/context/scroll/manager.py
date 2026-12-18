@@ -37,6 +37,7 @@ from ....constant import (
 )
 from ....utils.io_utils import run_sync_io
 from .. import _as_internals as as_internals
+from .active_turn import TurnCheckpoint, checkpoint_boundary
 from .continuation_summary import (
     ContinuationSummary,
     SummaryMode,
@@ -160,6 +161,7 @@ class ScrollContextManager:
         ] = {}  # msg.id -> #non-result blocks persisted
         self._leaf_by_id: dict[str, Leaf] = {}  # msg.id -> its index leaf
         self._index = EvictionIndex(session_id=session_id, agent_id=agent_id)
+        self._turn_checkpoints: dict[str, TurnCheckpoint] = {}
         self._continuation_summary: ContinuationSummary | None = None
         self._summary_update_failed = False
         # What the most recent compress() actually did — /compact reads this
@@ -176,6 +178,7 @@ class ScrollContextManager:
         }
         # Warn once per overflow episode, not once per reasoning step.
         self._overflow_warned = False
+        self._recovering_overflow = False
         # Provider-confirmed correction, checkpointed for the same model key.
         self._token_estimate_margin = 0
         self._token_estimate_model_key = None
@@ -426,7 +429,11 @@ class ScrollContextManager:
                 before + margin,
             )
         before = baseline
-        await self.compress(agent, forced_config)
+        self._recovering_overflow = True
+        try:
+            await self.compress(agent, forced_config)
+        finally:
+            self._recovering_overflow = False
         # A provider rejection is authoritative even when local visual-token
         # estimates are below the hard limit. Reuse result folding, without
         # broadening ordinary active-turn text compaction.
@@ -450,7 +457,8 @@ class ScrollContextManager:
                 0,
             ) + len(candidates)
         changed = bool(
-            self.last_compress.get("evicted")
+            self.last_compress.get("checkpoint")
+            or self.last_compress.get("evicted")
             or self.last_compress.get("folded"),
         )
         if not changed:
@@ -498,6 +506,8 @@ class ScrollContextManager:
                          that a successful model call already read.
         9. active-fold— if still above the pressure target, fold active-turn
                          results that a successful model call already read.
+        10. checkpoint — restart a completed tool chain as task state and
+                         exact recent evidence in the model input only.
         """
         cfg = context_config or agent.context_config
         self.last_compress = {
@@ -805,6 +815,16 @@ class ScrollContextManager:
                     "result(s)",
                     active_folded,
                 )
+        if tokens > pressure_threshold and (
+            not is_forced_compaction or self._recovering_overflow
+        ):
+            tokens = await self._checkpoint_active_turn(
+                agent,
+                tokens=tokens,
+                hard_limit=effective_hard_limit,
+                target=base_trigger_ratio * hard_limit,
+            )
+            mark("active_turn_checkpoint")
         # Once per overflow episode, not once per reasoning step — the stuck
         # state repeats every step until the turn ends. Manual /compact
         # deliberately supplies a near-zero trigger to bypass the automatic
@@ -954,7 +974,7 @@ class ScrollContextManager:
         middle: list[Msg],
         *,
         max_chars: int,
-        durable_contents: (dict[tuple[str, int], str | None] | None) = None,
+        durable_contents: dict[tuple[str, int], str | None] | None = None,
     ) -> str:
         """Render role-aware bounded evidence for the summary model.
 
@@ -1035,22 +1055,42 @@ class ScrollContextManager:
                         (order, f"{prefix}\n  headline={headline!r}"),
                     )
                     order += 1
-                if entry.name or entry.tool_call_id:
-                    tool_input = self._bounded_summary_text(
-                        entry.tool_input,
-                        600,
-                    )
+                # Scalar columns only describe the final call of a multi-step
+                # reply. Keep bounded evidence for every action in the batch.
+                for call in entry.blocks or ():
+                    if call.get("type") != "tool_call":
+                        continue
+                    tool_input = self._summary_call_preview(call.get("input"))
                     supporting.append(
                         (
                             order,
-                            f"{prefix}\n  tool_call name={entry.name!r} "
-                            f"id={entry.tool_call_id!r} "
+                            f"{prefix}\n  tool_call name={call.get('name')!r} "
+                            f"id={call.get('id')!r} "
                             f"input={tool_input!r}",
                         ),
                     )
                     order += 1
 
         return essential, supporting, tool_results
+
+    @classmethod
+    def _summary_call_preview(cls, raw: Any) -> str:
+        """Avoid scanning large generated files as prose for every call."""
+        if isinstance(raw, str) and len(raw) > 4096:
+            try:
+                args = json.loads(raw)
+            except (ValueError, RecursionError):
+                args = None
+            # Only the summary model needs this preview. The original input
+            # remains intact in history and is available by call ID.
+            location = {}
+            if isinstance(args, dict):
+                for key in ("path", "file_path", "filename", "file_name"):
+                    value = args.get(key)
+                    if isinstance(value, str) and len(value) <= 512:
+                        location[key] = value
+            raw = f"{location} [large input in history]"
+        return cls._bounded_summary_text(raw, 600)
 
     def _render_summary_records(
         self,
@@ -1137,9 +1177,11 @@ class ScrollContextManager:
             if btype == "text":
                 parts.append(
                     str(
-                        block.get("text", "")
-                        if isinstance(block, dict)
-                        else getattr(block, "text", "") or "",
+                        (
+                            block.get("text", "")
+                            if isinstance(block, dict)
+                            else getattr(block, "text", "") or ""
+                        ),
                     ),
                 )
         return "".join(parts).strip()
@@ -1347,6 +1389,10 @@ class ScrollContextManager:
         eagerly, before the below-trigger fast path can return, and rebuild
         the synthetic memory message without the unsupported summary.
         """
+        for mid, checkpoint in list(self._turn_checkpoints.items()):
+            endpoints = set(checkpoint.summary.covered_seq)
+            if self._history.existing_seqs(endpoints) != endpoints:
+                del self._turn_checkpoints[mid]
         previous = self._continuation_summary
         if (
             previous is None
@@ -1465,6 +1511,26 @@ class ScrollContextManager:
                 endpoints,
             )
             previous = self._source_backed_previous_summary(existing)
+        updated = await self._build_summary(
+            agent,
+            middle,
+            previous,
+            new_span,
+            focus_hint,
+        )
+        self._summary_update_failed = updated is None
+        if updated is not None:
+            self._continuation_summary = updated
+
+    async def _build_summary(
+        self,
+        agent: Any,
+        middle: list[Msg],
+        previous: ContinuationSummary | None,
+        new_span: tuple[int, int],
+        focus_hint: str,
+    ) -> ContinuationSummary | None:
+        """Build a validated candidate without replacing either live summary."""
         language = str(
             getattr(
                 getattr(agent, "_agent_config", None),
@@ -1550,21 +1616,152 @@ class ScrollContextManager:
                 break
 
         if updated is None:
-            self._summary_update_failed = True
             logger.warning(
                 "scroll: continuation summary update failed; "
                 "preserving the previous valid summary",
                 exc_info=(
-                    type(failure),
-                    failure,
-                    failure.__traceback__,
-                )
-                if failure is not None
-                else None,
+                    (
+                        type(failure),
+                        failure,
+                        failure.__traceback__,
+                    )
+                    if failure is not None
+                    else None
+                ),
             )
-            return
-        self._continuation_summary = updated
-        self._summary_update_failed = False
+        return updated
+
+    def project_model_messages(self, messages: list[Msg]) -> list[Msg]:
+        """Preserve AgentScope's append-only reply, usage and durable history."""
+        if not self._turn_checkpoints:
+            return messages
+        return [
+            (
+                checkpoint.project(msg)
+                if (checkpoint := self._turn_checkpoints.get(msg.id))
+                else msg
+            )
+            for msg in messages
+        ]
+
+    def _checkpoint_rows_exist(self, seqs: set[int]) -> bool:
+        # Stay below SQLite's host parameter limit on very long runs.
+        ordered = sorted(seqs)
+        for i in range(0, len(ordered), 500):
+            batch = set(ordered[i : i + 500])
+            if self._history.existing_seqs(batch) != batch:
+                return False
+        return True
+
+    async def _checkpoint_active_turn(
+        self,
+        agent: Any,
+        *,
+        tokens: int,
+        hard_limit: int,
+        target: float,
+    ) -> int:
+        active = self._active_turn_tail(agent)
+        if (
+            len(active) < 2
+            or active[0].role != "user"
+            or active[-1].role != "assistant"
+            or active[-1].id != getattr(agent.state, "reply_id", None)
+            or not callable(agent.model)
+        ):
+            return tokens
+        msg = active[-1]
+        try:
+            candidate = await self._build_turn_checkpoint(agent, active)
+            if candidate is None:
+                return tokens
+            projected = candidate.project(msg)
+            kwargs = await as_internals.prepare_model_input(agent)
+            messages = kwargs.get("messages", [])
+            if projected is msg or not messages or messages[-1].id != msg.id:
+                return tokens
+            after = await self._count_input_tokens(
+                agent,
+                {**kwargs, "messages": [*messages[:-1], projected]},
+            )
+        except Exception:
+            logger.warning("scroll: active checkpoint failed", exc_info=True)
+            return tokens
+        if (
+            after >= tokens
+            or after > hard_limit
+            or (after > target and tokens <= hard_limit)
+        ):
+            return tokens
+        self._turn_checkpoints[msg.id] = candidate
+        self.last_compress["checkpoint"] = True
+        logger.info(
+            "scroll: active turn checkpoint (%d -> %d tokens)",
+            tokens,
+            after,
+        )
+        return after
+
+    async def _build_turn_checkpoint(
+        self,
+        agent: Any,
+        active: list[Msg],
+    ) -> TurnCheckpoint | None:
+        """Summarize newly eligible steps only after verifying history."""
+        msg = active[-1]
+        cut = checkpoint_boundary(
+            msg,
+            self._seen_tool_result_ids,
+            _PROTECTED_RECENT_TOOL_RESULTS,
+        )
+        if cut is None or msg.id not in self._model_turn_seq:
+            return None
+        previous = self._turn_checkpoints.get(msg.id)
+        start = 0
+        if previous:
+            start = next(
+                (
+                    i + 1
+                    for i, block in enumerate(msg.content)
+                    if block.type == "tool_result"
+                    and block.id == previous.summarized_id
+                ),
+                0,
+            )
+            if (
+                not start
+                or start >= cut
+                or msg.content[-1].id == previous.through_id
+            ):
+                return None
+        # Every result and the original arguments must be recoverable. A
+        # restored session may outlive its history retention window.
+        seqs = {
+            self._seq_by_tcid.get(block.id, -1)
+            for block in msg.content[:cut]
+            if block.type == "tool_result"
+        }
+        seqs.add(self._model_turn_seq[msg.id])
+        prefix = msg.model_copy(update={"content": msg.content[start:cut]})
+        through_id = msg.content[-1].id
+        if not await asyncio.to_thread(self._checkpoint_rows_exist, seqs):
+            return None
+        async with asyncio.timeout(self._summary_timeout_seconds):
+            summary = await self._build_summary(
+                agent,
+                [active[0], prefix],
+                previous.summary if previous else None,
+                (min(seqs), max(seqs)),
+                "Preserve completed actions, failures and remaining work "
+                "for the current task. Do not replay completed side effects.",
+            )
+        if summary is None or msg.content[-1].id != through_id:
+            return None
+        return TurnCheckpoint(
+            summary,
+            msg.content[cut - 1].id,
+            through_id,
+        )
 
     async def _live_tokens(self, agent: Any) -> int:
         """Estimate live input tokens, retaining provider-rejection margin."""
@@ -2197,6 +2394,11 @@ class ScrollContextManager:
                 if tcid:
                     live_tool_ids.add(str(tcid))
 
+        self._turn_checkpoints = {
+            mid: value
+            for mid, value in self._turn_checkpoints.items()
+            if mid in live_msg_ids
+        }
         self._persisted_ids.intersection_update(live_msg_ids)
         self._persisted_tcids.intersection_update(live_tool_ids)
         self._seen_tool_result_ids.intersection_update(live_tool_ids)
@@ -2289,6 +2491,10 @@ class ScrollContextManager:
                 if isinstance(self._token_estimate_model_key, str)
                 else None
             ),
+            "turn_checkpoints": {
+                mid: checkpoint.to_dict()
+                for mid, checkpoint in self._turn_checkpoints.items()
+            },
             "persisted_ids": sorted(self._persisted_ids),
             "persisted_tcids": sorted(self._persisted_tcids),
             "seen_tool_result_ids": sorted(self._seen_tool_result_ids),
@@ -2327,9 +2533,10 @@ class ScrollContextManager:
         self._token_estimate_model_key = None
         self._token_estimate_context_size = None
         estimate = data.get("token_estimate")
+        if not isinstance(estimate, dict):
+            estimate = {}
         if (
-            isinstance(estimate, dict)
-            and isinstance(estimate.get("margin"), int)
+            isinstance(estimate.get("margin"), int)
             and estimate["margin"] >= 0
             and isinstance(estimate.get("model_key"), str)
             and isinstance(estimate.get("context_size"), int)
@@ -2338,6 +2545,14 @@ class ScrollContextManager:
             self._token_estimate_margin = estimate["margin"]
             self._token_estimate_model_key = estimate["model_key"]
             self._token_estimate_context_size = estimate["context_size"]
+        checkpoints = data.get("turn_checkpoints")
+        self._turn_checkpoints = {
+            mid: checkpoint
+            for mid, raw in (
+                checkpoints.items() if isinstance(checkpoints, dict) else ()
+            )
+            if (checkpoint := TurnCheckpoint.from_dict(raw))
+        }
         self._persisted_ids = set(data.get("persisted_ids", ()))
         self._persisted_tcids = set(data.get("persisted_tcids", ()))
         self._seen_tool_result_ids = set(
