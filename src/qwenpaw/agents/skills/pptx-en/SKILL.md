@@ -3,7 +3,7 @@ name: pptx
 description: "Use this skill any time a .pptx or .potx file is involved in any way — as input, output, or both. This includes: creating slide decks, pitch decks, or presentations; reading, parsing, or extracting text from any .pptx or .potx file (even if the extracted content will be used elsewhere, like in an email or summary); editing, modifying, or updating existing presentations; combining or splitting slide files; working with templates (.potx), layouts, speaker notes, or comments. Trigger whenever the user mentions \"deck,\" \"slides,\" \"presentation,\" or references a .pptx or .potx filename, regardless of what they plan to do with the content afterward. If a .pptx or .potx file needs to be opened, created, or touched, use this skill."
 license: Complete terms in LICENSE.txt
 metadata:
-  builtin_skill_version: "2.0"
+  builtin_skill_version: "2.1"
 ---
 
 <!-- Modified by QwenPaw. -->
@@ -22,8 +22,9 @@ metadata:
 - **defusedxml**, **lxml**: XML parsing used by clean/validate/thumbnail scripts
 - **LibreOffice** (`soffice`): presentation-to-PDF conversion (auto-configured for sandboxed environments via `scripts/office/soffice.py`)
 - **pdftoppm** (poppler-utils): PDF-to-image conversion for thumbnail/visual workflows
-- If `pdftoppm` is unavailable, a Python fallback path may use `pdf2image`.
-- On Windows, dependencies must be installed and available in `PATH`; if missing, report the dependency issue and stop (do not keep retrying).
+- If `pdftoppm` is unavailable, a Python fallback path may use `pdf2image`; first confirm that `import pdf2image` works and that the fallback can invoke its Poppler backend. On Windows, `pdf2image` does not remove the dependency on the Poppler backend either.
+- Check dependencies by task and export path; do not check paths you are not using. The LibreOffice/PDF visual-QA path requires that LibreOffice is available, and that either `pdftoppm` is callable through `PATH` or `pdf2image` has been confirmed to invoke its Poppler backend by an actual conversion; if one is missing, report the dependency issue and stop (do not keep retrying).
+- The Windows PowerPoint COM visual-QA fallback requires only that PowerPoint be installed and available on Windows; it does not require LibreOffice or `pdftoppm`, and missing either must not block COM export. Do not stop because dependencies for unrelated or unused paths are missing.
 
 A `.pptx` is a ZIP archive of XML files. Choose your approach by task:
 
@@ -250,4 +251,85 @@ ls -1 "$PWD"/slide-*.jpg
 
 **Pass the absolute paths printed above directly to the view tool.** The `rm` clears stale images from prior runs. `pdftoppm` zero-pads based on page count: `slide-1.jpg` for decks under 10 pages, `slide-01.jpg` for 10-99, `slide-001.jpg` for 100+.
 
-**After fixes, rerun all four commands above** — the PDF must be regenerated from the edited `.pptx` before `pdftoppm` can reflect your changes.
+**After fixes, rerun according to the export path:** for the LibreOffice path, rerun all four commands above; for the PowerPoint COM fallback below, run the COM export again.
+
+### Windows: Exporting with PowerPoint COM (when LibreOffice is unavailable)
+
+Only consider exporting PNG images with PowerPoint COM on Windows when LibreOffice is unavailable. PowerPoint is a single-instance COM service, so `New-Object -ComObject PowerPoint.Application` attaches to the user's running PowerPoint process; `$app.Quit()` closes every presentation the user is editing, including unsaved work, and causes data loss.
+
+Hard rules:
+
+- **Never call `$app.Quit()`**, and never run `Stop-Process -Name POWERPNT` or `taskkill /IM POWERPNT.EXE`.
+- Close only the presentation you opened: `$pres.Close()`. Open it read-only and without a window: `$presentations.Open($src, $true, $false, $false)` (the parameters are ReadOnly=$true, Untitled=$false, WithWindow=$false).
+- After exporting, release COM references with `[System.Runtime.InteropServices.Marshal]::ReleaseComObject(...)`, set the variables to `$null`, and do not use `$app.Quit()` as cleanup.
+- Do not close or save presentations the user opened themselves.
+
+Safe example:
+
+```powershell
+$src = "C:\path\to\output.pptx"
+$out = Join-Path $env:TEMP ("pptx-export-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Force -Path $out | Out-Null
+$pres = $null
+$presentations = $null
+$app = New-Object -ComObject PowerPoint.Application
+try {
+    try {
+        $presentations = $app.Presentations
+        $pres = $presentations.Open($src, $true, $false, $false)
+        $pres.Export($out, "PNG", 1600, 900)
+    }
+    finally {
+        if ($null -ne $pres) {
+            try {
+                $pres.Close()
+            }
+            catch {
+                Write-Error -ErrorAction Continue "PowerPoint presentation cleanup failed: $_"
+            }
+            try {
+                [System.Runtime.InteropServices.Marshal]::ReleaseComObject($pres) | Out-Null
+                $pres = $null
+            }
+            catch {
+                Write-Error -ErrorAction Continue "PowerPoint presentation cleanup failed: $_"
+            }
+        }
+    }
+}
+finally {
+    if ($null -ne $presentations) {
+        try {
+            [System.Runtime.InteropServices.Marshal]::ReleaseComObject($presentations) | Out-Null
+            $presentations = $null
+        }
+        catch {
+            Write-Error -ErrorAction Continue "PowerPoint presentation cleanup failed: $_"
+        }
+    }
+    if ($null -ne $app) {
+        try {
+            [System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) | Out-Null
+            $app = $null
+        }
+        catch {
+            Write-Error -ErrorAction Continue "PowerPoint presentation cleanup failed: $_"
+        }
+    }
+    try {
+        [GC]::Collect()
+    }
+    catch {
+        Write-Error -ErrorAction Continue "PowerPoint presentation cleanup failed: $_"
+    }
+    try {
+        [GC]::WaitForPendingFinalizers()
+    }
+    catch {
+        Write-Error -ErrorAction Continue "PowerPoint presentation cleanup failed: $_"
+    }
+}
+Get-ChildItem -LiteralPath $out -Filter *.PNG | Select-Object -ExpandProperty FullName
+```
+
+After exporting, inspect every image with the viewing tool as described above; after fixes, export the images again.

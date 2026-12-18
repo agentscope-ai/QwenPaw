@@ -3,7 +3,7 @@ name: pptx
 description: "当任何涉及 .pptx 或 .potx 文件的操作发生时使用此技能——无论是作为输入、输出还是两者兼有。包括：创建幻灯片、路演材料或演示文稿；从任何 .pptx 或 .potx 文件中读取、解析或提取文本（即使提取的内容将用于其他地方，如邮件或摘要）；编辑、修改或更新现有演示文稿；合并或拆分幻灯片文件；处理模板（.potx）、布局、演讲者备注或批注。当用户提到“演示文稿”“幻灯片”“PPT”或引用 .pptx / .potx 文件名时触发，无论他们之后打算如何使用内容。只要需要打开、创建或操作 .pptx / .potx 文件，就使用此技能。"
 license: Complete terms in LICENSE.txt
 metadata:
-  builtin_skill_version: "2.0"
+  builtin_skill_version: "2.1"
 ---
 
 <!-- Modified by QwenPaw. -->
@@ -22,8 +22,9 @@ metadata:
 - **defusedxml**、**lxml**: clean/validate/thumbnail 脚本使用的 XML 解析库
 - **LibreOffice** (`soffice`): 演示文稿转 PDF（通过 `scripts/office/soffice.py` 为沙箱环境自动配置）
 - **pdftoppm** (poppler-utils): PDF 转图片，用于缩略图/视觉工作流
-- 如果 `pdftoppm` 不可用，Python 备用路径可能使用 `pdf2image`。
-- 在 Windows 上，依赖项必须已安装并在 `PATH` 中可用；如缺失，请报告依赖问题并停止（不要反复重试）。
+- 如果 `pdftoppm` 不可用，Python 备用路径可能使用 `pdf2image`；先确认 `import pdf2image` 可用，且该路径能调用 Poppler 后端。在 Windows 上，`pdf2image` 也不消除对 Poppler 后端的依赖。
+- 按任务和导出路径检查依赖，未使用的路径不检查。走 LibreOffice/PDF 视觉 QA 路径时，要求 LibreOffice 可用，且 `pdftoppm` 在 `PATH` 中可调用，或 `pdf2image` 经实际转换确认能调用 Poppler 后端；如缺失，请报告依赖问题并停止（不要反复重试）。
+- 走 Windows PowerPoint COM 视觉 QA 回退路径时，只要求 Windows 上安装并可用 PowerPoint；不要求 LibreOffice 或 `pdftoppm`，二者缺失不得阻断 COM 导出。不要因与当前任务无关或未使用的依赖缺失而停止。
 
 `.pptx` 文件是 XML 文件的 ZIP 压缩包。按任务选择方法：
 
@@ -243,4 +244,85 @@ ls -1 "$PWD"/slide-*.jpg
 
 **把上面打印出的绝对路径直接交给查看工具。** `rm` 清掉上次运行留下的旧图片。`pdftoppm` 按总页数补零：10 页以内的文件是 `slide-1.jpg`，10-99 页是 `slide-01.jpg`，100 页以上是 `slide-001.jpg`。
 
-**修复之后，重跑上面的全部四条命令** — 必须先从编辑后的 `.pptx` 重新生成 PDF，`pdftoppm` 才能反映你的修改。
+**修复之后的重跑按导出路径区分：** 走 LibreOffice 路径时，重跑上面的全部四条命令；走下文 PowerPoint COM 回退路径时，重新执行下面的 COM 导出示例。
+
+### Windows：使用 PowerPoint COM 导出图片（LibreOffice 不可用时）
+
+仅在 Windows 上且 LibreOffice 不可用时，才考虑使用 PowerPoint COM 导出 PNG。PowerPoint 是单实例 COM 服务，`New-Object -ComObject PowerPoint.Application` 会附着到用户正在运行的 PowerPoint 进程；`$app.Quit()` 会关闭用户正在编辑的所有演示文稿（包括未保存的），造成数据丢失。
+
+硬规则：
+
+- **绝不调用 `$app.Quit()`**，也绝不执行 `Stop-Process -Name POWERPNT` 或 `taskkill /IM POWERPNT.EXE`。
+- 只关闭自己打开的演示文稿：`$pres.Close()`。只读、无窗口打开：`$presentations.Open($src, $true, $false, $false)`（参数依次为 ReadOnly=$true、Untitled=$false、WithWindow=$false）。
+- 导出后释放 COM 引用：`[System.Runtime.InteropServices.Marshal]::ReleaseComObject(...)`，并将变量置为 `$null`；不要把 `$app.Quit()` 当作清理方式。
+- 不要关闭或保存用户自己打开的演示文稿。
+
+安全示例：
+
+```powershell
+$src = "C:\path\to\output.pptx"
+$out = Join-Path $env:TEMP ("pptx-export-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Force -Path $out | Out-Null
+$pres = $null
+$presentations = $null
+$app = New-Object -ComObject PowerPoint.Application
+try {
+    try {
+        $presentations = $app.Presentations
+        $pres = $presentations.Open($src, $true, $false, $false)
+        $pres.Export($out, "PNG", 1600, 900)
+    }
+    finally {
+        if ($null -ne $pres) {
+            try {
+                $pres.Close()
+            }
+            catch {
+                Write-Error -ErrorAction Continue "PowerPoint presentation cleanup failed: $_"
+            }
+            try {
+                [System.Runtime.InteropServices.Marshal]::ReleaseComObject($pres) | Out-Null
+                $pres = $null
+            }
+            catch {
+                Write-Error -ErrorAction Continue "PowerPoint presentation cleanup failed: $_"
+            }
+        }
+    }
+}
+finally {
+    if ($null -ne $presentations) {
+        try {
+            [System.Runtime.InteropServices.Marshal]::ReleaseComObject($presentations) | Out-Null
+            $presentations = $null
+        }
+        catch {
+            Write-Error -ErrorAction Continue "PowerPoint presentation cleanup failed: $_"
+        }
+    }
+    if ($null -ne $app) {
+        try {
+            [System.Runtime.InteropServices.Marshal]::ReleaseComObject($app) | Out-Null
+            $app = $null
+        }
+        catch {
+            Write-Error -ErrorAction Continue "PowerPoint presentation cleanup failed: $_"
+        }
+    }
+    try {
+        [GC]::Collect()
+    }
+    catch {
+        Write-Error -ErrorAction Continue "PowerPoint presentation cleanup failed: $_"
+    }
+    try {
+        [GC]::WaitForPendingFinalizers()
+    }
+    catch {
+        Write-Error -ErrorAction Continue "PowerPoint presentation cleanup failed: $_"
+    }
+}
+Get-ChildItem -LiteralPath $out -Filter *.PNG | Select-Object -ExpandProperty FullName
+```
+
+导出后仍按上文用查看工具逐张检查图片；修复后重新导出。
