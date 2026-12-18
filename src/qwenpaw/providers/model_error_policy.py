@@ -130,7 +130,7 @@ def classify_model_error(exc: Exception) -> ModelErrorDecision:
         )
     ):
         kind = "content_safety"
-    elif (
+    elif "subscription sharing usage limit" in message or (
         status is not None
         and 400 <= status < 500
         and (
