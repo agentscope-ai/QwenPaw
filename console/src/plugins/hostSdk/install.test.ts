@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import type React from "react";
 import { installHostSdk } from "./install";
 import { installHostExternals } from "../hostExternals";
+import { ensureHostPluginApi } from "../hostPluginApi";
 import { chatExtensions } from "../registry/chatExtensions";
 import { auditStore } from "../registry/audit";
 import type { ThemeTokenOverrides } from "../registry/types";
@@ -343,5 +344,23 @@ describe("disposeAll", () => {
     expect(
       chatExtensions.getListSnapshot().actions.map((e) => e.item.id),
     ).toEqual(["p2.a"]);
+  });
+});
+
+describe("ensureHostPluginApi", () => {
+  it("installs window.QwenPaw externals and Host SDK when called before host bootstrap", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (window as any).QwenPaw = undefined;
+    const first = ensureHostPluginApi();
+    const second = ensureHostPluginApi();
+    expect(second).toBe(first);
+    await Promise.all([first, second]);
+
+    expect(typeof window.QwenPaw?.registerRoutes).toBe("function");
+    expect(window.QwenPaw?.host?.React).toBeDefined();
+    expect(typeof window.QwenPaw?.host?.getApiUrl).toBe("function");
+    expect(typeof window.QwenPaw?.host?.fetch).toBe("function");
+    expect(window.QwenPaw?.chat).toBeDefined();
+    expect(window.QwenPaw?.harnesses).toBeDefined();
   });
 });
