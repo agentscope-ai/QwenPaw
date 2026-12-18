@@ -6959,3 +6959,239 @@ Chrome 880px 浅色和 320px 暗色，合成文件卡片和损坏的视频，art
 - [x] 临时库两种排列下读两个 chatId 和解析发送目标均报冲突，chats.json 字节不变，临时库恢复单条记录后仍能读到 marker-A。FastAPI ASGI 测试覆盖两个历史入口目标、发送、重连、停止，均返回 409 CHAT_IDENTITY_CONFLICT，未启动流。未重启本机业务服务。
 - [x] pytest tests/unit/app/chats tests/unit/app/routers/test_console*.py tests/unit/app/routers/test_config_router*.py 首次 805 通过、2 失败、22 跳过。本机 official_channels 索引 2.3.0 与源码 2.3.1b3 不匹配，两个配置测试返回 422。临时目录以 scripts.pack.generate_plugin_metadata.build_official_channel_bundle 生成当前版本资源，隔离 PYTHONPATH 和 QWENPAW_WORKING_DIR 后原范围 807 通过、22 跳过（Windows 路径及不可用频道）。未替换本机资源。
 - [x] console 下 vitest run --maxWorkers=1 ConversationComposer.test.tsx src/pages/ChatNext/ChatNext.test.tsx ConversationVersionHost.test.tsx prepareVersionSwitch.test.ts submissionSettings.test.ts，320 项通过。六个 Python 文件 Black 检查、git diff --check 通过。FC31 暂停。
+
+## 642. 真实目录与只读轨迹取样（2026-12-17）
+
+- [x] dee5df0d1，Python urllib.request 仅 GET localhost:8001/api，X-Agent-Id 为 BUANty。loops 仅 builtin default、mission、goal。skills 21 项均启用且 channels 为 all。frontend_plugin 下已加载且有入口的 qwenpaw-mcp、agent-kanban、pawgit、qwenpaw-creator 四个入口可读。入口文本未匹配 registerChat 或 chat. 调用，无法排除动态注册。
+- [x] chats 84 项均 source=chat，无 parent_session_id 或 subagents 组。console/inbox/events 首次仅传头部，50 条含其他智能体，不能按头部认定归属。追加 ?agent_id=BUANty&limit=500 得 31/31 条，30 未读，全部缺 payload.run_id。未调用已读接口、未打开收件箱。B07 服务端维护另计。
+- [ ] FC02、03、22 真实插件模式、排除、替换及隐藏和两类非空只读轨迹仍缺证据。未改配置或补写历史。
+
+## 643. 横向核查与发布门槛（2026-12-17）
+
+- [x] dee5df0d1，console 下 node node_modules/vitest/vitest.mjs run --maxWorkers=1 ExecutionViewer.test ConversationChrome.test useTraceViewer.test useCommandTrigger.test runtime/steer.test runtime/conversation.test runtime/execution.test ConversationTimeline.test domain/navigation.test plugins/hostSdk/install.test，10 文件 492 项通过。输出有 React 错误栈。模拟覆盖频道过滤、插件替换回退、只读快照和轨迹归属，不能证明现场无副作用。
+- [x] 提交与分工静态核对。ActiveConversation 用 pluginSubmitting 防重复，欢迎页额外检查空历史，消息操作和欢迎页共用 submitPluginInput。Composer 与插件进入 activation.submitInput，按 scope 取得 prepare 租约，原生已有会话复核状态，离开后拒绝，requireIdle 阻止转追加。conversation.submit 将 payload 和 prepare 交 execution.submit。模拟覆盖准备取消、状态失败或运行中拒发、停止后不派发。Steer 目标保护沿用 §616–617。
+- [ ] 仍需跨入口慢插件组合实测、SDK 实装卡片核对、分段 Profile 和长期资源采样。单测不代替持续流式与堆保留检查。
+- [ ] git diff --check main 通过。沿用设计 B01–06 停止、幂等、回放、子执行、断线和时间限制。B08–10 审批、后台工具与轨迹归属及 B15 停止范围不能由 §641 推定解决。B11 随 FC31 暂停，B12–14 失败详情、路径头和第三方结果仍需复验。PATH 未找到 paw-code-review，未完成正式评审、main 保留清单或默认切换。
+
+## 644. 慢插件与四个提交入口（2026-12-17）
+
+- [x] dee5df0d1，console 下临时 Acceptance644.test.tsx 复用 ChatNext.test.tsx 的 setup、renderWithComposer 和实际 captureSubmissionPreparation。node node_modules/vitest/vitest.mjs run --maxWorkers=1 --silent=false Acceptance644.test.tsx，补强顺序断言后 12/12 通过，探针已删除。jsdom 真实组件、注册表和运行时，模拟传输。首次 4 失败源于 thinking 假响应缺模型字段，卡片也未处理宿主撤销 onSubmit，修正夹具后复跑。
+- [x] Composer、SDK submitChat、欢迎页、消息卡片各测保持 idle、转 running、卸载。挂载各一次 status，提交后 status idle → 挂起 thinking 至少 60ms（重复点同入口并竞争 SDK）→ 同步插件变换耗时 30ms → 再查 status。四次 idle 均只发一次，目标与 session 完全一致且带插件标记。running 均保留编辑器内容，未发送。卸载在 thinking 后中止，无变换或二次查询。均无追加、恢复或停止。
+- [ ] 插件变换契约同步，竞争窗口在异步准备期间。模拟发送流保持打开，未测此组合的终态结算。未安装新插件。
+
+## 645. 流式分段与附件压力首轮（2026-12-17）
+
+dee5df0d1，node stdin + playwright-core，Chrome 159.0.8154.107，独立 1280×720，5173 Vite 开发模块，拦截 API 和外部请求。合成 60 轮 360 条历史，每次合并一条尾记录，按帧更新 120 次。直接分别调用 reconcileConversationRecords、projectExecutionEntries、projectNavigationItems（空目录）、projectConversationRows，再用 React Profiler 包裹 ConversationTimeline。各列为 P95 毫秒，独立调用与组件内部有重复计算，不可相加。
+
+| 场景 | 合并 | 工具 | 导航 | 行投影 | React actualDuration | 提交数 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 文本 | 0.4 | 0.1 | 1.5 | 0.2 | 2.0 | 120 |
+| 折叠工具输出增长 | 0.4 | 0.2 | 1.1 | 0.2 | 1.4 | 120 |
+| 回看第 22 轮 | 0.3 | 0.1 | 1.4 | 0.1 | 1.4 | 120 |
+
+- [x] CDP Profiler 间隔 200µs，按叶帧汇总 timeDeltas，三个场景 navigation.ts matches 分别约 61.1、60.6、54.4ms。回看 m126 首尾 y 均 -0.375px。React 数字是渲染耗时，不含完整浏览器绘制。
+- [x] 同环境 createConversationAttachments + ConversationAttachmentImage，模拟上传首次失败、重试成功，逐次等待本地缩略图及预览大图解码，打开时移除。100 次共 200 次上传调用，Blob URL 创建/释放 100/100。第 1、25、50、75、100 次强制 GC 堆约 17.94、19.57、19.80、19.92、19.97 MB，采样峰值 53.85 MB，各批列表与 URL 均空，弱引用 File 各剩 1，卸载静置 2 秒后 0，堆 19.87 MB。
+- [ ] 30 分钟独立 Runtime 流仍在采样。预跑漏 replay_end 导致重放未发布，已排除该轮。
+
+## 646. 导航规模对照与运行时联测（2026-12-17）
+
+- [x] dee5df0d1，沿用 §645 隔离 Chrome。将 navigationRecords 限为用户消息，5 次预热、40 次计时，另在内存副本计 matches，核对顺序。15 / 60 / 120 条用户消息在空目录时分别匹配 1120 / 71980 / 575960 次，P95 为 0.2 / 0.7 / 4.4ms，完整目录为 120 / 1830 / 7260 次，P95 为 0.1 / 0.1 / 0.2ms。60 / 120 条只保留最后 50 项时 P95 为 0.3 / 5.1ms。缺目录时为每个待插入项扫描前后记录再查位置，有三次方增长风险。常规窗口为三页、每页五轮，暂不据超大样本改算法。
+- [x] §645 另轮仅在浏览器响应中插入 sameRow 和 TimelineRow 计数，三个场景各 120 次更新、14400 次行比较、120 次行渲染，DOM 消息 ID 序列逐次一致。展开工具的同一 details 保持打开 120/120，含展开及子组件更新共 124 次 Profiler 提交。另用约 256 KiB 工具文本展开、检查正文、收起 100 次，收起后采样 DOM 节点均 3633，首次和末次 GC 堆 33.72/33.87 MB，卸载后 article 归零，堆 24.73 MB。
+- [x] 重新联测 node /tmp/copaw-646.uMcny0/profile.cjs，结果同目录 profile.log。Vite 内存插桩，真实 ConversationRuntime → useSyncExternalStore → ConversationNavigation + ConversationTimeline，合成 SSE、三页 15 轮 90 条历史、空目录。文本、工具参数增量、回看各 120 次发布及 120 次 React 提交。文本与回看长度均从 2 到 122，工具参数从 0 到 120，回看 m30 首尾 y 均 -0.375px。
+- [x] 每次发布合并和行投影各一次，三场景分别输入 92/93/94 条。导航每次 16 条，工具投影每次两次，平均每次调用输入 46.5/47.5/48.5 条。合并 P95 均 0.3ms，工具每次调用均 0.1ms，导航均 0.2ms，行投影 0.2/0.2/0.1ms，React actualDuration 2.7/2.3/2.5ms。输入条数不表示内部循环总次数。仅覆盖上述组件。
+- [ ] 上轮长期流进程结束后无法取回末段，未签收。15:23 重跑 node /tmp/copaw-646.uMcny0/soak.cjs，按分钟写同目录 soak.log，等待 end 和 idle。
+
+## 647. 终态结算与联合回归（2026-12-17）
+
+- [x] dee5df0d1，对照 main 5c3a05453，console 下 node --max-old-space-size=4096 node_modules/vitest/vitest.mjs run --maxWorkers=1，§12 十文件 287 项通过。按 §602 取 git diff --relative --name-only --diff-filter=ACMR main 与 git ls-files --others --exclude-standard，去重 src 下 .test.ts 与 .test.tsx，109 文件 2531 项通过。结果重叠不相加。/tmp/copaw-646.uMcny0/{baseline,changed}.log 包含文件清单，仍有 jsdom 样式不支持提示及 React 堆栈。git diff --check main 通过。
+- [x] 另以 node node_modules/vitest/vitest.mjs run --maxWorkers=1 Acceptance647.test.tsx 补 §644 的完成态，4/4 通过。沿用同一套夹具和真实设置准备，挂起 thinking 期间竞争 SDK、按钮入口重复点击，同步变换 30ms 后以模拟 SSE completed 结算。四入口各仅一次原文发送，session 和变换标记正确，各一次 settings.settle("accepted")，三次 status（含挂载），无恢复、停止、追加，作用域活动清空。Composer 清空已发送正文，其他入口保留 draft647。前三个入口均只显示一次 reply647，卡片使用替换渲染器，不断言默认回复 DOM。临时探针已删除，日志同目录 settle.log。
+- [ ] 上述为模拟完成响应，未验证实际插件服务和真实断网。
+
+## 648. 30 分钟运行时稳定性及回收对照（2026-12-17）
+
+- [x] dee5df0d1，独立 Chrome 159.0.8154.107，5173 开发模块，API 和外部请求拦截。node /tmp/copaw-646.uMcny0/soak.cjs，日志 soak.log。实际 ConversationRuntime、模拟传输及 SSE，每次重建发一次，交替使用相同 runtimeSessionId、不同 chatId 和 userId。初始加 100 次切换共 101 次发送，20 次流错误后各恢复一次，恢复不新增发送，无 stop 或探针观察到的迟到通知。
+- [x] 恢复后从第 6 秒持续到第 1806 秒，约 100ms 一个文本增量。Python 复核 30 个分钟点及 end，正文长度均为 6 + 增量数，发布数为 1328 + 增量数。最终 17759 个增量，正文 17765 字符，发布 19087 次。采样均为一个运行时、一个未关闭 reader、五个监听器、零待处理探针所跟踪的业务定时器。所测集合键数稳定，序列化估算从 1038 到 36556 字节，含增长中的正文。GC 后堆预热 1.67 MB、切换后 2.33 MB、恢复后 2.41 MB、结束 2.61 MB，采样峰值 4.02 MB。
+- [x] 卸载静置 5 秒后 reader 和监听器清零，堆 2.47 MB。首次严格断言未通过，单次强制 GC 后仍有一个运行时弱引用可达，七个空集合序列化为 14 字节。另跑同目录 node gc.cjs，保留 100 次切换和 20 次恢复，缩短连续流为 3 秒，gc.log 复现同一现象。再等 500ms 强制 GC 后运行时及集合均为零，后续两次和退出测试函数后三次均保持为零。
+- [ ] 长轮只采到第一次 GC，未直接证明该轮最终释放。短轮未见持续保留。上述为运行时级合成验证，不覆盖完整页面长期堆、真实断网或服务端连接。FC31 暂停。
+
+## 649. 完整 ChatNext 页面长期验证启动（2026-12-17）
+
+- [x] dee5df0d1，独立 Chrome 159.0.8154.107，5173 Vite，node /tmp/copaw-649.iEj6gx/page.cjs 100 1800000，同目录 page.log。MemoryRouter、主题、模拟认证状态和智能体，实际挂载 ChatNext、ActiveConversation、编辑器、工具栏、导航、时间线及 Runtime。所有 API 模拟，禁用外部请求；未挂载 Console 全局侧栏和版本路由。预跑修正 API 拦截范围、认证上下文、模拟项目目录响应。正式样本只取 page.log。
+- [x] 15:57 开始，固定 runtimeSessionId，交替两组 chatId/userId。模拟后端 running 触发自动接回流。每次检查对应问题、编辑器、回答增量。第 100 次切换时 101 次连接、100 次取消，单个活跃 reader 和 Runtime。弱引用仍可达三个编辑器，待静置核对。
+- [x] §650–651 已补重挂载与恢复对照，§653 已核查 30 个分钟点、end 和卸载后四个 idle 点。
+
+## 650. 页面重挂载与断流恢复（2026-12-17）
+
+- [x] dee5df0d1，§649 同环境另跑 node /tmp/copaw-649.iEj6gx/cycles.cjs，日志 cycles.log。预热挂载并卸载一次，再做五批，每批挂载后切换 20 次，注入四次 ReadableStream.error，等待页面显示恢复连接按钮并点击，检查恢复后连续两个字符显示。含预热共 106 次挂载或切换启动接流、20 次手动恢复，106 次取消，0 次普通发送及停止。无真实网络故障。
+- [x] 每批卸载静置 1.5 秒后多轮 GC，编辑器和运行时弱引用可达数、已跟踪集合、定时器、URL、reader、article 均归零，文档元素稳定 46 个。预热及各批卸载堆依次 51.85、55.19、55.60、55.77、55.89、56.05 MB。探针保留弱引用包装对象，不能将差值直接归因于页面。
+
+## 651. 页面卸载后的堆保留路径对照（2026-12-17）
+
+- [x] dee5df0d1，§649 同环境，依次在 /tmp/copaw-649.iEj6gx 运行 node control.cjs、node heap.cjs、node one.cjs。每轮去掉弱引用、集合注入和 reader 计数，预热后 20 批，每批 20 次切换及 4 次断流恢复。卸载后 CDP 强制 GC，再用 Memory.getDOMCounters 和 Runtime.getHeapUsage 取样。三轮各 22 个采样点（含预热、末次静置），均为 2 个 document、94 个节点、141 个 JS 事件监听器。此处为浏览器计数，与 §650 的 document.querySelectorAll 不同。
+- [x] control.log 第 1/10/20 批 JS usedSize 32.82/33.81/34.08 MB。heap.log 另在第 3/10/20 批用 HeapProfiler.takeHeapSnapshot 做内存内汇总，第 10→20 批增加 10 个 FiberRootNode、320 个 Set，抽样反向路径 pendingUpdatersLaneMap → FiberRootNode → helpersByRoot，可在 Vite /@react-refresh 找到该 Map。另增加 1772 个 Blink ResourceData，约 0.52 MB。此轮有 5 个模拟请求失败记录，无 pageerror，未作为功能正确性证据。
+- [x] one.log 改为同一个根节点 render(null) 卸载，再挂载完整页面，并在页面 fetch 内模拟 API。第 1/10/20 批 JS usedSize 32.80/33.73/33.94 MB，embedderHeapUsedSize 2.39/2.50/2.53 MB。第 10→20 批增长前列为指令、字节码和性能计时对象，未再见上述两组对象位居前列。两项条件同时改变，不能精确拆分各自影响。未见事件监听器或 DOM 计数随批次增长；不据此断言无任何内存泄漏。
+
+## 652. 原版聊天、卡片和插件目录扩大回归（2026-12-17）
+
+- [x] dee5df0d1，console 下 git ls-files src/pages/Chat src/components/Chat src/plugins，筛出 164 个 .test.ts 或 .test.tsx。扣除 §647 两份日志清单已覆盖的 26 个，剩余 138 个用 node --max-old-space-size=4096 node_modules/vitest/vitest.mjs run --maxWorkers=1 加文件列表运行，138 文件 1946 项全通过。日志 /tmp/copaw-649.iEj6gx/legacy.log，含 jsdom 堆栈。
+- [ ] 目录测试覆盖不等于 FC 真实场景全部通过。versionChoice.ts 首次仍为 legacy，未构建或改默认值。
+
+## 653. 完整 ChatNext 页面持续流及卸载回收（2026-12-17）
+
+- [x] §649 正式轮 dee5df0d1，Chrome 159.0.8154.107，1280×720。/tmp/copaw-649.iEj6gx/page.log 进程正常退出，Python 逐项复核第 7→1807 秒、30 个分钟点、end 及四次 idle。100 次切换后持续增量 30 分钟。末轮共 17645 个 x（含切换后确认显示的首字符），加 start 正文长 17650。各分钟及结束时运行时长度与期望相符，回答 DOM 均可读到完整预期文本。没有 pageerror 或请求失败记录。
+- [x] 30 个分钟点各为一个 Runtime、一个编辑器、一个 reader、两个定时器、231 个文档元素。所测集合及订阅数量稳定，切换时短暂可达的旧编辑器首分钟已释放。GC 后 JS 堆 59.20–59.68 MB，流结束时 59.42 MB，全程采样峰值 113.25 MB。101 次启动接流，切换取消 100 次，卸载再取消 1 次。普通发送、停止、观察到的迟到发布均为 0。
+- [x] root.unmount 后约 5、5.5、6、11 秒强制 GC，四次采样均无可达的被测 Runtime、编辑器、所跟踪集合、reader、定时器、Blob URL 或 article。发布数保持 22417，文档元素均 46，堆依次 57.37、55.95、55.97、55.96 MB，末次与 §650 多批卸载的 56.05 MB 接近。
+- [ ] 本轮通过范围为开发环境 ChatNext 页面及模拟流。未覆盖 Console 外壳、实际插件组合、真实断网或无强制 GC 时的释放时延。§651 开发环境保留路径仍应与实际页面实例区分。FC31 暂停。
+
+## 654. Console 全局外壳长期测试启动（2026-12-17）
+
+- [x] dee5df0d1，Chrome 159.0.8154.107 独立上下文 1440×900，node /tmp/copaw-654.cIroNZ/shell.cjs 100 1800000，日志同目录 shell.log。localhost:5173/chat/c0 由真实 main.tsx 加载 ConsoleApp、侧栏和版本路由，仅隔离上下文选 next。模拟认证状态、智能体、配置、列表、历史、running 状态与 SSE。禁止业务 API 出网；外部图片及版本响应模拟。页面内插桩记录弱引用、订阅和 reader 等，未修改项目源码。
+- [x] 预跑 trial 的 Playwright 等待条件返回 DOM 节点，卸载仍可达 5 个编辑器。trial2 改为布尔值、补全模拟频道等响应，10 次切换后编辑器归零。预跑不作验收结论。
+- [x] 正式轮预热后通过 history.pushState 和 popstate 进入 /skills，外壳保留，5.5 秒后记录 reference。侧栏点击返回，交替点击相同 session_id、不同 chatId/userId 的两个模拟聊天共 100 次，每次等待正确 URL、问题、编辑器和回答增量。第 20 秒同一侧栏分组仍在，累计 102 次接流、101 次取消，一个运行时、编辑器及 reader。
+- [x] §655–656 完成外壳多批对照，§659 已核对 30 个分钟点、end 和离开路由后四次 idle。
+
+## 655. Console 外壳重挂载及侧栏悬停对照（2026-12-17）
+
+- [x] dee5df0d1，§654 同环境，/tmp/copaw-654.cIroNZ 下分别运行 node cycle.cjs、node native.cjs、node hover.cjs，日志同名 .log。先从聊天切到技能页，保留同一侧栏，再做五批，每批通过侧栏返回、切换 20 次、离开到技能页。cycle 每批卸载 5.5 秒后 Runtime、编辑器、reader、被测集合均归零，外壳保留 4 个计时器。累计接流和取消各 106 次，发送、停止、迟到通知均 0。第 1–5 批堆为 84.74、85.67、86.04、86.49、86.74 MB，含探针包装对象。
+- [x] CDP Memory.getDOMCounters 的 document/节点/JS 监听器在 cycle 首次悬停点击后从 4/1325/404 变为 5/1379/670，后五批一致。native 用 DOM click 避开鼠标移动，全程与额外静置 30 秒均为 4/1325/404。hover 在技能页不打开聊天，单独悬停第一条移开后为 5/1353/537，第二条后为 5/1379/670，再交替两次且静置 15 秒仍相同。两条记录足以复现增量，不能外推到任意多条。
+- [ ] 另跑 node heap.cjs 去除集合和编辑器等弱引用采集，比较第 1、5 批堆快照，增量前列为指令与字节码。该轮部分采样有 953 个监听器，另一些为 670，未确定短时波动原因。未据此认定所有全局资源完全释放。
+
+## 656. Console 全局外壳带草稿恢复（2026-12-17）
+
+- [x] dee5df0d1，§654 环境。/tmp/copaw-654.cIroNZ 下 node recovery.cjs，模拟 ReadableStream.error，点击恢复连接 20 次，每次等待回答显示 startxx 并检查编辑器仍有 QA654 draft。首次离开聊天页 6.5 秒后仍有一个编辑器弱引用可达，Runtime 和 reader 已归零。
+- [x] node mark.cjs 加编辑器标记寻找保留路径，采堆前已经归零。node batches.cjs 同一外壳连续五批各 20 次，100 次均保留草稿，启动接流 5 次、手动恢复 100 次、离开取消 5 次，普通发送、停止和迟到通知均 0。五批卸载后 6.5 秒、9.5 秒及最终静置的 Runtime、编辑器、reader 均为零，外壳留 4 个计时器。同名 .log 存本机。
+- [ ] 首次编辑器残留未复现，未定位持有者。属于合成传输验证，未断开用户网络。
+
+## 657. 侧栏监听器规模对照及新版 SDK 隔离（2026-12-17）
+
+- [x] dee5df0d1，沿用 §654 环境，/tmp/copaw-654.cIroNZ 运行 node many.cjs。模拟 14 条记录，技能页初始 440 个 JS 监听器，逐条悬停并移开后 2302 个，平均每条新增 133。重复一轮静置后仍为 2302，折叠分组后降至 397。针对挂载行的常驻成本，未据此认定无界泄漏。
+- [x] 120 条记录时 virtual.cjs 向下滚动已触底，排除该次跨窗口证据。改用 node up.cjs 向上滚动，九个窗口分别悬停八条不同记录，合计 72 条。首屏 1537 个监听器，中间七屏均 1697，末屏 1696，再滚动静置后 866，折叠后 397。与 SidebarSessionList 的虚拟行卸载行为一致，未改侧栏。
+- [x] node sdk3.cjs，真实 Console 入口和插件加载器，模拟 frontend_plugin 列表、入口脚本与历史工具结果。在 Playwright 请求层禁止 @agentscope-ai/chat 的 Vite 主模块与子路径。模拟插件加载一次，c0、c1 分别确认问题、输入相应草稿、展开执行过程并断言看到 QA654_RESULT，两次公开 host.getCurrentSessionId() 返回 shared，离开后 null。新版路径未请求被拦模块。最后单独导入 LegacyConversationPage 做阳性对照，主模块及 ChatAnywhereSessionsContext 两个请求被拦，符合预期。日志 sdk3.log。首轮 sdk.cjs 对回答节点的等待超时，sdk2.cjs 改看实际页面后在 sdk3 增加上述断言。
+- [ ] 仅证明所测浏览器运行路径。未删除 SDK、未证明卸载后的编译，也不代表现场安装插件组合、媒体下载或只读查看器全部已验。
+
+## 658. 屏蔽原版 SDK 后的媒体与只读路径（2026-12-17）
+
+- [x] dee5df0d1，§657 同一浏览器拦截策略，/tmp/copaw-654.cIroNZ 下 node image.cjs，日志 image.log。真实 Console 新版消息行，模拟历史内提供空白 PNG 与 probe.txt。点击后大图 naturalWidth 为 300，Escape 后可见预览归零。通过下载按钮收到 probe.txt，Playwright 校验内容等于 QA654 FILE BODY，测试下载已删除。
+- [x] 转到技能页后在同一文档独立挂载 ReadOnlyConversationViewer 与 InboxExecutionViewer，使用实际默认传输和模拟 API。首次与点击刷新后都显示 QA654 CHILD 与 QA654 INBOX。记录到 GET /chats/child/messages 和 GET /console/inbox/traces/r 各两次，以及全局推送和列表 GET。未观察到写请求，查看器无编辑器，未进入可能标记已读的收件箱详情。该轮没有 SDK 拦截命中或 pageerror。
+- [ ] 仅验证查看器组件及当前浏览器路径，未验证真实样本、完整入口归属或移除依赖后的类型编译。
+
+## 659. Console 外壳下持续流与离开聊天页后的回收（2026-12-17）
+
+- [x] §654 正式轮 dee5df0d1，/tmp/copaw-654.cIroNZ/shell.log 正常退出。Python 核对第 20→1820 秒、30 个分钟点、end 与离开后五个采样点。全程同一侧栏分组 DOM 节点仍连接。最后一轮共 17682 个 x（含切换时的确认字符），连同 start 正文长 17687。每个分钟点和 end 均验证回答 DOM 含全部预期文本，运行时长度正确。
+- [x] 分钟点均为 657 个页面元素、6 个被测计时器、各一个编辑器、Runtime 和 reader。强制 GC 后堆 86.15–88.12 MB，结束 86.39 MB，含切换的采样峰值 138.13 MB。累计 102 次接流（预热、从技能页返回及 100 次切换），离开后取消共 102 次。无普通发送、误停、身份错配或迟到通知。
+- [x] 保留外壳并转到 /skills，约 3 秒的 left 和随后四次 idle 均为 0 个可达被测 Runtime、编辑器、reader、消息 article、Blob URL 和被测集合，外壳计时器恢复到基线 4 个，发布数保持 22469。四次 idle 堆 84.88、84.88、84.70、84.70 MB。末次高于首次访问技能页的 79.84 MB。鼠标仍在侧栏项，CDP 计 1381 个节点及 683 个监听器，与 §655 hover1 采样一致，不能把全部堆差归因于悬停。
+- [ ] 结论限定为开发环境真实外壳、模拟 API、强制 GC 下的聊天页回收。日志每行最多 900 字符，长行只解析 cache 前的完整字段，不能逐项核实流中全部集合明细；离开后空集合日志完整。未见 pageerror 或失败请求，控制台有 forwardRef、findDOMNode、useForm、Tooltip 警告。§655、656 所述偶发残留未定因。未测真实断网、生产构建或现场插件组合。FC31 暂停。
+
+## 660. 编辑器强引用阳性对照（2026-12-17）
+
+- [x] dee5df0d1，§654 隔离环境与模拟 API。在 /tmp/copaw-654.cIroNZ 执行 node trace.cjs editor，见 editor.log。复用 batches.cjs，四批各恢复 20 次，逐次核对 startxx 与草稿。离开后 6.5 秒编辑器计数 0、1、0、0，仅第二批故意保留 editor.elementHandle()。
+- [x] 第二批快照标记节点路径为 GC roots → Global handles → DevTools console → 编辑器 div。dispose 后再等 3 秒计数归零。最终接流 84、取消 4、计时器 4，Runtime、reader、发送、停止、迟到通知和身份错误均 0。
+- [ ] 证明自动化句柄足以制造同样现象。§656 首次样本无快照，不能回溯归因。今后自然复现时先采堆，等待条件只返回布尔值。
+
+## 661. 侧栏会话信息浮层监听器与销毁（2026-12-17）
+
+- [x] dee5df0d1，§654 环境，/tmp/copaw-654.cIroNZ 下 node trace.cjs、node listeners.cjs、node portal.cjs，分别见 trace.log、weak.log、portal.log。SessionItem/index.tsx:462 已设置 destroyOnHidden。首次悬停时 React preparePortalMount → listenToAllSupportedEvents 在浮层容器注册 130 个事件监听器。CDP 计容器 131 个（click 有额外监听），图标 IMG 有 load、error 两个，浮层显示时另有 transitionend、animationend，隐藏后这两个消失。两行移开后 404 → 537 → 670，重复第一行仍 670。
+- [x] 14 行样本移开 3.2 秒强制 GC 后容器、浮层、图片均已脱离 DOM，分别留 131、0、2 个监听器。标记堆快照显示会话行 React Fiber 的 memoizedState 可达容器，行 onMouseEnter 闭包的 popupEle 可达浮层及图片。折叠 3.2 秒后三个弱引用全部清空，监听器 397。独立 trace 轮两行重复悬停后 708，折叠后等待 50 ms 首次采样已为 397。14 行轮首次多出的 2 个全局计数未归因。
+- [x] 结合 §657 虚拟滚动，所测增量随已触发且仍挂载的行保留，行卸载后可回收。未见同一行反复触发导致持续累加。未修改业务代码。
+
+- [x] 补测 node focus.cjs（focus.log）。在技能页交替对两行调用 focus、blur 共六次，焦点及浮层标题逐次匹配。监听器从 440 到 575、708，后四次均 708，折叠后 397。仅程序聚焦，未验完整键盘遍历。
+
+## 662. 混合媒体与损坏音频重试（2026-12-17）
+
+- [x] dee5df0d1，§654 独立 Chrome，模拟 API 并沿用 §657 SDK 拦截。/tmp/copaw-654.cIroNZ 下 ffmpeg 生成 320×180、2 秒纯色 WebM。node media.cjs check.cjs 见 check2.log。真实新版消息同一行含 PNG、视频、损坏 WAV 和 TXT。1440×850、360×850 下视频静音播放超过 0.1 秒后点击音频重试，收到一次新音频错误并恢复重试按钮。原视频节点均播至 2 秒，页面与两条 article 横向溢出均 0。
+- [x] 窄屏通过 QwenPaw.chat.request.render 替换用户消息后媒体控件消失，dispose 后恢复视频、音频重试及附件链接。首轮 check.log 在第二个宽度重复绑定错误探针，已改为单次绑定后复跑。未测真实编码样本或实体移动设备。
+
+## 663. 技能频道与插件隐藏、替换及恢复（2026-12-17）
+
+- [x] dee5df0d1，沿用 §662 外壳与拦截，/tmp/copaw-654.cIroNZ 下 node skills.cjs matrix.cjs，见 matrix.log。1440×850、360×850 输入 /qa662，七个模拟技能精确出现未设频道、空数组、all、console、dingtalk+console 五项，仅 dingtalk 和已禁用 console 均未出现。下键、回车选入 /qa662-1，未发送。
+- [x] 两尺寸通过公开 QwenPaw.chat 分别对 requestActions、actions 的内置 copy 注册 null 并 dispose，主区域复制按钮计数均 2→1→2→1→2。分别替换 request、response 后匹配新正文，注销恢复 Question c0、start。草稿 QA draft 保留，普通发送、停止均 0。此处为浏览器注入合成注册，不代表现场插件组合、真实技能执行或真实频道配置。
+
+## 664. B12–B15 转换与归属复验（2026-12-17）
+
+- [x] dee5df0d1，/tmp/copaw-654.cIroNZ 下 mapping.log、scope.log。仓库根 .venv/bin/python -B stdin，临时 HOME 与 QWENPAW_WORKING_DIR，内存合成对象，无落盘会话或真实取消。B12 stamp_console_turn 对匹配的 console 用户消息分别传 ValueError("QA664")、ValueError()，均保存失败码，message 分别为 QA664、空串。此处使用 str(error)，未能确定 §256 真实异常进入此处前的内容。
+- [x] B13 同目录 node skills.cjs paths.cjs 见 paths.log，隔离 Chrome 直接调用 createFileTrigger.search，记录模拟 fetch。临时路径 /中文、首或尾空格均抛 PendingProjectPathError，零请求。Windows 盘符含内部空格和百分号、POSIX 内部空格均原样传头，各一次 tree。已有 c0 时即使暂存中文路径，project-dir 与 tree 均仅用 chatId 定位，未带临时路径头，返回一个候选。未实测 Windows 文件系统。
+- [x] B14 模拟 failed/0ms 与 interrupted/45ms，均带 is_error。HarnessSessionBridge._output_block 仅返回 type/id/name/output；_history_messages → Msg.model_validate → agentscope_msg_to_message 两例均变为外层 completed、内部 state=running，状态、耗时及错误标志丢失。与设计限制一致，无法凭前端还原。
+- [x] B15 调用实际 ToolCoordinator.cancel_running_for_session，用合成 _entries 及 AsyncMock.cancel 记录目标。同智能体同 session 的不同用户/聊天 0、1 和根匹配的子工具 4 均收到 force=True；其他智能体、其他 session、已转后台均排除，空 session 或 agent 返回 0。console.py 按 session 与 agent 取消工具，再按 chatId 停主执行。确认匹配范围风险，无真实误停证据。
+- [ ] B14、B15 如需修复须先确认后端方案，见设计同号条目。没有更改业务代码。
+
+## 665. 第三方历史显示与定向联合回归（2026-12-17）
+
+- [x] dee5df0d1，§654 隔离外壳，/tmp/copaw-654.cIroNZ 下 node history.cjs，见 history.log。按 §664 转换后的关键字段模拟 codex 历史，外层 completed、内部 running 显示“执行结果待确认”，显式 interrupted 对照显示“已中断”。两条均展开看到 QA654_RESULT，保留各自草稿。没有调用真实第三方服务。
+- [x] console 下 node node_modules/vitest/vitest.mjs run --maxWorkers=1 --reporter=verbose 加各组测试路径。上述临时目录各日志的 ✓ 行保留文件与用例名。reg663.log 为 ChatNext、会话运行时、只读、插件、时间线、命令和文件触发等 10 文件 579 项。包含 Composer 与插件换轮拒投、保留编辑器、未知回执按原身份核对。activation 经 conversation 测试覆盖，无独立 activation.test.ts。
+- [x] scope665.log 为审批、后台任务、执行传输及 Steer 10 文件 104 项，含过滤其他根和所有者、拒绝歧义审批与错误归属工具操作。inbox665.log 为 Inbox 页面与 useTraceViewer 2 文件 49 项，cron665.log 为 ViewCronSessionButton 1 文件 17 项。四组不重叠，共 23 文件 749 项通过。仅前端模拟回归，B08–10 服务端归属限制仍按设计保留。
+- [ ] 缺现场样本的项目跳过。FC31 继续暂停，未构建、未改默认值。
+
+## 666. B14 序列化与 B15 停止入口对照（2026-12-17）
+
+- [x] dee5df0d1，临时目录 /tmp/copaw-654.cIroNZ，HOME 指向该目录、QWENPAW_WORKING_DIR 指向其 qa 子目录，PYTHONPATH=src。根目录 .venv/bin/python -B stdin，见 probe666.log。仅内存合成对象，未连接真实会话。HarnessSessionBridge._msg_dump → Msg.model_validate → agentscope_msg_to_message 接受 success、error、denied、interrupted、running，直接写 failed 校验失败。块顶层 duration_ms、provider_type 被剔除；消息 metadata 可保留。Qoder _raw_history_items 将缺失 is_error 转为 False，字符串 "false" 转为 True，需先消除该歧义。
+- [x] 实际 post_console_chat_stop 和 ChatManager.get_chat_id_by_session，仓库、工具取消与任务停止用模拟对象。两个 console 用户 a、b 共享 shared，b 更新较晚。传 a 停主任务 a，传 shared 停 b，两次工具匹配参数完全相同。主任务返回 False、模拟工具取消数 1 时响应均为 stopped=True。未知 ID 不取消工具，仍向 tracker 传原 ID。结合 §664，主任务寻址与前台工具筛选需分别处理。
+- [x] 同环境 .venv/bin/python -B -m pytest -q -p no:cacheprovider，tests/unit 下 harnesses/test_session、test_session_gap_paths，tool_calls/test_coordinator_completion，app/routers/test_console_chat_stop、test_tool_calls_router、test_tool_calls_stream_headers，6 文件 51 项通过，base666.log。当前行为基线，不证明已修复。
+
+## 667. 工具块元数据、审批及轨迹边界（2026-12-17）
+
+- [x] dee5df0d1，§666 环境，meta667.log。工具结果块 metadata 内 provider_type=commandExecution、duration_ms=0 经 Msg JSON 序列化仍在，历史转换生成的 data 仅有 call_id、name、output、state。优先采用块内白名单，避免按全局 call_id 关联。
+- [x] B08–10 补验。console.py 审批列表可见 root_session_id、owner_agent_id、request_id，未给出持久聊天归属。tool_calls.py 的 list_calls 仍按 session 取列表。内存调用 _bounded_trace_meta，257 字符用户 ID 被压缩到 256，直接传该 256 字符短 ID 输出完全相同。不能依据此值唯一还原原用户。未访问真实收件箱。
+- [x] 同 §666 pytest 参数，tests/unit 下 portability/test_qoder_sessions、test_codex_rollout_reader，app/test_approval_scope、app/approvals/test_approval_races、runtime/test_approval_commands，5 文件 33 项通过，scope667.log。两批共 84 项，不计入 §665 前端数字。
+
+## 668. B14、B15 已确认修复方案（2026-12-17）
+
+用户已确认按 B15、B14 顺序实施。以下勾选表示已完成代码和对应隔离验证，未验实机与插件环境见 §669–670。FC31 暂停。
+
+### B15 限定停止目标
+
+- [x] app/routers/console.py 以当前 workspace 的 ChatSpec.id 为准。兼容 agents/tools/agent_management.py 现有以 session 代传 chat_id 的调用，仅对唯一匹配保留回退。共享 session 存在多个候选时先返回 409，工具和主任务均不触发；不改变 ChatManager 其他调用方的最近更新策略。无候选维持现有按原键查询 tracker 的行为，不扩大工具范围。
+- [x] 在服务端解析 chat.id 后绑定本次执行，经 Console 通道、runtime/runtime.py、hooks.py、builder.py 到 tool_calls/_middleware.py、_coordinator.py、_context.py。直属归属为 (agent_id, chat_id)，根归属为 (root_agent_id, root_chat_id)。根从已解析的顶层执行继承，多级子调用保持原根；跨代理由服务端验证父子关系，不信任前端提交的根 ID。无法证明根归属时留空。其他通道新增字段可空，保留现有 session 标识供日志及审批使用。
+- [x] Console 使用按聊天取消的独立入口，仅匹配直属或根二元组一致且 RUNNING 的工具，排除已转后台、其他聊天和缺归属的候选。保持先通知 cancel_event 再取消任务、最后按 chatId 停主执行。保留 stopped 原语义，建议在可能相关工具因缺归属被跳过时额外返回 tool_scope_incomplete=true 并记审计日志；新版接收该标记提示“部分工具归属不明，未停止”，继续按执行状态核实。原版可忽略新增字段。若要求完全不改前端，可仅保留服务端日志，但用户无法识别部分停止。
+- [x] 覆盖共享 session 不同用户/频道、跨智能体、根与多级子工具、后台化、归属缺失、唯一旧调用、歧义零副作用、主任务与工具分别停止。影响两版共用停止接口、子智能体级联取消及运行时上下文。旧执行可能无法精确取消工具，建议待在途任务结束再切换。不改后台任务控制、审批、历史或同聊天跨轮次停止协议（B01）。
+
+### B14 保留明确的工具结果与耗时
+
+- [x] runtime/backends/session.py 在 _output_block 和 _history_messages 共用同一套结果映射。仅处理结构化工具结果，明确中断写 interrupted，拒绝写 denied，失败或布尔 is_error=true 写 error，明确成功或布尔 is_error=false 写 success。冲突时优先中断、拒绝和失败；未知不补成功。外层 completed 仅代表消息传递完成。portability/providers/qoder_sessions.py 保留缺失与布尔值区别，非布尔忽略。Codex 导入只保留源数据确有的结构化字段，不解析命令输出。核对实时适配器同一语义。
+- [x] 工具块自身 metadata 保存受限的来源类型和耗时，仅接受有可信 provider_type 的非负安全整数毫秒，保留 0，排除 bool、负数、浮点和溢出。app/chats/utils.py 在第三方工具结果分支按块白名单回传，保留现有 state 与输出截断逻辑。沿用 executionEntries.ts 已支持的字段，无全局关联表、数据库迁移或额外接口。
+- [x] 实测追加、导入、序列化后重读和页面重开。覆盖错误、拒绝、中断、0ms、非法值、旧记录、同名工具和跨轮复用 ID。两版共享历史、只读轨迹和第三方导入需回归；原版核对兼容性，不承诺新增展示。旧历史已丢信息不回填，原生工具不改。回退后旧读取器可忽略新增 metadata，已写入的合法 state 仍保留。
+
+## 669. B15 按聊天停止前台工具（2026-12-17）
+
+- [x] 用户已确认 §668。dee5df0d1 工作树，先独立完成 B15。Console 使用解析后的 chat.id 绑定工具归属，通过 AgentRequest 和现有 HookContext.request 传给 builder，合并外部参数后重新绑定，未重复扩展 HookContext。前台跨智能体流式请求通过活跃父工具随机标记向同一协调器核实根二元组，不接受客户端指定根聊天。没有可验证的父工具时不推断外部根。插件原 session 取消入口保留。
+- [x] 旧 session 回退要求唯一，歧义 409；只取消明确匹配的直属或根前台工具，缺归属疑似匹配时记录并返回 tool_scope_incomplete，新版七种语言提示，保持 stopped 含义。覆盖同 session 不同聊天、其他智能体、子工具、后台化、伪造参数、过期标记和未知归属。未修改 B01 的跨轮协议。
+- [x] §666 隔离环境，.venv/bin/python -B -m pytest -q -p no:cacheprovider，tests/unit 下 app/chats/test_manager、app/routers/test_console_chat_{stop,reconnect,task,task_timeout}、tool_calls/test_coordinator_completion、agents/tools/test_agent_management、runtime/test_builder_helpers，8 文件 235 项通过。/tmp/copaw-654.cIroNZ/b15.log。
+- [x] console 下 node node_modules/vitest/vitest.mjs run --maxWorkers=1，ChatNext、transport/execution、runtime/execution、conversationLocales 共 4 文件 156 项通过；tsc -p tsconfig.app.json --noEmit、定向 ESLint 无诊断，git diff --check main 通过。日志 front669.log、types669.log、lint669.log。jsdom 有样式模拟警告。
+- [ ] 未操作真实会话、跨进程部署或实体设备。根委托需要同一活跃协调器，缺证据时只按可证实归属处理。未构建或提交。
+
+## 670. B14 第三方工具结果与耗时（2026-12-17 至 18）
+
+- [x] §669 独立验收后开始。dee5df0d1 工作树。runtime/backends/tool_result.py 统一映射追加和导入结果。明确中断、拒绝、失败优先，外层完成与正文均不判成功。Qoder 实时、SDK 历史与本地导入只认布尔 is_error。Codex 导入保留显式 status 和耗时。按当前块 metadata 存取可信来源和非负安全整数毫秒，第三方历史读取只附加这两个字段。没有数据库迁移，旧记录不回填。
+- [x] §666 隔离环境。项目虚拟环境缺 qoder_agent_sdk，PYTHONPATH 额外使用本机 uv 缓存内匹配 requirements 的 1.0.9，未安装依赖。修正测试读取时漏传 console 频道后，改业务代码前 red670sel.log 四项失败，含追加重读、导入和 Qoder 缺失或非法布尔。修复后均通过。
+- [x] /tmp/copaw-654.cIroNZ/final670.log，pytest 同 §666，tests/unit 下 agents/test_response_completion_integrity、runtime/backends/test_harness_runtime、app/chats/test_{msg_block_conversion,utils,attachment_history}、harnesses/test_session{,_gap_paths}、portability/test_{codex_rollout_reader,qoder_sessions,qoder_plugin_adapter}，以及 plugins/harness/{codex,qoder}/tests 下各自 test_*_harness.py。301 项通过，覆盖数据库重读、复用 ID、冲突状态、零耗时与非法值、原生消息不附加耗时、截断及插件事件。
+- [ ] 上述命令使用 -k 'not actual_zip and not migrated_session and not discovery_accounts' 排除 8 项。先前 red670core.log 中 Codex 缺 CLI、插件 ZIP，迁移续聊模拟 CodexProcess 缺 pid 导致依赖进程启动失败。对应 Qoder 三类场景也未签收。未构建或改动打包流程。
+- [x] 隔离 Chrome + 模拟 API，实际 _history_messages → Msg.model_validate → agentscope_msg_to_message 的 JSON 经 stdin 交给 node roundtrip.cjs。两会话分别刷新、展开，确认输出 QA654_RESULT 和各自草稿。roundtrip.log 中 failed/0ms 显示执行失败及 0.0 s，interrupted/2456ms 显示已中断及 2.5 s。未访问真实供应商。
+
+- [x] 2026-12-18，console 下 node node_modules/vitest/vitest.mjs run --maxWorkers=1 src/features/conversation/components/{ExecutionViewer,ConversationTimeline}.test.tsx src/pages/Chat，路径同时匹配 ChatNext，96 文件 1800 项通过，view670.log。与 §669 有重叠，不相加。含故意抛错的渲染器与 jsdom 样式警告。
+- [x] B15 同组后端最终复跑 235 项通过，b15final.log。node partial669.cjs 模拟部分停止，确认提示、保留草稿、仅向 c0 停止一次，零发送，离开后 reader、Runtime、编辑器归零，见 partial669.log。定向 Prettier、Flake8 F/E9、git diff --check main 通过。Black 79 行宽检查仅采纳本次修改相关的格式差异，未批量重排既有代码。
+
+## 671. 合并上游 main 与留存验证（2026-12-18）
+
+- [x] 用户确认优先合并。当前 unified-conversation-followup，HEAD dee5df0d1。git fetch --no-tags upstream main，git merge --no-commit --no-ff upstream/main，MERGE_HEAD 287dde136（比本地 main 5c3a05453 多 8 个提交）。442 个文件进入合并暂存区，未提交。保留合并前 39 文件备份 stash 1587e59dd；未跟踪 tool_result.py 始终在工作树，内容哈希 83b0b5ade。勿再次套用 stash。
+- [x] 唯一 Git 冲突为 test_console_chat_reconnect.py 的导入，两边均保留。恢复未暂存改动时手动对齐七个重叠文件，保留 B15 归属参数和上游 CancelledError 处理。首次恢复把新增测试插到相同断言处造成收集错误，已移回文件末尾。记录前核对合并前后未暂存变更行集合（忽略前导缩进）一致，未合并索引条目 0。
+- [x] 合并前用 Vite 内存加载 5c3a05453 的原版页面、SDK 生命周期及提交保护测试，198 通过、9 失败。main 的取消、视频和 TTL 选测 10 通过、21 失败。另将取消用例在内存改为 B15 按聊天停止，6 项失败，单工具和双工具分别记录 [0,0]、[0,1,0,1]，串行超时。日志 /tmp/copaw-654.cIroNZ 下 main672.log、main673.log、chat673.log。未写入项目测试源码。
+- [x] 合并后 §669 后端组加 test_response_completion_integrity、test_react_agent_media_strip、test_model_capability_cache，465 项通过；按聊天停止的 6 项内存对照另全部通过（mergedpy.log、mergedchat.log）。console 下 Vitest --maxWorkers=1 覆盖 chat-submit-guard-plugin、ChatPage.coverage、sdkSessionLifecycle.integration、ChatNext、runtime/execution、conversationLocales，6 文件 370 项通过，tsc -p tsconfig.app.json --noEmit 成功（mergedfront.log、mergedtypes.log）。未实机验证 Windows 或桌面 PATH。
+
+- [x] 补测 app/test_base_path、cli/test_cli_api_base_path、harnesses/test_session 与 test_session_gap_paths、portability/test_codex_rollout_reader 与 test_qoder_sessions、app/chats/test_msg_block_conversion，218 项通过（more671.log）。另跑上游变更中的其余 14 个前端文件 213 项通过，vite.config.test.ts 仅读配置与转换样例 HTML，11 项通过（upstream671.log、config671.log）。git diff --check main、git diff --check upstream/main、git diff --cached --check 通过。
+
+## 672. 插件环境补验（2026-12-18）
+
+- [x] §671 同工作树。在 /tmp/copaw-654.cIroNZ 使用 uv pip install --no-build --no-deps --target sdk671 临时加载 PyPI 预编译 openai-codex 和 openai-codex-cli-bin 0.144.4，未修改项目依赖。配合 §670 Qoder SDK 1.0.9 缓存，临时 HOME、工作区及密钥目录。禁用测试期间依赖联网和构建。此前缩小 Codex 子进程模拟范围的探针遇到依赖缺失，结果不计入通过数。
+- [x] .venv/bin/python -B -m pytest -q -p no:cacheprovider plugins/harness/{codex/tests/test_codex_harness,qoder/tests/test_qoder_harness}.py -k 'discovery_accounts or migrated_session'。原始测试未打补丁，6 通过、19 未选（vendor671.log）。两类 CLI 随包文件发现、模拟账号及模型、console 与空频道下两轮续聊及重开绑定通过。插件传输为测试夹具，不代表真实供应商。
+- [ ] dist/plugins/harness 不存在，两个 actual_zip 测试暂缓，未构建。FC31 暂停。
+
+## 673. 推送已有提交与多路径输入法验收（2026-12-18）
+
+- [x] git push origin HEAD:refs/heads/unified-conversation-followup，git ls-remote 复核远端 dee5df0d1d2db1935eff40683f67004a4bd09b84。仅包含已有提交。§671 合并仍待提交，B14、B15 和交接文档保留本地。
+- [x] 当前工作树含 MERGE_HEAD 287dde136。沿用 §654 独立 Chrome、真实 Console 外壳、全模拟 API。/tmp/copaw-654.cIroNZ 下 node ime673.cjs 分别不传参数、传 /qa673、/qa673/console，见 ime673.log、mount673.log、alias673.log。通过拦截导航响应注入挂载路径，三种路径均从 c0 切 c1，刷新后仍在正确前缀且显示 Question c1。
+- [x] 每条路径均在 1440×850、360×850 用 CDP imeSetComposition 和 insertText 连续组合 ni、hao，每次组合中派发 isComposing、229 的 Enter，结束后紧接普通 Enter。共 12 次尾随 Enter 被拦截，六组编辑器内容均为“你好”，焦点保留，普通发送和停止均 0。仅模拟键盘事件，未验证系统候选框与 Safari。
+- [x] console 下 Vitest --maxWorkers=1，conversation-host、speech、attachments、steer、useSteerSync、SteerReceipts、hostSdk/chatSubmit，共 11 文件 192 项通过，见 host673.log。
+
+## 674. 合并后语音输入与已验收改动提交（2026-12-18）
+
+- [x] 当前工作树，§673 同环境，node voice674.cjs，见 mic674.log。独立 Chrome 使用虚拟音频设备和隔离上下文的 microphone 权限，未访问物理麦克风。拒绝授权时提示无法访问麦克风并保留 draft674。改为允许后取消录音，草稿不变且无转写请求。再次录音结束后提交 2026 字节，模拟返回 QA674，草稿为 draft674QA674。第三次录音结束后切到 c1，再返回迟到文本，600ms 后新编辑器仍为空。三条轨道均 ended，无普通发送或停止。初次探针的 audioCapture 权限名不适用于该命令，已修正。
+- [x] 用户随后明确授权提交已验证改动和 main 合并。合并提交 4070fd43f（父提交 dee5df0d1、287dde136），B15 cf681bd09，B14 f3fd6fe90。§671、673 的待提交状态已更新，不再恢复合并前的备份。FC31 暂停，未构建。
