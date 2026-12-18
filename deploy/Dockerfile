@@ -10,6 +10,7 @@ FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS console-builder
 WORKDIR /app
 COPY console /app/console
 COPY src/qwenpaw/plugins/frontend /app/src/qwenpaw/plugins/frontend
+COPY plugins/bundle/computer-use/frontend/src/locale.ts /app/plugins/bundle/computer-use/frontend/src/locale.ts
 RUN cd /app/console && npm ci --include=dev && NODE_OPTIONS=--max-old-space-size=6144 npm run build
 
 # Alias for uv binary so COPY --from can reference a build-arg image.
