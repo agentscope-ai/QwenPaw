@@ -93,6 +93,12 @@ from ...providers.provider_manager import ProviderManager
 from ...plugins.registry import PluginRegistry
 from ...modes.catalog import resolve_loop_mode
 from ...utils.io_utils import run_sync_io
+from ..context.scroll.serialize import (
+    HeadlineDeltaState,
+    flush_headline_delta,
+    strip_headline,
+    strip_headline_delta,
+)
 from .meta import (
     ACP_APPROVAL_EXPIRES_AT_META_KEY,
     ACP_EPHEMERAL_META_KEY,
@@ -231,6 +237,7 @@ class _EnvelopeTracker:
         self._reasoning_msg_ids: set[str] = set()
         self._streamed_text_msg_ids: set[str] = set()
         self._active_tool_calls: dict[str, str] = {}
+        self._headline_stream_states: dict[str, HeadlineDeltaState] = {}
 
     @staticmethod
     def _tool_raw_input(data: dict[str, Any]) -> Any:
@@ -280,6 +287,22 @@ class _EnvelopeTracker:
                 return []
             if msg_id in self._reasoning_msg_ids:
                 return [update_agent_thought(text_block(text))]
+            if is_delta:
+                index = int(getattr(event, "index", 0) or 0)
+                stream_key = f"{msg_id or ''}:{index}"
+                state = self._headline_stream_states.get(
+                    stream_key,
+                    HeadlineDeltaState(),
+                )
+                text, state = strip_headline_delta(text, state=state)
+                if state.suppressing or state.pending:
+                    self._headline_stream_states[stream_key] = state
+                else:
+                    self._headline_stream_states.pop(stream_key, None)
+            else:
+                text = strip_headline(text) or ""
+            if not text:
+                return []
             return [update_agent_message(text_block(text))]
 
         if obj == "message":
@@ -353,6 +376,16 @@ class _EnvelopeTracker:
             return []
 
         return []
+
+    def flush_headlines(self) -> list[Any]:
+        """Release buffered non-headline prefixes once the stream ends."""
+        updates: list[Any] = []
+        for stream_key in list(self._headline_stream_states):
+            state = self._headline_stream_states.pop(stream_key)
+            text = flush_headline_delta(state)
+            if text:
+                updates.append(update_agent_message(text_block(text)))
+        return updates
 
 
 class QwenPawACPAgent(Agent):
@@ -975,6 +1008,8 @@ class QwenPawACPAgent(Agent):
                 outcome = (f"error", exc)
             finally:
                 if not consumer_stopped:
+                    for upd in tracker.flush_headlines():
+                        await queue.put(("update", upd))
                     _finish(*outcome)
 
         with capture_turn_token_counts() as token_counts:
