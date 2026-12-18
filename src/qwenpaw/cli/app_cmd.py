@@ -191,15 +191,19 @@ def app_cmd(
 
         ensure_local_runtime_initialized()
 
-    configure_server_process(
-        host,
-        port,
-        log_level,
-        hide_access_paths,
-        reload=reload,
-    )
-    _warn_if_auth_off_non_loopback_bind(host, port)
-    install_shutdown_handlers()
+    def prepare_server(bound_port: int) -> None:
+        configure_server_process(
+            host,
+            bound_port,
+            log_level,
+            hide_access_paths,
+            reload=reload,
+        )
+        _warn_if_auth_off_non_loopback_bind(host, bound_port)
+        install_shutdown_handlers()
+
+    if port != 0 or reload:
+        prepare_server(port)
 
     # This is launcher-owned state, not request-supplied restart arguments.
     # Supervisor supplies native process metadata and owns its child's restart.
@@ -242,6 +246,13 @@ def app_cmd(
         if config.should_reload:
             with config.bind_socket() as sock:
                 ChangeReload(config, target=server.run, sockets=[sock]).run()
+        elif port == 0:
+            # Relay and channel ingress need the port before lifespan starts.
+            # Pass the same socket to ApiServer so it cannot be reassigned.
+            with config.bind_socket() as sock:
+                config.port = sock.getsockname()[1]
+                prepare_server(config.port)
+                server.run(sockets=[sock])
         else:
             server.run()
     except KeyboardInterrupt:

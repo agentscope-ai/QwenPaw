@@ -2,7 +2,75 @@
 """Integration smoke tests for app startup and console."""
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+import textwrap
+
 import pytest
+
+from tests.integration.helpers import app_startup_wait_timeout
+
+
+@pytest.mark.integration
+@pytest.mark.p1
+def test_standalone_port_zero_uses_listener_for_local_clients(
+    isolated_home,
+) -> None:
+    """Check live startup state in a fresh CLI process, not just config.json."""
+    script = textwrap.dedent(
+        """
+        import httpx
+        import uvicorn
+        from qwenpaw.cli.main import cli
+
+        async def check_listener(server):
+            from qwenpaw.app._app import app
+            from qwenpaw.app.server_context import server_port
+            from qwenpaw.config.utils import load_config
+
+            port = server.servers[0].sockets[0].getsockname()[1]
+            url = f"http://127.0.0.1:{port}"
+            async with httpx.AsyncClient(trust_env=False) as client:
+                assert (await client.get(url + "/api/version")).status_code == 200
+            await app.state.market_ready.wait()
+            assert load_config().last_api.port == port
+            assert server_port(app) == port
+            assert app.state.channel_ingress.host_port == port
+            assert app.state.platform_connection._local_api._endpoint()[0] == url
+            print("listener verified", port)
+
+        uvicorn.Server.main_loop = check_listener
+        cli(["app", "--host", "127.0.0.1", "--port", "0"])
+        """,
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env={
+            **{
+                key: os.environ[key]
+                for key in ("PATH", "PYTHONPATH", "SYSTEMROOT", "TEMP", "TMP")
+                if key in os.environ
+            },
+            "HOME": str(isolated_home),
+            "USERPROFILE": str(isolated_home),
+            "QWENPAW_DEPENDENCY_STATE_DIR": str(isolated_home / "locks"),
+            "QWENPAW_WORKING_DIR": str(isolated_home / "working"),
+            "QWENPAW_SECRET_DIR": str(isolated_home / "secret"),
+            "QWENPAW_BACKUP_DIR": str(isolated_home / "backups"),
+            "QWENPAW_RUNNING_IN_CONTAINER": "true",
+            "QWENPAW_AUTH_ENABLED": "false",
+            "QWENPAW_TELEMETRY_DISABLED": "1",
+            "PYTHONIOENCODING": "utf-8",
+        },
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=app_startup_wait_timeout(),
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "listener verified" in result.stdout
 
 
 @pytest.mark.integration
