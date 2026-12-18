@@ -5040,7 +5040,9 @@
         "cpuLimit": "CPU 核数",
         "memoryLimit": "内存（MB）",
         "pidsLimit": "最大进程数",
-        "shmSize": "共享内存（MB）"
+        "shmSize": "共享内存（MB）",
+        "gpu": "GPU 透传",
+        "gpuHint": "允许托管容器使用 NVIDIA GPU（需要在宿主机上安装 NVIDIA Container Toolkit）。"
       },
       "quotas": {
         "title": "全局运行容量",

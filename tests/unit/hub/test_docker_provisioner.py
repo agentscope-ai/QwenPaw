@@ -188,7 +188,11 @@ def test_engine_model_access_rejects_unusable_gateway(
         provisioner.model_network().url(43123)
 
 
-def _configure(provisioner: DockerRuntimeProvisioner) -> None:
+def _configure(
+    provisioner: DockerRuntimeProvisioner,
+    *,
+    gpu: bool = False,
+) -> None:
     provisioner.configure(
         {
             "source": "docker_hub",
@@ -198,6 +202,7 @@ def _configure(provisioner: DockerRuntimeProvisioner) -> None:
             "memory_limit_mb": 3072,
             "pids_limit": 512,
             "shm_size_mb": 256,
+            "gpu": gpu,
         },
     )
 
@@ -248,6 +253,7 @@ def test_container_launch_applies_persistence_security_and_limits(
     assert launch["mem_limit"] == "3072m"
     assert launch["pids_limit"] == 512
     assert launch["shm_size"] == "256m"
+    assert "device_requests" not in launch
     assert launch["security_opt"] == ["no-new-privileges:true"]
     environment = launch["environment"]
     assert isinstance(environment, dict)
@@ -267,6 +273,56 @@ def test_container_launch_applies_persistence_security_and_limits(
     assert volumes[str(running.working_dir)]["bind"] == "/data/member"
     assert running.metadata["docker"]["image_id"] == ("sha256:resolved-image")
     assert running.metadata["docker"]["boundary_mode"] == "token"
+
+
+def test_container_launch_requests_nvidia_gpu_when_enabled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _DeviceRequest:
+        def __init__(self, **kwargs: object) -> None:
+            self.kwargs = kwargs
+
+    monkeypatch.setattr(
+        docker_module,
+        "docker",
+        SimpleNamespace(
+            types=SimpleNamespace(DeviceRequest=_DeviceRequest),
+        ),
+    )
+    client = _FakeClient()
+    provisioner = DockerRuntimeProvisioner(tmp_path, client=client)
+    _configure(provisioner, gpu=True)
+    monkeypatch.setattr(
+        provisioner,
+        "_wait_until_ready",
+        lambda *_: "token",
+    )
+
+    provisioner.start(
+        _record(tmp_path),
+        {"QWENPAW_RUNTIME_INTERNAL_TOKEN": "runtime-token"},
+    )
+
+    device_requests = client.containers.run_kwargs["device_requests"]
+    assert isinstance(device_requests, list)
+    assert len(device_requests) == 1
+    assert device_requests[0].kwargs == {
+        "count": -1,
+        "capabilities": [["gpu"]],
+    }
+
+
+def test_gpu_device_requests_require_docker_sdk(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(docker_module, "docker", None)
+    provisioner = DockerRuntimeProvisioner(tmp_path)
+    _configure(provisioner, gpu=True)
+
+    with pytest.raises(RuntimeError, match="NVIDIA GPU passthrough"):
+        provisioner._resource_limits()
 
 
 def test_pinned_runtime_uses_saved_image_id_after_policy_change(

@@ -20,6 +20,7 @@ export interface SettingsFormValues {
   dockerMemoryLimitMb?: number;
   dockerPidsLimit?: number;
   dockerShmSizeMb: number;
+  dockerGpu: boolean;
   maxRunningRuntimes?: number;
   ipBlacklist: string[];
   trustedProxyIps: string[];
