@@ -20,7 +20,10 @@ import logging
 from typing import Any, Optional
 
 from fastapi import HTTPException, Request
+from starlette.routing import get_route_path
 
+from ..app.chats.session import SafeJSONSession
+from ..constant import WORKING_DIR
 from .context import PawAppContext
 
 logger = logging.getLogger(__name__)
@@ -51,7 +54,7 @@ def _extract_app_id_from_request(request: Request) -> str:
 
     # Priority 3: parse URL path /api/{app_id}/...
     # Real PawApp routes registered by PawApp.register() are /api/{app_id}/...
-    parts = request.url.path.split("/")
+    parts = get_route_path(request.scope).split("/")
     if len(parts) >= 3 and parts[1] == "api" and parts[2]:
         return parts[2]
 
@@ -59,15 +62,11 @@ def _extract_app_id_from_request(request: Request) -> str:
 
 
 def _get_session(request: Request) -> Any:
-    """Get or create a SafeJSONSession for PawApp storage."""
-    # pylint: disable=unused-argument
-    try:
-        from ..app.chats.session import SafeJSONSession
-        from ..constant import WORKING_DIR
-
-        return SafeJSONSession(save_dir=str(WORKING_DIR))
-    except Exception:
-        return None
+    """Keep app KV shared across agents in its original storage root."""
+    session = getattr(request.app.state, "session", None)
+    if session is not None:
+        return session
+    return SafeJSONSession(save_dir=str(WORKING_DIR))
 
 
 def _build_ctx(

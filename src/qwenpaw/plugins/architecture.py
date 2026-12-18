@@ -4,9 +4,17 @@
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .dependency_requirements import (
+    resolve_optional_dependencies,
+    validate_optional_dependencies,
+)
+
+if TYPE_CHECKING:
+    from .execution_backend import BackendBinding
 
 
 class PluginType(str, Enum):
@@ -31,6 +39,9 @@ class PluginType(str, Enum):
     CHANNEL = "channel"
     """Registers a custom messaging channel."""
 
+    HUB = "hub"
+    """Registers a Skill marketplace source."""
+
     MEMORY = "memory"
     """Registers a memory backend required before workspace startup."""
 
@@ -53,6 +64,24 @@ class PluginEntryPoints(BaseModel):
 
     frontend: Optional[str] = None
     backend: Optional[str] = None
+    descriptor: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _validate_descriptor(self):
+        if self.descriptor is None:
+            return self
+        path = str(self.descriptor)
+        if (
+            path != path.strip()
+            or "\\" in path
+            or ":" in path
+            or any(part in {"", ".", ".."} for part in path.split("/"))
+            or not path.endswith(".json")
+        ):
+            raise ValueError(
+                "descriptor must be a canonical relative JSON path",
+            )
+        return self
 
 
 def _coerce_manifest_str(value: Any) -> str:
@@ -119,6 +148,36 @@ class QwenPawVersionConstraint(BaseModel):
     max: Optional[str] = None
 
 
+class CliDeclaration(BaseModel):
+    """Static mount metadata; Click owns parameters and command behavior."""
+
+    id: str = Field(min_length=1)
+    path: tuple[str, ...] = Field(min_length=1)
+    kind: Literal["command", "group"] = "command"
+    help: str = ""
+    requires: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_path(self):
+        if any(
+            not part
+            or part.startswith("-")
+            or part in {".", ".."}
+            or any(c.isspace() or c in "/\\" for c in part)
+            for part in self.path
+        ):
+            raise ValueError("cli.path must contain command names")
+        return self
+
+
+class ExtensionDeclaration(BaseModel):
+    """A named contribution to a host contract with optional requirements."""
+
+    point: str = Field(min_length=1)
+    id: str = Field(min_length=1)
+    requires: tuple[str, ...] = ()
+
+
 class PluginManifest(BaseModel):
     """Plugin manifest definition.
 
@@ -146,12 +205,88 @@ class PluginManifest(BaseModel):
     description_i18n: Dict[str, str] = Field(default_factory=dict)
     author: str = ""
     entry: PluginEntryPoints = Field(default_factory=PluginEntryPoints)
+    cli: tuple[CliDeclaration, ...] = ()
+    extensions: tuple[ExtensionDeclaration, ...] = ()
     dependencies: List[str] = Field(default_factory=list)
+    optional_dependencies: Dict[str, List[str]] = Field(default_factory=dict)
     min_version: str = "0.1.0"
     max_version: Optional[str] = None
     qwenpaw_version: Optional[QwenPawVersionConstraint] = None
+    sdk: Optional[Dict[str, Any]] = None
     meta: Dict[str, Any] = Field(default_factory=dict)
     plugin_type: PluginType = PluginType.GENERAL
+
+    @property
+    def registration_dependency_groups(self) -> tuple[str, ...]:
+        """Groups installed for this plugin's public CLI and extensions."""
+        return tuple(
+            dict.fromkeys(
+                name
+                for declaration in (*self.cli, *self.extensions)
+                for name in declaration.requires
+            ),
+        )
+
+    def declares_extension(self, point: str) -> bool:
+        """Select a host contract without importing contribution code."""
+        return any(item.point == point for item in self.extensions)
+
+    @model_validator(mode="after")
+    def _validate_optional_dependencies(self):
+        validate_optional_dependencies(self.optional_dependencies)
+        for declaration in (*self.cli, *self.extensions):
+            resolve_optional_dependencies(
+                self.optional_dependencies,
+                declaration.requires,
+            )
+        capabilities = (self.sdk or {}).get("capabilities", ())
+        if self.optional_dependencies and (
+            not isinstance(capabilities, (list, tuple))
+            or "dependencies" not in capabilities
+        ):
+            raise ValueError(
+                "optional_dependencies require the dependencies SDK capability",
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_cli_contract(self):
+        # Pydantic resolves nested entry models before after-validators.
+        # pylint: disable=no-member
+        if not self.cli:
+            return self
+        caps = (self.sdk or {}).get("capabilities", ())
+        if not isinstance(caps, (list, tuple)) or not all(
+            isinstance(cap, str) for cap in caps
+        ):
+            raise ValueError("sdk.capabilities must be a list of names")
+        if "cli" not in caps or not self.entry.backend:
+            raise ValueError(
+                "cli declarations require cli capability and entry.backend",
+            )
+        if len({c.id for c in self.cli}) != len(self.cli):
+            raise ValueError("cli IDs must be unique within a plugin")
+        if len({c.path for c in self.cli}) != len(self.cli):
+            raise ValueError("cli paths must be unique within a plugin")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_extensions(self):
+        if not self.extensions:
+            return self
+        caps = (self.sdk or {}).get("capabilities", ())
+        if not isinstance(caps, (list, tuple)) or not all(
+            isinstance(cap, str) for cap in caps
+        ):
+            raise ValueError("sdk.capabilities must be a list of names")
+        if "extensions" not in caps or not self.entry.backend:
+            raise ValueError(
+                "extensions require extensions capability and entry.backend",
+            )
+        keys = [(item.point, item.id) for item in self.extensions]
+        if len(set(keys)) != len(keys):
+            raise ValueError("Extension contribution IDs must be unique")
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -198,6 +333,14 @@ class PluginManifest(BaseModel):
             entry_data["backend"] = legacy_entry_point
         data["entry"] = entry_data
 
+        if entry_data.get("descriptor") is not None:
+            try:
+                PluginType(data.get("type"))
+            except (ValueError, TypeError) as exc:
+                raise ValueError(
+                    "descriptor entry requires an explicit valid plugin type",
+                ) from exc
+
         # Resolve ``type``: explicit value wins; otherwise infer.  We
         # need the parsed entry/meta to infer, so do a light parse here.
         raw_type = data.get("type")
@@ -232,10 +375,21 @@ class PluginManifest(BaseModel):
 
 @dataclass
 class PluginRecord:
-    """Plugin record for loaded plugins."""
+    """Loaded source and execution state.
+
+    ``enabled`` is effective execution eligibility. ``global_enabled`` keeps
+    the user's enable intent when a backend temporarily blocks execution;
+    None preserves the effective flag for legacy manually constructed rows.
+    """
 
     manifest: PluginManifest
     source_path: Path
     enabled: bool
     instance: Optional[Any] = None
     diagnostics: List[str] = field(default_factory=list)
+    status: str = "active"
+    backend_binding: Optional["BackendBinding"] = field(
+        default=None,
+        repr=False,
+    )
+    global_enabled: Optional[bool] = None

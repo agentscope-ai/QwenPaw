@@ -9,6 +9,8 @@ ReMe's application/job framework.
 import asyncio
 from copy import deepcopy
 import hashlib
+import json
+from inspect import signature
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -19,6 +21,7 @@ from agentscope.message import Msg, TextBlock, ToolResultState
 from agentscope.tool import ToolChunk
 from jsonschema.exceptions import SchemaError, best_match
 from jsonschema.validators import validator_for
+from ...utils.json_schema import schema_validator
 
 from .action_provider import (
     MemoryActionProvider,
@@ -44,6 +47,7 @@ from .reme_inbox import (
     RESULT_JOB_NAMES,
     empty_result_body,
     emit_job_result,
+    report_tag_failures,
     result_title,
 )
 from .reme_reranker import (
@@ -57,6 +61,11 @@ from .reme_reranker import (
     rerank_and_cap_response,
     rerank_search_results,
 )
+from .reme_tags import (
+    MAX_MEMORY_TAG_QUERY_LENGTH,
+    list_tag_files,
+    require_healthy_tag_index,
+)
 from ..model_factory import create_model_and_formatter_async
 from ...app.inbox_store import append_event as append_inbox_event
 from ...app.crons.contracts import ServiceCronJob
@@ -67,14 +76,30 @@ from ...config.config import (
     update_agent_config_async,
     AgentProfileConfig,
     EmbeddingModelConfig,
+    ModelSlotConfig,
     RerankerConfig,
 )
 from ...exceptions import ProviderError
+from ...providers import ProviderManager
+from ...providers.fallback_chat_model import (
+    FallbackChatModel,
+    get_model_identity,
+)
 from ...utils.io_utils import run_sync_io
 
 if TYPE_CHECKING:
+    from agentscope.model import ChatModelBase
     from reme import ReMe
     from reme.application import Response
+
+
+def _supports_images(model: Any) -> bool:
+    return getattr(
+        getattr(model, "formatter", None),
+        "qwenpaw_supports_image",
+        False,
+    )
+
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +117,26 @@ _REME_LLM_ACTIONS = frozenset(
     {"auto_dream", "auto_memory", "daily_paper", "auto_fin"},
 )
 _HOST_MEMORY_ACTIONS: dict[str, MemoryActionSpec] = {
+    "list_tag_files": {
+        "description": "List memory files carrying one entity tag.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tag": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_MEMORY_TAG_QUERY_LENGTH,
+                },
+                "page": {"type": "integer", "minimum": 1},
+                "page_size": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                },
+            },
+            "required": ["tag"],
+        },
+    },
     "undo_reindex": {
         "description": (
             "Restore the embedding configuration associated with the "
@@ -100,7 +145,7 @@ _HOST_MEMORY_ACTIONS: dict[str, MemoryActionSpec] = {
         "parameters": {"type": "object", "properties": {}},
     },
 }
-_REQUIRED_REME_VERSION = "0.4.1.11"
+_REQUIRED_REME_VERSION = "0.4.2.0"
 
 
 def _consume_detached_task_result(task: asyncio.Task[Any]) -> None:
@@ -133,16 +178,33 @@ def _validate_reme_action_kwargs(
             f"{exc.message}",
         ) from exc
 
-    error = best_match(validator_type(schema).iter_errors(kwargs))
+    error = best_match(
+        schema_validator(schema, validator_class=validator_type).iter_errors(
+            kwargs,
+        ),
+    )
     if error is None:
         return
     location = "".join(f"[{part!r}]" for part in error.absolute_path)
     if location:
         location = f" at {location}"
-    raise ValueError(
+    message = (
         f"Invalid arguments for memory action '{action}'{location}: "
-        f"{error.message}",
+        f"{error.message}"
     )
+    if (
+        error.validator == "type"
+        and error.validator_value in ("array", "object")
+        and isinstance(error.instance, str)
+    ):
+        example = (
+            '["tag"]'
+            if error.validator_value == "array"
+            else '{"key":"value"}'
+        )
+        key = ".".join(map(str, error.absolute_path))
+        message += f" Use JSON in single quotes: {key}='{example}'."
+    raise ValueError(message)
 
 
 class _ReMeContractError(RuntimeError):
@@ -154,11 +216,17 @@ def _load_validated_reme_app() -> type:
     import reme  # type: ignore
     from reme import ReMe as ReMeApp  # type: ignore
     from reme.components.file_store import LocalFileStore  # type: ignore
+    from reme.steps.index.watch_changes import WatchChangesStep  # type: ignore
 
     if reme.__version__ != _REQUIRED_REME_VERSION:
         raise _ReMeContractError(
             "QwenPaw requires "
             f"reme-ai=={_REQUIRED_REME_VERSION}, found {reme.__version__}",
+        )
+    if "watch_mode" not in signature(WatchChangesStep.__init__).parameters:
+        raise _ReMeContractError(
+            "QwenPaw requires ReMe with watch_mode support. "
+            f"Reinstall reme-ai=={_REQUIRED_REME_VERSION} from PyPI.",
         )
     required = {
         "ReMe.run_job": getattr(ReMeApp, "run_job", None),
@@ -235,6 +303,7 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         agent_id = self.agent_id
         self._reme: "ReMe | None" = None
         self._reindex_lock = asyncio.Lock()
+        self._llm_job_lock = asyncio.Lock()
         self._lifecycle_writer_lock = asyncio.Lock()
         self._lifecycle_condition = asyncio.Condition()
         self._active_reme_jobs = 0
@@ -409,6 +478,7 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         return build_memory_guidance_prompt(
             agent_config.language,
             memory_search_enabled=cfg.memory_search_enabled,
+            memory_tags_enabled=cfg.auto_memory_generate_tags,
             daily_dir=getattr(cfg, "daily_dir", "memory"),
             digest_dir=getattr(cfg, "digest_dir", "digest"),
         )
@@ -417,6 +487,13 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         """Return ReMe Light memory configuration."""
         agent_config = load_agent_config(self.agent_id)
         return agent_config.running.reme_light_memory_config
+
+    def list_memory_tools(self) -> list:
+        """Add tag discovery when search and tag generation are enabled."""
+        tools = super().list_memory_tools()
+        if tools and self._load_memory_config().auto_memory_generate_tags:
+            tools.append(self.memory_list_tags)
+        return tools
 
     def list_cron_jobs(self) -> list[ServiceCronJob]:
         """Declare the scheduled maintenance jobs supported by ReMe."""
@@ -495,18 +572,201 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
             ),
         )
 
-    async def _update_qwenpaw_model(self) -> None:
-        """Reuse QwenPaw's active model in ReMe's default LLM component."""
-        if self._reme is None:
-            return
+    async def _update_qwenpaw_model(
+        self,
+        *,
+        require_image_support: bool = False,
+    ) -> "ChatModelBase | None":
+        """Inject the memory-writing model into ReMe's default LLM component.
 
-        model, _formatter = await create_model_and_formatter_async(
-            self.agent_id,
+        Uses the optional ``memory_model`` slot when configured, so memory
+        jobs (auto-memory / auto-dream / daily-paper / auto-fin) can run on
+        a lighter model than the agent's chat model.  Falls back to the
+        agent's main model when the configured slot is unavailable.
+        """
+        if self._reme is None:
+            return None
+
+        try:
+            agent_config = await load_agent_config_async(self.agent_id)
+        except Exception as exc:
+            # The factory already tolerates unreadable agent configuration
+            # and may still resolve a usable global model. Preserve that path.
+            logger.warning(
+                "Unable to read memory model config for agent '%s'; "
+                "using the default model factory: %s",
+                self.agent_id,
+                exc,
+            )
+            agent_config = None
+        memory_slot = (
+            await run_sync_io(self._memory_model_slot, agent_config)
+            if agent_config is not None
+            else None
         )
+        model_kwargs: dict[str, Any] = {
+            "agent_config": agent_config,
+            "require_image_support": require_image_support,
+            "resize_images_to_max_bytes": True,
+        }
+        try:
+            main_model, _ = await create_model_and_formatter_async(
+                self.agent_id,
+                **model_kwargs,
+            )
+        except Exception as exc:
+            if memory_slot is None:
+                raise
+            logger.warning(
+                "Main model unavailable for agent '%s'; trying the "
+                "dedicated memory model without a main-model fallback: %s",
+                self.agent_id,
+                exc,
+            )
+            main_model = None
+        model = main_model
+        if memory_slot is not None and (
+            main_model is None
+            or get_model_identity(main_model)
+            != (
+                memory_slot.provider_id,
+                memory_slot.model,
+            )
+        ):
+            try:
+                memory_model, _ = await create_model_and_formatter_async(
+                    self.agent_id,
+                    model_slot_override=memory_slot,
+                    **model_kwargs,
+                )
+            except Exception as exc:
+                if main_model is None:
+                    raise
+                # Provider SDKs can reject credentials during construction
+                # with ValueError, before model-call fallback exists.
+                logger.warning(
+                    "Memory model '%s:%s' unavailable; using the agent's "
+                    "main model for memory jobs: %s",
+                    memory_slot.provider_id,
+                    memory_slot.model,
+                    exc,
+                )
+            else:
+                memory_identity = get_model_identity(memory_model)
+                if (
+                    main_model is not None
+                    and memory_identity == get_model_identity(main_model)
+                ):
+                    # Provider aliases/case can resolve to the same primary.
+                    # Reuse its original chain and fallback-trigger policy.
+                    model = main_model
+                else:
+                    fallback = main_model
+                    if (
+                        fallback is not None
+                        and require_image_support
+                        and _supports_images(memory_model)
+                        and not _supports_images(fallback)
+                    ):
+                        # Never send memory images to a text-only main model.
+                        fallback = None
+                    if isinstance(fallback, FallbackChatModel):
+                        fallback = fallback.without_models({memory_identity})
+                    model = (
+                        FallbackChatModel(
+                            [memory_model, fallback],
+                            fallback_on_any_error=True,
+                        )
+                        if fallback is not None
+                        else memory_model
+                    )
         await self._reme.update_component(
             "as_llm",
             "default",
             model=model,
+        )
+        return model
+
+    async def _prepare_auto_memory_job(
+        self,
+        kwargs: dict[str, Any],
+    ) -> str:
+        """Inject the model, update image kwargs, and select the memory job.
+
+        The caller holds the LLM job lock through preparation and execution.
+        """
+        config = await run_sync_io(self._load_memory_config)
+        enabled = bool(config.auto_memory_include_images)
+        requested = kwargs.get("include_images", True) is not False
+        has_images = any(
+            isinstance(block, dict)
+            and isinstance(block.get("source"), dict)
+            and str(block["source"].get("media_type", "")).startswith("image/")
+            for message in kwargs.get("messages") or []
+            if isinstance(message, dict)
+            for block in message.get("content") or []
+        )
+        model = await self._update_qwenpaw_model(
+            require_image_support=enabled and requested and has_images,
+        )
+        # Inspect the exact job model, including its image-safe fallbacks.
+        supports_images = _supports_images(model)
+        kwargs["include_images"] = enabled and supports_images and requested
+        if has_images:
+            logger.info(
+                "ReMe auto-memory images: include_images=%s enabled=%s "
+                "model_supports_images=%s requested=%s model=%s",
+                kwargs["include_images"],
+                enabled,
+                supports_images,
+                requested,
+                getattr(model, "model_key", None)
+                or getattr(model, "model", "unknown"),
+            )
+        return (
+            "auto_memory_with_tags"
+            if config.auto_memory_generate_tags
+            else "auto_memory"
+        )
+
+    def _memory_model_slot(
+        self,
+        agent_config: AgentProfileConfig,
+    ) -> ModelSlotConfig | None:
+        """Return the configured memory-writing model slot, if any.
+
+        A bare model name (empty ``provider_id``) inherits the provider of
+        the agent's main model.  Returns ``None`` when no usable slot is
+        configured.
+        """
+        slot = agent_config.running.reme_light_memory_config.memory_model
+        if slot is None or not slot.model.strip():
+            if slot is not None:
+                logger.warning(
+                    "Ignoring unusable memory_model %r for agent '%s'",
+                    slot.model_dump(),
+                    self.agent_id,
+                )
+            return None
+        if slot.provider_id.strip():
+            return slot
+        active_model = agent_config.active_model
+        provider_id = active_model.provider_id if active_model else ""
+        if not provider_id:
+            # Inherit the saved provider, without validating the main model.
+            # In Hub mode that model may be stale while memory is healthy.
+            global_model = ProviderManager.get_instance().active_model
+            provider_id = global_model.provider_id if global_model else ""
+        if not provider_id:
+            logger.warning(
+                "Memory model '%s' has no provider and the agent's main "
+                "model does not resolve one; using the main model instead",
+                slot.model,
+            )
+            return None
+        return ModelSlotConfig(
+            provider_id=provider_id,
+            model=slot.model.strip(),
         )
 
     async def test_and_stage_embedding(
@@ -560,6 +820,7 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
     async def _run_reme_job(
         self,
         name: str,
+        /,
         *,
         needs_llm: bool = False,
         raise_on_error: bool = False,
@@ -598,6 +859,7 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
     async def _run_reme_job_unlocked(
         self,
         name: str,
+        /,
         *,
         needs_llm: bool = False,
         raise_on_error: bool = False,
@@ -608,9 +870,21 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
             logger.debug("ReMe job skipped; app not started: %s", name)
             return None
         try:
-            if needs_llm:
-                await self._update_qwenpaw_model()
-            response = await self._reme.run_job(name, **kwargs)
+            if needs_llm or name == "auto_memory":
+                # The injected LLM is shared by all ReMe jobs. Keep it stable
+                # through option selection and the complete job, including
+                # Auto-Tag's follow-up calls. Searches need no model lease.
+                async with self._llm_job_lock:
+                    job_name = name
+                    if name == "auto_memory":
+                        job_name = await self._prepare_auto_memory_job(kwargs)
+                    else:
+                        await self._update_qwenpaw_model()
+                    response = await self._reme.run_job(job_name, **kwargs)
+            else:
+                response = await self._reme.run_job(name, **kwargs)
+            if name in RESULT_JOB_NAMES:
+                report_tag_failures(response)
             await self._append_reme_job_result_to_inbox(
                 name,
                 response=response,
@@ -682,6 +956,7 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         query: str,
         max_results: int = 5,
         min_score: float = 0,
+        tags: list[str] | None = None,
         **kwargs: Any,
     ) -> ToolChunk:
         """Search memory files semantically.
@@ -704,6 +979,9 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
                 at 0 in normal use because ReMe search may mix BM25 and fused
                 scores with different scales, and raising it can hide valid
                 keyword matches.
+            tags (`list[str]`, optional):
+                Entity tags to filter by. Omit to search all memories;
+                use memory_list_tags to discover existing tag names.
 
         Returns:
             `ToolResponse`:
@@ -726,11 +1004,13 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
             else cap
         )
 
+        tag_filter: dict[str, Any] = {"tags": tags} if tags is not None else {}
         response = await self._run_reme_job(
             "search",
             query=query,
             limit=effective_limit,
             min_score=max(0.0, min_score),
+            **tag_filter,
         )
         if response is None:
             return _tool_chunk("ReMe is not started.", ok=False)
@@ -746,6 +1026,32 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         if not answer:
             answer = NO_MEMORY_RESULTS
         return _tool_chunk(answer, ok=response.success)
+
+    async def memory_list_tags(
+        self,
+        page: int = 1,
+        page_size: int = 100,
+    ) -> ToolChunk:
+        """List entity tags and file counts before filtering memory_search.
+
+        Args:
+            page (`int`): 1-based page number.
+            page_size (`int`): Number of tags per page, between 1 and 1000.
+        """
+        response = await self.run_action(
+            "list_tags",
+            page=page,
+            page_size=page_size,
+        )
+        if response is None:
+            return _tool_chunk("ReMe is not started.", ok=False)
+        answer = response.answer
+        text = (
+            answer
+            if isinstance(answer, str)
+            else json.dumps(answer, ensure_ascii=False)
+        )
+        return _tool_chunk(text, ok=response.success)
 
     # ── reranker helpers ──────────────────────────────────────────────
 
@@ -845,6 +1151,7 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
             messages=[message.model_dump(mode="json") for message in messages],
             session_id=_to_reme_session_id(session_id),
             memory_hint=str(kwargs.get("memory_hint") or ""),
+            include_images=kwargs.get("include_images") is not False,
         )
         if response is None:
             return ""
@@ -895,14 +1202,43 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
                 parameters,
                 kwargs,
             )
-            if action not in {"reindex", "undo_reindex"}:
-                return await self._run_reme_job(
-                    action,
-                    needs_llm=action in _REME_LLM_ACTIONS,
-                    raise_on_error=True,
-                    lifecycle_locked=True,
-                    **kwargs,
+            if action == "list_tag_files":
+                return MemoryActionResponse(
+                    success=True,
+                    answer=await list_tag_files(reme, **kwargs),
                 )
+            if action == "list_tags":
+                # ReMe 0.4.2.0 raises a plain RuntimeError from the tag index,
+                # so the route answered the list view with the old flat 503
+                # while the file view already carried the structured detail.
+                # Fail both entry points through the same dedicated error.
+                require_healthy_tag_index(reme)
+            if action not in {"reindex", "undo_reindex"}:
+                try:
+                    result = await self._run_reme_job(
+                        action,
+                        needs_llm=action in _REME_LLM_ACTIONS,
+                        raise_on_error=True,
+                        lifecycle_locked=True,
+                        **kwargs,
+                    )
+                except RuntimeError:
+                    if action == "list_tags":
+                        # The index can turn unhealthy between the pre-check
+                        # and the job. Re-check health instead of matching the
+                        # English exception text; unrelated failures stay on
+                        # the generic path.
+                        require_healthy_tag_index(reme)
+                    raise
+                if (
+                    action == "list_tags"
+                    and result is not None
+                    and not getattr(result, "success", True)
+                ):
+                    # ReMe's BaseJob can return success=False with the tag
+                    # index error in ``answer`` instead of raising it.
+                    require_healthy_tag_index(reme)
+                return result
 
         # Host-managed actions acquire the exclusive lifecycle lock and must
         # therefore run after releasing the ordinary ReMe job lease.

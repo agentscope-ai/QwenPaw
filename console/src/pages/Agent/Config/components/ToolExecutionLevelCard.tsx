@@ -1,63 +1,98 @@
-import { Card, Radio, Alert, Space, Typography } from "antd";
-import { Shield, CheckCircle, AlertTriangle, Ban } from "lucide-react";
+import { Card, Space } from "antd";
+import { useEffect, useState } from "react";
+import { request } from "@/api/request";
+import type { ThinkingView } from "@/features/thinking/types";
+import { Link } from "react-router-dom";
+import { Shield, ShieldCheck, ShieldQuestion, ShieldOff } from "lucide-react";
+import InlineHelp from "@/components/InlineHelp";
+import { PolicySelector } from "@/components/interaction/PolicySelector";
 import { useTranslation } from "react-i18next";
 import styles from "../index.module.less";
 
-const { Text, Paragraph } = Typography;
-
-export type ToolExecutionLevel = "STRICT" | "SMART" | "AUTO" | "OFF";
+export type ToolExecutionLevel = "STRICT" | "SMART" | "JEV" | "AUTO" | "OFF";
 
 interface LevelOption {
   value: ToolExecutionLevel;
   label: string;
   icon: React.ReactNode;
   description: string;
-  color: string;
 }
 
 interface ToolExecutionLevelCardProps {
+  agentId: string;
   value: ToolExecutionLevel;
   onChange: (level: ToolExecutionLevel) => void;
   disabled?: boolean;
 }
 
 export function ToolExecutionLevelCard({
+  agentId,
   value: level,
   onChange,
   disabled = false,
 }: ToolExecutionLevelCardProps) {
   const { t } = useTranslation();
+  const [availability, setAvailability] = useState<{
+    agentId: string;
+    configured: boolean | undefined;
+  }>();
+  const configured =
+    availability?.agentId === agentId ? availability.configured : undefined;
+
+  useEffect(() => {
+    setAvailability(undefined);
+    if (level !== "JEV") return;
+
+    const controller = new AbortController();
+    void request<Pick<ThinkingView, "decision_model_configured">>(
+      "/chats/thinking-default",
+      { headers: { "X-Agent-Id": agentId }, signal: controller.signal },
+    )
+      .then(({ decision_model_configured }) => {
+        if (!controller.signal.aborted) {
+          setAvailability({ agentId, configured: decision_model_configured });
+        }
+      })
+      .catch(() => {
+        // An unavailable status is not evidence of a missing configuration.
+      });
+    return () => controller.abort();
+  }, [agentId, level]);
 
   const levelOptions: LevelOption[] = [
     {
       value: "STRICT",
       label: t("agentConfig.toolExecutionLevel.strict"),
-      icon: <Ban size={18} />,
+      icon: <ShieldCheck size={18} />,
       description: t("agentConfig.toolExecutionLevel.strictDesc"),
-      color: "var(--app-error-text)",
     },
     {
       value: "SMART",
       label: t("agentConfig.toolExecutionLevel.smart"),
-      icon: <AlertTriangle size={18} />,
+      icon: <ShieldQuestion size={18} />,
       description: t("agentConfig.toolExecutionLevel.smartDesc"),
-      color: "var(--app-warning-text)",
+    },
+    {
+      value: "JEV",
+      label: t("agentConfig.toolExecutionLevel.jev"),
+      icon: <ShieldQuestion size={18} />,
+      description: t("agentConfig.toolExecutionLevel.jevDesc"),
     },
     {
       value: "AUTO",
       label: t("agentConfig.toolExecutionLevel.auto"),
       icon: <Shield size={18} />,
       description: t("agentConfig.toolExecutionLevel.autoDesc"),
-      color: "var(--app-info-text)",
     },
     {
       value: "OFF",
       label: t("agentConfig.toolExecutionLevel.off"),
-      icon: <CheckCircle size={18} />,
+      icon: <ShieldOff size={18} />,
       description: t("agentConfig.toolExecutionLevel.offDesc"),
-      color: "var(--app-success-text)",
     },
   ];
+
+  const selected = levelOptions.find((option) => option.value === level);
 
   return (
     <Card
@@ -66,60 +101,43 @@ export function ToolExecutionLevelCard({
         <Space>
           <Shield size={18} />
           {t("agentConfig.toolExecutionLevel.title")}
+          <InlineHelp>
+            <Space direction="vertical" size={8}>
+              <span>{t("agentConfig.toolExecutionLevel.alertMessage")}</span>
+              <span>
+                <strong>{selected?.label}：</strong>
+                {selected?.description}
+              </span>
+            </Space>
+          </InlineHelp>
         </Space>
       }
     >
-      <Alert
-        type="info"
-        message={t("agentConfig.toolExecutionLevel.alertMessage")}
-        style={{ marginBottom: 24 }}
-        showIcon
-      />
-
-      <Radio.Group
+      <PolicySelector
         value={level}
-        onChange={(e) => onChange(e.target.value as ToolExecutionLevel)}
+        onChange={onChange}
         disabled={disabled}
-        style={{ width: "100%" }}
-      >
-        <Space direction="vertical" size={16} style={{ width: "100%" }}>
-          {levelOptions.map((option) => (
-            <Card
-              key={option.value}
-              className={styles.levelOptionCard}
-              style={{
-                borderColor: level === option.value ? option.color : undefined,
-                borderWidth: level === option.value ? 2 : 1,
-                cursor: "pointer",
-                transition: "all 0.3s",
-              }}
-              onClick={() => !disabled && onChange(option.value)}
-              hoverable
-            >
-              <Radio value={option.value} style={{ width: "100%" }}>
-                <div style={{ marginLeft: 12 }}>
-                  <Space align="start" size={12}>
-                    <div style={{ color: option.color, marginTop: 2 }}>
-                      {option.icon}
-                    </div>
-                    <div style={{ flex: 1 }}>
-                      <Text strong style={{ fontSize: 15 }}>
-                        {option.label}
-                      </Text>
-                      <Paragraph
-                        type="secondary"
-                        style={{ margin: "4px 0 0 0", fontSize: 13 }}
-                      >
-                        {option.description}
-                      </Paragraph>
-                    </div>
-                  </Space>
-                </div>
-              </Radio>
-            </Card>
-          ))}
+        label={t("agentConfig.toolExecutionLevel.title")}
+        options={levelOptions}
+        showDescription={false}
+      />
+      {level === "JEV" && (
+        <Space direction="vertical" style={{ width: "100%", marginTop: 16 }}>
+          <span>
+            {t("agentConfig.toolExecutionLevel.decisionModelPrivacy")}
+          </span>
+          {configured !== undefined && (
+            <span>
+              {configured
+                ? t("agentConfig.toolExecutionLevel.decisionModelConnected")
+                : t("agentConfig.toolExecutionLevel.jevRequiresDecision")}
+            </span>
+          )}
+          <Link to="/settings/models">
+            {t("agentConfig.toolExecutionLevel.decisionModelConfigure")}
+          </Link>
         </Space>
-      </Radio.Group>
+      )}
     </Card>
   );
 }

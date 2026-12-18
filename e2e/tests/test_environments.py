@@ -123,18 +123,8 @@ MODAL_CANCEL_CANDIDATES = (
     '.qwenpaw-modal:visible .qwenpaw-modal-close',
     '.ant-modal:visible .ant-modal-close',
 )
-# `Modal.confirm` is a static antd call; design's ConfigProvider feeds it the
-# same prefix through `holderRender`, which is the anchor already proven green
-# in this suite (e2e/pages/chat_page.py `.qwenpaw-modal-confirm-btns`).
-# Same `:visible` rationale as above, and even more so here: a static confirm
-# dialog is created fresh per call.
-CONFIRM_MODAL = '.qwenpaw-modal-confirm:visible, .ant-modal-confirm:visible'
-CONFIRM_TITLE = '.qwenpaw-modal-confirm-title, .ant-modal-confirm-title'
-CONFIRM_CONTENT = '.qwenpaw-modal-confirm-content, .ant-modal-confirm-content'
-CONFIRM_BTNS = '.qwenpaw-modal-confirm-btns, .ant-modal-confirm-btns'
-# Row action buttons carry aria-labels from `common.*`: Edit / Delete / Reset.
+# Other row action buttons are named independently of the variable key.
 EDIT_BTN_BY_LABEL = 'button[aria-label="Edit"]'
-DELETE_BTN_BY_LABEL = 'button[aria-label="Delete"]'
 RESET_BTN_BY_LABEL = 'button[aria-label="Reset"]'
 SHOW_VALUE_BTN_BY_LABEL = 'button[aria-label="Show value"]'
 # Search box: `aria-label={t("environments.searchPlaceholder")}`.
@@ -310,47 +300,6 @@ def expect_toast(page: Page, text: str, timeout: int = 10000) -> str:
     return text
 
 
-def confirm_button(page: Page, ok: bool = True) -> Locator:
-    """Return the OK / Cancel button of the *visible* confirm dialog.
-
-    `removeVariable` passes `okButtonProps: {danger: !reset}`, so the OK button
-    is `btn-dangerous` for a delete and `btn-primary` for a reset; Cancel is
-    the footer button carrying neither.
-
-    Each candidate is a single, comma-free selector string.  Building them by
-    appending a suffix to a comma-separated constant (e.g.
-    `".a-confirm-btns, .b-confirm-btns" + " button.x"`) silently yields
-    `".a-confirm-btns"` as its own first branch — which matches the button
-    *container* and would make `.first` click the div instead of a button.
-    Both style prefixes are therefore expanded explicitly and walked in
-    priority order (document order decides `.first` inside a comma list, so a
-    loose alternate must never share one list with a precise one).
-    """
-    dialog = page.locator(CONFIRM_MODAL).first
-    candidates: list[Locator] = []
-    for prefix in ("qwenpaw", "ant"):
-        buttons_scope = f".{prefix}-modal-confirm-btns"
-        if ok:
-            for style in ("dangerous", "primary"):
-                candidates.append(
-                    dialog.locator(f"{buttons_scope} button.{prefix}-btn-{style}")
-                )
-        else:
-            candidates.append(
-                dialog.locator(
-                    f"{buttons_scope} button:not(.{prefix}-btn-primary)"
-                    f":not(.{prefix}-btn-dangerous)"
-                )
-            )
-    for candidate in candidates:
-        try:
-            if candidate.count() > 0 and candidate.first.is_visible():
-                return candidate.first
-        except Exception:
-            continue
-    return candidates[0].first
-
-
 def api_list_env_keys(api_context) -> list:
     """Return the persisted env var keys via API (unmasked source of truth)."""
     envs = api_get(api_context, "/api/envs")
@@ -400,30 +349,29 @@ def cleanup_env_var(page: Page, api_context, key: str):
         navigate_to_environments(page)
         row = row_for_key(page, key)
         if row.count() > 0:
-            row.locator(DELETE_BTN_BY_LABEL).first.click()
-            confirm_ok = confirm_button(page, ok=True)
-            expect(confirm_ok).to_be_visible(timeout=5000)
-            confirm_ok.click()
-            page.wait_for_timeout(1000)
+            delete_variable_via_ui(page, key)
+            expect(row).to_have_count(0, timeout=10000)
             logger.info(f"Cleanup: {key} deleted via UI")
     except Exception as exc:
         logger.warning(f"Cleanup of {key} failed: {exc}")
 
 
-def delete_variable_via_ui(page: Page, key: str):
-    """Delete a custom variable through the row action + confirm dialog."""
+def open_delete_confirmation(page: Page, key: str) -> Locator:
+    """Open the variable's confirmation, which is rendered outside its row."""
+    name = f'Delete "{key}"?'
     row = row_for_key(page, key)
-    expect(row).to_be_visible(timeout=10000)
-    delete_btn = row.locator(DELETE_BTN_BY_LABEL).first
-    expect(delete_btn).to_be_visible(timeout=5000)
-    delete_btn.click()
-    # removeVariable() -> Modal.confirm({title: deleteVariable, okText: delete})
-    expect(page.locator(CONFIRM_MODAL).first).to_be_visible(timeout=10000)
-    confirm_ok = confirm_button(page, ok=True)
-    expect(confirm_ok).to_be_visible(timeout=5000)
-    confirm_ok.click()
-    # CONFIRM_MODAL is :visible-scoped, so count 0 means "no dialog showing".
-    expect(page.locator(CONFIRM_MODAL)).to_have_count(0, timeout=10000)
+    row.get_by_role("button", name=name, exact=True).click(timeout=10000)
+    confirmation = page.get_by_role("group", name=name, exact=True)
+    expect(confirmation).to_be_visible(timeout=5000)
+    return confirmation
+
+
+def delete_variable_via_ui(page: Page, key: str):
+    """Delete a custom variable through its confirmation popover."""
+    confirmation = open_delete_confirmation(page, key)
+    confirmation.get_by_role(
+        "button", name="Delete variable", exact=True,
+    ).click(timeout=5000)
 
 
 def add_variable_via_ui(page: Page, api_context, key: str, value: str):
@@ -597,9 +545,10 @@ class TestAddEnvironment:
 
             # Step 5: Apply now -> the variable is written and listed
             log_test_step("5. Click Apply now")
+            page.wait_for_timeout(1000)
             click_modal_ok(page)
             expect_modal_closed(page)
-            logger.info("Modal closed after Apply now")
+            logger.info("Variable created and Modal closed")
 
             log_test_step("6. Verify the variable is listed")
             new_row = row_for_key(page, test_key)
@@ -844,7 +793,12 @@ class TestEditEnvironment:
             assert value_input.input_value() == edited_value, (
                 f"Value not updated in the input: got {value_input.input_value()!r}"
             )
-            click_modal_ok(page)
+            close_btn = page.locator(
+                '.qwenpaw-modal:visible .qwenpaw-modal-close, '
+                '[role="dialog"] button[aria-label="Close"]'
+            ).first
+            expect(close_btn).to_be_visible(timeout=5000)
+            close_btn.click()
             expect_modal_closed(page)
             logger.info("Edit applied")
 
@@ -886,15 +840,11 @@ class TestDeleteEnvironment:
 
     Covers:
     1. Create a variable through the UI
-    2. Click the row delete action (aria-label="Delete")
-    3. Verify the confirm dialog (title "Delete Variable", okText "Delete")
+    2. Click the row delete action named for the variable
+    3. Verify the confirmation popover
     4. Confirm -> row disappears and the count drops
     5. Verify the variable is gone from the API
     6. Cancel path: the variable survives
-
-    Note: deleting an unsaved table row needed no confirmation before #7538.
-    Deletion now always goes through `Modal.confirm`, so the dialog itself is
-    part of the asserted flow.
     """
 
     @pytest.mark.test_id("ENV-004")
@@ -927,28 +877,18 @@ class TestDeleteEnvironment:
 
             # Step 3: Cancel the confirm dialog — nothing should be deleted
             log_test_step("3. Open delete confirm and cancel it")
-            row = row_for_key(page, test_key)
-            row.locator(DELETE_BTN_BY_LABEL).first.click()
-            expect(page.locator(CONFIRM_MODAL).first).to_be_visible(timeout=10000)
-            confirm_title = page.locator(CONFIRM_MODAL).first.locator(CONFIRM_TITLE).first
-            expect(confirm_title).to_contain_text("Delete Variable", timeout=5000)
-            confirm_body = page.locator(CONFIRM_MODAL).first.locator(CONFIRM_CONTENT).first
-            expect(confirm_body).to_contain_text(test_key, timeout=5000)
-            logger.info("Confirm dialog shows the variable name")
-
-            cancel_btn = confirm_button(page, ok=False)
-            if cancel_btn.count() > 0 and cancel_btn.is_visible():
-                cancel_btn.click()
-                page.wait_for_timeout(800)
-                expect(row_for_key(page, test_key)).to_be_visible(timeout=5000)
-                assert get_custom_var_count(page) == after_add, (
-                    "Cancelling the confirm dialog must not delete the variable"
-                )
-                logger.info("Cancel path verified: variable survived")
-            else:
-                logger.warning("Cancel button not found, closing dialog via Escape")
-                page.keyboard.press("Escape")
-                page.wait_for_timeout(800)
+            confirmation = open_delete_confirmation(page, test_key)
+            expect(confirmation).to_contain_text(test_key)
+            confirmation.get_by_role(
+                "button", name="Cancel", exact=True,
+            ).click(timeout=5000)
+            expect(confirmation).to_be_hidden()
+            expect(row_for_key(page, test_key)).to_be_visible(timeout=5000)
+            assert get_custom_var_count(page) == after_add, (
+                "Cancelling the confirmation must not delete the variable"
+            )
+            assert api_env_value(api_context, test_key) == test_value
+            logger.info("Cancel path verified: variable survived")
 
             # Step 4: Delete for real
             log_test_step("4. Delete the variable and confirm")
@@ -1071,10 +1011,11 @@ class TestEnvVarMultiRowAndCheckbox:
             for row, key in ((row_one, key_one), (row_two, key_two)):
                 shown_key = row.locator(IDENTITY_CODE).first.inner_text().strip()
                 assert shown_key == key, f"Row key mismatch: expected {key}, got {shown_key}"
-                for label in ("Edit", "Delete"):
-                    expect(row.locator(f'button[aria-label="{label}"]').first).to_be_visible(
-                        timeout=5000
-                    )
+                expect(row.locator('button[aria-label="Edit"]')).to_be_visible(
+                    timeout=5000
+                )
+                delete_button = row.locator('button[aria-label^="Delete "]')
+                expect(delete_button).to_be_visible(timeout=5000)
             logger.info("Both rows are individually addressable with Edit/Delete actions")
 
             # Step 5: Reveal the masked value of the first variable

@@ -391,7 +391,11 @@ class ProviderManagerDiscoveryMixin(
             error = Provider.sanitize_connection_message(
                 str(exc) or exc.__class__.__name__,
             )
-            logger.warning("Model discovery failed; using static fallback")
+            logger.warning(
+                f"Model discovery failed for "
+                f"{sanitize_log_value(provider_id)}; using static fallback: "
+                f"{sanitize_log_value(error)}",
+            )
             if save:
                 committed = await self._save_discovery_locked(
                     provider_id,
@@ -607,6 +611,14 @@ class ProviderManagerDiscoveryMixin(
                 elif label == f"capability":
                     await asyncio.to_thread(
                         self._capability_registry.reload,
+                    )
+                    # ``model_factory`` resolves ``max_image_side`` from the
+                    # module-level registry, which is a different instance
+                    # from ``self._capability_registry``. Refreshing only the
+                    # manager's copy left newly created formatters on the
+                    # previous catalog. Rebuild both from the installed file.
+                    await asyncio.to_thread(
+                        capability_baseline.reload_default_capability_registry,
                     )
                     self._apply_default_annotations(refresh=True)
             except Exception as exc:  # pylint: disable=broad-exception-caught

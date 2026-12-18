@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -26,6 +27,7 @@ from qwenpaw.agents.memory.action_provider import MemoryActionProvider
 from qwenpaw.agents.memory.reme_embedding import (
     EmbeddingReindexUnavailableError,
 )
+from qwenpaw.agents.memory.reme_tags import TagIndexUnavailableError
 from qwenpaw.app.agent_startup import AgentStartupStatus
 from qwenpaw.app.routers.agents import (
     CopyAgentRequest,
@@ -288,7 +290,7 @@ async def test_get_agent_loads_config_off_event_loop(monkeypatch):
     assert calls[0][1] == ("bot",)
 
 
-def test_update_backend_settings_from_chat(client):
+def test_update_backend_settings_from_chat(client, installed_router_harnesses):
     cfg = AgentProfileConfig(
         id="bot",
         name="Bot",
@@ -319,7 +321,10 @@ def test_update_backend_settings_from_chat(client):
     assert len(calls) == 1
 
 
-def test_backend_settings_patch_preserves_absent_fields(client):
+def test_backend_settings_patch_preserves_absent_fields(
+    client,
+    installed_router_harnesses,
+):
     """A field missing from the PATCH body must not be cleared."""
     cfg = AgentProfileConfig(
         id="bot",
@@ -345,7 +350,10 @@ def test_backend_settings_patch_preserves_absent_fields(client):
     }
 
 
-def test_backend_settings_patch_explicit_null_clears_field(client):
+def test_backend_settings_patch_explicit_null_clears_field(
+    client,
+    installed_router_harnesses,
+):
     cfg = AgentProfileConfig(
         id="bot",
         name="Bot",
@@ -468,6 +476,7 @@ def test_patch_agent_model_settings_preserves_active_model(
     fake_config,
 ):
     """Model settings PATCH must not overwrite unrelated agent fields."""
+    client.app.state.provider_manager = MagicMock()
     existing = AgentProfileConfig(
         id="bot",
         name="Bot",
@@ -564,7 +573,7 @@ def test_get_agent_returns_404_for_app_base_exception(client):
 
 @pytest.mark.parametrize(
     ("backend", "expected_status"),
-    [("missing", 400), ("claude", 409)],
+    [("missing", 409), ("claude", 409)],
 )
 def test_create_agent_rejects_unavailable_backend(
     client,
@@ -577,6 +586,11 @@ def test_create_agent_rejects_unavailable_backend(
     )
 
     assert response.status_code == expected_status
+    assert response.json()["detail"] == {
+        "code": "backend_unavailable",
+        "backend_id": backend,
+        "status": "missing",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -584,42 +598,45 @@ def test_create_agent_rejects_unavailable_backend(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("scope", ["embedding", "tag", "all"])
 def test_rebuild_memory_index_runs_reme_job(
     client,
-    fake_config,
-    manager_mock,
+    memory_tag_backend,
+    scope,
 ):
-    agent_config = AgentProfileConfig(id="bot", name="Bot")
-    reindex_response = MagicMock(success=True, answer="done")
-    memory_manager = MagicMock(spec=MemoryActionProvider)
-    memory_manager.run_action = AsyncMock(return_value=reindex_response)
-    manager_mock.get_agent = AsyncMock(
-        return_value=MagicMock(memory_manager=memory_manager),
+    """Scoped rebuilds keep the completed response and forward the scope."""
+    memory_tag_backend.run_action.return_value = MagicMock(
+        success=True,
+        answer="done",
     )
 
-    with (
-        patch(
-            "qwenpaw.app.routers.agents.load_config",
-            return_value=fake_config,
-        ),
-        patch(
-            "qwenpaw.app.routers.agents.load_agent_config",
-            return_value=agent_config,
-        ),
-    ):
-        response = client.post(
-            "/api/agents/bot/memory/reindex?scope=embedding",
-        )
+    response = client.post(
+        f"/api/agents/bot/memory/reindex?scope={scope}",
+    )
 
     assert response.status_code == 200
-    assert response.json() == {
-        "status": "completed",
-        "scope": "embedding",
-    }
-    memory_manager.run_action.assert_awaited_once_with(
+    assert response.json() == {"status": "completed", "scope": scope}
+    memory_tag_backend.run_action.assert_awaited_once_with(
         "reindex",
-        scope="embedding",
+        scope=scope,
     )
+
+
+def test_rebuild_memory_index_reports_a_raising_tag_rebuild(
+    client,
+    memory_tag_backend,
+):
+    """ReMe 0.4.2.0 raises when the optional tag index rebuild fails."""
+    memory_tag_backend.run_action.side_effect = RuntimeError(
+        "tag index reindex failed",
+    )
+
+    response = client.post(
+        "/api/agents/bot/memory/reindex?scope=tag",
+    )
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Memory tag index rebuild failed"
 
 
 def test_rebuild_memory_index_rejects_concurrent_run(
@@ -1033,6 +1050,161 @@ def test_get_memory_status_does_not_mask_unexpected_runtime_error(
 # ---------------------------------------------------------------------------
 # GET /agents/{id}/memory/graph
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def memory_tag_backend(fake_config, manager_mock, monkeypatch):
+    """Keep browser requests on one explicitly resolved memory backend."""
+    monkeypatch.setattr(
+        "qwenpaw.app.routers.agents.load_config",
+        lambda: fake_config,
+    )
+    monkeypatch.setattr(
+        "qwenpaw.app.routers.agents.load_agent_config",
+        lambda _: AgentProfileConfig(id="bot", name="Bot"),
+    )
+    memory = MagicMock(spec=MemoryActionProvider)
+    memory.run_action = AsyncMock()
+    manager_mock.get_agent = AsyncMock(
+        return_value=SimpleNamespace(memory_manager=memory),
+    )
+    return memory
+
+
+def test_memory_tags_translate_index_counts_and_request_frequency_order(
+    client,
+    memory_tag_backend,
+):
+    memory_tag_backend.run_action.return_value = MagicMock(
+        success=True,
+        answer={"items": [("赵六", 7)], "total_tags": 12},
+    )
+    response = client.get("/api/agents/bot/memory/tags?page=2&page_size=5")
+    assert response.status_code == 200
+    assert response.json() == {
+        "items": [{"tag": "赵六", "file_count": 7}],
+        "total_tags": 12,
+        "page": 2,
+        "page_size": 5,
+    }
+    memory_tag_backend.run_action.assert_awaited_once_with(
+        "list_tags",
+        page=2,
+        page_size=5,
+        order_by="file_count",
+        order="desc",
+    )
+
+
+@pytest.mark.parametrize("tag", ["赵六", "ss" * 33, "ffi" * 64])
+def test_tag_file_endpoint_uses_pure_tag_browsing(
+    client,
+    memory_tag_backend,
+    tag,
+):
+    answer = {
+        "tag": tag,
+        "total_files": 1,
+        "page": 1,
+        "page_size": 50,
+        "items": [
+            {
+                "path": "resources/customer.md",
+                "source": "workspace",
+                "relative_path": "resources/customer.md",
+                "name": "Customer",
+                "description": "Description",
+                "modified_at": 123.0,
+                "memory_tags": ["赵六"],
+            },
+        ],
+    }
+    memory_tag_backend.run_action.return_value = MagicMock(
+        success=True,
+        answer=answer,
+    )
+    response = client.get(
+        "/api/agents/bot/memory/tag-files",
+        params={"tag": tag},
+    )
+    assert response.status_code == 200
+    assert response.json() == answer
+    memory_tag_backend.run_action.assert_awaited_once_with(
+        "list_tag_files",
+        tag=tag,
+        page=1,
+        page_size=50,
+    )
+
+
+@pytest.mark.parametrize("result", [None, MagicMock(success=False)])
+def test_tag_browser_returns_unavailable_instead_of_empty(
+    client,
+    memory_tag_backend,
+    result,
+):
+    memory_tag_backend.run_action.return_value = result
+    assert client.get("/api/agents/bot/memory/tags").status_code == 503
+
+
+@pytest.mark.parametrize("endpoint", ["tags", "tag-files?tag=赵六"])
+def test_tag_browser_explains_an_unhealthy_index(
+    client,
+    memory_tag_backend,
+    endpoint,
+):
+    """An unhealthy optional index must say so, and offer the rebuild path."""
+    memory_tag_backend.run_action.side_effect = TagIndexUnavailableError(
+        "Memory tag index is unavailable",
+    )
+
+    response = client.get(f"/api/agents/bot/memory/{endpoint}")
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail["code"] == "tag_index_unavailable"
+    assert detail["message"] == "Memory tag index is unavailable"
+    assert detail["rebuild"] == {"scopes": ["tag"]}
+
+
+@pytest.mark.parametrize("endpoint", ["tags", "tag-files?tag=赵六"])
+def test_tag_browser_keeps_the_flat_message_for_other_runtime_errors(
+    client,
+    memory_tag_backend,
+    endpoint,
+):
+    """Non tag-index failures keep the previous flat detail payload."""
+    memory_tag_backend.run_action.side_effect = RuntimeError("boom")
+
+    response = client.get(f"/api/agents/bot/memory/{endpoint}")
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Memory tag index is unavailable"
+
+
+@pytest.mark.parametrize("endpoint", ["tags", "tag-files?tag=赵六"])
+def test_tag_browser_unknown_agent_is_404(
+    client,
+    memory_tag_backend,
+    endpoint,
+):
+    response = client.get(f"/api/agents/missing/memory/{endpoint}")
+    assert response.status_code == 404
+    memory_tag_backend.run_action.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["tag=x&page=0", "tag=x&page_size=101", "tag=", f"tag={'x' * 193}"],
+)
+def test_tag_browser_validates_query_before_running_action(
+    client,
+    memory_tag_backend,
+    query,
+):
+    response = client.get(f"/api/agents/bot/memory/tag-files?{query}")
+    assert response.status_code == 422
+    memory_tag_backend.run_action.assert_not_awaited()
 
 
 def test_get_memory_graph_returns_reme_snapshot(
@@ -1683,11 +1855,11 @@ def test_copy_agent_defaults_reset_channels_and_schedules_startup(
             return_value=source_cfg,
         ),
         patch(
-            "qwenpaw.app.routers.agents.mutate_config",
+            "qwenpaw.services.agent_setup.mutate_config",
             side_effect=_root_transaction(fake_config),
         ),
         patch(
-            "qwenpaw.app.routers.agents.write_json_atomic",
+            "qwenpaw.services.agent_setup.write_json_atomic",
             side_effect=fake_write_agent,
         ),
         patch(
@@ -1781,10 +1953,10 @@ def test_copy_agent_copies_skills_and_jobs_when_requested(
             return_value=source_cfg,
         ),
         patch(
-            "qwenpaw.app.routers.agents.mutate_config",
+            "qwenpaw.services.agent_setup.mutate_config",
             side_effect=_root_transaction(fake_config),
         ),
-        patch("qwenpaw.app.routers.agents.write_json_atomic"),
+        patch("qwenpaw.services.agent_setup.write_json_atomic"),
         patch(
             "qwenpaw.app.routers.agents._initialize_agent_workspace",
         ) as init_mock,
@@ -1877,10 +2049,10 @@ async def test_copy_agent_skips_startup_without_http_request(
             return_value=source_cfg,
         ),
         patch(
-            "qwenpaw.app.routers.agents.mutate_config",
+            "qwenpaw.services.agent_setup.mutate_config",
             side_effect=_root_transaction(fake_config),
         ),
-        patch("qwenpaw.app.routers.agents.write_json_atomic"),
+        patch("qwenpaw.services.agent_setup.write_json_atomic"),
         patch("qwenpaw.app.routers.agents._initialize_agent_workspace"),
         patch(
             "qwenpaw.app.routers.agents._generate_unique_id",
@@ -2008,10 +2180,10 @@ def test_copy_agent_optional_assets_match_request_flags(
             return_value=source_cfg,
         ),
         patch(
-            "qwenpaw.app.routers.agents.mutate_config",
+            "qwenpaw.services.agent_setup.mutate_config",
             side_effect=_root_transaction(fake_config),
         ),
-        patch("qwenpaw.app.routers.agents.write_json_atomic"),
+        patch("qwenpaw.services.agent_setup.write_json_atomic"),
         patch(
             "qwenpaw.app.routers.agents._generate_unique_id",
             return_value=agent_id,
@@ -2047,3 +2219,61 @@ def test_copy_agent_optional_assets_match_request_flags(
         assert not (new_ws / "jobs.json").exists()
 
     manager_mock.schedule_agent_startup.assert_called_once_with(agent_id)
+
+
+# ---------------------------------------------------------------------------
+# Skill copy skips installer-owned directories (review: Leirunlin, 2026-11-20)
+# ---------------------------------------------------------------------------
+
+
+def test_a_skill_copy_skips_the_installer_owned_directories(tmp_path: Path):
+    """Copying an agent's skills must not walk rollback churn.
+
+    Retired trees and rollback backup roots belong to the installer and can
+    disappear while the copy is reading them. Ordinary hidden entries — a
+    dotfile inside a skill, or an unrelated dotted skill — are content and
+    have to survive.
+    """
+    from types import SimpleNamespace
+
+    from qwenpaw.app.routers.agents import _copy_selected_workspace_files
+
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    skills = source / "skills"
+    (skills / "demo").mkdir(parents=True)
+    (skills / "demo" / "SKILL.md").write_text("body", encoding="utf-8")
+    (skills / "demo" / ".env").write_text("secret", encoding="utf-8")
+    (skills / ".hidden-skill").mkdir()
+    (skills / ".hidden-skill" / "SKILL.md").write_text(
+        "hidden",
+        encoding="utf-8",
+    )
+    (skills / ".demo.retired-abc123").mkdir()
+    (skills / ".demo.retired-abc123" / "old.txt").write_text(
+        "old",
+        encoding="utf-8",
+    )
+    (skills / ".qwenpaw_skill_rollback_demo_1").mkdir()
+    (skills / ".qwenpaw_skill_rollback_demo_1" / "backup.txt").write_text(
+        "backup",
+        encoding="utf-8",
+    )
+    target.mkdir()
+
+    _copy_selected_workspace_files(
+        request=SimpleNamespace(
+            copy_md_files=False,
+            copy_skills=True,
+            copy_jobs=False,
+        ),
+        source_workspace=source,
+        workspace_dir=target,
+    )
+
+    copied = target / "skills"
+    assert (copied / "demo" / "SKILL.md").is_file()
+    assert (copied / "demo" / ".env").is_file()
+    assert (copied / ".hidden-skill" / "SKILL.md").is_file()
+    assert not (copied / ".demo.retired-abc123").exists()
+    assert not (copied / ".qwenpaw_skill_rollback_demo_1").exists()

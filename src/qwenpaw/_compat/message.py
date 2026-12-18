@@ -12,6 +12,7 @@ types (``image`` / ``audio`` / ``video`` → ``DataBlock``;
 Once all on-disk sessions have been re-saved in the 2.0 format this
 whole module can be deleted together with the polyfill.
 """
+
 from __future__ import annotations
 
 import json
@@ -27,6 +28,7 @@ from agentscope.message import (
     URLSource,
 )
 
+from ..utils.media_paths import media_basename
 
 _MODALITY_DEFAULT_MIME = {
     "image": "image/*",
@@ -44,8 +46,8 @@ def _ensure_url_scheme(url: str) -> str:
 
     Always ``unquote()`` first so percent-encoded non-ASCII characters
     (e.g. ``%E6%B5%8B%E8%AF%95`` → ``测试``) resolve to the real
-    filename on disk.  Then uses ``file://`` + raw path (not
-    ``Path.as_uri()``) to avoid re-encoding.
+    filename on disk.  Encode ``#`` after normalization so it cannot
+    become a URI fragment, while leaving non-ASCII characters readable.
     """
     if url.startswith(("/", "~")):
         resolved = str(Path(unquote(url)).expanduser().resolve())
@@ -56,7 +58,7 @@ def _ensure_url_scheme(url: str) -> str:
     else:
         return url
 
-    resolved = resolved.replace("\\", "/")
+    resolved = resolved.replace("\\", "/").replace("#", "%23")
     if resolved.startswith("//"):
         # UNC path: \\server\share\... -> file://server/share/...
         return "file://" + resolved.lstrip("/")
@@ -175,9 +177,7 @@ def _coerce_block(block: Any) -> Any:
                 path = ""
         else:
             path = str(source) if source else ""
-        filename = (
-            filename or (path.rsplit("/", 1)[-1] if path else "") or "file"
-        )
+        filename = filename or (media_basename(path) if path else "") or "file"
         text = (
             f"File '{filename}' is available at: {path}"
             if path

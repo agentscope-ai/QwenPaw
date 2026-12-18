@@ -11,7 +11,12 @@ from pathlib import Path
 import pytest
 
 from qwenpaw.providers import model_catalog
+from qwenpaw.providers.model_metadata import (
+    model_metadata,
+    provider_catalog_models,
+)
 from qwenpaw.providers.provider import ModelInfo
+from qwenpaw.providers.provider_manager import ProviderManager
 
 
 def _write_catalog(
@@ -40,7 +45,7 @@ def test_packaged_catalog_snapshot() -> None:
     catalog = model_catalog.load_model_catalog()
 
     assert len(catalog) == 31
-    assert sum(len(models) for models in catalog.values()) == 197
+    assert sum(len(models) for models in catalog.values()) == 232
     assert catalog["dashscope"][0].id == "qwen3.8-max"
     assert catalog["dashscope"][0].supports_image is True
     assert catalog["dashscope"][0].thinking_enabled is True
@@ -48,8 +53,9 @@ def test_packaged_catalog_snapshot() -> None:
         "deepseek-v4-pro",
         "deepseek-flash",
     ]
-    assert catalog["gemini"][0].id == "gemini-3.1-pro-preview"
+    assert catalog["gemini"][0].id == "gemini-4-argon"
     assert [model.id for model in catalog["minimax-cn"]] == [
+        "MiniMax-M3.1-Flash",
         "MiniMax-M3",
         "MiniMax-M2.7",
         "MiniMax-M2.7-highspeed",
@@ -69,14 +75,44 @@ def test_packaged_catalog_snapshot() -> None:
     }
     assert recommended == {
         ("dashscope", "qwen3.7-max"),
-        ("openai", "gpt-5.2"),
-        ("openai-response", "gpt-5.2"),
-        ("minimax", "MiniMax-M3"),
-        ("kimi-intl", "kimi-k3"),
-        ("minimax-cn", "MiniMax-M3"),
-        ("kimi-cn", "kimi-k3"),
-        ("gemini", "gemini-3.1-pro-preview"),
+        ("openai", "gpt-5.6-sol"),
+        ("openai-response", "gpt-6.1-sol"),
+        ("minimax", "MiniMax-M3.1-Flash"),
+        ("kimi-intl", "kimi-k3.1-pro"),
+        ("minimax-cn", "MiniMax-M3.1-Flash"),
+        ("kimi-cn", "kimi-k3.1-pro"),
+        ("gemini", "gemini-4-argon"),
     }
+    chat = {model.id: model for model in catalog[f"openai"]}
+    responses = {model.id: model for model in catalog[f"openai-response"]}
+    sol = responses[f"gpt-6.1-sol"]
+    assert sol.max_input_length == 1_050_000
+    assert sol.input_token_limit == 922_000
+    assert sol.max_output_length == 128_000
+    assert sol.supports_image is True
+    assert sol.supports_video is False
+    assert sol.supports_tool_calling is True
+    assert chat[f"gpt-6.1-sol"].supports_tool_calling is False
+    for provider_id, expected in (
+        (f"openai", False),
+        (f"openai-response", True),
+    ):
+        endpoint = f"https://api.openai.com/v1"
+        matches = model_metadata(provider_id, endpoint, sol.id)
+        assert matches[0].model.supports_tool_calling is expected
+        pool = provider_catalog_models(provider_id, endpoint)
+        candidate = next(model for model in pool if model.id == sol.id)
+        assert candidate.supports_tool_calling is expected
+    assert sol.pricing == {
+        f"prompt": f"0.000002",
+        f"completion": f"0.00001",
+        f"input_cache_read": f"0.0000001",
+    }
+    assert (
+        sol.capability_provenance[f"pricing"][f"context_threshold"] == 272000
+    )
+    assert sol.thinking_control.supports_off is False
+    assert responses[f"gpt-6-luna"].thinking_control.supports_off is True
     assert {
         model.id: model.max_input_length for model in catalog["dashscope"]
     } == {
@@ -95,7 +131,7 @@ def test_packaged_catalog_snapshot() -> None:
         for model in catalog["openai"]
         if model.id in {"gpt-5.2", "gpt-4.1", "o4-mini"}
     } == {
-        "gpt-5.2": 272_000,
+        "gpt-5.2": 400_000,
         "gpt-4.1": 1_047_576,
         "o4-mini": 200_000,
     }
@@ -120,6 +156,8 @@ def test_packaged_catalog_snapshot() -> None:
         "ark-code-latest": 262_144,
     }
     assert {model.id: model.max_input_length for model in catalog["mimo"]} == {
+        "mimo-v2.6-pro": 1_048_576,
+        "mimo-v2.6-flash": 1_048_576,
         "mimo-v2.5-pro": 1_048_576,
         "mimo-v2.5": 1_048_576,
     }
@@ -225,6 +263,42 @@ def test_packaged_catalog_uses_explicit_output_capabilities() -> None:
         for model in models
         if model.max_output_length is not None
     )
+
+
+@pytest.mark.parametrize(
+    "version,published_at",
+    [
+        ("2026.10.26.1", "2026-10-26T00:00:00Z"),
+        ("2026.10.27.1", "2026-10-27T00:00:00Z"),
+    ],
+)
+def test_packaged_refresh_ignores_previous_release_ota(
+    tmp_path: Path,
+    version: str,
+    published_at: str,
+) -> None:
+    """The refreshed catalog must supersede previous release caches."""
+    ota = tmp_path / "ota.json"
+    missing = tmp_path / "missing.json"
+    _write_catalog(
+        ota,
+        {
+            "mimo-tokenplan": [
+                {"id": "mimo-v2.5-pro", "name": "Previous default"},
+            ],
+        },
+        catalog_version=version,
+        published_at=published_at,
+    )
+    expected = model_catalog.load_model_catalog(
+        ota_path=missing,
+        local_path=missing,
+    )
+    actual = model_catalog.load_model_catalog(
+        ota_path=ota,
+        local_path=missing,
+    )
+    assert actual == expected
 
 
 def test_stale_ota_is_ignored_but_local_override_still_applies(
@@ -529,3 +603,119 @@ def test_replace_retries_transient_windows_lock(
 
     assert attempts == 2
     assert destination.read_text(encoding="utf-8") == "new"
+
+
+def test_packaged_zhipu_shards_have_glm_windows_and_thinking() -> None:
+    """Zhipu shards expose GLM-5.4 1M + thinking and no 128k placeholders."""
+    shards_dir = model_catalog.PACKAGED_CATALOG_PATH.parent / f"providers"
+    zhipu_ids = (
+        f"zhipu-cn",
+        f"zhipu-cn-codingplan",
+        f"zhipu-intl",
+        f"zhipu-intl-codingplan",
+    )
+    for pid in zhipu_ids:
+        shard_path = shards_dir / f"{pid}.json"
+        payload = json.loads(shard_path.read_text(encoding=f"utf-8"))
+        for model in payload.get(f"models", []):
+            assert not (
+                model.get(f"max_input_length") == 131072
+                and model.get(f"max_input_length_configured") is False
+            ), f"Legacy placeholder remained in {shard_path.name}:{model}"
+
+    catalog = model_catalog.load_model_catalog()
+    for pid in zhipu_ids:
+        by_id = {model.id: model for model in catalog[pid]}
+        glm_54 = by_id[f"glm-5.4"]
+        assert glm_54.max_input_length == 1_000_000
+        assert glm_54.max_output_length == 131_072
+        assert glm_54.supports_image is True
+        assert glm_54.supports_video is True
+        assert glm_54.supports_tool_calling is True
+        assert glm_54.thinking_control is not None
+        assert glm_54.thinking_control.efforts == [f"low", f"high", f"max"]
+        assert glm_54.thinking_control.supports_off is False
+        assert by_id[f"glm-5.3"].max_input_length == 1_000_000
+        assert by_id[f"glm-5.2"].max_input_length == 1_000_000
+
+
+def test_builtin_providers_resolve_glm_and_preserve_azure_bounds() -> None:
+    """Resolve GLM windows safely without overstating Azure bounds."""
+    manager = ProviderManager()
+    codingplan = manager.get_provider(f"zhipu-cn-codingplan")
+    assert codingplan is not None
+    assert codingplan.get_context_size(f"glm-5.4") == 1_000_000
+    assert codingplan.get_context_size(f"glm-5.3") == 1_000_000
+    assert codingplan.get_context_size(f"glm-5.2") == 1_000_000
+    assert codingplan.get_context_size(f"glm-5") == 204_800
+    assert codingplan.get_context_size(f"glm-4.6v") == 128_000
+
+    tokenplan = manager.get_provider(f"aliyun-tokenplan")
+    assert tokenplan is not None
+    assert tokenplan.get_context_size(f"glm-5.4") == 1_000_000
+    assert tokenplan.get_context_size(f"glm-5.3") == 1_000_000
+    assert tokenplan.get_context_size(f"tokenplan/glm-5.3") == 1_000_000
+
+    azure = manager.get_provider(f"azure-openai")
+    assert azure is not None
+    assert azure.get_context_size(f"gpt-4.1") == 131_072
+
+
+def test_stale_ota_cache_does_not_override_upgraded_zhipu_windows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stale 2026.10.28.1 OTA caches must not revert GLM-5.2 back to 128k."""
+    ota_path = tmp_path / f"model_catalog.json"
+    local_path = tmp_path / f"model_catalog.local.json"
+    ota_payload = {
+        f"schema_version": 2,
+        f"catalog_version": f"2026.10.28.1",
+        f"published_at": f"2026-10-28T00:00:00Z",
+        f"providers": {
+            f"zhipu-cn-codingplan": {
+                f"api_urls": [f"https://open.bigmodel.cn/api/coding/paas/v4"],
+                f"models": [
+                    {
+                        f"id": f"glm-5.2",
+                        f"name": f"glm-5.2",
+                        f"max_input_length": 131072,
+                        f"max_input_length_configured": False,
+                    },
+                ],
+            },
+        },
+    }
+    ota_path.write_text(json.dumps(ota_payload), encoding=f"utf-8")
+    monkeypatch.setattr(model_catalog, f"OTA_CATALOG_PATH", ota_path)
+    monkeypatch.setattr(model_catalog, f"LOCAL_CATALOG_PATH", local_path)
+    model_catalog._read_json.cache_clear()
+    model_catalog.read_catalog_cached.cache_clear()
+
+    manager = ProviderManager()
+    codingplan = manager.get_provider(f"zhipu-cn-codingplan")
+    assert codingplan is not None
+    assert codingplan.get_context_size(f"glm-5.2") == 1_000_000
+
+    # Local user catalog override must still take precedence.
+    local_payload = {
+        f"schema_version": 2,
+        f"catalog_version": f"2026.10.28.1",
+        f"published_at": f"2026-10-28T00:00:00Z",
+        f"providers": {
+            f"zhipu-cn-codingplan": {
+                f"api_urls": [f"https://open.bigmodel.cn/api/coding/paas/v4"],
+                f"models": [
+                    {
+                        f"id": f"glm-5.2",
+                        f"name": f"glm-5.2",
+                        f"max_input_length": 131072,
+                    },
+                ],
+            },
+        },
+    }
+    local_path.write_text(json.dumps(local_payload), encoding=f"utf-8")
+    model_catalog._read_json.cache_clear()
+    model_catalog.read_catalog_cached.cache_clear()
+    assert codingplan.get_context_size(f"glm-5.2") == 131_072

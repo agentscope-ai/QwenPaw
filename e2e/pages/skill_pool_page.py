@@ -6,19 +6,21 @@ Wraps interactions on the Skill Pool page (``/skill-pool``), including the
 skill auto-sync affordances added in upstream #5639:
 
 - the per-card sync status badge (colored dot + status label),
-- the hover-revealed single automation quick action,
+- the card's Actions menu with an Auto Sync item and enabled indicator,
 - the independent built-in Auto Update and Auto Sync detail settings.
 
-Selectors target the real post-#5639 DOM: antd ``prefixCls`` is ``qwenpaw``
+The Actions menu uses accessible labels. For remaining DOM selectors,
+antd ``prefixCls`` is ``qwenpaw``
 and component-local styles are CSS-Module hashed class names, matched via
 ``[class*=basename]`` substrings (never the stale ``.qwenpaw-card`` stub).
 """
 from __future__ import annotations
 
 import logging
+import re
 from typing import List, Optional
 
-from playwright.sync_api import Page, Locator
+from playwright.sync_api import Page, Locator, TimeoutError
 
 from pages.base_page import BasePage
 from config.settings import config
@@ -36,39 +38,39 @@ class SkillPoolPage(BasePage):
     # Page + card grid (SkillPool/index.module.less, PoolSkillCard.tsx)
     PAGE_CONTAINER = '[class*="skillsPage"]'
     SKILL_GRID = '[class*="skillsGrid"]'
-    SKILL_CARD = '[class*="skillCard"]'
-    SKILL_TITLE = '[class*="skillTitle"]'
-    # Sync status badge (rendered for every card) + its colored dot.
+    SKILL_CARD = '[class*="PoolSkillCard-module__card"]'
+    SKILL_TITLE = '[class*="PoolSkillCard-module__title"]'
+    SEARCH_INPUT = (
+        'input[aria-label="Filter by name"], '
+        'input[aria-label="按名称筛选"]'
+    )
+    # Sync status badge rendered for every card.
     STATUS_BADGE = '[class*="statusBadge"]'
-    STATUS_DOT = '[class*="statusDot"]'
-    # Automation chip in the title row (Auto Sync, Auto Update, or both).
-    AUTOMATION_TAG = '[class*="automationTag"]'
+    AUTO_SYNC_ENABLED_LABEL = re.compile(r"^(Enabled|已启用)$")
     BUILTIN_TAG = '[class*="builtinTag"]'
     CUSTOM_TAG = '[class*="customTag"]'
-    # Card footer is only mounted on hover / batch / mobile; the single
-    # automation quick action (SyncOutlined) lives inside it.
-    CARD_FOOTER = '[class*="cardFooter"]'
-    AUTOMATION_BUTTON = '[class*="automationButton"]'
 
-    # Edit drawer (PoolSkillDrawer.tsx)
-    DRAWER = '.qwenpaw-drawer'
-    DRAWER_TITLE = '.qwenpaw-drawer-title'
-    AUTO_SYNC_SWITCH = '.qwenpaw-drawer [data-testid="auto-sync-switch"]'
+    # PoolSkillDrawer uses SettingsDrawer, which renders a SharedModal on
+    # desktop. Anchor the editor on its edit-only Auto Sync control so other
+    # dialogs cannot satisfy these selectors.
+    DRAWER = '[role="dialog"]:has([data-testid="auto-sync-switch"])'
+    DRAWER_TITLE = f'{DRAWER} .qwenpaw-modal-title'
+    AUTO_SYNC_SWITCH = f'{DRAWER} [data-testid="auto-sync-switch"]'
     # Target-agent multi-select is rendered ONLY after the switch is ON; anchor
     # on its placeholder text (unique) so we don't match other selects.
     TARGET_SELECT_PLACEHOLDER = (
-        '.qwenpaw-drawer [class*="select-selection-placeholder"]'
+        f'{DRAWER} [class*="select-selection-placeholder"]'
         ':has-text("All agents that have this skill"), '
-        '.qwenpaw-drawer [class*="select-selection-placeholder"]'
+        f'{DRAWER} [class*="select-selection-placeholder"]'
         ':has-text("所有已安装该技能的智能体")'
     )
     SAVE_BTN = (
-        '.qwenpaw-drawer button:has-text("Save"), '
-        '.qwenpaw-drawer button:has-text("保存")'
+        f'{DRAWER} .qwenpaw-modal-footer button.qwenpaw-btn-primary'
     )
     CANCEL_BTN = (
-        '.qwenpaw-drawer button:has-text("Cancel"), '
-        '.qwenpaw-drawer button:has-text("取消")'
+        f'{DRAWER} button:has-text("Cancel"), '
+        f'{DRAWER} button:has-text("取消"), '
+        f'{DRAWER} button:has-text("取 消")'
     )
 
     # ========== Initialization ==========
@@ -103,14 +105,21 @@ class SkillPoolPage(BasePage):
         card = self.page.locator(
             f'{self.SKILL_CARD}:has-text("{name}")'
         ).first
-        return card if card.count() > 0 else None
+        try:
+            card.wait_for(state="visible", timeout=self.timeout)
+        except TimeoutError:
+            return None
+        return card
 
-    def hover_card(self, card: Locator) -> "SkillPoolPage":
-        """Hover a card so its footer automation action is mounted."""
-        card.scroll_into_view_if_needed(timeout=5000)
-        card.hover(timeout=5000)
-        self.wait(300)
-        return self
+    def open_auto_sync_menu_item(self, card: Locator) -> Locator:
+        """Open the card's Actions menu and locate its Auto Sync item."""
+        card.get_by_role(
+            "button", name=re.compile(r"^(Actions|操作)$")
+        ).click(timeout=self.timeout)
+        # The dropdown is rendered outside the card.
+        return self.page.get_by_role(
+            "menuitem", name=re.compile(r"^(Auto Sync|自动同步)(\s|$)")
+        )
 
     def open_edit_drawer(self, name: str) -> "SkillPoolPage":
         """Click a skill card (non-batch mode) to open its edit drawer."""

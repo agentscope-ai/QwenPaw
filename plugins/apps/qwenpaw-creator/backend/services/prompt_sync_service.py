@@ -87,32 +87,29 @@ def _model_fingerprint() -> str:
 
 
 def _references(project: Project, element_id: str) -> dict:
-    storyboard = preview_r2v_reference_order(
-        project,
-        element_id,
-        stage="storyboard",
-        image_model_name=model_config.get_image_model_name(),
-    )
     video = preview_r2v_reference_order(project, element_id, stage="video")
-    video_rows = video["references"]
-    if not any(row.get("kind") == "storyboard" for row in video_rows):
-        # Reserve the actual target's future storyboard role, never invent a
-        # version ID or silently use a character image as the first storyboard.
-        video_rows = [
-            {
-                "index": 1,
-                "kind": "storyboard",
-                "name": "本镜头的分镜图（尚未生成）",
-            },
-            *[{**row, "index": row["index"] + 1} for row in video_rows],
-        ]
+    include_storyboard = any(
+        row["kind"] == "storyboard" for row in video["references"]
+    )
+    storyboard = (
+        preview_r2v_reference_order(
+            project,
+            element_id,
+            stage="storyboard",
+            image_model_name=model_config.get_image_model_name(),
+        )
+        if include_storyboard
+        else {}
+    )
     return {
-        "storyboard": storyboard["references"],
-        "video": video_rows,
-        "storyboardBudgetDroppedVersionIds": storyboard[
-            "budgetDroppedVersionIds"
-        ],
-        "storyboardReferenceLimit": storyboard["referenceLimit"],
+        "storyboard": storyboard.get("references", []),
+        "video": video["references"],
+        "useStoryboard": include_storyboard,
+        "storyboardBudgetDroppedVersionIds": storyboard.get(
+            "budgetDroppedVersionIds",
+            [],
+        ),
+        "storyboardReferenceLimit": storyboard.get("referenceLimit"),
     }
 
 
@@ -137,27 +134,31 @@ def _context_token(
     )
 
 
-def _validate_proposal_references(references: dict) -> None:
-    if references.get("storyboardBudgetDroppedVersionIds"):
+def _validate_proposal_references(references: dict, *, stage=None) -> None:
+    if stage != "video" and references.get(
+        "storyboardBudgetDroppedVersionIds",
+    ):
         # Legacy automatic trimming stops once canonical markers are authored.
         # Do not draft against a trimmed order that cannot survive acceptance.
         raise ValidationError(
             "参考图超出当前模型容量，请先明确整理分镜参考图列表",
         )
     limit = references.get("storyboardReferenceLimit")
-    if references["storyboard"] and (
-        limit is None or len(references["storyboard"]) > limit
+    if (
+        stage != "video"
+        and references["storyboard"]
+        and (limit is None or len(references["storyboard"]) > limit)
     ):
         raise ValidationError("参考图超出当前模型容量，请先整理分镜参考图列表")
     if any(
         row.get("available") is False
         and not (
-            stage == "video"
-            and row.get("kind") == "storyboard"
-            and not row.get("versionId")
+            reference_stage == "video"
+            and row.get("kind") in {"storyboard", "continuity"}
+            and (row.get("kind") == "continuity" or not row.get("versionId"))
         )
-        for stage in ("storyboard", "video")
-        for row in references[stage]
+        for reference_stage in ((stage,) if stage else ("storyboard", "video"))
+        for row in references[reference_stage]
     ):
         raise ValidationError("当前参考图尚不可用，请先完成或重新选择参考图片")
 
@@ -169,8 +170,8 @@ def _complete_reference_mentions(prompt: str, references: list[dict]) -> str:
     cited = set(canonical_marker_indices(prompt))
     additions = []
     for row in references:
-        index = row["index"]
-        if index in cited:
+        index = row.get("imageIndex", row["index"])
+        if index is None or index in cited:
             continue
         name = re.sub(r"[（(]default[）)]", "", row["name"])
         usage = (
@@ -191,6 +192,7 @@ def _validate_prompts(
     references: dict,
     *,
     proposal: bool = False,
+    stage: Literal["storyboard", "video"] | None = None,
 ) -> None:
     _, element = live_element(document, timeline_id, element_id)
     creation = element["creation"]
@@ -201,33 +203,47 @@ def _validate_prompts(
         element["span"]["duration_tick"]
         / document["timelines"]["items"][timeline_id]["ticks_per_second"],
     )
-    if time_error:
+    if stage != "storyboard" and time_error:
         raise ValidationError(time_error)
     path = _pointer(timeline_id, element_id)
     report = check_changed_r2v_prompt_contracts(
         document,
-        [path + "/storyboard_prompt", path + "/video_prompt"],
+        [
+            path + f"/{name}_prompt"
+            for name in ((stage,) if stage else ("storyboard", "video"))
+        ],
     )
-    if not report["passed"]:
+    findings = [
+        finding
+        for finding in report["findings"]
+        if stage is None or finding["pointer"] == path + f"/{stage}_prompt"
+    ]
+    if findings:
         finding_summary = "; ".join(
-            f"{f['code']}: {f['message']}" for f in report["findings"]
+            f"{f['code']}: {f['message']}" for f in findings
         )
         raise ValidationError(
             f"提示词尚未满足画幅或引用要求：{finding_summary}",
-            details={"findings": report["findings"]},
+            details={"findings": findings},
         )
-    for stage in ("storyboard", "video"):
-        text = creation[f"{stage}_prompt"]
+    for reference_stage in (stage,) if stage else ("storyboard", "video"):
+        if reference_stage == "storyboard" and not references.get(
+            "useStoryboard",
+            True,
+        ):
+            continue
+        text = creation[f"{reference_stage}_prompt"]
         indexes = canonical_marker_indices(text)
-        if any(
-            index < 1 or index > len(references[stage]) for index in indexes
-        ):
+        image_ordinals = {
+            row.get("imageIndex", row["index"])
+            for row in references[reference_stage]
+            if row.get("imageIndex", row["index"]) is not None
+        }
+        if any(index not in image_ordinals for index in indexes):
             raise ValidationError("提示词引用了当前镜头没有的参考图")
-        if proposal and set(indexes) != set(
-            range(1, len(references[stage]) + 1),
-        ):
+        if proposal and set(indexes) != image_ordinals:
             raise ValidationError(
-                ("分镜图" if stage == "storyboard" else "视频")
+                ("分镜图" if reference_stage == "storyboard" else "视频")
                 + "提示词缺少部分已绑定参考图片，请补充引用后重新生成",
             )
         if proposal and re.search(
@@ -245,7 +261,7 @@ def _validate_plan(document: dict, timeline_id: str, element_id: str) -> None:
         raise ValidationError("请先填写片段内容，或从已有提示词同步内容")
 
 
-def _parse_proposal_result(text: str) -> dict:
+def _parse_proposal_result(text: str, *, use_storyboard: bool = True) -> dict:
     if text.startswith("```json") and text.endswith("```"):
         text = text[7:-3].strip()
     try:
@@ -262,12 +278,13 @@ def _parse_proposal_result(text: str) -> dict:
         not isinstance(result, dict)
         or set(result) != {"narrative", "storyboardPrompt", "videoPrompt"}
         or not all(
-            isinstance(value, str) and value.strip() and len(value) <= 24000
-            for value in (
-                result.get("narrative"),
-                result.get("storyboardPrompt"),
-                result.get("videoPrompt"),
+            isinstance(result[key], str)
+            and len(result[key]) <= 24000
+            and (
+                bool(result[key].strip())
+                or (key == "storyboardPrompt" and not use_storyboard)
             )
+            for key in ("narrative", "storyboardPrompt", "videoPrompt")
         )
     ):
         raise ValidationError("模型返回的提示词格式不完整")
@@ -307,7 +324,8 @@ class PromptSyncService:
         )
         layout_issue = (
             "分镜图提示词的格数不明确或互相冲突，请统一网格、分镜格数和关键帧数量后重新生成"
-            if (
+            if stage != "video"
+            and (
                 status["status"] == "current"
                 or "storyboardPrompt" in status["changedSources"]
             )
@@ -373,7 +391,9 @@ class PromptSyncService:
         if source != "mixed" and not set(sync["changedSources"]).issubset(
             {source},
         ):
-            raise ValidationError("同步来源与本次修改不一致，请使用最新修改的内容同步")
+            raise ValidationError(
+                "同步来源与本次修改不一致，请使用最新修改的内容同步",
+            )
         if source == "currentPlan" or (
             source == "mixed" and "currentPlan" in sync["changedSources"]
         ):
@@ -395,7 +415,7 @@ class PromptSyncService:
 
         system = (
             "你是片段内容和生成提示词编辑。只返回JSON对象，恰好包含narrative、storyboardPrompt、"
-            "videoPrompt三个非空字符串。"
+            "videoPrompt三个字符串。narrative 与 videoPrompt 必须非空；选用分镜时 storyboardPrompt 也必须非空。"
             "narrative是这个生成单元的完整叙述，自然写清起止状态、动作顺序、运镜景别、节奏、衔接、对白、旁白及其他声音意图。"
             "narrative聚焦发生什么、如何呈现、声音和衔接，"
             "不复制分辨率、画幅、分镜网格、参考编号或提示词格式禁令；这些保留在对应提示词中。"
@@ -422,6 +442,8 @@ class PromptSyncService:
                 model_config.get_video_backend(),
             )
         )
+        if not references["useStoryboard"]:
+            system += " 当前生成方案不使用分镜；storyboardPrompt 返回空字符串，视频只引用 referenceOrder 中真实的图片序号。"
         plan = plan_input(document, timeline_id, element_id)
         inputs = {
             "currentPlan": creation["narrative"],
@@ -437,7 +459,8 @@ class PromptSyncService:
             key: inputs[key] for key in authoritative_sources
         }
         if (
-            "storyboardPrompt" in authoritative_sources
+            references["useStoryboard"]
+            and "storyboardPrompt" in authoritative_sources
             and declared_storyboard_panel_count(creation["storyboard_prompt"])
             is None
         ):
@@ -508,7 +531,6 @@ class PromptSyncService:
             )
         else:
             client = self.client or AgentScopeAgentChatClient(
-                max_tokens=7000,
                 temperature=0.2,
             )
             turn = await client.complete(
@@ -526,7 +548,10 @@ class PromptSyncService:
                 tools=[],
             )
             text = (turn.content or "").strip()
-        result = _parse_proposal_result(text)
+        result = _parse_proposal_result(
+            text,
+            use_storyboard=references["useStoryboard"],
+        )
         storyboard_prompt = media_prompt_entity_names(
             result["storyboardPrompt"].strip(),
             snapshot.project,
@@ -635,7 +660,9 @@ class PromptSyncService:
         except RecordNotFoundError as error:
             raise NotFoundError("提示词草稿不存在") from error
         except ModelValidationError as error:
-            raise ConflictError("该草稿已过期，请基于当前片段内容重新同步") from error
+            raise ConflictError(
+                "该草稿已过期，请基于当前片段内容重新同步",
+            ) from error
         if (
             proposal.project_id,
             proposal.timeline_id,
@@ -745,6 +772,8 @@ class PromptSyncService:
         project_id: str,
         timeline_id: str,
         element_id: str,
+        *,
+        stage: Literal["storyboard", "video"] | None = None,
     ) -> dict:
         """Clear the sync gate while keeping the current plan/prompts verbatim.
 
@@ -765,7 +794,7 @@ class PromptSyncService:
         )
         references = _references(snapshot.project, element_id)
         model_fingerprint = _model_fingerprint()
-        _validate_proposal_references(references)
+        _validate_proposal_references(references, stage=stage)
         _validate_plan(document, timeline_id, element_id)
         # proposal=False: keep the user's own wording; enforce the technical
         # contract/reference/time checks but never force an AI rewrite.
@@ -775,6 +804,7 @@ class PromptSyncService:
             element_id,
             references,
             proposal=False,
+            stage=stage,
         )
         return await self._commit(
             snapshot,
@@ -782,6 +812,7 @@ class PromptSyncService:
             timeline_id,
             element_id,
             model_fingerprint=model_fingerprint,
+            stage=stage,
         )
 
     async def _commit(
@@ -792,8 +823,18 @@ class PromptSyncService:
         element_id,
         *,
         model_fingerprint,
+        stage: Literal["storyboard", "video"] | None = None,
     ):
         def validate_context(_latest: dict) -> None:
+            from services.file_agent_runtime.manual_regeneration_hold import (
+                check_automatic,
+            )
+
+            check_automatic(
+                self.services.root,
+                snapshot.project.project_id,
+                _lifecycle_lock_held=True,
+            )
             # The commit's exact ETag guard already proves the entire Project
             # (including references) unchanged. Only external model settings
             # remain to recheck under the write lock.
@@ -829,7 +870,11 @@ class PromptSyncService:
             candidate=document,
             origin="frontend_edit",
             review_policy="auto_fix",
-            prompt_sync_confirmation=(timeline_id, element_id, source_token),
+            prompt_sync_confirmation=(
+                (timeline_id, element_id, source_token, stage)
+                if stage
+                else (timeline_id, element_id, source_token)
+            ),
             prompt_sync_expected_etag=snapshot.etag,
             prompt_sync_context_validator=validate_context,
         )
