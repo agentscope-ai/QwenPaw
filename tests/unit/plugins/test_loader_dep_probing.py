@@ -1315,6 +1315,70 @@ def test_dependency_sites_classify_batch_once(tmp_path, monkeypatch):
             )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks")
+def test_host_file_witness_resolves_like_pathlib(tmp_path):
+    from qwenpaw.plugins import python_backend as backend
+
+    real = tmp_path / "real"
+    (real / "pkg").mkdir(parents=True)
+    (real / "pkg/mod.py").write_text("x = 1\n")
+    (real / "other.py").write_text("y = 2\n")
+    (tmp_path / "linked").symlink_to(real)
+    (real / "pkg/alias.py").symlink_to("../other.py")
+    (real / "pkg/dangling.py").symlink_to(tmp_path / "missing.py")
+    resolve = backend._PathResolver()
+    for spelling in (
+        real / "pkg/mod.py",
+        tmp_path / "linked/pkg/mod.py",
+        tmp_path / "linked/pkg/alias.py",
+        real / "pkg/dangling.py",
+        real / "pkg/absent.py",
+        f"{tmp_path}/linked/pkg/../other.py",
+        f"{tmp_path}//real/./pkg/mod.py",
+    ):
+        assert resolve(spelling) == str(Path(spelling).resolve())
+
+    witness = backend._host_file_witness(
+        str(tmp_path / "linked/pkg/alias.py"),
+        (str(tmp_path / "linked/pkg"), str(real / "pkg/absent.py")),
+    )
+    # A missing location is witnessed through its nearest existing parent.
+    assert [item[0] for item in witness] == [
+        str((real / "other.py").resolve()),
+        str((real / "pkg").resolve()),
+        str((real / "pkg").resolve()),
+    ]
+    assert backend._is_within(str(real / "pkg/mod.py"), real)
+    assert backend._is_within(str(real), real)
+    assert not backend._is_within(str(tmp_path / "realm/mod.py"), real)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlinks")
+def test_host_file_witness_follows_switched_parent(tmp_path, monkeypatch):
+    from qwenpaw.plugins import python_backend as backend
+
+    for release in ("v1", "v2"):
+        (tmp_path / release).mkdir()
+        (tmp_path / release / "mod.py").write_text(release)
+    current = tmp_path / "current"
+    current.symlink_to(tmp_path / "v1")
+    origin = str(current / "mod.py")
+    loaded = [("mod", (SimpleNamespace(__file__=origin), ()), origin)]
+
+    def switch_release(*_args):
+        current.unlink()
+        current.symlink_to(tmp_path / "v2")
+        return set()
+
+    monkeypatch.setattr(backend, "_stdlib_modules", switch_release)
+    (fact,) = backend._capture_host_module_facts(
+        tmp_path / "plugin",
+        loaded,
+        {},
+    )
+    assert fact.file_witness == backend._host_file_witness(origin)
+
+
 @pytest.mark.asyncio
 async def test_host_observation_reuses_only_scoped_raw_inputs(
     tmp_path,

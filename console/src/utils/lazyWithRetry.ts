@@ -68,10 +68,13 @@ function recoverableLazy(
   };
 }
 
-// All page modules, keyed relative to this file (src/utils/).
+// Page entry modules, keyed relative to this file (src/utils/).
 // e.g. "../pages/Settings/Debug/index.tsx"
+// Every matched module becomes a separate dynamic entry, so only directory
+// entries are listed; globbing every page file split the shared code into
+// hundreds of small chunks that the first route had to fetch.
 const PAGE_MODULES = import.meta.glob<ComponentType<unknown>>(
-  ["../pages/**/*.{ts,tsx}", "!../pages/**/*.test.{ts,tsx}"],
+  "../pages/**/index.{ts,tsx}",
   { import: "default" },
 );
 
@@ -128,7 +131,8 @@ export function lazyWithRetry<T extends ComponentType<unknown>>(
  * The dynamic import is sourced from an `import.meta.glob` map, so Vite
  * still creates individual chunks while allowing a runtime registry override.
  *
- * Path is relative to the caller — bare-directory or full-extension paths both work:
+ * Path is relative to the caller and names a page directory or its
+ * `index.ts(x)` file — both spellings work:
  *
  * ```ts
  * // from src/layouts/MainLayout/ — bare directory, index.tsx resolved automatically
