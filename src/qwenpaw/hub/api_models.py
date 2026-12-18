@@ -39,14 +39,16 @@ class AdminUserCreateBody(CredentialsBody):
     """Administrator request for a managed account."""
 
     role: str = "user"
+    admin_note: str = Field(default="", max_length=512)
 
 
 class AdminUserPatchBody(BaseModel):
-    """Administrator changes that invalidate existing user tokens."""
+    """Administrator changes to an account's settings or private note."""
 
     role: str | None = None
     disabled: bool | None = None
     profile: HubUserProfile | None = None
+    admin_note: str | None = Field(default=None, max_length=512)
 
 
 class PasswordChangeBody(BaseModel):

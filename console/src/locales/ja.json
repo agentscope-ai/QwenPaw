@@ -4432,6 +4432,7 @@
         "disabled": "無効",
         "noModels": "モデル未設定",
         "account": "アカウント",
+        "adminNote": "管理者メモ",
         "accountSettings": "アカウント設定",
         "enabled": "アカウント有効",
         "instances": "インスタンス",

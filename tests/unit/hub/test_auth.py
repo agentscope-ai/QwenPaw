@@ -141,6 +141,30 @@ def test_role_or_disabled_change_invalidates_existing_token(
     assert auth.verify_token(token) is None
 
 
+def test_note_can_be_updated_on_a_disabled_admin(tmp_path: Path) -> None:
+    auth = _auth_service(tmp_path)
+    owner, _ = auth.register("owner", "safe-password")
+    backup = auth.create_user(
+        username="backup",
+        password="safe-password",
+        role="admin",
+    )
+    auth.update_user(
+        backup.user_id,
+        disabled=True,
+        actor_user_id=owner.user_id,
+    )
+
+    updated = auth.update_user(
+        backup.user_id,
+        admin_note="Former on-call owner",
+        actor_user_id=owner.user_id,
+    )
+
+    assert updated.disabled
+    assert updated.admin_note == "Former on-call owner"
+
+
 def test_last_active_admin_cannot_be_disabled_or_demoted(
     tmp_path: Path,
 ) -> None:
