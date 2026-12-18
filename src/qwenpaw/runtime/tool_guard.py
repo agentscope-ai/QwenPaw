@@ -215,15 +215,9 @@ async def _guarded_tool_check_permissions(
             request_context=getattr(self, "_qp_request_context", None) or {},
         )
 
-    # OFF: bypass without engine.
-    if exec_level.is_disabled() or not engine.enabled:
-        return PermissionDecision(
-            behavior=PermissionBehavior.ALLOW,
-            message=f"Tool guard {exec_level.value.upper()} — allowed.",
-        )
-
-    # Denied list (applies to every mode).
-    if engine.is_denied(tool_name):
+    # The denied list applies to every approval mode: lowering the level
+    # must not re-enable a permanently blocked tool (#9243).
+    if engine.enabled and engine.is_denied(tool_name):
         # Offload: guardians may do sync Path.resolve() I/O.
         denied_result = await asyncio.to_thread(
             engine.guard,
