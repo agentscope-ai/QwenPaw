@@ -376,6 +376,42 @@ describe("MemoryTagsNavigator", () => {
     expect(screen.getByText("files.memoryTagsUnavailable")).toBeInTheDocument();
   });
 
+  it("explains an index maintenance conflict instead of a generic failure", async () => {
+    const detail = {
+      code: "tag_index_unavailable",
+      message: "Memory tag index is unavailable",
+      rebuild: { scopes: ["tag"] },
+    };
+    vi.mocked(agentsApi.getMemoryTagFiles).mockRejectedValueOnce(
+      new Error(`unavailable - ${JSON.stringify({ detail })}`),
+    );
+    const conflict = {
+      detail: {
+        code: "memory_reindex_conflict",
+        message: "Memory index rebuild is already running",
+      },
+    };
+    vi.mocked(agentsApi.rebuildMemoryIndex).mockRejectedValueOnce(
+      new Error(`${JSON.stringify(conflict)} - ${JSON.stringify(conflict)}`),
+    );
+
+    render(<MemoryTagsNavigator {...props()} tag="赵六" />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "files.memoryTagsRebuild" }),
+    );
+
+    expect(
+      await screen.findByText("files.memoryTagsRebuildConflict"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("files.memoryTagsRebuildFailed"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "files.memoryTagsRebuild" }),
+    ).toBeEnabled();
+  });
+
   it("keeps the generic retry when the failure carries no tag-index code", async () => {
     vi.mocked(agentsApi.getMemoryTagFiles).mockRejectedValueOnce(
       new Error(`boom - ${JSON.stringify({ detail: { code: "other" } })}`),

@@ -31,6 +31,10 @@ class EmbeddingReindexUnavailableError(ValueError):
     """An embedding rebuild was requested without an enabled provider."""
 
 
+class MemoryReindexConflictError(RuntimeError):
+    """Another memory index rebuild or rollback is already in progress."""
+
+
 class ReMeEmbedding:
     """Coordinate embedding state against a manager-owned ReMe runtime."""
 
@@ -111,8 +115,6 @@ class ReMeEmbedding:
         """Rebuild selected indexes while preserving host/runtime gates."""
         if scope not in {"all", "bm25", "embedding", "tag"}:
             raise ValueError("Unsupported reindex scope")
-        if self.runtime.is_reindexing:
-            raise RuntimeError("Memory index rebuild is already running")
         rebuilds_embedding = scope in {"all", "embedding"}
         async with (
             self.runtime._reindex_lock,
@@ -237,8 +239,6 @@ class ReMeEmbedding:
 
     async def undo_reindex(self) -> EmbeddingModelConfig:
         """Restore indexed config, rolling runtime back if loading fails."""
-        if self.runtime.is_reindexing:
-            raise RuntimeError("Memory index rebuild is already running")
         async with (
             self.runtime._reindex_lock,
             self.runtime._exclusive_reme_lifecycle(

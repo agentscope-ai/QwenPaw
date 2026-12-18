@@ -41,6 +41,7 @@ from .prompts import build_memory_guidance_prompt
 from .reme_config import get_reme_app_config
 from .reme_embedding import (
     EmbeddingReindexUnavailableError,
+    MemoryReindexConflictError,
     ReMeEmbedding,
 )
 from .reme_inbox import (
@@ -105,6 +106,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "EmbeddingReindexUnavailableError",
+    "MemoryReindexConflictError",
     "ReMeLightMemoryManager",
 ]
 
@@ -303,6 +305,7 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         agent_id = self.agent_id
         self._reme: "ReMe | None" = None
         self._reindex_lock = asyncio.Lock()
+        self._reindex_active = False
         self._llm_job_lock = asyncio.Lock()
         self._lifecycle_writer_lock = asyncio.Lock()
         self._lifecycle_condition = asyncio.Condition()
@@ -1183,6 +1186,20 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         **kwargs: Any,
     ) -> MemoryActionResult | None:
         """Validate and execute one available memory action."""
+        host_maintenance = action in {"reindex", "undo_reindex"}
+        if host_maintenance:
+            self._begin_reindex_maintenance()
+        try:
+            return await self._run_action_impl(action, **kwargs)
+        finally:
+            if host_maintenance:
+                self._end_reindex_maintenance()
+
+    async def _run_action_impl(
+        self,
+        action: str,
+        **kwargs: Any,
+    ) -> MemoryActionResult | None:
         async with self._reme_job_lease():
             reme = self._reme
             if reme is None or not getattr(reme, "is_started", False):
@@ -1245,20 +1262,50 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         if action == "reindex":
             return await self._rebuild_index(
                 str(kwargs.get("scope", "all")),
+                _maintenance_claimed=True,
             )
-        restored = await self._undo_reindex()
+        restored = await self._undo_reindex(_maintenance_claimed=True)
         return MemoryActionResponse(success=True, answer=restored)
+
+    def _begin_reindex_maintenance(self) -> None:
+        """Claim the host maintenance slot atomically before any await."""
+        if getattr(self, "_reindex_active", False):
+            raise MemoryReindexConflictError(
+                "Memory index rebuild is already running",
+            )
+        self._reindex_active = True
+
+    def _end_reindex_maintenance(self) -> None:
+        self._reindex_active = False
 
     async def _rebuild_index(
         self,
         scope: str = "all",
+        *,
+        _maintenance_claimed: bool = False,
     ) -> MemoryActionResult | None:
         """Execute the host-managed reindex implementation."""
-        return await self._embedding_service().rebuild_index(scope)
+        if not _maintenance_claimed:
+            self._begin_reindex_maintenance()
+        try:
+            return await self._embedding_service().rebuild_index(scope)
+        finally:
+            if not _maintenance_claimed:
+                self._end_reindex_maintenance()
 
-    async def _undo_reindex(self) -> EmbeddingModelConfig:
+    async def _undo_reindex(
+        self,
+        *,
+        _maintenance_claimed: bool = False,
+    ) -> EmbeddingModelConfig:
         """Execute the host-managed embedding rollback implementation."""
-        return await self._embedding_service().undo_reindex()
+        if not _maintenance_claimed:
+            self._begin_reindex_maintenance()
+        try:
+            return await self._embedding_service().undo_reindex()
+        finally:
+            if not _maintenance_claimed:
+                self._end_reindex_maintenance()
 
     async def _run_scheduled_action(self, action: str) -> None:
         """Run one configured action on behalf of the cron service."""
@@ -1295,5 +1342,5 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
 
     @property
     def is_reindexing(self) -> bool:
-        """Whether an explicit index rebuild is active."""
-        return self._reindex_lock.locked()
+        """Whether an explicit index rebuild or rollback is active."""
+        return bool(getattr(self, "_reindex_active", False))
