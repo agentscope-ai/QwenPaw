@@ -22,7 +22,12 @@ from ..__version__ import __version__
 from ..constant import WORKING_DIR
 from ..config.utils import LastApiEndpoint, read_last_api_record
 from ..utils.runtime_environment import require_pip, require_uv
-from ..utils.runtime_api import api_client, read_runtime_api
+from ..utils.runtime_api import (
+    PROFILE_PROBE_HEADER,
+    api_client,
+    new_profile_probe,
+    read_runtime_api,
+)
 from .http import deployment_url
 from .process_utils import (
     _candidate_hosts,
@@ -211,16 +216,29 @@ def _detect_installation() -> InstallInfo:
 
 
 def _probe_service(base_url: str) -> RunningServiceInfo:
-    """Probe a possible running QwenPaw HTTP service."""
+    """Probe a possible running QwenPaw HTTP service.
+
+    Only an App that echoes this profile's probe nonce counts, so an
+    unrelated service answering ``/api/version`` on the same port is not
+    mistaken for QwenPaw (and never offered for a forced shutdown).
+    """
+    probe = new_profile_probe()
+    nonce = probe.partition(".")[0]
     try:
         with api_client(base_url, timeout=2.0, trust_env=False) as client:
             resp = client.get(
                 f"{base_url.rstrip('/')}/api/version",
-                headers={"Accept": "application/json"},
+                headers={
+                    "Accept": "application/json",
+                    PROFILE_PROBE_HEADER: probe,
+                },
             )
             resp.raise_for_status()
             payload = resp.json()
     except (httpx.HTTPError, ValueError):
+        return RunningServiceInfo(is_running=False)
+
+    if resp.headers.get(PROFILE_PROBE_HEADER) != nonce:
         return RunningServiceInfo(is_running=False)
 
     version = payload.get("version") if isinstance(payload, dict) else None
