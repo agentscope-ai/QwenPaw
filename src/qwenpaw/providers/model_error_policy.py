@@ -31,17 +31,23 @@ _SDK_RATE_LIMIT_ERRORS = (
     openai.RateLimitError,
     anthropic.RateLimitError,
 )
-_SDK_TRANSIENT_ERRORS = (
+_STREAM_TRANSPORT_ERRORS = (
     httpx.NetworkError,
     httpx.TimeoutException,
     httpx.RemoteProtocolError,
     openai.APIConnectionError,
-    openai.APITimeoutError,
-    openai.InternalServerError,
     anthropic.APIConnectionError,
-    anthropic.APITimeoutError,
+)
+_SDK_TRANSIENT_ERRORS = (
+    *_STREAM_TRANSPORT_ERRORS,
+    openai.InternalServerError,
     anthropic.InternalServerError,
 )
+
+
+def is_stream_transport_error(exc: Exception) -> bool:
+    """Return whether a connection failure can interrupt a model stream."""
+    return isinstance(exc, (ConnectionError, *_STREAM_TRANSPORT_ERRORS))
 
 
 def _provider_error_codes(exc: Exception) -> set[str]:
