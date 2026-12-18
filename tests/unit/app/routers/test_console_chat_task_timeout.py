@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -22,6 +23,7 @@ from qwenpaw.app.routers.console import (
 from qwenpaw.app.task_tracker import REPLAY_END_SSE, TaskTracker
 from qwenpaw.app import task_runtime, task_store
 from qwenpaw.constant import DEFAULT_STREAM_TASK_TIMEOUT_SECONDS
+from qwenpaw.tool_calls import CancelReason
 from qwenpaw.utils.timeout import parse_positive_timeout_seconds
 
 
@@ -528,6 +530,206 @@ async def test_chat_task_stop_through_tracker_reports_cancelled(
     assert (record.get("result") or {}).get("status") == "failed"
     error = (record.get("result") or {}).get("error") or {}
     assert error == {"message": "Task cancelled"}
+
+
+async def test_chat_task_manual_cancel_coordinates_tools_before_producer(
+    app,
+    console_workspace,
+    monkeypatch,
+):
+    """Manual cancel must stop tools before stopping the tracked producer."""
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+    hang = asyncio.Event()
+
+    async def _hanging_stream(_payload):
+        try:
+            entered.set()
+            await hang.wait()
+            for _ in ():
+                yield ""
+        finally:
+            cancelled.set()
+
+    console_workspace.console_channel.stream_one = _hanging_stream
+
+    order: list[tuple] = []
+    coordinator = MagicMock(name="ToolCoordinator")
+
+    async def _cancel_tools(session_id, *, agent_id, reason):
+        order.append(("tools", session_id, agent_id, reason))
+        return 1
+
+    coordinator.cancel_running_for_session = AsyncMock(
+        side_effect=_cancel_tools,
+    )
+    app.state.app_services = SimpleNamespace(tool_coordinator=coordinator)
+    original_stop = console_workspace.task_tracker.request_stop
+
+    async def _stop_run(run_key, *, reason="user"):
+        order.append(("run", run_key, reason))
+        return await original_stop(run_key, reason=reason)
+
+    monkeypatch.setattr(
+        console_workspace.task_tracker,
+        "request_stop",
+        _stop_run,
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as ac:
+        response = await ac.post(
+            "/api/console/chat/task",
+            json=_chat_task_body(timeout=3600),
+        )
+        assert response.status_code == 200, response.text
+        task_id = response.json()["task_id"]
+        await asyncio.wait_for(entered.wait(), timeout=2.0)
+
+        cancel = await ac.post(
+            f"/api/console/chat/task/{task_id}/cancel",
+            params={
+                "caller_session_id": "console:default",
+                "cascade": "terminate",
+            },
+        )
+        assert cancel.status_code == 200, cancel.text
+        assert cancel.json()["cancelled"] is True
+        await asyncio.wait_for(cancelled.wait(), timeout=2.0)
+
+    assert order == [
+        ("tools", "console:default", "default", CancelReason.USER),
+        ("run", "chat-1", "user"),
+    ]
+    record = await task_store.get_task(task_id)
+    assert record["state"] == task_store.STATE_CANCELLED
+
+
+async def test_chat_task_timeout_coordinates_tools_before_producer(
+    app,
+    console_workspace,
+    monkeypatch,
+):
+    """Timeout guard must use the coordinated stop path with timeout reason."""
+    hang = asyncio.Event()
+
+    async def _hanging_stream(_payload):
+        await hang.wait()
+        for _ in ():
+            yield ""
+
+    console_workspace.console_channel.stream_one = _hanging_stream
+
+    order: list[tuple] = []
+    coordinator = MagicMock(name="ToolCoordinator")
+
+    async def _cancel_tools(session_id, *, agent_id, reason):
+        order.append(("tools", session_id, agent_id, reason))
+        return 1
+
+    coordinator.cancel_running_for_session = AsyncMock(
+        side_effect=_cancel_tools,
+    )
+    app.state.app_services = SimpleNamespace(tool_coordinator=coordinator)
+    original_stop = console_workspace.task_tracker.request_stop
+
+    async def _stop_run(run_key, *, reason="user"):
+        order.append(("run", run_key, reason))
+        return await original_stop(run_key, reason=reason)
+
+    monkeypatch.setattr(
+        console_workspace.task_tracker,
+        "request_stop",
+        _stop_run,
+    )
+
+    real_sleep = asyncio.sleep
+
+    async def _fast_sleep(delay, result=None):
+        if delay == 1:
+            await real_sleep(0.01)
+            return result
+        return await real_sleep(delay, result=result)
+
+    monkeypatch.setattr(console_mod.asyncio, "sleep", _fast_sleep)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as ac:
+        response = await ac.post(
+            "/api/console/chat/task",
+            json=_chat_task_body(timeout=1),
+        )
+        assert response.status_code == 200, response.text
+        task_id = response.json()["task_id"]
+
+        deadline = time.time() + 3.0
+        last = None
+        while time.time() < deadline:
+            status = await ac.get(f"/api/console/chat/task/{task_id}")
+            assert status.status_code == 200, status.text
+            last = status.json()
+            if last.get("status") == "finished":
+                break
+            await asyncio.sleep(0.02)
+
+    assert last is not None
+    assert last["status"] == "finished", last
+    assert last["state"] == task_store.STATE_TIMED_OUT
+    assert order == [
+        ("tools", "console:default", "default", CancelReason.TIMEOUT),
+        ("run", "chat-1", "timeout"),
+    ]
+
+
+async def test_cancel_descendant_tasks_forwards_timeout_reason(monkeypatch):
+    """Timeout cascade must propagate its reason to every child stop."""
+    for task_id, parent_id, root_id, depth in (
+        ("parent", None, "parent", 0),
+        ("child", "parent", "parent", 1),
+    ):
+        record = task_store.new_task_record(
+            task_id=task_id,
+            caller_session_id="console:default",
+            target_session_id="console:default",
+            parent_task_id=parent_id,
+            root_task_id=root_id,
+            depth=depth,
+            title=task_id,
+        )
+        await task_store.create_task(record)
+
+    calls: list[tuple] = []
+
+    async def _fake_cancel(
+        task_id,
+        *,
+        reason,
+        wait,
+        cancel_reason=CancelReason.USER,
+    ):
+        calls.append((task_id, reason, wait, cancel_reason))
+        return (
+            {"task_id": task_id, "state": task_store.STATE_CANCELLED},
+            True,
+        )
+
+    monkeypatch.setattr(console_mod, "_cancel_task_record", _fake_cancel)
+    cancelled = await console_mod._cancel_descendant_tasks(
+        "parent",
+        reason="Parent task timed out",
+        wait=False,
+        cancel_reason=CancelReason.TIMEOUT,
+    )
+    assert calls == [
+        ("child", "Parent task timed out", False, CancelReason.TIMEOUT),
+    ]
+    assert len(cancelled) == 1
 
 
 async def test_chat_task_completion_persist_failure_degrades_to_failed(

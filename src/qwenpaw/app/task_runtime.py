@@ -26,6 +26,7 @@ class RunningTask:
     target_chat_id: Optional[str] = None
     target_agent_id: Optional[str] = None
     parent_task_id: Optional[str] = None
+    cancel_reason: Optional[str] = None
 
 
 _REGISTRY: dict[str, RunningTask] = {}

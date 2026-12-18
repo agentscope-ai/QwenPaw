@@ -293,11 +293,56 @@ async def _collect_descendant_tasks(
     return [item for item in descendants if item.get("task_id")]
 
 
+async def _stop_coordinated_chat_run(
+    *,
+    coordinator: Any,
+    task_tracker: Any,
+    session_id: Optional[str],
+    agent_id: Optional[str],
+    chat_id: str,
+    cancel_reason: CancelReason,
+) -> tuple[int, bool]:
+    """Cancel foreground tools, then stop the tracked chat producer."""
+    tool_cancelled = 0
+    cancel_session = getattr(
+        coordinator,
+        "cancel_running_for_session",
+        None,
+    )
+    if session_id and agent_id and callable(cancel_session):
+        # Tool calls have their own task owner. Cancel them before cancelling
+        # the producer so subprocess bridges can observe cancel_event and tear
+        # down the process tree deterministically.
+        tool_cancelled = await cancel_session(
+            session_id,
+            agent_id=agent_id,
+            reason=cancel_reason,
+        )
+    run_stopped = await task_tracker.request_stop(
+        chat_id,
+        reason=cancel_reason.value,
+    )
+    return tool_cancelled, run_stopped
+
+
+def _background_task_cancel_reason(
+    running: Optional[task_runtime.RunningTask],
+    *,
+    timed_out: bool,
+) -> CancelReason:
+    if timed_out:
+        return CancelReason.TIMEOUT
+    if running is not None and running.cancel_reason:
+        return CancelReason(running.cancel_reason)
+    return CancelReason.USER
+
+
 async def _cancel_task_record(
     task_id: str,
     *,
     reason: str,
     wait: bool,
+    cancel_reason: CancelReason = CancelReason.USER,
 ) -> tuple[Optional[Dict[str, Any]], bool]:
     """Mark one task cancelled, then stop its in-process runner."""
     result = {"status": "failed", "error": {"message": reason}}
@@ -312,8 +357,10 @@ async def _cancel_task_record(
     if changed:
         running = task_runtime.get(task_id)
         atask = running.asyncio_task if running is not None else None
+        if running is not None:
+            running.cancel_reason = cancel_reason.value
         if atask is not None and not atask.done():
-            atask.cancel()
+            atask.cancel(cancel_reason.value)
             if wait:
                 done, pending = await asyncio.wait(
                     {atask},
@@ -336,6 +383,7 @@ async def _cancel_descendant_tasks(
     *,
     reason: str,
     wait: bool,
+    cancel_reason: CancelReason = CancelReason.USER,
 ) -> list[Dict[str, Any]]:
     """Cancel every transitive child and report what actually changed."""
     cancelled: list[Dict[str, Any]] = []
@@ -345,6 +393,7 @@ async def _cancel_descendant_tasks(
             child_id,
             reason=reason,
             wait=wait,
+            cancel_reason=cancel_reason,
         )
         if changed and record is not None:
             cancelled.append(record)
@@ -1029,32 +1078,20 @@ async def post_console_chat_stop(
         if chat is not None:
             runtime_session_id = chat.session_id
 
-    tool_cancelled = 0
     app_services = getattr(request.app.state, "app_services", None)
     coordinator = getattr(app_services, "tool_coordinator", None)
-    cancel_session = getattr(
-        coordinator,
-        "cancel_running_for_session",
-        None,
-    )
-    if runtime_session_id and callable(cancel_session):
-        # Tool calls have their own task owner. Cancel them before cancelling
-        # the producer so subprocess bridges can observe cancel_event and tear
-        # down the process tree deterministically.
-        tool_cancelled = await cancel_session(
-            runtime_session_id,
-            agent_id=workspace.agent_id,
-            reason=cancel_reason,
-        )
-
     logger.debug(
-        "[STOP API] Got workspace, calling task_tracker.request_stop...",
+        "[STOP API] Got workspace, calling coordinated chat stop...",
     )
     # Stopping one chat is the ``abandon`` policy: the task running in
     # this chat is cancelled, while tasks it spawned elsewhere continue.
-    run_stopped = await workspace.task_tracker.request_stop(
-        resolved_chat_id,
-        reason=cancel_reason.value,
+    tool_cancelled, run_stopped = await _stop_coordinated_chat_run(
+        coordinator=coordinator,
+        task_tracker=workspace.task_tracker,
+        session_id=runtime_session_id,
+        agent_id=workspace.agent_id,
+        chat_id=resolved_chat_id,
+        cancel_reason=cancel_reason,
     )
     stopped = run_stopped or tool_cancelled > 0
 
@@ -1641,6 +1678,9 @@ async def post_console_chat_task(
     producer_error: Exception | None = None
     producer_cancelled = False
     tracker = workspace.task_tracker
+    app_state = getattr(getattr(request, "app", None), "state", None)
+    app_services = getattr(app_state, "app_services", None)
+    tool_coordinator = getattr(app_services, "tool_coordinator", None)
 
     async def _tracked_stream(payload: dict) -> AsyncGenerator[str, None]:
         """Expose the background run to TaskTracker without hiding failures."""
@@ -1717,6 +1757,14 @@ async def post_console_chat_task(
         }
 
     guard_task: Optional[asyncio.Task] = None
+    running = task_runtime.RunningTask(
+        task_id=task_id,
+        caller_session_id=session_id,
+        target_session_id=session_id,
+        target_chat_id=chat.id,
+        target_agent_id=workspace.agent_id,
+        parent_task_id=parent_task_id,
+    )
 
     # pylint: disable-next=too-many-branches
     async def _run() -> None:
@@ -1801,8 +1849,18 @@ async def post_console_chat_task(
                 result,
             )
         except asyncio.CancelledError:
-            if is_new_run:
-                await tracker.request_stop(chat.id)
+            if not producer_cancelled:
+                await _stop_coordinated_chat_run(
+                    coordinator=tool_coordinator,
+                    task_tracker=tracker,
+                    session_id=session_id,
+                    agent_id=workspace.agent_id,
+                    chat_id=chat.id,
+                    cancel_reason=_background_task_cancel_reason(
+                        running,
+                        timed_out=timed_out,
+                    ),
+                )
             cancel_error = _background_task_cancel_error(
                 timed_out=timed_out,
                 timeout_seconds=effective_timeout,
@@ -1825,6 +1883,7 @@ async def post_console_chat_task(
                     task_id,
                     reason="Parent task timed out",
                     wait=False,
+                    cancel_reason=CancelReason.TIMEOUT,
                 )
             # In-flight Git finalize is detached bookkeeping; do not race
             # it with mark_fork_failed or let it flip this result later.
@@ -1855,14 +1914,6 @@ async def post_console_chat_task(
             )
             return
 
-    running = task_runtime.RunningTask(
-        task_id=task_id,
-        caller_session_id=session_id,
-        target_session_id=session_id,
-        target_chat_id=chat.id,
-        target_agent_id=workspace.agent_id,
-        parent_task_id=parent_task_id,
-    )
     atask = asyncio.create_task(_run())
     running.asyncio_task = atask
     task_runtime.register(running)
@@ -1880,7 +1931,8 @@ async def post_console_chat_task(
             return
         if not atask.done():
             timed_out = True
-            atask.cancel()
+            running.cancel_reason = CancelReason.TIMEOUT.value
+            atask.cancel(CancelReason.TIMEOUT.value)
 
     guard_task = asyncio.create_task(_timeout_guard())
 
