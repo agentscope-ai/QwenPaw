@@ -42,9 +42,11 @@ class TestWeComMarkdownTables(unittest.TestCase):
         second = "| c |\n| --- |\n| 3 |"
         self.assertEqual(
             _UTILS.format_markdown_tables("\n\n".join((first, prose, second))),
-            "\n\n".join((
-                "| a | b |\n| --- | --- |\n| 1 | 2 |",
-                prose,
-                second,
-            )),
+            "\n\n".join(
+                (
+                    "| a | b |\n| --- | --- |\n| 1 | 2 |",
+                    prose,
+                    second,
+                )
+            ),
         )
