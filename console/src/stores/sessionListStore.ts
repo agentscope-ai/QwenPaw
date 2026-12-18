@@ -42,6 +42,7 @@ export interface ExtendedSession extends IAgentScopeRuntimeWebUISession {
 interface SessionListStore {
   sessions: ExtendedSession[];
   loading: boolean;
+  loadFailed: boolean;
   /** Resolved route metadata, including Chats absent from the sidebar. */
   resolvedRouteSession: ExtendedSession | null;
   /** Timestamp of last update — used to detect staleness */
@@ -95,6 +96,7 @@ export function findSessionByReference<
 export const useSessionListStore = create<SessionListStore>((set, get) => ({
   sessions: [],
   loading: true,
+  loadFailed: false,
   resolvedRouteSession: null,
   lastUpdated: 0,
   _setLibrarySessions: null,
@@ -109,7 +111,7 @@ export const useSessionListStore = create<SessionListStore>((set, get) => ({
 
   syncSessions: (sessions) => {
     // Update Zustand store
-    set({ sessions, lastUpdated: Date.now() });
+    set({ sessions, loadFailed: false, lastUpdated: Date.now() });
     // Propagate back into the chat library context
     get()._setLibrarySessions?.(sessions);
   },
@@ -133,6 +135,7 @@ useAgentStore.subscribe((state, prevState) => {
     useSessionListStore.setState({
       sessions: [],
       loading: true,
+      loadFailed: false,
       resolvedRouteSession: null,
       lastUpdated: Date.now(),
     });
