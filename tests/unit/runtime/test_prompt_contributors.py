@@ -108,3 +108,57 @@ def test_workspace_prompt_files_skips_symlink_escape(tmp_path):
     )
 
     assert fragment is None
+
+
+@pytest.mark.parametrize(
+    "channel, meta, origin, allowed, expect_hint",
+    [
+        ("console", {}, {}, None, True),
+        ("console", {"is_group": False}, {"source": "chat"}, None, True),
+        ("console", {"is_group": True}, {}, None, False),
+        ("console", {}, {"channel_meta": {"is_group": True}}, None, False),
+        ("console", {}, {"_spawn_subagent": True}, None, False),
+        ("console", {}, {"root_agent_id": "caller"}, None, False),
+        ("console", {}, {"source": "cron"}, None, False),
+        ("console", {}, {}, ["execute_shell_command"], False),
+        ("console", {}, {}, ["send_file_to_user"], False),
+        ("dingtalk", {}, {"channel": "console"}, None, False),
+        (None, {}, {}, None, False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_shell_file_delivery_hint_scope(
+    tmp_path,
+    channel,
+    meta,
+    origin,
+    allowed,
+    expect_hint,
+):
+    """Suggest delivery only for direct Console chats with both tools."""
+    from agentscope.tool import FunctionTool
+
+    from qwenpaw.agents.tools import execute_shell_command, send_file_to_user
+    from qwenpaw.config.config import AgentProfileConfig
+    from qwenpaw.runtime.builder import AgentBuilder
+
+    ctx = _ctx(tmp_path, [])
+    ctx.request = SimpleNamespace(
+        channel=channel,
+        channel_meta=meta,
+        request_context=origin,
+    )
+    config = AgentProfileConfig(id="test_agent", name="test")
+    builder = AgentBuilder()
+    await builder.build_toolkit(
+        config,
+        ctx=ctx,
+        workspace_dir=str(tmp_path),
+        request_context={"subagent_allowed_tools": allowed},
+        extra_tools=[
+            FunctionTool(execute_shell_command),
+            FunctionTool(send_file_to_user),
+        ],
+    )
+    prompt = builder.build_prompt(ctx, config)
+    assert ("`send_file_to_user`" in prompt) is expect_hint
