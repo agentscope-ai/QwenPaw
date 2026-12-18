@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -97,6 +99,92 @@ async def test_load_persists_storage_id_for_existing_chat(
     repo.path.write_text(json.dumps(persisted), encoding="utf-8")
     reloaded = await repo.load()
     assert reloaded.chats[0].storage_id == loaded.chats[0].storage_id
+
+
+# ---------------------------------------------------------------------------
+# catalog recovery with a stale (missing) per-session database
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_recovery_skips_catalog_rows_with_missing_session_db(
+    repo: JsonChatRepository,
+):
+    """A catalog row whose per-session DB is gone must not crash the load.
+
+    When ``transcripts/<storage_id>.db`` referenced by
+    ``transcript_catalog.db`` has been deleted, recovery skips the stale
+    entry with a warning instead of failing the whole workspace startup.
+    """
+    repo.path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "chats": [
+                    {
+                        "session_id": "s-alive",
+                        "user_id": "u1",
+                        "channel": "feishu",
+                    },
+                    {
+                        "session_id": "s-orphan",
+                        "user_id": "u1",
+                        "channel": "feishu",
+                    },
+                ],
+            },
+        ),
+        encoding="utf-8",
+    )
+    catalog = repo.path.parent / "transcript_catalog.db"
+    with closing(sqlite3.connect(catalog)) as connection:
+        connection.execute(
+            "CREATE TABLE transcript_files ("
+            "session_id TEXT, user_id TEXT, channel TEXT, storage_id TEXT)",
+        )
+        connection.executemany(
+            "INSERT INTO transcript_files VALUES (?, ?, ?, ?)",
+            [
+                ("s-alive", "u1", "feishu", "alive-storage"),
+                ("s-orphan", "u1", "feishu", "orphan-storage"),
+            ],
+        )
+        connection.commit()
+    transcripts = repo.path.parent / "transcripts"
+    transcripts.mkdir()
+    with closing(
+        sqlite3.connect(transcripts / "alive-storage.db"),
+    ) as connection:
+        connection.execute(
+            "CREATE TABLE transcript_sessions ("
+            "session_id TEXT, user_id TEXT, channel TEXT, storage_id TEXT)",
+        )
+        connection.execute(
+            "INSERT INTO transcript_sessions VALUES"
+            " ('s-alive', 'u1', 'feishu', 'alive-storage')",
+        )
+        connection.execute(
+            "CREATE TABLE event_log ("
+            "seq INTEGER, event_type TEXT, payload_json TEXT)",
+        )
+        connection.commit()
+    # transcripts/orphan-storage.db is deliberately left missing.
+
+    loaded = await repo.load()  # must not raise sqlite3.OperationalError
+
+    by_session = {chat.session_id: chat for chat in loaded.chats}
+    assert by_session["s-alive"].storage_id == "alive-storage"
+    # the stale entry is skipped: the orphan chat keeps its backfilled id
+    assert by_session["s-orphan"].storage_id == by_session["s-orphan"].id
+    assert by_session["s-orphan"].storage_id != "orphan-storage"
+
+    persisted = json.loads(repo.path.read_text(encoding="utf-8"))
+    persisted_storage = {
+        chat["session_id"]: chat.get("storage_id")
+        for chat in persisted["chats"]
+    }
+    assert persisted_storage["s-alive"] == "alive-storage"
+    assert persisted_storage["s-orphan"] == by_session["s-orphan"].id
 
 
 # ---------------------------------------------------------------------------
