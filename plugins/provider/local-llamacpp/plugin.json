@@ -1,7 +1,7 @@
 {
   "id": "local-llamacpp",
   "name": "QwenPaw Local",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Install and download local models; manage the llama.cpp server.",
   "type": "provider",
   "entry": {

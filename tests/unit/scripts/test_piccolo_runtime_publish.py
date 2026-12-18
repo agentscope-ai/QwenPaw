@@ -380,6 +380,7 @@ def test_cuda_metadata_and_archive_integrity(
     components = [
         "cuda_cudart",
         "cuda_nvcc",
+        "cuda_nvml_dev",
         "cuda_nvrtc",
         "libcublas",
         "cuda_cccl",
