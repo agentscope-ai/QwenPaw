@@ -14,7 +14,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
 from services.project_files.facade import CreatorFileServices
 from services.runtime_files.runtime_dependencies import (
     creator_runtime_dependency_health,
@@ -95,16 +96,60 @@ def _creator_plugin_identity() -> dict[str, str]:
 
 
 @router.get("/version", tags=["infrastructure"])
-async def version() -> dict[str, str]:
+async def version(request: Request) -> JSONResponse:
     """Return the Creator plugin version (public-safe payload).
 
     Mirrors the host ``/api/version`` contract so tooling can probe this
-    deployment. Reads plugin.json directly with no service or auth
-    dependency, so it answers even when the filesystem runtime is degraded
-    and doubles as a readiness probe.
+    deployment.  The router is mounted at plugin registration, which is
+    before activation commits, so the handler also gates readiness: it
+    answers 503 until the plugin is active and its bundle exists — the
+    point at which the console loader will execute the PawApp frontend.
+    This is stricter than the host backend servability check (enabled
+    and not failed): it additionally requires the activation commit and
+    the bundle file.
     """
+    identity = _creator_plugin_identity()
+    payload = {**identity, "runtime": "creator-filesystem"}
+    ready, detail = _host_plugin_ready(request, identity["plugin_id"])
+    if not ready:
+        return JSONResponse(
+            status_code=503,
+            content={**payload, "status": "starting", "detail": detail},
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        content=payload,
+        headers={"Cache-Control": "no-store"},
+    )
 
-    return {**_creator_plugin_identity(), "runtime": "creator-filesystem"}
+
+def _host_plugin_ready(request: Request, plugin_id: str) -> tuple[bool, str]:
+    """Stricter than host servability: matches the console executable gate."""
+    state = getattr(request.app, "state", None)
+    if state is None or not hasattr(state, "plugin_loader"):
+        return True, ""  # standalone development mount without host lifecycle
+    loader = getattr(state, "plugin_loader", None)
+    if loader is None:
+        return False, "host plugin system is starting"
+    if plugin_id in getattr(loader, "startup_blocked_plugins", ()):
+        return False, "plugin startup blocked"
+    record = loader.get_loaded_plugin(plugin_id)
+    if record is None:
+        return False, "plugin discovery in progress"
+    if not record.enabled:
+        return False, "plugin is disabled"
+    status = getattr(record, "status", "active")
+    if status != "active":
+        return False, f"plugin status={status}"
+    if not _frontend_entry_present(record):
+        return False, "frontend bundle missing"
+    return True, ""
+
+
+def _frontend_entry_present(record: Any) -> bool:
+    """The PawApp frontend is loadable only when its bundle file exists."""
+    entry = getattr(record.manifest.entry, "frontend", None)
+    return bool(entry) and (record.source_path / entry).is_file()
 
 
 @router.get("/health", tags=["infrastructure"])
