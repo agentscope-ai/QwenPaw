@@ -4708,8 +4708,16 @@
       "statusUnknown": "Run status is unknown. Your draft is preserved; please retry.",
       "emptyInput": "Enter text or add an attachment.",
       "unavailable": "Cannot steer this run: {{reason}}",
+      "notReady": "The task is still starting and can't take corrections yet. Your draft is preserved; try again in a moment.",
       "failed": "Correction was not applied",
-      "reason": { "cancelled": "Task stopped" },
+      "reason": {
+        "cancelled": "Task stopped",
+        "no_active_turn": "No active task",
+        "transcript_unavailable": "History is not ready yet",
+        "structured_output": "Structured output is in progress",
+        "blocking_interaction": "Waiting for a pending interaction",
+        "iteration_limit": "Iteration limit reached"
+      },
       "user": "User correction",
       "submitting": "Submitting",
       "accepted": "Received, waiting for next step",

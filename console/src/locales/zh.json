@@ -4533,8 +4533,16 @@
       "statusUnknown": "运行状态暂时无法确认，输入已保留，请稍后重试。",
       "emptyInput": "请输入文字或添加附件。",
       "unavailable": "暂时无法修正当前任务：{{reason}}",
+      "notReady": "任务仍在启动中，暂时无法修正。草稿已保留，请稍后重试。",
       "failed": "修正未能应用",
-      "reason": { "cancelled": "任务已停止" },
+      "reason": {
+        "cancelled": "任务已停止",
+        "no_active_turn": "当前没有进行中的任务",
+        "transcript_unavailable": "历史记录尚未就绪",
+        "structured_output": "正在生成结构化输出",
+        "blocking_interaction": "正在等待待处理的交互",
+        "iteration_limit": "已达到迭代上限"
+      },
       "user": "用户修正",
       "submitting": "正在提交",
       "accepted": "已接收，等待下一步",

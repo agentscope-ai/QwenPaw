@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SteerContent } from "./steerTimeline";
 import { useSteerSender } from "./useSteerSender";
 import { useSteerStore } from "../../stores/steerStore";
-import { request } from "../../api/request";
+import { ApiError, request } from "../../api/request";
+import i18n from "../../i18n";
 import { sessionSwitch } from "../../stores/sessionSwitchStore";
 
 vi.mock("../../api/request", async (original) => ({
@@ -437,4 +438,62 @@ it("keeps using crypto.randomUUID in a secure context", async () => {
   }
   expect(posts).toHaveLength(1);
   expect(posts[0].client_message_id).toBe("uuid-fixed");
+});
+
+// Regression (#9303): the chat reports "running" during turn startup before
+// the turn can be steered; the raw reason code must not reach the user.
+it("explains a turn that is still starting instead of showing the raw code", async () => {
+  vi.mocked(request).mockResolvedValue({
+    ...status,
+    can_steer: false,
+    reason: "no_active_turn",
+    needs_sync: true,
+  });
+  const hook = renderHook(() => useSteerSender("chat", "agent", true));
+  let error: unknown;
+  await act(async () => {
+    error = await hook.result.current
+      .submit([{ type: "text", text: "fix" }])
+      .catch((e) => e);
+  });
+  expect((error as Error).message).toBe(i18n.t("chat.steer.notReady"));
+  expect((error as Error).message).not.toContain("no_active_turn");
+  expect(
+    vi
+      .mocked(request)
+      .mock.calls.filter(([, options]) => options?.method === "POST"),
+  ).toHaveLength(0);
+  expect(sessionStorage.getItem("qwenpaw-steer:agent:chat")).toBeNull();
+});
+
+it("explains a 409 no_active_turn from the steer endpoint", async () => {
+  vi.mocked(request).mockImplementation(async (_url, options) => {
+    if (options?.method === "POST") throw new ApiError(409, "no_active_turn");
+    return status as never;
+  });
+  const hook = renderHook(() => useSteerSender("chat", "agent", true));
+  await act(async () => {
+    await expect(
+      hook.result.current.submit([{ type: "text", text: "fix" }]),
+    ).rejects.toThrow(i18n.t("chat.steer.notReady"));
+  });
+  expect(sessionStorage.getItem("qwenpaw-steer:agent:chat")).toBeNull();
+});
+
+it("localizes other steer reason codes", async () => {
+  vi.mocked(request).mockResolvedValue({
+    ...status,
+    can_steer: false,
+    reason: "iteration_limit",
+  });
+  const hook = renderHook(() => useSteerSender("chat", "agent", true));
+  await act(async () => {
+    await expect(
+      hook.result.current.submit([{ type: "text", text: "fix" }]),
+    ).rejects.toThrow(
+      i18n.t("chat.steer.unavailable", {
+        reason: i18n.t("chat.steer.reason.iteration_limit"),
+      }),
+    );
+  });
 });
