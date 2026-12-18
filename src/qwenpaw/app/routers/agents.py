@@ -682,6 +682,7 @@ async def set_agent_pinned(
     "/{agentId}",
     response_model=AgentProfileConfig,
     summary="Get agent details",
+    response_model_exclude={"session_storage": {"options"}},
     description="Get complete configuration for a specific agent",
 )
 async def get_agent(agentId: str = PathParam(...)) -> AgentProfileConfig:
@@ -699,6 +700,7 @@ async def get_agent(agentId: str = PathParam(...)) -> AgentProfileConfig:
     "/{agentId}/backend-settings",
     response_model=AgentProfileConfig,
     summary="Update third-party backend Chat settings",
+    response_model_exclude={"session_storage": {"options"}},
 )
 async def update_backend_settings(
     body: BackendSettingsRequest,
@@ -1002,13 +1004,16 @@ def _build_copied_agent_config(
     workspace_dir: Path,
 ) -> AgentProfileConfig:
     """Derive a new agent config from the parsed source profile."""
-    from ...config.config import ChannelConfig
+    from ...config.config import ChannelConfig, SessionStorageConfig
 
     agent_config = source_config.model_copy(deep=True)
     agent_config.id = new_id
     agent_config.name = new_name
     agent_config.workspace_dir = str(workspace_dir)
     agent_config.channels = ChannelConfig()
+    # External options may select the source's namespace or absolute directory.
+    # A profile copy must start with its own local conversations.
+    agent_config.session_storage = SessionStorageConfig()
     # Mail is only supported for the qwenpaw backend; silently drop it so
     # copies of legacy "third-party backend + mail" profiles stay valid
     # and no qwenpawmail driver card is generated for the new agent.
@@ -1214,6 +1219,7 @@ async def copy_agent(
     "/{agentId}",
     response_model=AgentProfileConfig,
     summary="Update agent",
+    response_model_exclude={"session_storage": {"options"}},
     description="Update agent configuration and trigger reload",
 )
 async def update_agent(  # pylint: disable=too-many-statements
@@ -1301,6 +1307,26 @@ async def update_agent(  # pylint: disable=too-many-statements
         requested = AgentProfileConfig.model_validate(
             {**existing_config.model_dump(), **update_data},
         )
+        if (
+            "session_storage" in agent_config.model_fields_set
+            and "options" not in agent_config.session_storage.model_fields_set
+            and requested.session_storage.backend
+            == existing_config.session_storage.backend
+        ):
+            requested.session_storage = (
+                existing_config.session_storage.model_copy(deep=True)
+            )
+        from ..chats.storage_factory import live_session_storage
+
+        live_storage = live_session_storage(workspace_dir)
+        if (
+            live_storage is not None
+            and requested.session_storage != live_storage.selection
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Stop the workspace before changing session storage",
+            )
         if (
             backend_snapshot is not None
             and requested.backend != existing_config.backend
@@ -1433,6 +1459,7 @@ async def update_agent(  # pylint: disable=too-many-statements
     "/{agentId}/model-settings",
     response_model=AgentProfileConfig,
     summary="Update agent model settings",
+    response_model_exclude={"session_storage": {"options"}},
     description="Update only model-routing settings and trigger reload",
 )
 async def update_agent_model_settings(

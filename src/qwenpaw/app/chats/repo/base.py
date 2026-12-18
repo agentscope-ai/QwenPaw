@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """Chat repository for storing chat/session specs."""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from typing import Optional
 
-from ..models import ChatSpec, ChatsFile
+from ..models import ChatSpec, ChatsFile, session_storage_identity
 from ...channels.schema import DEFAULT_CHANNEL
 
 
@@ -74,11 +75,11 @@ class BaseChatRepository(ABC):
         )
 
         for chat in cf.chats:
-            if (
-                chat.session_id == session_id
-                and chat.user_id == user_id
-                and chat.channel == channel
-            ):
+            if session_storage_identity(
+                chat.session_id,
+                chat.user_id,
+                chat.channel,
+            ) == session_storage_identity(session_id, user_id, channel):
                 logger.debug(f"get_chat_by_id: Found match: {chat.id}")
                 return chat
 
@@ -119,7 +120,15 @@ class BaseChatRepository(ABC):
             for index, chat in enumerate(cf.chats)
             if chat.session_id == session_id
             and chat.channel == channel
-            and (not user_id or chat.user_id == user_id)
+            and (
+                not user_id
+                or session_storage_identity(
+                    chat.session_id,
+                    chat.user_id,
+                    chat.channel,
+                )
+                == session_storage_identity(session_id, user_id, channel)
+            )
         ]
         if not matching:
             return None

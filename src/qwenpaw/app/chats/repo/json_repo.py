@@ -95,6 +95,25 @@ class JsonChatRepository(BaseChatRepository):
 
     def _recover_catalog_bindings(self, chats: list) -> bool:
         """Restore lost bindings using verified, read-only database facts."""
+        from ....exceptions import ConfigurationException
+        from ..storage_factory import live_session_storage, storage_config
+
+        store = live_session_storage(self._path.parent)
+        try:
+            backend = (
+                store.selection
+                if store is not None
+                else storage_config(self._path.parent)
+            ).backend
+        except ConfigurationException:
+            logger.warning(
+                "Could not read session storage configuration for %s; "
+                "recovering bindings from verified local SQLite files only",
+                self._path.parent,
+            )
+            backend = "sqlite"
+        if backend != "sqlite":
+            return False
         catalog = self._path.parent / "transcript_catalog.db"
         if not catalog.is_file():
             return False

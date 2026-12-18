@@ -99,6 +99,49 @@ async def test_load_persists_storage_id_for_existing_chat(
     assert reloaded.chats[0].storage_id == loaded.chats[0].storage_id
 
 
+@pytest.mark.asyncio
+async def test_load_recovers_sqlite_binding_with_broken_agent_config(
+    repo: JsonChatRepository,
+    caplog,
+):
+    from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
+
+    chat = ChatSpec(
+        session_id="session",
+        user_id="user",
+        channel="console",
+        storage_id="11111111-1111-4111-8111-111111111111",
+    )
+    await repo.save(ChatsFile(chats=[chat]))
+    catalog = TranscriptCatalog(repo.path.parent)
+    try:
+        catalog.ensure_empty_session_database(
+            session_id=chat.session_id,
+            user_id=chat.user_id,
+            channel=chat.channel,
+        )
+    finally:
+        catalog.close()
+    raw = json.loads(repo.path.read_bytes())
+    raw["chats"][0].pop("storage_id")
+    repo.path.write_text(json.dumps(raw), encoding="utf-8")
+    config = repo.path.parent / "agent.json"
+    config.write_bytes(b'{"session_storage":')
+
+    loaded = await repo.load()
+
+    assert loaded.chats[0].storage_id == chat.storage_id
+    assert (
+        json.loads(repo.path.read_bytes())["chats"][0]["storage_id"]
+        == chat.storage_id
+    )
+    assert config.read_bytes() == b'{"session_storage":'
+    assert (
+        "recovering bindings from verified local SQLite files only"
+        in caplog.text
+    )
+
+
 # ---------------------------------------------------------------------------
 # get_chat / upsert_chat / delete_chats
 # ---------------------------------------------------------------------------

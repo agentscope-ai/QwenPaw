@@ -20,6 +20,7 @@ from ...plugins.browser_access import browser_prefixes
 from ...installation_origin import read_plugin_origin
 from ...utils.io_utils import run_sync_io
 from ...plugins.registry import MemoryBackendInUseError
+from ...plugins.session_storage import SessionStorageInUseError
 
 logger = logging.getLogger(__name__)
 
@@ -231,7 +232,7 @@ async def uninstall_pawapp(
         ) from exc
     except PluginBusyError as exc:
         raise HTTPException(status_code=409, detail=exc.detail) from exc
-    except MemoryBackendInUseError as exc:
+    except (MemoryBackendInUseError, SessionStorageInUseError) as exc:
         still_loaded = loader.get_loaded_plugin(app_id) is not None
         raise HTTPException(
             status_code=409,

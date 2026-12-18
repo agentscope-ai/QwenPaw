@@ -4,9 +4,8 @@
 from __future__ import annotations
 
 import json
-import logging
 import shutil
-import sqlite3
+import logging
 import tempfile
 import time
 import zipfile
@@ -25,7 +24,10 @@ from .._utils.history_sqlite import (
     history_agent_config_bytes,
 )
 from ...constant import CONFIG_FILE, SECRET_DIR, WORKING_DIR
-from ...utils.sqlite_uri import sqlite_uri
+from ...app.chats.portable import (
+    session_manifest as _session_manifest,
+    validate_session_snapshots as _validate_session_snapshots,
+)
 from ...agents.context.scroll.history import (
     backup_history_database,
     validate_history_database,
@@ -75,111 +77,45 @@ def _zip_add_file(zf: zipfile.ZipFile, path, arcname: str) -> None:
         shutil.copyfileobj(source, target)
 
 
-def _session_manifest(workspace: Path) -> tuple:
-    """Capture directory metadata so concurrent changes fail the backup."""
-    staged = tuple((workspace / "transcripts").glob(".deleting-*.db"))
-    if staged:
-        raise RuntimeError("conversation deletion cleanup is pending")
-    paths = frozenset((workspace / "transcripts").glob("*.db"))
-    catalog = workspace / "transcript_catalog.db"
-    rows: tuple[tuple[str, str, str, str], ...] = ()
-    if catalog.exists():
-        connection = sqlite3.connect(
-            sqlite_uri(catalog.resolve(), "ro"),
-            uri=True,
-        )
-        try:
-            has_deletion_operations = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' "
-                "AND name = 'deletion_operations'",
-            ).fetchone()
-            if has_deletion_operations is not None:
-                pending = connection.execute(
-                    "SELECT operation_id FROM deletion_operations LIMIT 1",
-                ).fetchone()
-                if pending is not None:
-                    raise RuntimeError(
-                        "conversation deletion cleanup is pending",
-                    )
-            rows = tuple(
-                connection.execute(
-                    "SELECT storage_id, session_id, user_id, channel "
-                    "FROM transcript_files ORDER BY storage_id",
-                ),
-            )
-        finally:
-            connection.close()
-        if any(
-            workspace / "transcripts" / (row[0] + ".db") not in paths
-            for row in rows
-        ):
-            raise RuntimeError("conversation catalog references missing DB")
-        owned_storage_ids = {row[0] for row in rows}
-        if any(path.stem not in owned_storage_ids for path in paths):
-            raise RuntimeError("unowned transcript database")
+def _export_plugin_sessions(workspace, store, export):
+    """Validate provider interchange files against the host chat bindings."""
     chats = workspace / "chats.json"
-    chat_bytes = chats.read_bytes() if chats.exists() else None
-    chat_identities = set()
-    if chat_bytes is not None:
-        by_identity = {tuple(row[1:]): row[0] for row in rows}
-        for chat in json.loads(chat_bytes).get("chats", []):
-            identity = (
-                chat.get("session_id", ""),
-                chat.get("user_id", ""),
-                chat.get("channel", "console"),
+    before = chats.read_bytes() if chats.exists() else None
+    store.export_workspace_snapshot(export)
+    if not (export / "transcript_catalog.db").is_file():
+        raise RuntimeError("Session storage export has no catalog")
+    for path in export.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(export)
+        if not (
+            relative.as_posix() in {"chats.json", "transcript_catalog.db"}
+            or (
+                len(relative.parts) == 2
+                and relative.parts[0] == "transcripts"
+                and path.suffix == ".db"
             )
-            storage_id = by_identity.get(identity)
-            if storage_id is not None and chat.get("storage_id") != storage_id:
-                raise RuntimeError("chat directory and catalog disagree")
-            chat_identities.add((*identity, chat.get("storage_id")))
-    return (
-        paths,
-        catalog.exists(),
-        rows,
-        chat_bytes,
-        frozenset(chat_identities),
+        ):
+            raise RuntimeError("Unexpected file in session storage export")
+    after = chats.read_bytes() if chats.exists() else None
+    if before != after:
+        raise RuntimeError("Chat directory changed; retry backup")
+    exported_chats = export / "chats.json"
+    if before is not None:
+        if exported_chats.exists() and json.loads(before) != json.loads(
+            exported_chats.read_bytes(),
+        ):
+            raise RuntimeError("Chat directory changed; retry backup")
+        # Chat metadata belongs to the host. Providers need only export their
+        # durable bindings and sessions, without reading the host's index.
+        exported_chats.write_bytes(before)
+    manifest = _session_manifest(export, require_bindings=True)
+    _validate_session_snapshots(
+        export,
+        {str(path): str(path) for path in export.rglob("*.db")},
+        manifest,
     )
-
-
-def _validate_session_snapshots(
-    workspace: Path,
-    snapshots: dict[str, str],
-    manifest: tuple,
-) -> None:
-    """Verify staged conversation identities against the captured manifest."""
-    databases = sorted(manifest[0])
-    catalog = workspace / "transcript_catalog.db"
-    if manifest[1]:
-        databases.append(catalog)
-    for database in databases:
-        snapshot = snapshots.get(str(database))
-        if snapshot is None:
-            raise RuntimeError("conversation database snapshot missing")
-        connection = sqlite3.connect(snapshot)
-        try:
-            if database == catalog:
-                rows = tuple(
-                    connection.execute(
-                        "SELECT storage_id, session_id, user_id, channel "
-                        "FROM transcript_files ORDER BY storage_id",
-                    ),
-                )
-                if rows != manifest[2]:
-                    raise RuntimeError("conversation catalog changed")
-            else:
-                expected = next(
-                    (row for row in manifest[2] if row[0] == database.stem),
-                    None,
-                )
-                if expected is not None:
-                    actual = connection.execute(
-                        "SELECT storage_id, session_id, user_id, channel "
-                        "FROM transcript_sessions",
-                    ).fetchall()
-                    if actual != [expected]:
-                        raise RuntimeError("conversation DB identity mismatch")
-        finally:
-            connection.close()
+    return manifest
 
 
 def add_agent_workspaces(  # pylint: disable=too-many-branches
@@ -187,6 +123,7 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
     valid_agents: list[tuple[str, Any]],
     progress_callback=None,
     stop_event=None,
+    sqlite_session_exports: list[str] | None = None,
 ) -> bool:
     """Add each agent's workspace directory to the zip.
 
@@ -202,6 +139,36 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
             raise BackupCancelled()
 
     total = len(valid_agents)
+    from ...app.chats.storage_factory import (
+        live_session_storage,
+        storage_config,
+        storage_config_from_file,
+    )
+    from ...exceptions import ConfigurationException
+
+    # Validate all selected providers before writing any workspace. A complete
+    # backup must not silently omit an explicitly selected stopped workspace.
+    plugin_stores = {}
+    selections = {}
+    for aid, ref in valid_agents:
+        if stop_event and stop_event.is_set():
+            return False
+        ws = Path(ref.workspace_dir).expanduser().resolve()
+        store = live_session_storage(ws)
+        selection = storage_config(ws)
+        if store is not None and store.selection != selection:
+            raise ConfigurationException(
+                f"Workspace '{aid}' storage configuration differs from its live storage",
+            )
+        selections[aid] = selection
+        backend = selection.backend
+        if backend != "sqlite":
+            if store is None:
+                raise ConfigurationException(
+                    f"Start workspace '{aid}' before backing up plugin storage; "
+                    "no backup was published",
+                )
+            plugin_stores[aid] = store
     logger.info(
         "Backing up %d agent(s): %s",
         total,
@@ -217,7 +184,12 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
 
         ws = Path(ref.workspace_dir).expanduser().resolve()
         if ws.is_dir():
-            manifest = _session_manifest(ws)
+            store = plugin_stores.get(aid)
+            manifest = _session_manifest(ws) if store is None else None
+            chats_path = ws / "chats.json"
+            original_chats = (
+                chats_path.read_bytes() if chats_path.exists() else None
+            )
             file_count = 0
             skipped = 0
             with tempfile.TemporaryDirectory(
@@ -225,12 +197,34 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
             ) as snapshot_dir:
                 staging = Path(snapshot_dir)
                 entries = [
-                    entry for entry in sorted(ws.rglob("*")) if entry.is_file()
+                    entry
+                    for entry in sorted(ws.rglob("*"))
+                    if entry.is_file()
+                    and not (
+                        store is not None
+                        and (
+                            entry.relative_to(ws).parts[0] == "transcripts"
+                            or entry.relative_to(ws)
+                            .parts[0]
+                            .startswith("transcript_catalog.db")
+                            or entry == chats_path
+                        )
+                    )
                 ]
                 staged = stage_workspace_files(entries, staging, stop_event)
                 if staged is None:
                     return False
                 snapshots, sidecars = staged
+                if store is not None:
+                    export = staging / "sessions"
+                    export.mkdir()
+                    manifest = _export_plugin_sessions(ws, store, export)
+                    for path in export.rglob("*"):
+                        if path.is_file():
+                            entry = ws / path.relative_to(export)
+                            entries.append(entry)
+                            snapshots[str(entry)] = str(path)
+                assert manifest is not None
                 config_path = Path(
                     snapshots.get(str(ws / "agent.json"), staging / "absent"),
                 )
@@ -259,7 +253,8 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
                         f"{PREFIX_WORKSPACES}{aid}/{history_filename}",
                     )
                     file_count += 1
-                _validate_session_snapshots(ws, snapshots, manifest)
+                if store is None:
+                    _validate_session_snapshots(ws, snapshots, manifest)
                 if manifest[3] is not None:
                     zf.writestr(
                         f"{PREFIX_WORKSPACES}{aid}/chats.json",
@@ -282,24 +277,54 @@ def add_agent_workspaces(  # pylint: disable=too-many-branches
                     rel = entry.relative_to(ws).as_posix()
                     arcname = f"{PREFIX_WORKSPACES}{aid}/{rel}"
                     if rel == "agent.json":
+                        if (
+                            storage_config(ws) != selections[aid]
+                            or storage_config_from_file(Path(source))
+                            != selections[aid]
+                        ):
+                            raise ConfigurationException(
+                                "Session storage configuration changed; retry backup",
+                            )
+                        content = history_agent_config_bytes(
+                            Path(source).read_bytes(),
+                            history_filename,
+                        )
+                        config = json.loads(content)
+                        # Portable restores use local SQLite. Arbitrary provider
+                        # options may contain credentials, including nested DSNs.
+                        config["session_storage"] = {
+                            "backend": "sqlite",
+                            "options": {},
+                        }
+                        content = json.dumps(config).encode("utf-8")
                         zf.writestr(
                             arcname,
-                            history_agent_config_bytes(
-                                Path(source).read_bytes(),
-                                history_filename,
-                            ),
+                            content,
                         )
                     else:
                         _zip_add_file(zf, source, arcname)
                     file_count += 1
-                current_manifest = _session_manifest(ws)
-                if (
-                    current_manifest[:3] != manifest[:3]
-                    or current_manifest[4] != manifest[4]
-                ):
-                    raise RuntimeError(
-                        "conversation metadata changed; retry backup",
+                if store is None:
+                    current_manifest = _session_manifest(ws)
+                    if (
+                        current_manifest[:3] != manifest[:3]
+                        or current_manifest[4] != manifest[4]
+                    ):
+                        raise RuntimeError(
+                            "conversation metadata changed; retry backup",
+                        )
+                else:
+                    current_chats = (
+                        chats_path.read_bytes()
+                        if chats_path.exists()
+                        else None
                     )
+                    if current_chats != original_chats:
+                        raise RuntimeError(
+                            "Chat directory changed; retry backup",
+                        )
+                    if sqlite_session_exports is not None:
+                        sqlite_session_exports.append(aid)
             if skipped:
                 logger.warning(
                     "Agent '%s': skipped %d file(s) that could not be "
@@ -414,6 +439,7 @@ def add_files_to_zip(
         valid_agents,
         progress_callback,
         stop_event,
+        sqlite_session_exports=meta.sqlite_session_exports,
     ):
         return []
 

@@ -60,6 +60,43 @@ post-install verification. The `sdk` declaration does not select a separate depe
 installer or protection policy. See [Dependency Management](#dependency-management)
 for the shared installation rules and timeout configuration.
 
+## Session storage plugins
+
+The `qwenpaw.session_storage` extension lets a provider own persistence for one
+agent workspace. It uses the existing `extensions` capability; it does not
+replace memory storage or create a generic database driver framework.
+
+Declare SDK version `1.2` or later with the `extensions` capability. Add
+`{"point": "qwenpaw.session_storage", "id": "database"}` in the
+manifest's `extensions` list and register a factory:
+
+```python
+from qwenpaw.plugins.session_storage import SESSION_STORAGE, SessionStorageSpec
+from .backend import open_storage  # Your implementation of SessionStorage.
+
+
+def register(ctx):
+    ctx.register_extension(
+        SESSION_STORAGE,
+        SessionStorageSpec("database", open_storage, api_version=1),
+    )
+```
+
+Call this from your plugin's `register` method. Select the backend using
+[session storage configuration](./config#session-storage), which also describes
+restart, migration and SQLite Recall/restore requirements.
+
+Implement `SessionStorage` using public types from
+`qwenpaw.plugins.session_storage`. The factory must synchronously return an
+independently owned, thread-safe instance. Use `session_storage_identity` for
+identity keys and `open_sqlite_snapshot` for portable SQLite conversion.
+
+Before implementing a provider, read the
+[complete contract and implementation notes](https://github.com/agentscope-ai/QwenPaw/blob/main/src/qwenpaw/app/chats/README.md)
+for API versioning, dependency admission, transaction/recovery semantics,
+lifecycle rules and the independent public-SDK example. Providers must test
+their own transactions, concurrency, crash recovery and snapshot conversion.
+
 ## Write a tool
 
 Save this as `hello-sdk/main.py`:

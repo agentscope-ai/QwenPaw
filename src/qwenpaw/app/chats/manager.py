@@ -22,9 +22,10 @@ from .models import (
     ChatUpdate,
     SOURCE_CHAT_GROUP_IDS,
     SessionSource,
+    session_storage_identity,
 )
 from .repo import BaseChatRepository
-from .transcript_catalog import resolve_session_database_path
+from .storage_factory import register_storage_id
 from ..channels.schema import DEFAULT_CHANNEL
 from ...constant import SECRET_DIR
 from ...providers.thinking import ThinkingPreference
@@ -220,15 +221,7 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 f"get_or_create_chat: Creating new chat for "
                 f"session_id={session_id}, source={source}",
             )
-            database = await run_sync_io(
-                resolve_session_database_path,
-                self._repo.path.parent,
-                session_id=session_id,
-                user_id=user_id,
-                channel=channel,
-            )
             spec = ChatSpec(
-                **({"id": database.stem} if database is not None else {}),
                 session_id=session_id,
                 user_id=user_id,
                 channel=channel,
@@ -237,6 +230,17 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 group_id=group_id or _default_group_id(resolved_source),
                 parent_session_id=parent_session_id,
                 root_session_id=root_session_id,
+            )
+            storage_id = await run_sync_io(
+                register_storage_id,
+                self._repo.path.parent,
+                storage_id=spec.storage_id,
+                session_id=session_id,
+                user_id=user_id,
+                channel=channel,
+            )
+            spec = ChatSpec.model_validate(
+                dict(spec.model_dump(), id=storage_id, storage_id=storage_id),
             )
             logger.debug(f"get_or_create_chat: created spec={spec.id}")
             # Call internal create without lock (already locked)
@@ -259,21 +263,31 @@ class ChatManager:  # pylint: disable=too-many-public-methods
             if spec.session_id:
                 for existing in (await self._repo.load()).chats:
                     if (
-                        existing.session_id == spec.session_id
-                        and existing.user_id == spec.user_id
-                        and existing.channel == spec.channel
+                        session_storage_identity(
+                            existing.session_id,
+                            existing.user_id,
+                            existing.channel,
+                        )
+                        == session_storage_identity(
+                            spec.session_id,
+                            spec.user_id,
+                            spec.channel,
+                        )
                         and existing.id != spec.id
                     ):
                         return existing
-            database = await run_sync_io(
-                resolve_session_database_path,
+            storage_id = await run_sync_io(
+                register_storage_id,
                 self._repo.path.parent,
+                storage_id=spec.storage_id,
                 session_id=spec.session_id,
                 user_id=spec.user_id,
                 channel=spec.channel,
             )
-            if database is not None:
-                spec = spec.model_copy(update={"storage_id": database.stem})
+            if storage_id is not None:
+                spec = ChatSpec.model_validate(
+                    dict(spec.model_dump(), storage_id=storage_id),
+                )
             if spec.group_id is None:
                 spec = spec.model_copy(
                     update={"group_id": _default_group_id(spec.source)},
@@ -980,7 +994,15 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 chat
                 for chat in chats
                 if chat.session_id == session_id
-                and (not user_id or chat.user_id == user_id)
+                and (
+                    not user_id
+                    or session_storage_identity(
+                        chat.session_id,
+                        chat.user_id,
+                        chat.channel,
+                    )
+                    == session_storage_identity(session_id, user_id, channel)
+                )
             ]
 
             if not matching_chats:
