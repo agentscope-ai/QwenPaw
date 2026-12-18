@@ -871,9 +871,7 @@ def test_agentscope_reference_uploads_through_the_proxy(monkeypatch) -> None:
     assert captured["base_url"] == "https://platform.agentscope.io/v1"
 
 
-def test_agentscope_image_request_queues_async_and_skips_oss_resolve() -> (
-    None
-):
+def test_agentscope_image_request_queues_async_and_skips_oss_resolve() -> None:
     captured: dict = {}
     model = _model(
         DashScopeImageModel,

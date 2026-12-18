@@ -1516,9 +1516,7 @@ def test_budget_trim_and_refusal_happen_before_any_provider_call(
                 "items": {
                     "var:budget": {
                         "variant_id": "var:budget",
-                        "prompt": (
-                            "[Image 1] 是身份板，[Image 4] 只提供道具色彩。"
-                        ),
+                        "prompt": ("[Image 1] 是身份板，[Image 4] 只提供道具色彩。"),
                     },
                 },
                 "order": ["var:budget"],
