@@ -79,6 +79,7 @@ from .routers.voice import voice_router
 from .routers.remote_access import (
     callback_router as platform_callback_router,
     create_local_platform_connection,
+    is_platform_managed,
     runtime_router as platform_runtime_router,
 )
 from .routers.console_frontend import create_console_frontend_router
@@ -847,7 +848,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     api_address = read_last_api()
     app.state.relay_runs = RelayRuns()
     app.state.platform_connection = None
-    if api_address is not None:
+    if api_address is not None and not is_platform_managed():
         host, port = api_address
         app.state.platform_connection = create_local_platform_connection(
             host,

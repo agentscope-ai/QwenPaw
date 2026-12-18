@@ -127,6 +127,7 @@
     "signOut": "退出 Platform",
     "localIdentity": "本地账号",
     "addToPhone": "添加到手机",
+    "reopenHosted": "请从 Platform 重新打开此 QwenPaw，再获取手机登录二维码。",
     "notSignedIn": "尚未登录",
     "connection": "本地节点",
     "online": "在线",

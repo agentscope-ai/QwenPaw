@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import { getApiToken } from "../../api/config";
-import { platformAccessApi, type PlatformConnection } from "./api";
+import {
+  isHostedConsole,
+  platformAccessApi,
+  type PlatformConnection,
+} from "./api";
 
 interface PlatformAccessState {
   connection: PlatformConnection | null;
@@ -24,6 +28,11 @@ export const usePlatformAccess = create<PlatformAccessState>((set) => ({
       .then((connection) => {
         if (getApiToken() === token) set({ connection });
         return connection;
+      })
+      .catch((error) => {
+        if (isHostedConsole && getApiToken() === token)
+          set({ connection: null });
+        throw error;
       })
       .finally(() => {
         if (pending?.promise === promise) pending = null;

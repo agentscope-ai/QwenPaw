@@ -14,9 +14,11 @@ import { ApiError } from "../../api/request";
 import { useAppMessage } from "../../hooks/useAppMessage";
 import { SharedModal } from "../../components/interaction/SharedModal";
 import {
+  isHostedConsole,
   platformAccessApi,
   type MobileLogin,
   type MobileLoginStatus,
+  type PlatformConnection,
 } from "./api";
 import { usePlatformAccess } from "./store";
 import styles from "./platformAccess.module.less";
@@ -31,6 +33,13 @@ function failure(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function mobileReady(connection: PlatformConnection | null): boolean {
+  return !!(
+    connection?.logged_in &&
+    (isHostedConsole ? connection.deployment_id : connection.node_id)
+  );
+}
+
 export function PlatformAccount({
   className,
   onSelect,
@@ -43,7 +52,7 @@ export function PlatformAccount({
   if (isPlatformWebApp) return <WorkspaceSwitcher className={className} />;
   const label = connection?.logged_in
     ? connection.account_name
-    : t("platformAccess.signIn");
+    : t(isHostedConsole ? "platformAccess.account" : "platformAccess.signIn");
   return (
     <button
       id="platform-account"
@@ -52,7 +61,7 @@ export function PlatformAccount({
       aria-label={t("platformAccess.account")}
       onClick={() => {
         onSelect();
-        open("account");
+        open(isHostedConsole ? "mobile" : "account");
       }}
     >
       {connection?.logged_in ? <UserRound size={18} /> : <LogIn size={18} />}
@@ -88,7 +97,7 @@ function PlatformAccessDialog() {
     usePlatformAccess();
   const recoveryRequired = connection?.status === "recovery_required";
   const canDisconnect = recoveryRequired || !!connection?.node_id;
-  const ready = !!connection?.logged_in && !!connection.node_id;
+  const ready = mobileReady(connection);
   const [ticket, setTicket] = useState<MobileLogin | null>(null);
   const [status, setStatus] = useState<MobileLoginStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -114,7 +123,7 @@ function PlatformAccessDialog() {
   const generate = useCallback(async () => {
     const current = ++generation.current;
     const latest = await refresh();
-    if (!latest.logged_in || !latest.node_id) return;
+    if (current !== generation.current || !mobileReady(latest)) return;
     const next = await platformAccessApi.mobile();
     if (current !== generation.current) {
       void platformAccessApi.cancel(next.request_id).catch(() => {});
@@ -262,7 +271,16 @@ function PlatformAccessDialog() {
             />
           </Tooltip>
         )}
-        {error && <Alert type="error" message={error} />}
+        {error && (
+          <Alert
+            type="error"
+            message={
+              isHostedConsole && !ready
+                ? t("platformAccess.reopenHosted")
+                : error
+            }
+          />
+        )}
         {recoveryRequired && (
           <Alert type="warning" message={t("platformAccess.bindingExpired")} />
         )}
@@ -321,7 +339,7 @@ function PlatformAccessDialog() {
                     : "platformAccess.signIn",
                 )}
               </Button>
-            ) : connection.node_id ? (
+            ) : ready ? (
               <Button type="primary" onClick={() => open("mobile")} block>
                 {t("platformAccess.addToPhone")}
               </Button>
@@ -417,15 +435,16 @@ function PlatformAccessDialog() {
               />
             ) : (
               <>
-                {connection?.transport_status !== "online" && (
-                  <Alert
-                    type="error"
-                    showIcon
-                    icon={<CircleAlert size={16} aria-hidden />}
-                    message={t("platformAccess.nodeOffline")}
-                    description={t("platformAccess.offlineHint")}
-                  />
-                )}
+                {!isHostedConsole &&
+                  connection?.transport_status !== "online" && (
+                    <Alert
+                      type="error"
+                      showIcon
+                      icon={<CircleAlert size={16} aria-hidden />}
+                      message={t("platformAccess.nodeOffline")}
+                      description={t("platformAccess.offlineHint")}
+                    />
+                  )}
                 {status?.verification_code && (
                   <p className={styles.hint}>
                     {t("platformAccess.verifyPhone")}
