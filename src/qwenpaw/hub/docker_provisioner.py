@@ -524,7 +524,24 @@ class DockerRuntimeProvisioner(RuntimeProvisioner):
             limits["mem_limit"] = f"{int(str(memory_limit))}m"
         if pids_limit is not None:
             limits["pids_limit"] = int(str(pids_limit))
+        if self._policy.get("gpu") is True:
+            limits["device_requests"] = self._gpu_device_requests()
         return limits
+
+    @staticmethod
+    def _gpu_device_requests() -> list[object]:
+        """Request all host NVIDIA GPUs when GPU passthrough is enabled."""
+        if docker is None:
+            raise RuntimeError(
+                "NVIDIA GPU passthrough requires Docker runtime support. "
+                "Install qwenpaw[hub] to enable it.",
+            )
+        return [
+            docker.types.DeviceRequest(
+                count=-1,
+                capabilities=[["gpu"]],
+            ),
+        ]
 
     def _containers(
         self,

@@ -902,7 +902,9 @@
         "cpuLimit": "inti CPU",
         "memoryLimit": "Memori (MB)",
         "pidsLimit": "Proses maksimal",
-        "shmSize": "Memori bersama (MB)"
+        "shmSize": "Memori bersama (MB)",
+        "gpu": "Passthrough GPU",
+        "gpuHint": "Izinkan kontainer terkelola menggunakan GPU NVIDIA (memerlukan NVIDIA Container Toolkit di host)."
       },
       "quotas": {
         "title": "Kapasitas waktu proses global",

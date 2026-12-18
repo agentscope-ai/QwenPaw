@@ -202,6 +202,7 @@ class DockerRuntimeConfig(BaseModel):
     memory_limit_mb: int | None = Field(default=4096, ge=256)
     pids_limit: int | None = Field(default=1024, ge=64)
     shm_size_mb: int = Field(default=512, ge=64)
+    gpu: bool = False
 
     @field_validator("image")
     @classmethod
