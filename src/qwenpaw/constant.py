@@ -142,6 +142,7 @@ PROJECT_NAME = "QwenPaw"
 # Message metadata tags shared across agent middleware and memory managers.
 QWENPAW_MESSAGE_TAG_KEY = "qwenpaw_tag"
 STEERING_HISTORY = "qwenpaw_steering_messages"
+SESSION_NOTICE_SOURCE = "qwenpaw_session_notice"
 QWENPAW_CLIENT_MESSAGE_ID_KEY = "qwenpaw_client_message_id"
 QWENPAW_USER_CONTENT_KEY = "qwenpaw_original_user_content"
 SCROLL_MEMORY_MESSAGE_TAG = "scroll_memory"

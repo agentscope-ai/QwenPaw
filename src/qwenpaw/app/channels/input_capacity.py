@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import sys
-import threading
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -14,7 +13,7 @@ from time import monotonic_ns
 
 from pydantic import BaseModel
 
-from ..sessions.runtime import InputCharge
+from ..sessions.runtime import InputBudget, InputCharge
 
 MAX_WAITING = 20
 MAX_INPUT_BYTES = 8 * 1024 * 1024
@@ -48,29 +47,6 @@ def input_size(value):
         elif is_dataclass(item) and not isinstance(item, type):
             stack.extend(getattr(item, f.name) for f in fields(item))
     return size
-
-
-class InputBudget:
-    """Charge before scheduling, including callbacks arriving from SDK threads."""
-
-    def __init__(self, limit, max_bytes):
-        self.limit = limit
-        self.max_bytes = max_bytes
-        self.count = self.used = 0
-        self._lock = threading.Lock()
-
-    def reserve(self, size):
-        with self._lock:
-            if self.count >= self.limit or self.used + size > self.max_bytes:
-                return None
-            self.count += 1
-            self.used += size
-        return InputCharge(size, self.release)
-
-    def release(self, size):
-        with self._lock:
-            self.count -= 1
-            self.used -= size
 
 
 # Bound transport bursts separately from accepted work. A full backlog must

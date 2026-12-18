@@ -372,6 +372,263 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
             )
 
 
+CI_APP = """
+from qwenpaw.plugins import SDKAccessError
+from qwenpaw.plugins.apps import ChatRequest, PawApp
+
+class Plugin:
+    def register(self, plugin):
+        app = PawApp(app_id="ci-feed")
+
+        @app.route("/session")
+        async def session(ctx, request):
+            chat = (await ctx.sessions())[0]
+            return {"id": chat.id}
+
+        @app.route("/event", methods=("POST",))
+        async def event(ctx, request):
+            data = request.json()
+            try:
+                return await ctx.inject(data["id"], data["text"], data["event"])
+            except SDKAccessError:
+                return {"denied": True}
+
+        @app.route("/ask", methods=("POST",))
+        async def ask(ctx, request):
+            if request.json()["background"]:
+                return await ctx.start_task(ChatRequest("review CI"))
+            return {"answer": (await ctx.chat("review CI")).text}
+
+        plugin.register_app(app)
+
+plugin = Plugin()
+"""
+
+
+async def test_app_inject_at_natural_steps(tmp_path):
+    entered, release = asyncio.Event(), asyncio.Event()
+    final, finish = asyncio.Event(), asyncio.Event()
+
+    async def tool(_):
+        entered.set()
+        await release.wait()
+        return ToolResult.text("checked")
+
+    async def answer(call, index):
+        if index == 1:
+            return ContentBlock(
+                "tool_call",
+                id="check",
+                name="read_sales",
+                arguments="{}",
+            )
+        if index == 2:
+            final.set()
+            await finish.wait()
+        return ContentBlock(text="done")
+
+    async with sdk_channel(tmp_path) as (host, plugin, workspace):
+        plugin.choose_output, plugin.read_sales = answer, tool
+        await host.load(
+            make_plugin(
+                tmp_path,
+                CI_APP,
+                ["apps"],
+                plugin_id="ci",
+                sdk_version="1.3",
+            ),
+        )
+        chat_id = (await host.request("GET", "/api/ci-feed/session")).json()[
+            "id"
+        ]
+
+        async def inject(text, event=None, **identity):
+            response = await host.request(
+                "POST",
+                "/api/ci-feed/event",
+                json={"id": chat_id, "text": text, "event": event or text},
+                **identity,
+            )
+            return response.json()
+
+        async def ask(background=False):
+            response = await host.request(
+                "POST",
+                "/api/ci-feed/ask",
+                json={"background": background},
+            )
+            assert response.status == 200, response.body
+            return response.json()
+
+        async with asyncio.timeout(20):
+            assert (await ask())["answer"] == "done"
+            idle = await inject("build-green")
+            assert idle["status"] == "pending" and idle["run_id"] is None
+            assert await inject("build-green") == idle
+            assert (await inject("测" * 1400, "large"))[
+                "reason"
+            ] == "input_too_large"
+            assert (await inject("changed", "build-green"))[
+                "reason"
+            ] == "idempotency_conflict"
+            assert (await inject("forbidden", user_id="other"))["denied"]
+            assert (await inject("forbidden", workspace_id="other"))["denied"]
+            assert workspace.sessions.active_run(chat_id) is None
+            assert len(plugin.storage.read_json("requests.json")) == 1
+            task = asyncio.create_task(ask())
+            try:
+                await entered.wait()
+                assert (await inject("build-green"))["status"] == "applied"
+                assert (await inject("tests-green"))["status"] == "pending"
+                release.set()
+                await final.wait()
+                assert (await inject("late-build"))["status"] == "pending"
+            finally:
+                release.set()
+                finish.set()
+                if not final.is_set():
+                    task.cancel()
+                await asyncio.wait_for(
+                    asyncio.gather(task, return_exceptions=True),
+                    5,
+                )
+            assert task.result()["answer"] == "done"
+            assert (await inject("late-build"))["status"] == "pending"
+            assert len(plugin.storage.read_json("requests.json")) == 3
+            await ask(background=True)
+            assert await workspace.sessions.wait_all_done(5)
+            assert (await inject("late-build"))["status"] == "applied"
+            baseline, first, second, restored = plugin.storage.read_json(
+                "requests.json",
+            )
+            assert "build-green" not in str(baseline)
+            assert "tests-green" not in str(first)
+            assert "late-build" not in str(second)
+            for sample in (first, second, restored):
+                assert (
+                    sum("build-green" in hint for _, hint in sample["hints"])
+                    == 1
+                )
+                assert "ci-feed" in str(sample["hints"])
+                assert "build-green" not in str(sample["texts"])
+            assert "checked" in str(second["results"])
+            assert "tests-green" in str(restored["hints"])
+            assert "late-build" in str(restored["hints"])
+            chat = await workspace.chat_manager.get_chat(chat_id)
+            identity = dict(
+                session_id=chat.session_id,
+                user_id=chat.user_id,
+                channel=chat.channel,
+            )
+            store = workspace.transcript_store
+            assert "build-green" in str(
+                store.read_runtime_state(**identity).state,
+            )
+            assert "build-green" not in str(
+                store.get_page(**identity).messages,
+            )
+            assert (await inject("revoked"))["status"] == "pending"
+            workspace.sessions.notice_policy = lambda *_: None
+            assert (await inject("vetoed"))["reason"] == "unauthorized_source"
+            await ask()
+            workspace.sessions.notice_policy = None
+            assert (await inject("revoked"))[
+                "reason"
+            ] == "authorization_changed"
+            assert (await inject("old-plugin"))["status"] == "pending"
+            assert (await host.reload("ci")).ok
+            cancelled = await inject("old-plugin")
+            assert cancelled["status"] == "cancelled"
+            assert cancelled["reason"] == "producer_released"
+            assert (await inject("new-plugin"))["status"] == "pending"
+            await ask()
+            calls = plugin.storage.read_json("requests.json")
+            assert len(calls) == 6
+            last = calls[-1]
+            assert "new-plugin" in str(last)
+            assert "revoked" not in str(last) and "old-plugin" not in str(last)
+
+
+async def deliver_report(workspace, chat_id):
+    workspace.sessions.notice_policy = lambda event, view: (
+        "inject_context"
+        if event.source.actor == "investigator" and view.chat.id == chat_id
+        else None
+    )
+    source = InputSource(
+        channel="host",
+        actor="investigator",
+        sender="worker",
+        conversation="case",
+        event_ids=("check",),
+    )
+    report = SessionInput.for_notice(
+        chat_id,
+        source,
+        ExternalNotice(topic="report", data="sales-ready"),
+    )
+    report.correlation_id = "case-1"
+    return await workspace.deliver(report)
+
+
+async def test_context_batch_survives_provider_failure_without_redelivery(
+    tmp_path,
+    admissions,
+):
+    async def answer(call, index):
+        if index == 0:
+            raise RuntimeError("provider offline")
+        return ContentBlock(text="ok")
+
+    async with sdk_channel(tmp_path) as (host, plugin, workspace):
+        plugin.choose_output = answer
+        chat = await workspace.chat_manager.get_or_create_chat(
+            "same-session",
+            "group",
+            CHANNEL,
+        )
+        workspace.sessions.notice_policy = lambda *_: "inject_context"
+        notices = [
+            SessionInput.for_notice(
+                chat.id,
+                InputSource(
+                    channel="ci",
+                    actor="ci",
+                    sender="test",
+                    conversation="ci",
+                    event_ids=(str(i),),
+                ),
+                ExternalNotice(topic="ci", data=f"result-{i} " + "x" * 3000),
+            )
+            for i in range(3)
+        ]
+        receipts = [await workspace.deliver(n) for n in notices]
+
+        async def ask(event):
+            await host.receive_channel(CHANNEL, incoming("check", event))
+            receipt = await admissions.get()
+            assert receipt.session_id == chat.id
+            assert await workspace.sessions.wait_all_done(5)
+
+        async with asyncio.timeout(15):
+            await ask("first")
+            assert [r.status for r in receipts] == [
+                "applied",
+                "applied",
+                "pending",
+            ]
+            assert await workspace.deliver(notices[0]) is receipts[0]
+            await ask("retry")
+            assert receipts[2].status == "applied"
+            failed, retry = plugin.storage.read_json("requests.json")
+            assert "result-0" in str(failed) and "result-2" not in str(failed)
+            for i in range(3):
+                assert (
+                    sum(f"result-{i}" in hint for _, hint in retry["hints"])
+                    == 1
+                )
+
+
 async def test_passive_notices_wait_for_authorized_model_steps(
     tmp_path,
     monkeypatch,
@@ -678,6 +935,9 @@ async def test_busy_command_reaches_model_at_its_execution_boundary(
                 )
                 first = await admissions.get()
                 await sampling.wait()
+                if boundary == "next":
+                    report = await deliver_report(workspace, first.session_id)
+                    assert report.status == "pending"
                 follow_up = incoming(f"{command} switch to dinner", "b")
                 if boundary == "revoked":
                     from qwenpaw.agents import utils
@@ -773,6 +1033,12 @@ async def test_busy_command_reaches_model_at_its_execution_boundary(
                 ]
                 return
             assert len(plugin.storage.read_json("requests.json")) == 2
+            assert report.status == "applied" and report.run_id == starts[-1]
+            hints = str(plugin.storage.read_json("requests.json")[1]["hints"])
+            assert all(
+                value in hints
+                for value in ("sales-ready", "case-1", "investigator")
+            )
             if command == "/steer":
                 assert starts == [first.run_id]
                 assert [reply["text"] for reply in sent] == ["dinner menu"]
@@ -998,6 +1264,9 @@ async def test_native_interrupt_or_stop_joins_foreground_tool(
             try:
                 first = await submit("stock price", "a")
                 await entered.wait()
+                if scenario == "join":
+                    report = await deliver_report(workspace, first.session_id)
+                    assert report.status == "pending"
                 if scenario in ("queued", "join"):
                     queued = await submit("/queue send report", "d")
                     assert queued.disposition == "followup_queued"
@@ -1140,6 +1409,11 @@ async def test_native_interrupt_or_stop_joins_foreground_tool(
                     "answer: buy groceries",
                 ]
                 calls = plugin.storage.read_json("requests.json")
+                assert (
+                    report.status == "applied"
+                    and report.run_id == second.run_id
+                )
+                assert "sales-ready" in str(calls[1]["hints"])
                 assert calls[1]["texts"][-2:] == [
                     "switch to dinner",
                     "take a trip",

@@ -1445,7 +1445,7 @@ class AgentBuilder:
         """Build middleware list.
 
         Order (onion model, outermost first):
-        1. SessionSteeringMiddleware — authored steering and run-scoped notices
+        1. SessionSteeringMiddleware — authored steering and passive notices
         2. Tool pruning and coordination, memory and tool observability
         3. Plugin-registered middlewares (sorted by priority)
         4. VisualCompressionMiddleware — pre-provider transform

@@ -1391,9 +1391,9 @@ class SessionRegistry:
         )
         self.discard_owned_notices(owner)
 
-    def discard_owned_notices(self, owner):
+    def discard_owned_notices(self, owner, producer=None):
         """Release unconsumed inputs whose workspace and policy are retiring."""
         for key, session in list(self._sessions.items()):
-            session.discard_notices(owner)
+            session.discard_notices(owner, producer)
             if session.can_retire:
                 self._sessions.pop(key)

@@ -279,11 +279,11 @@ class Workspace:  # pylint: disable=too-many-public-methods
         """Get the execution owners and output streams for this agent."""
         return self._sessions
 
-    async def deliver(self, envelope, native_request=None):
-        """Deliver authenticated input to an existing session address."""
+    async def deliver(self, envelope, native_request=None, context_grant=None):
+        """Deliver authenticated input, optionally with a context-only grant."""
         from ..sessions.delivery import deliver
 
-        return await deliver(self, envelope, native_request=native_request)
+        return await deliver(self, envelope, native_request, context_grant)
 
     def set_sessions(self, sessions: SessionRegistry) -> None:
         """Retain existing sessions across a workspace replacement."""
