@@ -326,9 +326,9 @@ _R2V_ARGUMENTS = _arguments_schema(
             "description": (
                 "视频生成模式，缺省 r2v（storyboard + 参考图，保持现状）。"
                 "t2v：纯文本生视频；i2v：首帧生视频（需 firstFrameRef）；"
-                "video_edit：按 prompt 指令编辑已有视频（需 videoRef，仅 "
-                "HappyHorse 1.0 模型）。支持的组合以当前精确模型能力为准，"
-                "不支持时会返回可读错误并提示替代。"
+                "video_edit：按 prompt 指令编辑已有视频（需 videoRef）；"
+                "可用模型与输入上限以当前精确模型能力为准，不支持时会返回"
+                "可读错误并提示替代。"
             ),
         },
         "firstFrameRef": {
@@ -344,7 +344,8 @@ _R2V_ARGUMENTS = _arguments_schema(
             "minLength": 1,
             "description": (
                 "video_edit 模式必传：输入视频的 exact version id。输入需 "
-                "3–60 秒，超过 15 秒时上游自动只取前 15 秒，输出时长跟随输入。"
+                "3–60 秒，超过当前模型上限（10–45 秒不等）的部分上游"
+                "不参与编辑，输出时长跟随输入。"
             ),
         },
         "durationSeconds": {"type": "integer", "minimum": 1, "maximum": 60},

@@ -109,6 +109,7 @@ export const EMBEDDING_PROTOCOLS = ["DashScope（百炼）"];
 export const IMAGE_PROTOCOLS = [
   "OpenAI 协议",
   "DashScope（百炼）",
+  "AgentScope（网关）",
   "Google Gemini",
   "Volcano Engine（火山引擎）",
   "Black Forest Labs（FLUX）",
@@ -389,7 +390,7 @@ const IMAGE_PRESETS: Record<string, ProtocolPreset> = {
     // Only models served by the multimodal-generation endpoint the backend
     // actually calls (per the Bailian qwen-image / wan2.7 / wan2.6 API
     // references); the legacy t2i family uses a different async endpoint
-    // this provider does not speak, so it is not offered. qwen-image-3.0
+    // this provider does not speak, so it is not offered. qwen-image-3.0-pro
     // is the current flagship and leads as the default pick.
     models: [
       "qwen-image-3.0-pro",
@@ -402,6 +403,20 @@ const IMAGE_PRESETS: Record<string, ProtocolPreset> = {
       "wan2.6-image",
       "z-image-turbo",
     ],
+  },
+  "AgentScope（网关）": {
+    // AgentScope model-proxy gateway: image model IDs keep the DashScope
+    // multimodal-generation wire format the backend already speaks, but the
+    // key has no Bailian temp-upload identity, so references ride the
+    // gateway's own upload channel as public HTTPS URLs instead of oss://
+    // (mirrors the video gateway preset). List only models the gateway
+    // actually routes: an unlisted pick is rejected upstream with a 400
+    // (code ASP.BIZ.MODEL_NOT_ALLOWED), which this branch does not classify.
+    // qwen-image-3.0-pro leads as the default pick; qwen-image-3.0 stays
+    // selectable as a manual alternative (there is no automatic failover) if
+    // pro is ever pulled from the gateway allowlist.
+    base_url: "https://{GatewayOrigin}/v1",
+    models: ["qwen-image-3.0-pro", "qwen-image-3.0"],
   },
   "OpenAI 协议": {
     base_url: "https://api.openai.com/v1",
