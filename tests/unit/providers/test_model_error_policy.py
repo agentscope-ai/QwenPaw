@@ -77,6 +77,25 @@ def test_client_quota_errors_fallback_without_retry(message: str) -> None:
     }
 
 
+def test_subscription_sharing_usage_limit_fallbacks_without_status() -> None:
+    error = openai.APIError(
+        "The ChatGPT user has reached their Subscription Sharing usage limit. "
+        "Ask the user to try again after their usage limit resets or use an API key instead.",
+        request=None,
+        body=None,
+    )
+
+    decision = classify_model_error(error)
+
+    assert decision.status_code is None
+    assert asdict(decision) == {
+        "kind": "quota_exceeded",
+        "status_code": None,
+        "retryable": False,
+        "fallback_eligible": True,
+    }
+
+
 @pytest.mark.parametrize(
     "message",
     [
