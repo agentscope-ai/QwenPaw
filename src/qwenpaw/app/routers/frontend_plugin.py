@@ -142,12 +142,14 @@ def _disk_frontend_source(plugin_id):
 async def list_frontend_plugins(
     request: Request,
     pawapp_id: str | None = None,
+    startup: bool = False,
 ):
     """Return every plugin that has a frontend entry point.
 
     Only fields required by the frontend loader are included.  Sensitive
     management data (install paths, etc.) is not exposed here.
     A targeted PawApp lookup may return 503 while discovery is pending.
+    Console startup requests include activation progress alongside the list.
     """
     state = request.app.state
     if (
@@ -161,11 +163,19 @@ async def list_frontend_plugins(
             detail={"code": "PAWAPP_DISCOVERING"},
             headers={"Cache-Control": "no-store"},
         )
+    # Snapshot progress before the disk fallback can yield to startup.
+    pending = getattr(state, "frontend_plugins_pending", False)
     loader = getattr(state, "plugin_loader", None)
-
     if loader is None:
-        return await run_sync_io(_disk_frontends)
+        plugins = await run_sync_io(_disk_frontends)
+    else:
+        plugins = _loaded_frontends(loader)
+    if startup and not pawapp_id:
+        return {"plugins": plugins, "pending": pending}
+    return plugins
 
+
+def _loaded_frontends(loader):
     result = []
     for _plugin_id, record in loader.get_all_loaded_plugins().items():
         if not _executable(loader, record):

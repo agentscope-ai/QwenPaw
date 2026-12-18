@@ -501,6 +501,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     app.state.plugin_loader = None
     app.state.plugin_registry = None
     app.state.pawapp_scan_pending = True
+    app.state.frontend_plugins_pending = True
     app.state.channel_management = None
     app.state.channel_qrcode_sessions = None
 
@@ -741,6 +742,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
 
             logger.debug("Activating loaded plugins...")
             await plugin_loader.activate_all_loaded()
+            app.state.frontend_plugins_pending = False
             from ..plugins._providers import restore_selected_providers
 
             restore_selected_providers(plugin_loader.registry)
@@ -833,6 +835,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 # Observe failure even when no request is waiting for it.
                 startup_plugins_ready.exception()
             app.state.pawapp_scan_pending = False
+            app.state.frontend_plugins_pending = False
             if not app.state.market_ready.is_set():
                 app.state.market_startup_failed = True
                 app.state.market_ready.set()
