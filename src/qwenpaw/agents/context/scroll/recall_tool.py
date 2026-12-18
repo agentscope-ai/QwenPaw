@@ -940,6 +940,11 @@ def make_recall_history(  # pylint: disable=too-many-statements
                         [],
                     )
                 rows = ms.recall_tool(tool_call_id)
+                # Later calls can add signatures to the same assistant turn.
+                # They must not invalidate this call's pagination snapshot.
+                for row in rows:
+                    if row.get("kind") == "model_turn":
+                        row.pop("metadata", None)
                 label = f"recall_tool {tool_call_id!r}"
             else:  # days_between
                 return (
