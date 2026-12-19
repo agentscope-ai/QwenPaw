@@ -45,7 +45,7 @@ metadata:
   - 这两个工具是与其他 agent 对话的基础，不要删除或禁用它们
   - 如果你没有这两个工具，请告诉用户你需要它们来与其他 agent 对话，并请求用户添加
 
-2) 使用 `list_agents()` 工具查看当前可用的 Agent，并从中选择一个 agent 提取其 id
+2) 使用 `list_agents()` 工具查看当前可用的 Agent，并选出合适的目标及其 ID
 
   - 请根据用户的需求和对应 Agent 的描述来选择最合适的 Agent
   - 如果找不到合适的 Agent 且你不是 Default Agent，就使用 Default Agent
@@ -56,6 +56,7 @@ metadata:
   - `text`: 你要对目标 Agent 说的内容
   - `session_id`: （可选）如果你需要与同一个 Agent 进行多轮对话，从第二轮开始传递相同的 `session_id` 来保持上下文连续
   - `timeout`: （可选）预估任务需要的前台等待时间，避免过早超时
+  - 给不同 Agent 分派相互独立的任务时，在同一轮发出多条 `chat_with_agent` 调用，收齐回复后再汇总。如果下一项任务依赖前一项的结果，就先等待前一项的回复。
 
 4) 如果任务适合后台执行，请使用新的后台工具路径
   - `submit_to_agent(...)`：提交后台任务，需要 `to_agent`、`text`，以及可选的 `session_id` / `task_timeout`

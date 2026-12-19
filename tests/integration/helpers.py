@@ -554,7 +554,7 @@ class MockLLMHandler(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 
-    def _stream_tool_call(self):
+    def _stream_tool_call(self, calls=None):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -566,6 +566,9 @@ class MockLLMHandler(BaseHTTPRequestHandler):
             "get_current_time",
         )
         tool_args = getattr(self.server, "tool_call_arguments", "{}")
+        if calls is None:
+            calls = [("call_mock_tc", tool_name, tool_args)]
+        indexed_calls = list(enumerate(calls))
 
         chunk1 = json.dumps(
             {
@@ -581,14 +584,15 @@ class MockLLMHandler(BaseHTTPRequestHandler):
                             "content": None,
                             "tool_calls": [
                                 {
-                                    "index": 0,
-                                    "id": "call_mock_tc",
+                                    "index": index,
+                                    "id": call_id,
                                     "type": "function",
                                     "function": {
-                                        "name": tool_name,
+                                        "name": name,
                                         "arguments": "",
                                     },
-                                },
+                                }
+                                for index, (call_id, name, _) in indexed_calls
                             ],
                         },
                         "finish_reason": None,
@@ -611,11 +615,10 @@ class MockLLMHandler(BaseHTTPRequestHandler):
                         "delta": {
                             "tool_calls": [
                                 {
-                                    "index": 0,
-                                    "function": {
-                                        "arguments": tool_args,
-                                    },
-                                },
+                                    "index": index,
+                                    "function": {"arguments": arguments},
+                                }
+                                for index, (_, _, arguments) in indexed_calls
                             ],
                         },
                         "finish_reason": None,

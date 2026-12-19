@@ -20,12 +20,14 @@ from __future__ import annotations
 import json
 import threading
 import time
-from http.server import HTTPServer
+from http.server import ThreadingHTTPServer
 
 import pytest
 from helpers import (
     MOCK_LLM_PROVIDER_ID,
     MockLLMHandler,
+    create_agent,
+    delete_agent_quietly,
     default_http_timeout,
     register_mock_provider,
     unregister_mock_provider,
@@ -34,10 +36,67 @@ from helpers import (
 _HTTP_TIMEOUT = default_http_timeout(60.0)
 
 
+class AgentManagementLLMHandler(MockLLMHandler):
+    """Return two tool calls, then wait for both targets before replying."""
+
+    def _stream_completion(self):
+        targets = getattr(self.server, "parallel_targets", None)
+        if targets is None:
+            return super()._stream_completion()
+
+        messages = self._read_body().get("messages", [])
+        results = [
+            message for message in messages if message["role"] == "tool"
+        ]
+        if results:
+            self.server.parallel_results = {
+                message["tool_call_id"]: str(message["content"])
+                for message in results
+            }
+            return self._stream_text("Both replies received")
+
+        user_text = str(
+            next(
+                message["content"]
+                for message in reversed(messages)
+                if message["role"] == "user"
+            ),
+        )
+        for target in targets:
+            if f"parallel-work-{target}" in user_text:
+                condition = self.server.target_started
+                with condition:
+                    self.server.started_targets.add(target)
+                    condition.notify_all()
+                    both_started = condition.wait_for(
+                        lambda: self.server.started_targets == set(targets),
+                        timeout=20,
+                    )
+                if not both_started:
+                    return self._stream_text("Target calls did not overlap")
+                return self._stream_text(f"parallel-reply-{target}")
+
+        return self._stream_tool_call(
+            [
+                (
+                    f"call-{target}",
+                    "chat_with_agent",
+                    json.dumps(
+                        {
+                            "to_agent": target,
+                            "text": f"parallel-work-{target}",
+                        },
+                    ),
+                )
+                for target in targets
+            ],
+        )
+
+
 @pytest.fixture(scope="module")
 def mock_llm():
     """Module-scoped mock OpenAI server with tool_call support."""
-    srv = HTTPServer(("127.0.0.1", 0), MockLLMHandler)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), AgentManagementLLMHandler)
     srv.force_error = False
     srv.force_tool_call = False
     port = srv.server_address[1]
@@ -47,24 +106,28 @@ def mock_llm():
     srv.shutdown()
 
 
+def _chat_payload(user_id: str, text: str) -> dict:
+    return {
+        "channel": "console",
+        "user_id": user_id,
+        "session_id": f"console:{user_id}",
+        "input": [
+            {
+                "role": "user",
+                "type": "message",
+                "content": [{"type": "text", "text": text}],
+            },
+        ],
+        "request_context": {"approval_level": "off"},
+    }
+
+
 def _chat_once(app_server, user_id: str, text: str):
     """Run one console chat task to completion; return final payload."""
     submit = app_server.api_request(
         "POST",
         "/api/console/chat/task",
-        json={
-            "channel": "console",
-            "user_id": user_id,
-            "session_id": f"console:{user_id}",
-            "input": [
-                {
-                    "role": "user",
-                    "type": "message",
-                    "content": [{"type": "text", "text": text}],
-                },
-            ],
-            "request_context": {"approval_level": "off"},
-        },
+        json=_chat_payload(user_id, text),
         timeout=_HTTP_TIMEOUT,
     )
     assert submit.status_code == 200, app_server.logs_tail()[-2000:]
@@ -120,6 +183,43 @@ def test_list_agents_tool_runs_against_local_api(
         assert "default" in body, body[:1500]
     finally:
         srv.force_tool_call = False
+        unregister_mock_provider(app_server, provider_id)
+
+
+@pytest.mark.integration
+@pytest.mark.p1
+def test_chat_with_agent_calls_overlap_in_one_turn(app_server, mock_llm):
+    """Both targets must start before either can return its result."""
+    srv, mock_url = mock_llm
+    targets = ("parallel-alpha", "parallel-beta")
+    unregister_mock_provider(app_server, MOCK_LLM_PROVIDER_ID)
+    provider_id = register_mock_provider(app_server, mock_url)
+    created = []
+    try:
+        for target in targets:
+            create_agent(app_server, target)
+            created.append(target)
+
+        srv.parallel_targets = targets
+        srv.target_started = threading.Condition()
+        srv.started_targets = set()
+        srv.parallel_results = {}
+        stream = app_server.api_request(
+            "POST",
+            "/api/console/chat",
+            json=_chat_payload("integ-parallel-chat", "Delegate both tasks"),
+            timeout=_HTTP_TIMEOUT,
+        )
+        assert stream.status_code == 200, app_server.logs_tail()
+        assert "Both replies received" in stream.text, stream.text[-2000:]
+        for target in targets:
+            reply = f"parallel-reply-{target}"
+            assert reply in srv.parallel_results.get(f"call-{target}", "")
+            assert reply in stream.text
+    finally:
+        srv.parallel_targets = None
+        for target in created:
+            delete_agent_quietly(app_server, target)
         unregister_mock_provider(app_server, provider_id)
 
 

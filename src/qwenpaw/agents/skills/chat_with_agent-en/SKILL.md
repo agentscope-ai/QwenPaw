@@ -45,7 +45,7 @@ Follow this flow strictly when using this skill:
   - These two tools are the foundation for communicating with other agents — do not remove or disable them
   - If you do not have these tools, inform the user that you need them to talk to other agents, and ask the user to add them
 
-2) Use `list_agents()` to view the currently available agents, and select one by extracting its ID
+2) Use `list_agents()` to find the appropriate target agents and their IDs
 
   - Choose the most appropriate agent based on the user's needs and each agent's description
   - If no suitable agent is found and you are not the Default Agent, use the Default Agent
@@ -56,6 +56,7 @@ Follow this flow strictly when using this skill:
   - `text`: what you want to say to the target agent
   - `session_id`: (optional) if you need multiple rounds of conversation with the same agent, pass the same `session_id` starting from the second round to maintain context continuity
   - `timeout`: (optional) estimated time needed for the foreground wait, to avoid premature timeouts
+  - For independent tasks assigned to different agents, emit all `chat_with_agent` calls in the same turn and combine their replies. If a task needs a previous reply, wait for that reply before sending it.
 
 4) If the task is better suited for background execution, use the background tool path:
   - `submit_to_agent(...)`: submit a background task — requires `to_agent`, `text`, and optionally `session_id` / `task_timeout`
