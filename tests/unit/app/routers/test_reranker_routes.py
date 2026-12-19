@@ -116,9 +116,11 @@ def test_running_config_http_response_includes_rotating_reranker_revision(
     assert first.status_code == 200
     assert second.status_code == 200
     assert first_revision == service_fingerprint(
-        reranker.model_copy(update={"api_key": _TEST_KEY})
+        reranker.model_copy(update={"api_key": _TEST_KEY}),
     )
-    assert second.json()["reranker_config_revision"] == service_fingerprint(reranker)
+    assert second.json()["reranker_config_revision"] == service_fingerprint(
+        reranker,
+    )
     assert second.json()["reranker_config_revision"] != first_revision
     assert reranker.api_key not in second.json()["reranker_config_revision"]
 

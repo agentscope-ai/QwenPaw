@@ -170,7 +170,10 @@ def test_read_failure_preserves_the_original_history_file(
     assert path.read_bytes() == original
 
 
-def test_invalid_json_is_not_treated_as_empty_history(tmp_path, monkeypatch) -> None:
+def test_invalid_json_is_not_treated_as_empty_history(
+    tmp_path,
+    monkeypatch,
+) -> None:
     path = _point_history_at(tmp_path, monkeypatch)
     original = b"{not-json"
     path.write_bytes(original)
@@ -332,7 +335,10 @@ def test_history_is_capped(tmp_path, monkeypatch) -> None:
     for _ in range(module._MAX_ENTRIES + 5):
         module.append_record(fingerprint, {"ts": 1})
 
-    assert len(module.get_history(fingerprint, limit=10_000)) == module._MAX_ENTRIES
+    assert (
+        len(module.get_history(fingerprint, limit=10_000))
+        == module._MAX_ENTRIES
+    )
 
 
 @pytest.mark.parametrize(
