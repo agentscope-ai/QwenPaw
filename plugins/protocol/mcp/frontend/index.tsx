@@ -3,6 +3,7 @@ import { getHost, type Disposable } from "@qwenpaw/plugin-sdk";
 const sdk = getHost();
 const React = sdk.host.React;
 const { useEffect, useState } = React;
+const { Button } = sdk.host.antd;
 const pluginId = "qwenpaw-mcp";
 // Startup loading and an explicit page retry can overlap. Own one wrapper.
 sdk.modules ??= {};
@@ -82,34 +83,42 @@ const registration = sdk.route.wrap(pluginId, "core.mcp", (Inner) => {
       }
     }
 
-    return (
+    const managementActions = (
+      <div
+        role="group"
+        aria-label={chinese ? "MCP 插件管理" : "MCP plugin management"}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 12,
+          flexWrap: "wrap",
+        }}
+      >
+        <Button disabled={busy} onClick={() => void remove(false)}>
+          {chinese ? "禁用" : "Disable"}
+        </Button>
+        <Button disabled={busy} onClick={() => void remove(true)}>
+          {chinese ? "卸载" : "Uninstall"}
+        </Button>
+        {error && (
+          <>
+            <span role="alert">{error}</span>
+            <Button onClick={() => setRevision((value) => value + 1)}>
+              {chinese ? "重试" : "Retry"}
+            </Button>
+          </>
+        )}
+      </div>
+    );
+    return sdk.host.supportsMcpHeaderActions ? (
+      <Inner
+        managementMounted
+        managementAvailable={admitted === agent.id}
+        managementActions={managementActions}
+      />
+    ) : (
       <>
-        <div
-          role="region"
-          aria-label={chinese ? "MCP 插件管理" : "MCP plugin management"}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 12,
-            padding: "12px 24px",
-          }}
-        >
-          <span>{chinese ? "MCP 插件" : "MCP plugin"}</span>
-          <button disabled={busy} onClick={() => void remove(false)}>
-            {chinese ? "禁用" : "Disable"}
-          </button>
-          <button disabled={busy} onClick={() => void remove(true)}>
-            {chinese ? "卸载" : "Uninstall"}
-          </button>
-          {error && (
-            <>
-              <span role="alert">{error}</span>
-              <button onClick={() => setRevision((value) => value + 1)}>
-                {chinese ? "重试" : "Retry"}
-              </button>
-            </>
-          )}
-        </div>
+        {managementActions}
         <Inner managementMounted managementAvailable={admitted === agent.id} />
       </>
     );

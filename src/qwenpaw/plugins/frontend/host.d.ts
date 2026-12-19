@@ -315,6 +315,8 @@ export interface QwenPawChatNamespace {
 }
 
 export interface QwenPawHostNamespace {
+  /** The built-in MCP page accepts managementActions in its header. */
+  supportsMcpHeaderActions?: boolean;
   // ── Shared dependencies (attached by hostExternals.ts) ────────────────────
   React: typeof React;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

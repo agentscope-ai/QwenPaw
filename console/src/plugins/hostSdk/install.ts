@@ -465,6 +465,7 @@ export function installHostSdk(): void {
   // hostExternals.ts attaches host first; we add new fields without
   // overwriting React / antd / antdIcons / getApiUrl / getApiToken.
   const host = ns.host ?? (ns.host = {});
+  host.supportsMcpHeaderActions = true;
   if (!host.useTheme) host.useTheme = useHostTheme;
   if (!host.useLocale) host.useLocale = useHostLocale;
   if (!host.useSelectedAgent) host.useSelectedAgent = useHostSelectedAgent;
