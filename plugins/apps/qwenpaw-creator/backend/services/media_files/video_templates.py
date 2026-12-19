@@ -62,6 +62,11 @@ class VideoTemplate:
 
     preview_description: str
     icon_emoji: str
+    # Rhythm skeleton handed to the editing director. Built-in presets
+    # leave it empty; a user template carries the shot sequence measured
+    # from the film it was saved from. Kept last so the frozen dataclass
+    # can still declare the required fields above without defaults.
+    pacing: str = ""
 
 
 def _informal_launch_template() -> VideoTemplate:
@@ -146,62 +151,6 @@ _VIDEO_TEMPLATES: dict[str, VideoTemplate] = {
         preview_description="电影水墨风格，适合短剧叙事",
         icon_emoji="\U0001f3ac",
     ),
-    "tutorial_clean": VideoTemplate(
-        template_id="tutorial_clean",
-        name="教程清晰版",
-        description="精密字幕 + 滑动转场 + 无调色，适合软件教程和知识分享",
-        content_type="tutorial",
-        scenario="video_edit",
-        opening_caption_blueprint="precision_subtitle",
-        closing_caption_blueprint="chapter_label",
-        default_transition_kind="slideleft",
-        transition_blend_seconds=0.4,
-        caption_blueprint_order=(
-            "precision_subtitle",
-            "chapter_label",
-            "keyword_spotlight",
-        ),
-        color_grade="",
-        energy="low",
-        density="mid",
-        decoration="low",
-        design_floor=VideoTemplateDesignFloor(
-            opening="精密字幕风格标题，直接切入主题",
-            transitions="左滑(slideleft)推进，保持信息密度",
-            body="每步骤一个章节标签，精密字幕逐句解说",
-            ending="章节标签式结束，干净收束",
-        ),
-        decoration_catalog=("cursor_ripple",),
-        frame_blueprint="product_ui",
-        preview_description="简洁专业风格，适合教程演示",
-        icon_emoji="\U0001f4da",
-    ),
-    "interview_pro": VideoTemplate(
-        template_id="interview_pro",
-        name="专业访谈",
-        description="静态胶囊字幕 + 淡入淡出 + 冷色调，适合访谈和纪录片",
-        content_type="interview",
-        scenario="video_edit",
-        opening_caption_blueprint="static_capsule",
-        closing_caption_blueprint="keyword_spotlight",
-        default_transition_kind="fade",
-        transition_blend_seconds=0.4,
-        caption_blueprint_order=("static_capsule", "keyword_spotlight"),
-        color_grade="clean_cool",
-        energy="low",
-        density="low",
-        decoration="low",
-        design_floor=VideoTemplateDesignFloor(
-            opening="静态胶囊标题卡，简洁专业",
-            transitions="淡入淡出(fade)为主，不抢注意力",
-            body="逐句静态胶囊字幕，关键词处切换聚焦高亮",
-            ending="关键词聚焦式总结卡",
-        ),
-        decoration_catalog=("wave_flow",),
-        frame_blueprint="product_ui",
-        preview_description="冷静专业风格，适合访谈纪录",
-        icon_emoji="\U0001f399\ufe0f",
-    ),
     "gaming_neon": VideoTemplate(
         template_id="gaming_neon",
         name="游戏霓虹",
@@ -227,36 +176,6 @@ _VIDEO_TEMPLATES: dict[str, VideoTemplate] = {
         frame_blueprint="neon_glow",
         preview_description="霓虹赛博风格，适合游戏高光",
         icon_emoji="\U0001f3ae",
-    ),
-    "travel_warm": VideoTemplate(
-        template_id="travel_warm",
-        name="旅行暖阳",
-        description="手写笔记字幕 + 擦除转场 + 暖色调，适合旅行记录",
-        content_type="travel",
-        scenario="video_edit",
-        opening_caption_blueprint="handwritten_note",
-        closing_caption_blueprint="stagger_pop",
-        default_transition_kind="wipeleft",
-        transition_blend_seconds=0.5,
-        caption_blueprint_order=(
-            "handwritten_note",
-            "stagger_pop",
-            "glow_breath",
-        ),
-        color_grade="warm_bright",
-        energy="mid",
-        density="mid",
-        decoration="mid",
-        design_floor=VideoTemplateDesignFloor(
-            opening="手写笔记标题卡，温暖开场",
-            transitions="左擦除(wipeleft)为主，画面自然过渡",
-            body="手写笔记字幕配合综艺花字点缀",
-            ending="逐字弹入式结束卡，活泼收束",
-        ),
-        decoration_catalog=("bokeh_float", "particle_drift", "wave_flow"),
-        frame_blueprint="warm_journal",
-        preview_description="温暖明亮风格，适合旅行风光",
-        icon_emoji="\u2708\ufe0f",
     ),
     "product_showcase": VideoTemplate(
         template_id="product_showcase",
@@ -290,10 +209,7 @@ _DISPLAY_ORDER = (
     "informal_launch",
     "vlog_daily",
     "short_drama_cinematic",
-    "tutorial_clean",
-    "interview_pro",
     "gaming_neon",
-    "travel_warm",
     "product_showcase",
 )
 
@@ -350,7 +266,7 @@ def apply_video_template_to_project(
             decoration=template.decoration,
         ),
         signature_device=signature_device,
-        pacing="",
+        pacing=template.pacing,
         design_floor=EditPlanDesignFloor(
             opening=template.design_floor.opening,
             transitions=template.design_floor.transitions,

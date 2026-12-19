@@ -18,11 +18,13 @@ from agentscope.message import (
     TextBlock,
     ThinkingBlock,
     ToolCallBlock,
+    ToolResultBlock,
+    ToolResultState,
     URLSource,
 )
 from agentscope.model import ChatModelBase
 from agentscope.model._model_response import ChatResponse, FinishedReason
-from agentscope.tool import Toolkit
+from agentscope.tool import FunctionTool, ToolChunk, Toolkit
 
 from qwenpaw.agents.react_agent import QwenPawAgent
 from qwenpaw.config.config import AgentProfileConfig
@@ -38,6 +40,12 @@ from qwenpaw.providers.openai_chat_model_compat import OpenAIChatModelCompat
 from qwenpaw.providers.retry_chat_model import RetryChatModel
 from qwenpaw.runtime.envelope import Envelope
 from qwenpaw.runtime.executor import AgentExecutor
+from qwenpaw.tool_calls import (
+    ToolCoordinator,
+    ToolCoordinatorMiddleware,
+    cancellable_wait,
+)
+from qwenpaw.tool_calls._context import CancelReason
 
 
 @asynccontextmanager
@@ -302,6 +310,125 @@ async def test_cancelled_empty_response_keeps_interruption_semantics():
     events = [event async for event in agent._reasoning()]
     assert not any(isinstance(event, Msg) for event in events)
     assert events[-1].finished_reason == FinishedReason.INTERRUPTED
+
+
+@pytest.mark.parametrize(
+    ("tool_count", "concurrent"),
+    [(1, True), (2, True), (1, False)],
+)
+@pytest.mark.parametrize("reason", [CancelReason.USER, CancelReason.TIMEOUT])
+async def test_cancelled_tool_turn_does_not_restart_calls(
+    tool_count,
+    concurrent,
+    reason,
+    monkeypatch,
+):
+    """Exercise Stop through the real agent, coordinator and heartbeat."""
+    started = asyncio.Event()
+    running = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+    cleaned = []
+    monkeypatch.setattr(
+        "qwenpaw.runtime.executor.HEARTBEAT_INTERVAL_SECONDS",
+        0.01,
+    )
+
+    async def waiting_tool(index: int):
+        """Wait until cancelled, recording every execution and cleanup."""
+        calls.append(index)
+        if len(calls) == tool_count:
+            started.set()
+        try:
+            await cancellable_wait(release.wait())
+        finally:
+            cleaned.append(index)
+        return ToolChunk(content=[TextBlock(text="finished")])
+
+    coordinator = ToolCoordinator(cancel_grace_period_secs=0.2)
+    model = _BlockModel(
+        [
+            ToolCallBlock(
+                id=f"stop-{index}",
+                name="waiting_tool",
+                input=json.dumps({"index": index}),
+            )
+            for index in range(tool_count)
+        ],
+    )
+    agent = QwenPawAgent(
+        name="test",
+        model=model,
+        system_prompt="Run the requested tool.",
+        toolkit=Toolkit(
+            tools=[
+                FunctionTool(
+                    waiting_tool,
+                    is_concurrency_safe=concurrent,
+                ),
+            ],
+        ),
+        react_config=ReActConfig(max_iters=3),
+        middlewares=[ToolCoordinatorMiddleware(coordinator)],
+        agent_config=AgentProfileConfig(id="test", name="Test"),
+        request_context={"session_id": "test", "agent_id": "test"},
+    )
+
+    async def consume():
+        async for event in AgentExecutor(agent, Envelope("test")).run(
+            [question()],
+        ):
+            if getattr(event, "type", None) == "heartbeat":
+                if started.is_set():
+                    running.set()
+
+    producer = asyncio.create_task(consume())
+    try:
+        await asyncio.wait_for(running.wait(), timeout=2)
+        assert (
+            await coordinator.cancel_running_for_session(
+                "test",
+                agent_id="test",
+                reason=reason,
+            )
+            == tool_count
+        )
+        producer.cancel(reason.value)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(producer, timeout=2)
+
+        async def wait_for_interrupted_results():
+            while agent.state.get_unfinished_tool_calls(agent.name):
+                assert len(calls) <= tool_count
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(wait_for_interrupted_results(), timeout=2)
+        assert sorted(calls) == list(range(tool_count))
+        assert sorted(cleaned) == list(range(tool_count))
+        assert not agent.state.get_unfinished_tool_calls(agent.name)
+        results = [
+            block
+            for message in agent.state.context
+            for block in message.content
+            if isinstance(block, ToolResultBlock)
+        ]
+        assert len(results) == tool_count
+        assert all(r.state == ToolResultState.INTERRUPTED for r in results)
+        for index in range(tool_count):
+            entry = coordinator.get(f"stop-{index}")
+            assert entry.ctx.cancel_reason == reason
+            assert entry.background_task.done()
+
+        # A new user turn remains usable and cannot replay the old calls.
+        model.blocks = [TextBlock(text="AFTER-STOP")]
+        events = [event async for event in agent._reply(inputs=question())]
+        assert events[-1].get_text_content() == "AFTER-STOP"
+        assert sorted(calls) == list(range(tool_count))
+    finally:
+        release.set()
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
+        await coordinator.shutdown()
 
 
 async def test_stop_handler_can_replace_an_empty_answer():

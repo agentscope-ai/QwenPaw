@@ -55,6 +55,7 @@ export function boundHistoryRows(
 
 export interface HistoryWindowSnapshot {
   sessionId: string;
+  liveVisit?: object;
   turnRows: IAgentScopeRuntimeWebUIMessage[][];
   activeMessageId?: string;
   initialScrollAnchor?: MessageScrollAnchor;

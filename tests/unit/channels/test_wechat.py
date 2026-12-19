@@ -986,7 +986,7 @@ async def test_console_qr_checks_new_token_and_releases_before_reload(
 
     reloaded = []
 
-    def reload_agent(_request, agent_id):
+    def reload_agent(_request, agent_id, **_kwargs):
         assert set(owners.leases()) == {*baseline, owner, *occupied}
         reloaded.append(agent_id)
 

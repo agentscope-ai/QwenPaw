@@ -5,6 +5,7 @@
   "remote_id": "zai-coding-plan",
   "template_owner": false,
   "default_model_ids": [
+    "glm-5.4",
     "glm-5.3",
     "glm-5.3-flash",
     "glm-4.7-flash",
@@ -15,6 +16,44 @@
     "glm-5v-turbo"
   ],
   "models": [
+    {
+      "id": "glm-5.4",
+      "name": "glm-5.4",
+      "max_input_length": 1000000,
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": true,
+      "released_at": "2026-11-23",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/devpack/overview",
+          "updated_at": "2026-11-24",
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/llm/glm-5.4",
+          "updated_at": "2026-11-24"
+        }
+      },
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "low",
+          "high",
+          "max"
+        ],
+        "supports_off": false,
+        "wire": "compat_effort"
+      }
+    },
     {
       "id": "glm-5.3",
       "name": "glm-5.3",
@@ -103,8 +142,7 @@
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 131072,
-      "max_input_length_configured": false,
+      "max_input_length": 200000,
       "generate_kwargs": {},
       "relay_reasoning": true,
       "billing": "paid",
@@ -116,7 +154,9 @@
           "updated_at": "2026-09-20",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
         }
-      }
+      },
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog"
     },
     {
       "id": "glm-5",
@@ -129,8 +169,7 @@
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 131072,
-      "max_input_length_configured": false,
+      "max_input_length": 204800,
       "generate_kwargs": {},
       "relay_reasoning": true,
       "billing": "paid",
@@ -142,7 +181,9 @@
           "updated_at": "2026-09-20",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
         }
-      }
+      },
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog"
     },
     {
       "id": "glm-5.2",
@@ -186,8 +227,7 @@
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 131072,
-      "max_input_length_configured": false,
+      "max_input_length": 200000,
       "generate_kwargs": {},
       "relay_reasoning": true,
       "billing": "paid",
@@ -199,7 +239,9 @@
           "updated_at": "2026-09-20",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
         }
-      }
+      },
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog"
     },
     {
       "id": "glm-5-turbo",
@@ -243,8 +285,7 @@
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 131072,
-      "max_input_length_configured": false,
+      "max_input_length": 200000,
       "generate_kwargs": {},
       "relay_reasoning": true,
       "billing": "paid",
@@ -256,7 +297,9 @@
           "updated_at": "2026-09-20",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
         }
-      }
+      },
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog"
     },
     {
       "id": "glm-5.2-highspeed",

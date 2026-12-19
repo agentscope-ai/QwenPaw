@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, Literal, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     BaseModel,
@@ -123,7 +124,24 @@ class ScheduleSpec(BaseModel):
                 raise ValueError(
                     "repeat_end_type is until but repeat_until is missing",
                 )
-            if self.repeat_until <= self.run_at:
+            run_at = self.run_at
+            repeat_until = self.repeat_until
+            if run_at.tzinfo is None or repeat_until.tzinfo is None:
+                try:
+                    schedule_timezone = ZoneInfo(self.timezone)
+                except (ZoneInfoNotFoundError, ValueError) as exc:
+                    raise ValueError(
+                        f"Invalid timezone: {self.timezone!r}",
+                    ) from exc
+                if run_at.tzinfo is None:
+                    run_at = run_at.replace(tzinfo=schedule_timezone)
+                if repeat_until.tzinfo is None:
+                    repeat_until = repeat_until.replace(
+                        tzinfo=schedule_timezone,
+                    )
+            if repeat_until.astimezone(timezone.utc) <= run_at.astimezone(
+                timezone.utc,
+            ):
                 raise ValueError(
                     "repeat_until must be later than run_at "
                     "(deadline must be after execution time)",

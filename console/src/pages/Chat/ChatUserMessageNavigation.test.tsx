@@ -40,11 +40,18 @@ vi.mock("./HistoryMessageWindow", () => ({
   HistoryNavigationDirectory: ({
     activeMessageId,
     items,
+    onSelect,
   }: {
     activeMessageId?: string;
     items: Array<{ messageId: string }>;
+    onSelect: (item: { messageId: string }) => void;
   }) => (
     <>
+      {items.map((item) => (
+        <button key={item.messageId} onClick={() => onSelect(item)}>
+          select-{item.messageId}
+        </button>
+      ))}
       <output data-testid="active-user">{activeMessageId}</output>
       <output data-testid="directory-ids">
         {items.map((item) => item.messageId).join(",")}
@@ -177,6 +184,59 @@ describe("unified navigation across history and live rendering", () => {
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(entry(98)));
     expect(state.load.mock.calls[1][1]).toBe("older");
   });
+  it.each(["directory", "previous", "next"])(
+    "issue 9071 phase2: anchorless live navigation returns to latest via %s",
+    async (route) => {
+      state.load.mockResolvedValue([]);
+      state.messages = [1, 2, 3].map((n) => ({
+        id: `live-${n}`,
+        role: "user",
+        cards: [],
+      }));
+      const onReturnToLatest = vi.fn();
+      const onNavigate = vi.fn();
+      historyMessageWindow.begin({
+        sessionId: "chat",
+        turnRows: [],
+        canLoadOlder: false,
+        userMessages: [],
+        onLoadOlder: vi.fn(),
+        onFillOlder: vi.fn(),
+        onNavigateToUserMessage: vi.fn(),
+        onCancelPending: vi.fn(),
+        onReturnToLatest,
+      });
+      render(
+        <div className="qwenpaw-chat-anywhere-layout-right">
+          <div data-history-message-window="true">
+            {route === "next" && <div id="live-1" data-role="user" />}
+          </div>
+          <ChatUserMessageNavigation
+            sessionId="chat"
+            onNavigate={onNavigate}
+            onCancel={vi.fn()}
+          />
+        </div>,
+      );
+      if (route === "next")
+        fireEvent.click(
+          await screen.findByRole("button", { name: "select-live-1" }),
+        );
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name:
+            route === "directory"
+              ? "select-live-2"
+              : route === "previous"
+              ? "Previous user message"
+              : "Next user message",
+        }),
+      );
+      expect(onReturnToLatest).toHaveBeenCalledOnce();
+      expect(onNavigate).not.toHaveBeenCalled();
+    },
+  );
+
   it("renders a new chat before a session identity exists", () => {
     render(
       <ChatUserMessageNavigation onNavigate={vi.fn()} onCancel={vi.fn()} />,

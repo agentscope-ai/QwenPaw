@@ -1822,6 +1822,8 @@
     "groupPolicyTooltip": "Control who can interact with the bot in group chats. Open: everyone; Allowlist: authorized users only",
     "requireMention": "Require @Mention",
     "requireMentionTooltip": "When enabled, bot only responds in group chats when explicitly @mentioned",
+    "ignoreMentionAll": "Ignorar @todos",
+    "ignoreMentionAllTooltip": "Quando ativado, ignora mensagens de grupo que mencionam todos os participantes, exceto quando também mencionam o bot diretamente.",
     "policyOpen": "Abrir",
     "policyAllowlist": "Allowlist",
     "allowFrom": "Allowlist Users",
@@ -3748,6 +3750,7 @@
     "sidebarPreview": "Itens visíveis"
   },
   "chat": {
+    "recoveryExhausted": "A reconexão automática foi interrompida após várias falhas. Atualize a página para tentar novamente.",
     "fork": "Criar ramificação",
     "forkTitle": "Criar ramificação a partir deste turno?",
     "forkDescription": "Uma nova conversa independente incluirá este turno e todos os anteriores.",
@@ -3768,6 +3771,8 @@
     },
     "historyLoadFailed": "Não foi possível carregar a conversa. Tente novamente.",
     "routeNotFound": "Esta conversa não está disponível ou foi excluída.",
+    "routeNotFoundTitle": "Conversa não encontrada ou excluída",
+    "routeNotFoundDescription": "Você pode iniciar uma nova tarefa ou escolher outra conversa na barra lateral.",
     "routeAmbiguous": "Este link corresponde a mais de uma conversa. Abra uma conversa na barra lateral.",
     "newTask": "Nova tarefa",
     "newChat": "Novo chat",
