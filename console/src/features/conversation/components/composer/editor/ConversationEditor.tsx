@@ -287,6 +287,19 @@ export const ConversationEditor = forwardRef<ConversationEditorHandle, Props>(
     const textarea = useRef<HTMLTextAreaElement>(null);
     const editor = useRef<LexicalEditor | null>(null);
     const viewport = useRef<HTMLDivElement>(null);
+    const pathname = window.location.pathname;
+    useEffect(() => {
+      // React ignores focusout during unmount. Blur before history navigation
+      // removes the editor so its selection plugin can release the old tree.
+      const blurOnNavigation = () => {
+        if (window.location.pathname === pathname) return;
+        const root = editor.current?.getRootElement();
+        if (root && root.ownerDocument.activeElement === root) root.blur();
+      };
+      window.addEventListener("popstate", blurOnNavigation, true);
+      return () =>
+        window.removeEventListener("popstate", blurOnNavigation, true);
+    }, [pathname]);
     // Safari can deliver the confirmation Enter after compositionend.
     // Match Chat's 50 ms window before Lexical handles that Enter.
     const ignoreEnterUntil = useRef(0);

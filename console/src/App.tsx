@@ -10,7 +10,8 @@ import {
   theme as antdTheme,
 } from "antd";
 import type { ThemeConfig as AntThemeConfig } from "antd";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { Routes, Route, Navigate } from "react-router-dom";
+import { ConsoleRouter } from "./features/conversation-host/ConsoleRouter";
 import {
   useEffect,
   useLayoutEffect,
@@ -461,7 +462,7 @@ function AppInner({
       </RuntimeAvailabilityGuard>
     </AuthGuard>
   ) : (
-    <BrowserRouter basename={basename}>
+    <ConsoleRouter basename={basename}>
       <HostNavigation />
       <Routes>
         <Route path="/index.html" element={<Navigate to="/" replace />} />
@@ -504,7 +505,7 @@ function AppInner({
           }
         />
       </Routes>
-    </BrowserRouter>
+    </ConsoleRouter>
   );
 
   return (

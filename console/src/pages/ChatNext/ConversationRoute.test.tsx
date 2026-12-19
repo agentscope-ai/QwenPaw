@@ -7,6 +7,8 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { flushSync } from "react-dom";
+import { ConsoleRouter } from "../../features/conversation-host/ConsoleRouter";
 import { useEffect, type ComponentProps, type ReactNode } from "react";
 import {
   BrowserRouter,
@@ -156,6 +158,38 @@ it("loads the next page during identity resolution without mounting it before ca
   view.unmount();
   window.history.replaceState({}, "", "/");
   expect(readConversationSession()).toBeUndefined();
+});
+it("removes the previous target before a browser navigation can paint", async () => {
+  localStorage.setItem("qwenpaw_conversation_version", "next");
+  window.history.replaceState({}, "", "/chat/chat-A");
+  vi.spyOn(chatApi, "resolveChat")
+    .mockResolvedValueOnce({ agent_id: "A", chat })
+    .mockReturnValue(new Promise(() => {}));
+  function Switch() {
+    const navigate = useNavigate();
+    return <button onClick={() => navigate("/chat/B")}>switch chat</button>;
+  }
+  const view = render(
+    <ConsoleRouter>
+      <Switch />
+      <ApprovalProvider>
+        <ConversationRoute />
+      </ApprovalProvider>
+    </ConsoleRouter>,
+  );
+  try {
+    const previous = await screen.findByTestId("next-target");
+    const button = screen.getByText("switch chat");
+    act(() => {
+      flushSync(() => button.click());
+      expect(window.location.pathname).toBe("/chat/B");
+      expect(previous).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("next-target")).toBeNull();
+  } finally {
+    view.unmount();
+    window.history.replaceState({}, "", "/");
+  }
 });
 it("starts an independent draft and handles repeated sidebar new-chat requests", async () => {
   const resolve = vi.spyOn(chatApi, "resolveChat");

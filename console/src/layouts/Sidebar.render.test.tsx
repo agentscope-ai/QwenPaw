@@ -56,6 +56,8 @@ const mocks = vi.hoisted(() => ({
   setSelectedAgent: vi.fn(),
   refreshAgents: vi.fn().mockResolvedValue(undefined),
   language: "en",
+  settingsPanelLoaded: false,
+  failSettingsPanel: false,
   renderActualSettingsPanel: false,
 }));
 
@@ -233,11 +235,13 @@ vi.mock("./SidebarSessionList", () => ({
 }));
 
 vi.mock("./SidebarSettingsPanel", async (importOriginal) => {
+  mocks.settingsPanelLoaded = true;
   const actual = await importOriginal<
     typeof import("./SidebarSettingsPanel")
   >();
   return {
     default: (props: React.ComponentProps<typeof actual.default>) => {
+      if (mocks.failSettingsPanel) throw new Error("Settings unavailable");
       if (mocks.renderActualSettingsPanel) {
         return React.createElement(actual.default, props);
       }
@@ -419,10 +423,12 @@ describe("Sidebar", () => {
       .mockImplementation(() => {});
     try {
       renderWithProviders(<Sidebar selectedKey="core.chat" />);
+      expect(mocks.settingsPanelLoaded).toBe(false);
       fireEvent.click(screen.getByRole("button", { name: "Settings" }));
       expect(
         await screen.findByRole("button", { name: "Appearance" }),
       ).toBeInTheDocument();
+      expect(mocks.settingsPanelLoaded).toBe(true);
       await waitFor(() => {
         expect(
           consoleError.mock.calls.filter(([message]) =>
@@ -478,6 +484,7 @@ describe("Sidebar", () => {
     mocks.setSelectedAgent.mockClear();
     mocks.refreshAgents.mockClear().mockResolvedValue(undefined);
     mocks.language = "en";
+    mocks.failSettingsPanel = false;
     mocks.renderActualSettingsPanel = false;
   });
 
@@ -1203,6 +1210,28 @@ describe("Sidebar", () => {
     expect(settingsPanel.closest(".ant-popover")).not.toHaveClass(
       "ant-popover-hidden",
     );
+  });
+
+  it("keeps the sidebar mounted while retrying quick settings", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      mocks.failSettingsPanel = true;
+      renderSidebar();
+      const trigger = await screen.findByRole("button", { name: "Settings" });
+      fireEvent.click(trigger);
+      const retry = await screen.findByRole("button", { name: "common.retry" });
+      expect(trigger).toBeInTheDocument();
+      mocks.failSettingsPanel = false;
+      fireEvent.click(retry);
+      const panel = await screen.findByTestId("settings-panel");
+      expect(panel.closest(".ant-popover")).not.toHaveClass(
+        "ant-popover-hidden",
+      );
+      expect(retry).not.toBeInTheDocument();
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it("returns focus to the quick settings trigger on Escape", async () => {

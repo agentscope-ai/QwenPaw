@@ -1018,6 +1018,13 @@ describe("independent next chat page", () => {
     );
     try {
       await screen.findByText("History latest");
+      readPage.mockRejectedValueOnce(new Error("503"));
+      fireEvent.click(
+        screen.getByRole("button", { name: i18n.t("chat.loadMore") }),
+      );
+      const failure = await screen.findByText(i18n.t("chat.historyLoadFailed"));
+      expect(within(failure).queryByRole("button")).toBeNull();
+      expect(screen.getByText("History latest")).toBeVisible();
       for (let i = 1; i <= 3; i++) {
         fireEvent.click(
           screen.getByRole("button", { name: i18n.t("chat.loadMore") }),
@@ -3529,18 +3536,69 @@ it("keeps welcome hidden during pending and failed history, then reveals it only
   try {
     expect(welcome).not.toHaveBeenCalled();
     await act(async () => rejectHistory(new Error("History unavailable")));
-    await screen.findByText(/历史加载失败|Could not load this conversation/);
+    const error = await screen.findByText(
+      /历史加载失败|Could not load this conversation/,
+    );
     expect(welcome).not.toHaveBeenCalled();
     expect(
       screen.queryByRole("button", { name: "Verified empty welcome" }),
     ).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /^(刷新|Refresh)$/ }));
+    fireEvent.click(
+      within(error).getByRole("button", {
+        name: i18n.t("common.retry"),
+      }),
+    );
     await screen.findByRole("button", { name: "Verified empty welcome" });
     expect(readPage).toHaveBeenCalledTimes(2);
     expect(transport.send).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     registration.dispose();
+  }
+});
+
+it("ignores a late history retry after switching agents", async () => {
+  const { transport, steer } = setup();
+  const page = (content: string) => ({
+    messages: [{ id: "same-id", role: "user", content }],
+    has_more: false,
+  });
+  let finish!: (result: ReturnType<typeof page>) => void;
+  const retry = new Promise<ReturnType<typeof page>>((resolve) => {
+    finish = resolve;
+  });
+  const readPage = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("503"))
+    .mockReturnValueOnce(retry)
+    .mockResolvedValue(page("Agent B history"));
+  const factory = (target: ConversationSession) =>
+    createConversationRuntime(target, {
+      history: { readPage },
+      execution: transport,
+      steer,
+    });
+  const view = await renderWithComposer(
+    <ChatNext target={{ kind: "chat", session }} createRuntime={factory} />,
+  );
+  try {
+    fireEvent.click(
+      await screen.findByRole("button", { name: i18n.t("common.retry") }),
+    );
+    await waitFor(() => expect(readPage).toHaveBeenCalledTimes(2));
+    view.rerender(
+      <ChatNext
+        target={{ kind: "chat", session: { ...session, agentId: "B" } }}
+        createRuntime={factory}
+      />,
+    );
+    await screen.findByText("Agent B history");
+    await act(async () => finish(page("Late agent A history")));
+    expect(screen.queryByText("Late agent A history")).toBeNull();
+    expect(screen.getByText("Agent B history")).toBeVisible();
+    expect(transport.send).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
   }
 });
 

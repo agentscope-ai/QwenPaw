@@ -30,6 +30,7 @@ import {
   type ConversationVersion,
 } from "../../features/conversation-host/ConversationVersionHost";
 import { initialConversationVersion } from "../../features/conversation-host/versionChoice";
+import { NextChatNavigation } from "../../features/conversation-host/ConsoleRouter";
 import { useConversationRoute } from "../../features/conversation-host/useConversationRoute";
 import { useApprovalContext } from "../../contexts/ApprovalContext";
 
@@ -92,7 +93,12 @@ function NextRouteContent({
     return () =>
       window.removeEventListener("qwenpaw:sidebar-new-chat", onNewChat);
   }, [onNewChat]);
-  return children;
+  return (
+    <>
+      <NextChatNavigation />
+      {children}
+    </>
+  );
 }
 
 export function ChatPage() {

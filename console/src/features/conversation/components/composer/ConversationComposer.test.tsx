@@ -62,6 +62,36 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+it("releases editor focus only on history navigation to another path", () => {
+  const props = {
+    onSubmit: vi.fn(),
+    onOpenReference: vi.fn(),
+    toolbar: <button type="button">Other control</button>,
+  };
+  const view = render(<ConversationComposer {...props} />);
+  const root = view.container.querySelector<HTMLElement>(
+    '[contenteditable="true"]',
+  )!;
+  const original = window.location.href;
+  try {
+    root.focus();
+    view.rerender(<ConversationComposer {...props} />);
+    fireEvent.popState(window);
+    expect(root).toHaveFocus();
+    history.replaceState(history.state, "", "/skills");
+    fireEvent.popState(window);
+    expect(root).not.toHaveFocus();
+    const button = screen.getByText("Other control");
+    button.focus();
+    fireEvent.popState(window);
+    expect(button).toHaveFocus();
+    expect(props.onSubmit).not.toHaveBeenCalled();
+  } finally {
+    history.replaceState(history.state, "", original);
+    view.unmount();
+  }
+});
+
 it("reveals only a focused caret on resize without scrolling the page or changing the selection", () => {
   const view = render(
     <ConversationComposer onSubmit={vi.fn()} onOpenReference={vi.fn()} />,

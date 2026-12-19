@@ -96,6 +96,12 @@
 }
 
 .process > summary {
+  padding-inline: var(--app-space-1);
+
+  &:focus-visible {
+    outline-offset: calc(-1 * var(--app-focus-ring-width));
+  }
+
   &::after {
     content: "";
     width: 6px;

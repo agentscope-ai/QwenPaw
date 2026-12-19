@@ -1155,6 +1155,10 @@ async def get_chat_steer(
     workspace=Depends(get_workspace),
 ) -> dict:
     identity, control = await _steer_chat(chat_id, mgr, workspace)
+    return await _steer_status(identity, control, turn_id, workspace)
+
+
+async def _steer_status(identity, control, turn_id, workspace):
     try:
         receipts = await run_sync_io(
             workspace.transcript_store.list_steers,
@@ -1241,7 +1245,15 @@ async def _history_steer(messages, chat, mgr, workspace):
     if workspace.config.backend != "qwenpaw" or chat.channel != "console":
         return None
     try:
-        status = await get_chat_steer(chat.id, None, mgr, workspace)
+        # Recheck ownership before recovering abandoned receipts.
+        identity, control = await _steer_chat(chat.id, mgr, workspace)
+        if identity != dict(
+            session_id=chat.session_id,
+            user_id=chat.user_id,
+            channel=chat.channel,
+        ):
+            raise ValueError("Conversation identity changed")
+        status = await _steer_status(identity, control, None, workspace)
         receipts = (
             await run_sync_io(
                 workspace.transcript_store.history_steers,
@@ -1280,7 +1292,6 @@ async def _enriched_history_page(page, chat, mgr, workspace, **options):
             turn_fork_capabilities=await _history_fork_capabilities(
                 page.messages,
                 chat,
-                mgr,
                 workspace,
                 native_capabilities=native_capabilities,
             ),
@@ -1311,7 +1322,6 @@ async def _enriched_history_page(page, chat, mgr, workspace, **options):
 async def _history_fork_capabilities(
     messages,
     chat,
-    mgr,
     workspace,
     *,
     native_capabilities=None,
@@ -1344,14 +1354,11 @@ async def _history_fork_capabilities(
                         exc_info=True,
                     )
         return {turn: turn in cache["available"] for turn in turn_ids}
+    if _is_app_owned_chat(chat):
+        return dict.fromkeys(turn_ids, False)
     for turn_id in turn_ids:
         try:
-            result = await get_fork_capability(
-                chat.id,
-                turn_id,
-                mgr,
-                workspace,
-            )
+            result = await _fork_capability(chat, turn_id, workspace)
             capabilities[turn_id] = result["can_fork"]
         except Exception:
             logger.warning(
@@ -1374,6 +1381,10 @@ async def get_fork_capability(
     chat = await mgr.get_chat(chat_id)
     if chat is None or _is_app_owned_chat(chat):
         raise HTTPException(404, "Chat not found")
+    return await _fork_capability(chat, turn_id, workspace)
+
+
+async def _fork_capability(chat, turn_id, workspace):
     backend = workspace.config.backend
     if backend == "qwenpaw":
         try:
@@ -2377,7 +2388,6 @@ async def get_chat(
                 turn_fork_capabilities=await _history_fork_capabilities(
                     messages,
                     chat_spec,
-                    mgr,
                     workspace,
                 ),
                 status=status,

@@ -53,7 +53,6 @@ async def test_history_fork_hints_do_not_replay_agent_chains(tmp_path):
     identity = dict(session_id="s", user_id="u", channel="console")
     store = TranscriptStore(tmp_path / "history.db")
     chat = ChatSpec(id="chat", **identity)
-    manager = SimpleNamespace(get_chat=AsyncMock(return_value=chat))
     workspace = SimpleNamespace(
         config=SimpleNamespace(backend="qwenpaw"),
         transcript_store=store,
@@ -103,7 +102,6 @@ async def test_history_fork_hints_do_not_replay_agent_chains(tmp_path):
             result = await _history_fork_capabilities(
                 messages,
                 chat,
-                manager,
                 workspace,
             )
             assert len(result) == 20 and all(result.values())
@@ -736,6 +734,43 @@ async def test_message_page_rejects_invalid_cursor(
 
     assert raised.value.status_code == 400
     store.close()
+
+
+@pytest.mark.asyncio
+async def test_page_checks_identity_without_per_turn_lookups(tmp_path):
+    store = TranscriptStore(tmp_path / "session.db")
+    chat = _chat()
+    manager = SimpleNamespace(get_chat=AsyncMock(return_value=chat))
+    try:
+        for number in range(5):
+            _append_turn(store, number, "message")
+
+        async def read():
+            return await get_chat_messages(
+                chat.id,
+                before=None,
+                limit=5,
+                include_app_owned=False,
+                mgr=manager,
+                workspace=_workspace(store),
+            )
+
+        page = await read()
+        assert len(page.turn_fork_capabilities) == 5
+        assert manager.get_chat.await_count == 2
+        for changed in (
+            None,
+            chat.model_copy(update={"user_id": "other"}),
+            chat.model_copy(update={"session_id": "other"}),
+            chat.model_copy(update={"channel": "other"}),
+            chat.model_copy(update={"meta": {"pawapp": {"app_id": "a"}}}),
+        ):
+            manager.get_chat.side_effect = [chat, changed]
+            with pytest.raises(HTTPException) as error:
+                await read()
+            assert error.value.status_code == 503
+    finally:
+        store.close()
 
 
 @pytest.mark.asyncio
@@ -1543,7 +1578,6 @@ async def test_history_recovers_unmatched_native_boundaries_once(tmp_path):
             result = await _history_fork_capabilities(
                 page.messages,
                 _chat(),
-                SimpleNamespace(get_chat=AsyncMock(return_value=_chat())),
                 workspace,
                 native_capabilities=request_cache,
             )
@@ -1555,7 +1589,6 @@ async def test_history_recovers_unmatched_native_boundaries_once(tmp_path):
                 await _history_fork_capabilities(
                     page.messages,
                     _chat(),
-                    None,
                     workspace,
                     native_capabilities=request_cache,
                 )
@@ -1578,7 +1611,6 @@ async def test_history_recovers_unmatched_native_boundaries_once(tmp_path):
             refreshed = await _history_fork_capabilities(
                 page.messages,
                 _chat(),
-                None,
                 workspace,
             )
             assert sum(refreshed.values()) == 1

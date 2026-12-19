@@ -12,6 +12,7 @@ import {
   Divider,
 } from "antd";
 import {
+  Suspense,
   useState,
   useEffect,
   useLayoutEffect,
@@ -54,7 +55,8 @@ import { DEFAULT_AVATAR, useLocalAvatar } from "../stores/localAvatarStore";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { InteractiveCard } from "../components/interaction/InteractiveCard";
 import { RunningGlow } from "../components/interaction/RunningGlow";
-import SidebarSettingsPanel from "./SidebarSettingsPanel";
+import { ConversationPageBoundary } from "../features/conversation-host/ConversationPageBoundary";
+import { lazyWithRetry } from "../utils/lazyWithRetry";
 import { clearAuthToken, getApiToken } from "../api/config";
 import { authApi } from "../api/modules/auth";
 import api from "../api";
@@ -99,6 +101,9 @@ import { isAgentAvailableInChat } from "../utils/agentVisibility";
 // ── Layout ────────────────────────────────────────────────────────────────
 
 const { Sider } = Layout;
+const SidebarSettingsPanel = lazyWithRetry(
+  () => import("./SidebarSettingsPanel"),
+);
 const MOBILE_SIDEBAR_QUERY = "(max-width: 768px)";
 
 function isMobileSidebarViewport() {
@@ -1174,15 +1179,26 @@ export default function Sidebar({
                   settingsTriggerRef.current?.focus();
                 }}
               >
-                <SidebarSettingsPanel
-                  version={version}
-                  onClose={() => setSettingsOpen(false)}
-                  onOpenDesktopMode={handleOpenDesktopMode}
-                  onOpenSettings={handleOpenSettings}
-                  authEnabled={authEnabled}
-                  onOpenAccount={handleOpenAccount}
-                  onLogout={handleLogout}
-                />
+                <ConversationPageBoundary
+                  identity="sidebar-settings"
+                  fallback={(retry) => (
+                    <Button onClick={retry}>{t("common.retry")}</Button>
+                  )}
+                >
+                  <Suspense
+                    fallback={<span role="status">{t("common.loading")}</span>}
+                  >
+                    <SidebarSettingsPanel
+                      version={version}
+                      onClose={() => setSettingsOpen(false)}
+                      onOpenDesktopMode={handleOpenDesktopMode}
+                      onOpenSettings={handleOpenSettings}
+                      authEnabled={authEnabled}
+                      onOpenAccount={handleOpenAccount}
+                      onLogout={handleLogout}
+                    />
+                  </Suspense>
+                </ConversationPageBoundary>
               </div>
             }
           >

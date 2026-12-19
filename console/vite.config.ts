@@ -3,6 +3,7 @@ import { defineConfig, loadEnv, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "path";
 import { startupMonitorPlugin } from "./scripts/startup-monitor-plugin";
+import { withStartupChunks } from "./scripts/startup-chunks";
 import {
   chatScrollPolicyOptimizer,
   chatScrollPolicyPlugin,
@@ -226,10 +227,7 @@ export default defineConfig(({ command, mode }) => {
         ...(desktop ? { input: path.resolve(__dirname, "tauri.html") } : {}),
         output: {
           onlyExplicitManualChunks: true,
-          manualChunks(id) {
-            // Automatic splitting keeps the small desktop shell independent
-            // of the console's UI vendor bundle.
-            if (desktop) return;
+          manualChunks: withStartupChunks((id) => {
             // Keep shared icons together to avoid a burst of tiny HTTP/2
             // requests when Console is served through Platform Relay.
             if (id.includes("node_modules/lucide-react/")) {
@@ -284,9 +282,6 @@ export default defineConfig(({ command, mode }) => {
                 return "chat-vendor";
               }
             }
-            // Let Rollup split UI exports by actual use. Merging every antd
-            // export here would pull deferred plugin components and icons
-            // back into the entry.
             // i18n
             if (
               id.includes("node_modules/i18next/") ||
@@ -311,7 +306,7 @@ export default defineConfig(({ command, mode }) => {
             if (id.includes("node_modules/@dnd-kit/")) {
               return "dnd-vendor";
             }
-          },
+          }, desktop),
         },
       },
     },

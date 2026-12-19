@@ -1018,6 +1018,15 @@ export default function ActiveConversation({
           {snapshot?.history.phase === "error" && (
             <div role="alert">
               {t("chat.historyLoadFailed", "历史加载失败")}
+              {!snapshot.history.page && (
+                <Button
+                  htmlType="button"
+                  autoInsertSpace={false}
+                  onClick={() => void activation.refresh()}
+                >
+                  {t("common.retry")}
+                </Button>
+              )}
             </div>
           )}
           {run?.toolScopeIncomplete && (
