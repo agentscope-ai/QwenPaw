@@ -7195,3 +7195,401 @@ dee5df0d1，node stdin + playwright-core，Chrome 159.0.8154.107，独立 1280×
 
 - [x] 当前工作树，§673 同环境，node voice674.cjs，见 mic674.log。独立 Chrome 使用虚拟音频设备和隔离上下文的 microphone 权限，未访问物理麦克风。拒绝授权时提示无法访问麦克风并保留 draft674。改为允许后取消录音，草稿不变且无转写请求。再次录音结束后提交 2026 字节，模拟返回 QA674，草稿为 draft674QA674。第三次录音结束后切到 c1，再返回迟到文本，600ms 后新编辑器仍为空。三条轨道均 ended，无普通发送或停止。初次探针的 audioCapture 权限名不适用于该命令，已修正。
 - [x] 用户随后明确授权提交已验证改动和 main 合并。合并提交 4070fd43f（父提交 dee5df0d1、287dde136），B15 cf681bd09，B14 f3fd6fe90。§671、673 的待提交状态已更新，不再恢复合并前的备份。FC31 暂停，未构建。
+
+## 675. 远端核验与首次偏好回归（2026-12-18）
+
+- [x] git push origin HEAD:refs/heads/unified-conversation-followup 后，git ls-remote 核实远端与本地均为 2e8056bfaa2268d05469da2b01973677497cb716。已包含 §674 所列合并、B15、B14 及截至 §674 的交接文档。
+- [x] 2e8056bfa，§673 环境，独立 Chrome 新上下文不预设版本，/tmp/copaw-654.cIroNZ 下 node version675.cjs，见 version675c.log。首次原版（偏好键为空）→ 使用新版 → 刷新仍 next → 切回原版 → 刷新仍 legacy。五次均为 /chat/c0 并显示 Question c0，三个采样点的发送、接流、停止均为 0，未改用户偏好。
+- [x] 首轮未等原版加载完成且工具列表结构错误，第二轮未模拟原版 GET /chats/c0。补齐两版历史与工具列表响应后以正文为等待条件复验。仅验证模拟空闲会话，发布门槛和默认值不变。FC31 暂停。
+
+## 676. B15 部分停止提示布局（2026-12-18）
+
+- [x] 2e8056bfa，沿用 §673 真实外壳、全模拟 API，Chrome 159.0.8154.108。/tmp/copaw-654.cIroNZ 下 node scope676.cjs <宽度> <主题>，日志 <宽度>-<主题>-676.log。高度 850，light、dark 各测两宽度。360 下提示横向范围 66–350，1440 下 380–1332，均在视口内，页面无横向溢出。
+- [x] 每组仅停止 c0 一次，原页草稿保留，普通发送 0。离开后 reader、Runtime、编辑器均归零。只核对 DOM 和几何边界，未签收实体触屏或真实工具。
+
+## 677. 共享 session 下迟到的停止响应（2026-12-18）
+
+- [x] 同版本及隔离环境，1440×900。node race677.cjs 在 c0 停止，切至 c1 并填入草稿后才返回部分停止。c1 未出现旧提示，草稿未变，普通发送 0。切回 c0 为空。node keys677.cjs 改为逐键输入并等 800 ms，另加参数 control 跳过停止。两组切回后等 1500 ms 均为空，与 §638、C12 一致。见 race677.log、keys677.log、control677.log。
+- [ ] 离开 3 秒后 reader、Runtime 均归零，编辑器弱引用存活数分别 2、1、1。脚本使用 Playwright 编辑器操作，未取堆，不能据此判定泄漏。按 §660 保留自然复现取堆项。
+
+## 678. 合并后重新枚举回归范围（2026-12-18）
+
+- [x] unified-conversation-followup 2e8056bfa，console 下按 §602 以 upstream/main 287dde136 为基线，合并未跟踪测试后去重，/tmp/copaw-654.cIroNZ/files678.txt 共 108 个文件。已启动 node node_modules/vitest/vitest.mjs run --maxWorkers=1，结果另记。
+
+## 679. §677 编辑器弱引用复查（2026-12-18）
+
+- [x] 同版本，沿用 §677 隔离外壳、全模拟 API，Chrome 159.0.8154.108。临时脚本 retain679.cjs 截取范围包含重复声明，未启动浏览器。修正后 node heap679.cjs 及追加 control，见 heap679.log、compare679.log。每次挂载标记编辑器，未刻意持有 ElementHandle。
+- [x] 两组离开 3 秒均有一个弱引用可解引用，立即取堆均未找到 qa654marker 属性边，取堆后再等 4 秒两组均为 0。reader 和 Runtime 均为 0。快照可触发 GC，未定位先前保留路径，不据此推断泄漏或具体原因。
+
+## 680. B10 两种只读查看器切换智能体（2026-12-18）
+
+- [x] 同版本同环境，node viewer680.cjs，见 viewer680.log。屏蔽原版 SDK，独立挂载两种真实查看器，保持 chatId=child、runId=r，只换 agentId。挂起 old 的两个 GET，new 正文显示后逆序放回旧响应。两处均只见 new。刷新返回 503 时分别提示失败并保留快照，再次刷新提示消失。
+- [x] 两条路径各四次 GET，X-Agent-Id 顺序 old/new/new/new，轨迹请求 no-store。观察期无写请求或编辑器。未打开收件箱详情，不能证明实际服务端归属、已读或 B07 维护行为。
+
+## 681. 后端变更文件回归（2026-12-18）
+
+- [x] 2e8056bfa，§666 隔离环境及 §670 缓存 SDK。git diff --name-only --diff-filter=ACMR upstream/main -- tests/unit 选 test_*.py，.venv/bin/python -B -m pytest -q -p no:cacheprovider，10 文件 318 项通过。见 /tmp/copaw-654.cIroNZ/files681.txt、py681.log。未运行 actual_zip。
+
+## 682. §678 结果及原版基线（2026-12-18）
+
+- [x] 同版本，run678.log 108 文件 2486 项通过。console 下按 §12 十文件加 --maxWorkers=1，base682.txt、base682.log 为 295 项通过。两组有重叠，未相加。日志含 jsdom 伪元素及 React 异常栈。
+
+## 683. 静态检查（2026-12-18）
+
+- [x] 同版本，NEXT §1 的 tsc -p tsconfig.app.json --noEmit、DefaultBlock 和 MediaPreview 源码与测试的 ESLint、Prettier 全通过。见 types683.log、lint683.log、fmt683.log。git diff --check main 和 upstream/main 均通过。
+
+## 684. FC17 已知执行轮次（2026-12-18）
+
+- [x] 同版本，§677 隔离 Chrome 1440×900，真实外壳、模拟 API，node steer684.cjs 分别传 switch、fail、ok、drop，见对应 *-684.log。已知 A 后连续 Enter 两次。改为 B 或查状态 503 均零追加，保留 draft684。正常与 POST 后模拟断线均仅向 c0 的 A 追加一次，按 turn_id=A 核对到已接收。均无普通发送或停止。
+
+## 685. FC17 初始未知与核对失败（2026-12-18）
+
+- [x] 同环境，node unknown685.cjs 分别传 ok、fail、drop，见 *-685.log。初始查询均 503。恢复后仅向 A 追加一次，持续失败时零追加并保留正文。模拟 POST 已收但响应断开且核对 503，显示待确认，恢复后按 A 查到已接收，POST 仍为一次。无普通发送或停止。仅文本，引用和附件见 §617。
+- [ ] §684–685 部分离开 3 秒样本有一个 Runtime 和编辑器弱引用存活，继续查堆。
+
+## 686. 取堆定位 React DOM 选区引用（2026-12-18）
+
+- [x] 2e8056bfa，§685 环境。/tmp/copaw-654.cIroNZ 下 node hold686.cjs drop、fail，见 hold686.log、fail686.log。核对恢复组离开时归零。持续失败组离开 3 秒和脚本第 31 秒均存活一个编辑器及一个 Runtime。两次快照的非弱引用路径分别经过 React DOM activeElement$1 和 activeElementInst$1，后者经 Fiber ref、LexicalEditor、props、activation 到 runtime。reader、所测订阅数、迟到发布均为 0。
+
+## 687. 焦点控制与重复卸载（2026-12-18）
+
+- [x] 同环境，node cycle687.cjs fail、draft、blur，各五轮，见 *-687.log。模拟路由离开，失败后仍聚焦和仅键入不提交两组每轮均存活 1 个 Runtime、1 个编辑器。离开前主动 blur 组每轮为 0、1。在技能页聚焦并移出已有输入框后三组均为 0、0。未见逐轮累积。react-dom.development.js 的 focusout 清理两项选区引用。
+
+## 688. 浏览器后退对照（2026-12-18）
+
+- [x] 同环境，node back688.cjs draft，见 back688.log。从技能页点入模拟运行中聊天，键入后浏览器 goBack，3.5 秒后 Runtime、编辑器为 1、1。第二次先 Tab 再后退为 0、1。技能页输入框聚焦并移出后均释放。零发送、零停止。
+
+## 689. 上游合并保留清单（2026-12-18）
+
+- [x] Python stdin 读取 git diff --name-only 和 git show。main 5c3a05453 至 upstream/main 287dde136 的 198 个路径中，188 个在 HEAD 与上游无差异，10 个重叠。App 的 index.html 重定向、SessionActions 焦点恢复及 SessionItem 测试、AppBrand 与 Chat 资源路径、agent_management 部署路径及测试、reconnect 测试八文件的上游新增非空行逐行存在（忽略首尾空白）。en、zh 各四个记忆索引键值相同。对应行为证据见 §671、673、681–683。此为合并增量核对，不证明全部 FC 行为一致。
+
+## 690. SDK 类型解析负对照（2026-12-18）
+
+- [x] console 下 node /tmp/copaw-654.cIroNZ/types690.cjs，见 types690.log。按 tsconfig.app.json 选 vite-env、ChatNext/index 及两个只读查看器为根，TypeScript Compiler API 仅取诊断。正常 3841 文件、90 个 SDK 文件、零错误。仅在内存 CompilerHost 屏蔽 SDK 路径后 3731 文件、SDK 为 0，47 条诊断，直接 TS2307 位于 historyMessageWindowStore、sessionApi/index、turnUsage、sessionListStore。证实有类型依赖，未卸载、未构建。运行时证据另见 §657–658、680。
+
+## 691. 空闲后退与最小方案（2026-12-18）
+
+- [x] node idle691.cjs draft，见 idle691.log。改为空闲、正常查询，无流式恢复。复现 §688 数量变化。首次后退抓到 §686 相同选区引用，Tab 对照取堆未找到标记，最终均释放。不能倒推 §660 原样本同因。
+- [ ] 待确认方案：仅在新版编辑器卸载前、焦点仍在本编辑器内时触发失焦，避免 React DOM 持有上一页编辑器与运行时。不移动其他控件焦点，不写草稿或改 SDK。先验证卸载时机及正常重渲染不失焦，再验空闲、执行中、组合输入、主动移焦和后退快照。当前只观察到最后一组残留，未见无界增长，未改业务代码。
+
+## 692. 审批、工具、收件箱及插件事件（2026-12-18）
+
+- [x] 2e8056bfa，沿用 §681 环境和 pytest 参数。tests/unit 下 app/{inbox,approvals,routers/test_tool_calls_router.py,routers/test_tool_calls_stream_headers.py,test_approval_scope.py,test_community_inbox_isolation.py}、runtime/test_approval_command*.py、plugins/test_sdk_{channel_approvals,approval_event_bridge}.py、security/tool_guard/test_approval.py 共 219 项通过，见 /tmp/copaw-654.cIroNZ/scope692.log。
+
+## 693. B08、B09 与 B15 的范围对照（2026-12-18）
+
+- [x] 同版本，隔离 Python stdin，probe693.log。实际 ApprovalService 和 ToolCoordinator 内存注入同 owner/session 下两条不同用户审批、两个不同 chat_id 的 offloaded 条目。get_approval_list 返回两项，不含 user_id/channel/chat_id。list_calls 返回两项，get_call 详情也未给 chat_id/root_chat。按 a 执行 cancel_running_for_chat 返回 (0, False)，两个后台取消标记均未置位。未调用审批写接口或真实工具。B15 不补齐 B08、B09 协议。
+
+## 694. 补充回归选取（2026-12-18）
+
+- [x] console 下选新版、原版、收件箱、Chat 与审批组件、hostSdk、通知及相关 utils/stores/hooks/contexts 测试，排除 files678.txt、base682.txt，另选 166 文件存 files694.txt。Vitest --maxWorkers=1，结果另记。
+
+## 695. B12 失败说明清空位置（2026-12-18）
+
+- [x] §681 隔离 Python stdin，probe695.log。分别新建临时 SQLite，TranscriptRecorder.start 后传 AgentResponse(Failed) 的 MODEL_EXECUTION_ERROR 与合成说明。observe → _normalized_error 固定将 message 写为空串。直接 finish("failed", error=同一字典) 对照保留说明。关闭重开后 transcript_turns.error_json 和 get_page 用户消息的 qwenpaw_turn_state 一致。workspace.py 的异常兜底 finish_failed 也显式传空说明。§664 的 stamp_console_turn 为另一条路径。
+
+## 696. B10 轨迹读取副作用（2026-12-18）
+
+- [x] 同环境，probe696.log。临时目录重定向 _TRACE_DIR 和 _INBOX_PATH，合成两个 agent 各一条未读 cron 事件和成功轨迹。直接调用 Console get_inbox_trace 依次读取 a、b、a、missing，正文对应，缺失 404。前后三个文件字节及 mtime_ns 完全一致，两条仍未读。未进入详情，未覆盖鉴权中间件、真实事件或 B07 历史维护。
+
+## 697. 历史、迁移与执行结算（2026-12-18）
+
+- [x] 同 §681 pytest，files697.txt 的 17 文件涵盖历史附件、解析、投影、迁移维护、失败结算、Steer、transcript、console_turn_state 等。history697.log 264 项通过，5 项 Windows 专属路径用例在 macOS 跳过。
+
+## 698. B12 重读结果接入新版（2026-12-18）
+
+- [x] §695 两份 get_page 消息经 model_dump_json 写入 probe698.log。node read698.cjs，§677 真实外壳加模拟 API，见 read698.log。分别切入并刷新，四次均显示“本轮执行失败”，未展示错误码或合成说明，普通发送、停止和重连均为 0。turnOutcomes.ts 仅投影终态，ExecutionNotices 的顶层 error 与历史嵌套字段不同。
+- [ ] 保持现有失败摘要约定。如要恢复详情，需先确认安全可展示字段，后端两条结算路径仅保存受控说明，前端再按轮读取并避免重复展示，补脱敏、历史兼容和刷新测试。不可直接落盘原始异常。未修改业务代码。
+
+## 699. 原生 200% 缩放（2026-12-18）
+
+- [x] 2e8056bfa。独立无头 Chrome 159.0.8154.108，临时空白用户目录，真实 localhost:5173 外壳、全模拟 API。/tmp/copaw-654.cIroNZ 下 node zoom699.cjs 确认浏览器设置的 zoomLevel。node native699.cjs light、dark，见 *-699.log。用 chrome://settings/appearance 从 100% 切换到 200%，最后还原。CSS 视口 1440×873 → 720×436，DPR 1 → 2。两组页面均无横向溢出，822 字符草稿保持聚焦。停止按钮中心命中，各向 c0 停止一次，部分停止提示位于视口内，零普通发送。
+
+## 700. 长输入裁剪与命中（2026-12-18）
+
+- [x] §699 相同两组，node bounds700.cjs，见 *-700.log。按祖先 overflow 裁剪，长编辑器可见纵向区间 240–368，提示 65–98，中心命中各自元素。键盘到末尾追加 END700，光标底边约 359。短输入后编辑器 320–368。首条历史在回底状态仅局部可见，另测上翻。
+
+## 701. 缩放下恢复与上翻（2026-12-18）
+
+- [x] recover701.cjs 首次从页面直接引用闭包 ctl 失败。改为在模拟流内提供 drop，node retry701.cjs light、dark，见 *-retry701.log。断流后恢复按钮可点，重连中草稿 822 字符，点击停止后再上翻，首条历史可见部分 108–132。模拟追加一个流片段后仍在原位，向下滚动回到答案。每组初始及恢复共两次接流，停止一次，普通发送 0。模拟停止响应未结束流，不能据此判断服务端停止效果。
+
+## 702. 恢复结算焦点（2026-12-18）
+
+- [x] 同环境，node finish702.cjs light 或 dark 后加 stay，见 *-stay-702.log。恢复流未结束时焦点在 BODY，completed 并关闭流后回到编辑器。首次 moved 未实际移焦，排除。node focus702.cjs light 或 dark 后加 moved，见 *-focus702.log，明确确认“展开侧边栏”按钮先获得焦点，结算后仍保留。四组草稿 822 字符，零发送、零停止。
+
+## 703. 缩放下的工具卡、SDK 与补充回归（2026-12-18）
+
+- [x] §699 环境，沿用 §657 插件与历史，node tool703.cjs light、dark，见 *-tool703.log。两组宿主会话 shared，Enter 展开并检查结果与原草稿、Space 收起，焦点始终在 summary，页面宽与视口均 720。离开后会话 null。只在最后主动导入原版的阳性对照中命中 SDK 主模块与 Context 拦截。Playwright 直接截图有局部裁剪，另取整页视口。
+- [x] §694 extra694.log 166 文件 2306 项全部通过，含 React 异常栈与 jsdom 伪元素提示。三份清单去重后 283 个测试文件，§678 与 §682 重叠 ChatPage.coverage.test.tsx，测试项不相加。
+
+## 704. 工具卡完整视口留证（2026-12-18）
+
+- [x] 2e8056bfa，§703 两组各运行 node screen704.cjs light 或 dark，改用 CDP Page.captureScreenshot，临时目录 /tmp/copaw-654.cIroNZ 下 *-screen704.log、{light,dark}-{closed,open}704.png。物理画面 1440×873。抽查浅色收起和暗色展开，工具输入缺失提示符合合成历史，输出需继续向下滚动。发现键盘焦点轮廓左边被截。
+
+## 705. 工具输出可达性与焦点轮廓（2026-12-18）
+
+- [x] 同环境，node result705.cjs light、dark，见 *-result705.log、*-result705.png。展开后向下滚动至 QA654_RESULT，两组正文 y=187–209，中心命中，返回 summary 后 Space 收起，焦点未丢。200% 下 summary 和裁剪祖先左边均为 80，outline 宽 2、偏移 2。node normal705.cjs light 的 100% 对照两左边均为 380，轮廓同样外扩 4 CSS px。
+- [ ] 最小方案待确认。只调整 ExecutionViewer.module.less 中该执行过程 summary 的 focus-visible 轮廓位置，在裁剪边缘内绘制，避免修改滚动容器。复验两主题两缩放下文字、焦点四边、Enter 和 Space。业务文件未改。
+
+## 706. 六项横向核查与待办划分（2026-12-18）
+
+- [x] git diff dee5df0d1 HEAD 限定 conversation、conversation-host、ChatNext、plugins/hostSdk。除测试外仅 ActiveConversation 和 runtime、transport 的 execution 文件增加部分停止返回、展示和清理。§644、647 的慢准备及完成态证据仍适用。SDK 运行路径与类型边界分别见 §657–658、680、690、703。
+- [x] 四入口复核。Composer 带编辑器附件，SDK 核 agentId/sessionId 后仅传正文，欢迎页与消息操作共用 submitPluginInput 并导入已上传文件，欢迎页另查空态且 requireIdle。共享 prepareSubmission 与 activation.submitInput，按 agentId/chatId 取得 prepare 租约，原生已有会话按 tracking/connection 判断是否需刷新状态，未知拒绝。普通提交用准备后的正文，追加使用原始正文、捕获附件和先前轮次。activation 结算附件，入口结算设置。conversation 组织派发和刷新，execution 持有执行连接及停止状态。入口防重复与作用域租约分工不同，未发现需合并的重复执行状态。
+- [x] Steer 见 §616–617、684–685。流式分段见 §645–646。附件 100 次、断线恢复 20 次、切换 100 次、持续流 30 分钟见 §645、648、650、653、659。侧栏和编辑器保留分别见 §661、686–691。未重复长期压测，未恢复 FC31。
+- [ ] B01–06 保留会话级停止、未知不自动重发、回放与持久化边界、会话级只读及可信计时约束。B07–10 见 §680、692–697。B11 暂停，B12 见 §695、698，B13 见 §664，B14–15 见 §669–670、676–677、693。真实跨代理、插件及现场签收仍缺。PATH 和仓库内未找到 paw-code-review，正式评审未完成，默认仍为 legacy。
+
+## 707. 补充配置和插件回归（2026-12-18）
+
+- [x] 2e8056bfa，console 下 git ls-files src 选插件、工作区、项目目录、会话设置、终端、思考、Advisor、技能、上传、Loop 等，排除 §678、682、694 清单。/tmp/copaw-654.cIroNZ/files707.txt，node node_modules/vitest/vitest.mjs run --maxWorkers=1，run707.log 共 94 文件，1208 通过、2 个预期失败。useSkills.paths.test.ts 空任务 ID 和启动未完成时取消为已有 it.fails，与 upstream/main 无差异，未改。
+
+## 708. 附件回执（2026-12-18）
+
+- [x] 同版本，沿用 §677 独立 Chrome、真实外壳、全模拟 API。临时目录 node attach708.cjs 360 dark，文件选择器提交 68 字节 PNG，文件名含中文、空格、#、%。503 后第一次重试收到空 URL，提示文件标识无效，再次重试成功，见 attach708.log。
+
+## 709. 移除、迟到与拖放（2026-12-18）
+
+- [x] node files709.cjs <宽度> <主题>，见 *-files709.log。1440、360，高 850，light、dark。四组重复 §708 并键盘预览，Escape 返回预览按钮。再次上传中移除，signal 已取消，迟到成功未恢复附件。合成 drop 和 paste 各一份文本并移除。每组仅六次模拟上传，草稿不变，最终 Blob URL、普通发送及停止为 0，页面无横向溢出。未用系统剪贴板或真实文件服务。
+
+## 710. 空态与键盘（2026-12-18）
+
+- [x] empty710.cjs 首轮临时目录响应缺字段、默认模式多带斜线，排除。补齐目录、思考与模式响应后 node welcome710.cjs，参数同 §709。四组 /chat 空态、长输入无页面横向溢出，清空再输入 /、下键、Tab 得到 /clear 和尾随空格，保持聚焦，未发写请求。见 *-welcome710.log。
+
+## 711. Advisor 双模型（2026-12-18）
+
+- [x] node advisor711.cjs、save711.cjs，模拟 awaiting_user 的 Advisor 和模型目录，真实页面显示主模型与 Worker。首次重新打开过早读取 select 得到空列表，改为等控件可见后复核。
+
+## 712. 保存中关闭及失败重试（2026-12-18）
+
+- [x] node review712.cjs <宽度> <主题>，360 另加 close，见 *-712.log。四组第一次保存挂起，字段禁用、焦点在弹窗内。桌面保持打开，503 后焦点到重试；窄屏先 Escape 关闭，失败后从外部重试。重读后再次选择 Plus，挂起中关闭后返回成功。重新打开均为默认顾问与 dash:plus Worker，草稿保留，每组两次模拟写入，未改变真实配置。
+
+## 713. 模拟插件入口组合注册（2026-12-18）
+
+- [x] 2e8056bfa，/tmp/copaw-654.cIroNZ 下 node plugin713.cjs <宽度> <主题>，见 *-plugin713.log。Chrome 159.0.8154.108，1440、360 × 850，light、dark，真实外壳，全模拟 API。沿用 §657 SDK 拦截，模拟入口脚本同时替换请求、响应正文及隐藏两类复制按钮。首次进入和刷新后每个文档均加载一次，先释放隐藏注册时正文仍被替换，复制按钮始终为 0。再释放正文注册后原问题与回答恢复，草稿未变。不能用此顺序单独证明隐藏生效。
+
+## 714. 反向释放插件注册（2026-12-18）
+
+- [x] 同环境 node reverse714.cjs，见 *-reverse714.log。先释放两处正文替换，再依次释放请求、响应的复制隐藏。四组首次进入及刷新均 0→1→2，页面宽度等于视口，draft713 保留。两种顺序合计 16 次采样均无普通发送或停止。仅合成入口，真实插件组合待验。
+
+## 715. Advisor 回执身份校验（2026-12-18）
+
+- [x] 同四组，node wrong715.cjs，见 *-wrong715.log。首次模拟保存成功响应，360 返回其他 agent_id 及正确 Worker 覆盖，1440 返回正确智能体但覆盖仍为 null。四组均显示模型配置待确认并聚焦重试。重读后用户再次选择，关闭后放回正确响应，再打开均为 dash:plus。各两次模拟 POST，草稿不变。
+
+## 716. 共享 session 下同名附件迟到（2026-12-18）
+
+- [x] 同四组，node late716.cjs，见 *-late716.log。挂起 c0 上传，通过模拟路由历史事件切至 c1，上传同名图片成功后再放回前次 503。旧请求 signal 已取消，c1 仅一项已上传，无旧错误，草稿 new716 未变。移除后 URL 为 0，普通发送、停止均为 0。
+
+## 717. 非空历史下的快捷指令派发（2026-12-18）
+
+- [x] 同四组，node commands717.cjs，见 *-commands717.log。共享 session 的 c0、c1 已有不同问题。分别输入 /compact 保留决定、/skills，关闭候选后快速按两次 Enter，模拟请求延时 400 ms 再回 completed。逐项解析八个请求，均为对应 u0、u1 和原文，每条仅一次，无重连或停止。未执行真实压缩、记忆或技能服务。
+- [ ] 后续从 §718 续记。§691、705 方案未授权，保持业务代码不变。真实插件与后端、设备和网络、actual_zip、正式评审仍按 NEXT 保留。FC31 暂停。
+
+## 718. 已确认修复范围与首轮验证（2026-12-18）
+
+- [x] 2e8056bfa 工作树，用户确认优先处理 §691、705。仅改新版编辑器、对应测试及执行过程样式。B12 保持摘要，未改协议。
+- [x] /tmp/copaw-654.cIroNZ/red718.log 复现卸载前未失焦。首版 layout cleanup 通过单测，但 node idle691.cjs draft 的 idle691-718.log 仍见 React DOM 选区持有 Runtime。撤掉该实现，改在路由卸载前处理。
+
+## 719. 执行过程焦点（2026-12-18）
+
+- [x] ExecutionViewer.module.less 仅为 process 的直接 summary 增加行内留白，轮廓向内偏移自身宽度。§705 脚本 result705、normal705，见 *719.log，2px 轮廓偏移 -2px，结果中心可命中。重跑复用了临时目录中的同名结果截图，原始裁剪对照仍见 §704。
+
+## 720. 编辑器历史导航焦点（2026-12-18）
+
+- [x] ConversationEditor 在 popstate 捕获阶段核对路径，仅失焦当前有焦点的编辑器。监听随组件清理。补重渲染、同路径、不同路径、其他按钮及不误发断言。console 下 Vitest run --maxWorkers=1 ConversationComposer.test.tsx ExecutionViewer.test.tsx ConversationTimeline.test.tsx ChatNext.test.tsx，final720.log 四文件 450 项通过。首轮静态检查路径被合并为一个参数，改用数组后 ESLint、Prettier、tsc -p tsconfig.app.json --noEmit 全通过。
+- [x] §688、691 同环境，独立 Chrome 真实外壳、模拟 API。idle720.log、running720.log 两组直接后退及先 Tab 后退，首次采样 Runtime、reader 均归零，编辑器弱引用仍可见一个，空闲组堆快照不再找到标记。ime720.log 两宽度中文组合输入均为“你好”，零发送、停止。验证范围限历史导航。
+
+## 721. 焦点轮廓截图复验（2026-12-18）
+
+- [x] node screen721.cjs <主题> <缩放>，light、dark 与原生 100%、200% 组合。四组 Enter 展开、Space 收起均保持焦点，页面宽度与视口一致。见 *-721.log、*-closed721.png、*-open721.png。浅色 100% 截图左边完整。
+
+## 722. 不转移焦点的回收对照（2026-12-18）
+
+- [x] node gc722.cjs draft，见 gc722.log。执行中后退，不再操作其他输入框，三次 CDP 强制 GC 后 Runtime、编辑器及 reader 均为零，堆快照未找到标记。未推断自然回收时间。未构建、提交或推送，FC31 仍暂停。
+
+## 723. FC31 恢复验收
+
+用户已授权恢复。2e8056bfa 含 §718–722 工作树修改。仅做隔离测量与交接，优化另行确认。
+
+- [x] 校准身份、可见正文绘制与输入信号，核验缓存。
+- [x] 分组采样切换与刷新，补规模、导航、故障及两版对照。
+- [x] 保存逐样本、瀑布与轨迹，分析超时，更新矩阵和 NEXT。
+
+## 724. FC31 测量口径和基线（2026-12-19）
+
+- Apple M2 Pro，macOS 15.5，Node 22.23.4，独立无头 Chrome 159.0.8154.108，1440×900。localhost:5173 已运行的 Vite 开发外壳，预置版本，隔离浏览器上下文，fetch 合成 API，auth disabled，CDP 阻断真实 API 与外部请求。未改系统网络或真实数据。已有 console/dist 和 dist-tauri 分别早至 12-09、12-03，不能代表本工作树。无现场样本，未构建。
+- 本机 /tmp/copaw-654.cIroNZ，node fc.cjs 模式 版本。base、off、extra、more、trace、diag 默认 next，compare 分别传 legacy 和 next。脚本在校准中迭代，原始 JSONL 按组名加 723 保存。诊断组 d 对应 diag，tr 对应 trace。trace723.json 为 CDP 轨迹，water723.json 为 626 条资源记录，API 瀑布在各行 api。临时文件可能清理，逐次摘要见 [CSV](fc31/723-samples.csv)。
+- 短基线 3 轮，每轮一问一答，3 个侧栏会话共用 session_id，user_id、chat.id 和正文标记独立。新版 limit=5，原版按其详情接口返回 6 条。捕获 click 或从 navigationStart 计时，核对 resolve、对应历史请求、路径、目标正文 DOM 和 Chrome Element Timing renderTime。只标记目标历史文本，空历史标记欢迎语。frame 为额外命中检测，长代码可使首行滚出，不能代替 paint。输入单列为正文 DOM 出现后首次帧检测可编辑且可命中，空态取欢迎绘制与输入较晚者。该输入值为保守观测，不代表允许发送。按最近秩计算 P50/P95/最大，单位 ms。
+- base 首访 704，输入 656.4。20 次 A/B 切换 85.1/106.9/116.1，输入 68.4/84.4/101.7。20 次热刷新 396/424/556，输入 397.3/450.3/548.5。20 次禁用缓存刷新 496/544/580，输入 514.7/542/572.2。均无超时。off 禁用 HTTP 缓存后同页切换另 20 次 77.3/90.1/115.5，输入 68.2/74.7/106.4，模块仍驻留。未用 page.route 测冷热。热刷新每次 transferSize=0 且 decodedBodySize>0 共 100 条，合计传输 157500 B，禁用后 0 条、26419513 B。首次访问仅指全新浏览器上下文，Vite 服务已运行。
+- base 热/冷分段中位数依次为起点到 resolve 231.7/321.1，resolve 0.5/0.5，至 messages 发起 20.2/28.6，messages 0.5/0.5，响应至正文 DOM 131/136.6，DOM 至绘制 9.4/10.2。各段独立统计。§188 的 1323.1 ms 未在该组重现，测量环境和缓存证据不同，不据此关闭 B11。
+
+## 725. 场景补测和超时
+
+- extra 热刷新 1、5、20、50 轮分别 476、352、388、416。more 100/500 轮 492/408，按总数和游标生成最近页，点击加载更早分别请求 before=195/995，正文增至序号 190–199、990–999。extra 首次漏 snapshot，未合入旧页，补稳定 snapshot 后复验见 moreerr。侧栏 API 返回 100/500/1000 条分别 384/392/396，仅量首屏。
+- more 空态 428，图片、WebM、无效音频重试和 PDF 入口 516，约 1.05 MB 工具 JSON 加 2000 行代码 384，执行中历史 424 且模拟 reconnect 返回 start 和 replay_end。未实测媒体服务。extra 大工具另一次 816，输入 1128.7，正文达标但输入滞后。extra 媒体和空态首轮缺绘制信号，保留未核验记录，已由 more 补测。
+- more 直接链接 384，后退 96.5。30 ms 间隔程序点击 A→B→A、A→B→C→A，末次点击至 A 绘制 80、77.1，抽样路径与正文匹配，非逐帧证明。extra 从 default resolve 至 other，历史请求 X-Agent-Id=other 且显示 BODYotherc0，396。仅覆盖合成跨身份解析。
+- extra 每个 API 加 180 ms 为 736。单独延迟 thinking 1100 ms 为 356。延迟 messages 1100 ms 为 **1420**（#14），延迟 resolve 1100 ms 为 **1464**（#15）。off #22 仅对该页面资源模拟 60 ms、下行 3500000 B/s、上行 500000 B/s，禁用缓存，**7592**，输入 10683.2，resolve 7466.3 才开始。模拟 fetch 不经过 CDP 限速。以上超时均保留，FC31 未通过。
+- d 仅诊断，Playwright route 插桩 historyWindow.ts 与 React 提交钩子，缓存失效。首次钩子缺 renderers 导致启动失败，弃用 diag723，修正后 d723 四次转换开始到合并发布 0–0.4，发布至含正文的提交 176.3–257，包含等待及其他工作。#4 千条侧栏 **1588**，resolve 已到 1358.4，不能归因于侧栏。部分诊断与原版预跑重叠，不能用于横比。tr 单次录制冷刷新 740。
+
+## 726. 两版对照与优化建议（待确认）
+
+同一 compare 脚本，独立浏览器，先原版后新版。相同的三轮数据源，各版本沿用自身历史接口和分页。CSV 的 compare 为原版，next 为新版。逐行记录相对毫秒，resolve 和 history 取目标最后一次请求，空白表示缺数据或不适用。within、over 分别表示按时和超时，unverified 不签收。legacy、old 为原版预跑，保留缺信号及超时样本。原版切换可先请求历史或复用数据，无法按新版 resolve 后取历史的链路核验，表内仅供观察。
+
+| 场景 | 原版正文 | 新版正文 | 原版输入 | 新版输入 |
+| --- | --- | --- | --- | --- |
+| 首访各 1 | 1692 | 680 | 1661.5 | 632.9 |
+| 切换各 20 | 390.9/411.7/428.1 | 84.5/107.1/131 | 326.1/356.8/357.2 | 67/86.9/109.8 |
+| 热刷新各 20 | 1168/1324/1364 | 392/468/492 | 1146.1/1290.6/1346.1 | 395.8/459.3/484.2 |
+| 禁用缓存各 20 | 1436/1672/1904 | 500/540/648 | 1410.3/1646/1886.5 | 506.2/550.3/638 |
+
+原版 #1、#22–61 全部超过 1 秒，新版此组无超时。此结果限开发环境。以下按证据和预期收益排序，均未实施。
+
+1. 优先核对匹配版本的发布包启动瀑布。开发环境前三大模块合计约 10 MB，弱网绝大部分时间花在 resolve 前。若发布包也存在相同依赖，再按实际引用拆出非聊天路由、非首屏图标和插件，逐一对照冷启动传输与正文绘制。开发模块大小不能直接折算生产收益。
+2. 对发布至提交之间的等待做 React Profiler 归因。先查首屏同步工作和挂起依赖，再决定是否推迟非必要组件。短页转换合并收益很小，不优先改。保留输入与流恢复限制。
+3. 采集真实 resolve、messages 分段及排队时长。单接口已超过 1 秒时，前端无法独立保证门槛。仅在证实服务侧瓶颈后评估索引或缩减首批响应，保留 canonical 身份校验。§178 的预解析及 §187 的输入延后不直接重做。
+
+## 727. FC31 优化实施清单
+
+已确认按 §726 执行。没有对应产物时先用隔离开发外壳验证，保持不构建、不提交、不推送。
+
+- [x] 复查启动依赖与历史尝试，定位实际提交开销。
+- [x] 验证小范围候选的资源、正文和输入收益，仅保留有证据的改动。
+- [x] 回归、差异检查，更新交接。
+
+## 728. 首屏归因与快捷设置延后加载（2026-12-19）
+
+- [x] 仍在 §724 环境与工作树。/tmp/copaw-654.cIroNZ 下 node profile727.cjs profile 的 prof727 记录 React DevTools 提交钩子。4 次 messages 返回到正文 DOM 分别 173、67、131、68 ms，期间 5–7 次提交，根节点 actualDuration 逐次四舍五入后合计 12、6、13、5 ms。该指标只估计已提交树的渲染工作，未含全部挂起、调度、布局和副作用。cpu727.py 读取 §725 轨迹 500–730 ms 片段，含约 55 ms idle。没有证据把整个等待归为 React 同步计算。
+- [x] 复查 §165、194。仅替换主题入口仍有多处设计库引用，未引入包内私有路径。侧栏在弹层未打开时就加载了快捷设置面板、样式、头像选择器。改为 lazyWithRetry，在首次显示时加载。PlatformAccess 仍有独立使用方。未改路由、权限、身份、历史和流恢复。
+- [x] red727 确认原版首次渲染已执行面板模块，red728 确认首个候选面板异常会影响侧栏。fault727 人为阻断首次导入，12 秒观察期内原侧栏落入恢复界面，正文仍在。最终按 TerminalBoundary 先例复用 ConversationPageBoundary，仅在弹层挂起或显示重试。fault728b 实测阻断首次请求后侧栏仍在，切换到 c1 并核验目标绘制，再开面板第二次请求成功。Esc 返回触发按钮，重开不重新请求。首轮键盘探针误选模型及用量按钮，调整为带标题、标签和展开状态的设置触发器后复验。 retry728 另验同一弹层点击重试，第二次请求成功，未刷新页面。
+
+## 729. 资源、正文及输入对照
+
+[227 条逐次记录](fc31/727-samples.csv)，原始组名后加 727，汇总脚本 summary727.py。node fc.cjs compare next 对应 before（修改前）、after（首版候选）、final（局部重试版）。node fc.cjs off 对应 weak（首版候选）和 finaloff（最终版）。均沿用 §724 起止点。下表为 P50/P95/最大值，单位 ms。每次首次访问单列，其余各 20 次。
+
+| 场景 | 改前正文 | 最终正文 | 改前输入 | 最终输入 |
+| --- | --- | --- | --- | --- |
+| 首次访问 | 748 | 696 | 691.3 | 645.6 |
+| 切换 | 87.2/105.5/124.9 | 86.6/103.2/113.8 | 70.9/93.6/102.2 | 67.9/85.8/106 |
+| 热刷新 | 392/508/556 | 388/420/504 | 400.9/499.1/549 | 388.9/434.5/494.4 |
+| 禁用缓存刷新 | 496/524/544 | 504/524/560 | 498.1/561.9/565.4 | 508.6/583.1/620 |
+
+- 最终版禁用 HTTP 缓存同页切换正文 87.7/114.7/124.9，输入 69/98.4/100.1。热刷新缓存命中 100，传输 157500 → 156000 B。禁用后命中 0，传输 26419513 → 26307652 B。两组首屏采样资源数均从 626 降到 621。保留按需加载以减少未打开面板时的请求。冷刷新正文及输入中位数略升，改前部分热样本与键盘探针重叠，不能声称稳定提速。
+- 超时仅两条，均为 §725 同条件弱网。weak #22 正文 7724，输入 10784.8。finaloff #22 正文 8084，输入 10649.7，resolve 7548 才开始，messages 7559.4 返回，DOM 8076.3。5 个请求的节省无法解决开发资源整体传输问题。FC31 未通过。无匹配构建和真实 API 数据，不能据此修改真实后端或归因 B11。
+- [x] pass729 记录 Vitest run --maxWorkers=1，Sidebar.render、SidebarSettingsPanel、ChunkErrorBoundary（含 readiness）、ChunkRecoverySuspense、lazyWithRetry、ChatNext.firstHistory、TerminalDock.recovery 共 8 文件 109 项通过。test728、test729 中 jsdom 对重试后面板的 toBeVisible 失败，改为核验触发器仍展开、面板挂载且弹层未标为隐藏、重试按钮卸载。真实 Chrome 另由 visible729 核对第二次请求后“外观”可见及 Esc 还原焦点。应用 tsc --noEmit 与 Prettier 通过。ESLint 无错误，Sidebar 两处既有 language 依赖警告。git diff --check main 和 upstream/main 通过。未构建、提交、推送。
+
+## 730. 生产包验收计划
+
+用户确认按计划继续，验收无问题才提交。保留现有工作树，隔离构建，不推送。
+
+- [x] 从当前源码制作生产包，验证构建检查与压缩资源。
+- [x] 隔离静态服务和模拟 API，复测常规、扩展场景和弱网，排查启动依赖。
+- [x] 记录门槛与结论，仅在全部通过时提交。 验收未通过，未提交。
+
+## 731. 隔离生产构建和首屏复测（2026-12-19）
+
+- [x] 2e8056bfa 含工作树 §718–722、727–729。复制当前 console 源码与依赖到 /tmp/copaw-730.f5uIIP/console，排除 .env.local 和旧产物，清空 TOKEN、API 基址、basename。首次缺仓库外层 SDK 及 computer-use locale，补齐同一工作树对应源文件，npm run build:prod 通过。diff -qr 核对 console/src 一致。Node 22.23.4、npm 10.9.9、Vite 6.4.1。retry.log 记录 import.meta 在 IIFE 中为空、design 重导出循环等警告。Monaco 样式、预压缩 899 个资源、初始包预算通过。manifest SHA-256 fc610c7366cda7eeccaafb2405308f15ff7c918c07ed2858e3f6a1758bf7b5f1。
+- [x] 延用 §724 的设备、Chrome、身份、输入和绘制口径。/tmp/copaw-654.cIroNZ 的 prod730.cjs，OUTPUT 指向上述临时目录，分别运行 compare next、off next、extra next、trace next、compare legacy。仅回环静态服务，HTML no-store，assets 协商 Brotli 与一年 immutable。无真实后端。trace730.json、water730.json、offnextnetwork.json 及分组 JSONL 为本机临时证据。[逐次结果](fc31/730-samples.csv) 使用各组内编号，nearest-rank，单位 ms。
+- [x] 入口静态预算仅覆盖 3 个资源，未压缩 0.156 MiB、Brotli 0.049 MiB。实际新版首次访问采样期共 372 条资源记录，含异步模块与绘制后的加载，244 条 Brotli，快捷设置未加载。每次热刷新命中 367 条，传输 201262 B，禁用缓存命中 0 条，传输 1724760 B。原版走同一产物的 legacy 分支，切换可复用历史或先取历史，20 次切换仅作速度参考，标 unverified。
+
+| 场景 | 新版正文 | 新版输入 | 原版正文 | 原版输入 |
+| --- | --- | --- | --- | --- |
+| 首次各 1 | 364 | 403.9 | **1036** | 1007.1 |
+| 切换各 20 | 77.3/91.3/122.1 | 59.4/69.3/100 | 262.4/293.6/327.5 | 238.8/258/266.4 |
+| 热刷新各 20 | 184/192/208 | 209.4/224/249.6 | 660/684/688 | 638/663/665.1 |
+| 禁用缓存各 20 | 256/284/292 | 253.8/271.7/284.3 | 740/772/856 | 715.1/758.2/827.9 |
+
+- [x] off 同页禁缓存切换 20 次 73/89.7/109.8，输入 61.3/73.5/90.4。extra 各 1 次，1/5/20/50/100/500 轮 208/192/196/192/192/188，后两项再翻一页。100/500/1000 条侧栏 332/324/320。媒体 208，大工具和代码 200，执行中历史和重连 200。跨智能体 192，历史请求头 other。空态 280，直接链接 196，后退 78.2，两种快切最终目标 67.9/58.5。
+- [ ] extra #14 messages、#15 resolve 单独注入 1100 ms，正文 **1256、1272**。thinking 同延时 192，每 API 180 ms 为 672。人为延迟已超过预算，不能推定现场接口存在相同延迟。off #22 弱网冷刷新 **2992**，输入 4452.6。延用 §725 的 CDP 60 ms、下行 3500000 B/s、上行 500000 B/s。resolve 2347.5 才开始，messages 2492.4 返回。第 1 秒 assets 已发起 176 个加载、仅完成 69 个。主 i18n 加载起点 190，请求实际发出 1366，完成 1463。中文资源 1472/2187/2291，ActiveConversation 2192/2463/2546。HTTP/1.1 排队值得优先验证。
+
+## 732. 生产包弱网对照与快切录帧
+
+- [x] 同机同包同限速。h2730.cjs 仅在独立测试上下文访问临时自签证书回环服务，核实资源 nextHopProtocol=h2。#22–24 正文 772、768、768，输入 1022.8、1018.9、1019.4。最后一次第 1 秒内完成全部 367 个 assets。HTTP/1.1 对照仅完成 69 个。两组包含 TLS 和本地服务实现差异，不保证部署效果。
+- [x] priority730.cjs 仅在模拟 HTTP/1.1 响应添加 Link，优先预加载 i18n、中文、版本和路由模块，未修改产物。#2–4 正文 **2952、2864、2924**，输入 4407.9、4310.8、4409.5。最后一次两份语言相关资源已在 196 ms 内完成，但首秒仅完成 73 个 assets。单独预加载语言资源不足，未落地。优先检查部署链路能否复用 HTTP/2，再评估合并高频共同依赖与推迟无关模块。不能靠放宽超时或绕过 resolve 达标。
+- [ ] extra 两次快切最终正文均为正确目标，但间隔采样发现路径变化时仍有上一会话内容。rapid730.cjs 20 轮 50 次程序点击，286 个有命中正文的动画帧回调中 47 次身份不一致。回调不等于绘制，继续用 CDP Page.startScreencast 每帧 PNG 复核。仅探针为地址加固定色标，为实际正文元素按身份加背景色。五轮交替 A→B→A 与 A→B→C→A，间隔 30 ms。film730.cjs 97 个可读标记帧中 6 帧错配，mouse730.cjs 真实浏览器鼠标事件另 96 帧中 9 帧错配。不是发生概率估算。见 /tmp/copaw-730.f5uIIP 下 film2.log、mismatch.png、mouse.log、mouse.png。例图中地址 /chat/c0，标题 QA654Chat1，正文 BODYc1X1–X5。未观察到跨智能体泄露，未验证旧输入是否可发送。
+- [ ] Sidebar 新版分支直接 navigate，当前 BrowserRouter 默认通过 startTransition 更新位置。优先验证地址先变化、旧 React 树仍在显示这一假设。建议先加回归，再仅对新版切换隔离旧正文与输入，保留身份解析、草稿及回退行为，复测两种快切、键盘、后退、跨身份和弱网。未确认前不改业务代码。FC31 未通过，未提交、未推送。
+
+## 733. 已确认处理快切与弱网
+
+- [x] 仅在新版聊天挂载时关闭浏览器路由的过渡调度，验证输入、旧正文与回退隔离，保留原版和其他页面行为。
+- [x] 隔离试验合并小资源，检查生产包体预算、弱网和懒加载边界，仅保留通过验证的方案。
+- [x] 复跑测试、生产构建和录帧，归档。验收无问题才提交，不推送。 仍有两项超时，未提交。
+
+## 734. 新版浏览器导航隔离（2026-12-19 至 20）
+
+- [x] 2e8056bfa 工作树。ConsoleRouter 保留原 BrowserRouter 和 basename，只有 NextRouteContent 挂载时将 useTransitions 置为 false。旧页面不再因过渡调度保留在新地址下。原版、显示其他路由时和独立桌面 MemoryRouter 沿用既有行为。未改 resolve、历史合并或发送权限。
+- [x] ConversationRoute.test.tsx 在下一次 resolve 挂起时同步检查旧目标已经卸载。/tmp/copaw-730.f5uIIP 下 red733 修复前失败，green733 修复后 28 项通过。suite733 的 App.runtime、conversation-host、Sidebar.render、ConversationRoute、ChatNext.firstHistory 等 9 文件 224 项通过。ESLint 无错误，App 三处原有警告。
+- [x] §731 同机，/tmp/copaw-654.cIroNZ 下 editor733.cjs 对旧产物 dist730 复验。control733.log 236 个动画帧回调有 22 次地址与旧正文或编辑器身份不一致。首个路由修复实验包 dist733 的 244 次中为 0，鼠标快切录帧也未见错配。前后均能输入，未发送，B 不含 A 草稿；后退 A 未恢复该未发送文本，未新增草稿持久化。
+
+## 735. 生产分包候选取舍
+
+- [x] 仅在临时目录对生产构建比较。min733.log 的 Rollup 32 KiB 小块合并引入 12 条循环警告，新版首屏额外加载 chat-vendor，弱网 2448 ms，弃用。dist734 直接按静态依赖分组在 markdown-vendor 初始化前访问变量，真实外壳失败。dist735 先分配 Markdown 和 i18n 共享依赖后无循环，弱网正文 1316、1272、1300 ms。仅诊断响应头提前加载新版模块后降至 768、760、772 ms，说明版本选择和路由工具不能被并入大外壳；未硬编码预加载新版。
+- [x] dist736、738 尝试截断 UI 库重导出遍历均产生循环，736 实际启动报错，弃用。dist737 保留原有 vendor 分类，入口依赖保持自动拆分，导航、鉴权、主题、UI、外壳、会话与输入相关的静态依赖按顺序只分配一次，保留动态边界。HTTP/1.1 弱网 796、804、792 ms，无循环警告。采用此方案，代价为首次传输量增加。未改桌面构建策略。
+
+## 736. 最终生产构建及快切复验（2026-12-20）
+
+- [x] §731 同一隔离目录下同步当前 console/src、vite.config.ts、scripts/startup-chunks.ts，npm run build:prod。production739.log 记录构建通过，Monaco 检查、677 项预压缩、初始包预算 0.150 MiB 原始、0.046 MiB Brotli。保留 IIFE import.meta、混用静态和动态导入及大块提示，未出现循环块警告。构建后外层脚本误用 zsh 只读变量 status，已单独复核两项检查及目录差异。dist739 与候选 dist737 逐文件一致，manifest SHA-256 5f65315147464147aeb9c07e3fd6208894a09a855ef7a27db2fb51fbe217d34c。构建、启动分组和初始预算测试 3 文件 21 项通过。
+- [x] 最终产物 /tmp/copaw-730.f5uIIP/dist739，证据在同级 739 子目录。沿用 §732 的 film730.cjs 和 mouse730.cjs，各五轮，路径序列符合预期。程序点击 94 帧、浏览器鼠标 102 帧可读取标记，错误正文均为 0。editor733.cjs 实际输入草稿后切换、后退并快切十轮，239 个帧回调无旧正文或旧编辑器错配，零发送。后退不恢复未发送文本与原版测试包 dist730 相同，未改变该行为。
+
+## 737. FC31 最终复测与剩余门槛
+
+[逐次记录](fc31/739-samples.csv)。沿用 §724、731 的隔离数据和最近秩统计，Chrome 159.0.8154.108，1440×900。API 全为合成数据，无真实服务签收。基础样本 3 轮，时间为 ms。compare 用 prod730.cjs compare next，off 用 off739.cjs off，h2 用 http2739.cjs off。首次访问正文 312，输入 342.3。
+
+| 新版场景 | 次数 | 正文 P50/P95/最大 | 输入 P50/P95/最大 |
+| --- | ---: | --- | --- |
+| 切换 | 20 | 74.9/87.8/104.5 | 54/65/84 |
+| 热刷新 | 20 | 168/184/240 | 160.3/169.6/221.7 |
+| 禁用缓存刷新 | 20 | 176/208/216 | 200.8/217.1/224.8 |
+| 禁用缓存同页切换 | 20 | 74.6/89.6/102.6 | 54.9/65.4/83 |
+| HTTP/1.1 弱网禁缓存刷新 | 20 | 792/804/808 | 1070.7/1081.4/1086.3 |
+| HTTP/2 弱网禁缓存刷新 | 3 | 788/804/804 | 967.9/974.3/974.3 |
+
+- [x] §731 同样 60 ms、下行 3500000 B/s、上行 500000 B/s。新版首次访问采样期资源 372 → 47，禁缓存传输 1724760 → 1946091 B，增加 221331 B。热刷新命中 42 条，传输 201262 B。未请求 chat-vendor、editor-vendor 或 SidebarSettingsPanel。HTTP/1.1 最后一次 next-display 加载起点由 2192 提前到 257，完成由 2546 提前到 484。见 739/http1last.json、trace730.json。弱网正文达标，HTTP/1.1 输入仍超过 1 秒，按独立指标记录。
+- [x] extra 各一次，1/5/20/50/100/500 轮 212/172/176/172/180/172，100/500/1000 条侧栏 248/260/252，媒体 216，工具代码 180，执行中 164，跨身份 184，空态 200，直接链接 172，后退 54.5，快切最后一次点击 47 和 58.8。每个 API 延迟 180 ms 为 688，thinking 单独延迟 1100 ms 为 176。
+- [ ] extra #14 模拟 messages 延迟 1100 ms，124.1 发起、1227.9 完成、正文 **1256**。#15 模拟 resolve 延迟 1100 ms，64.5 发起、1168.8 完成、正文 **1212**。必要响应返回前已超过门槛。不能使用旧数据或跳过校验，不能据此认定真实后端超时。FC31 保持未通过，按用户条件不提交、不推送。
+- [x] 同包 legacy 首次 840，热刷新 540/564/652，禁缓存刷新 612/644/668，切换观察值 239.4/262.1/273.7。原版先取历史或复用缓存，20 条切换仍标 unverified。生产快捷设置 Enter、Esc、焦点返回与重开正常。首轮仅阻断一次未出现重试按钮，改为在首次打开期间持续阻断，retry2.log 记录两次请求失败，恢复网络并点重试后第三次加载成功。
+- [x] git diff --check main 和 git diff --check upstream/main 通过。待获取真实慢接口样本后分解后端耗时；继续保留身份校验和原门槛。
+
+## 738. FC31 必需请求延迟及故障恢复诊断
+
+2e8056bfa 工作树。沿用 §737 门槛。不接入用户数据和真实服务。临时证据目录 /tmp/copaw-738.3Urb3m。
+
+- [x] 在临时 HOME 和工作目录用 .venv/bin/python measure.py，使用合成配置、真实 JsonChatRepository 和 SQLite TranscriptStore，直接调用 resolve_chat、get_chat_messages 并序列化。每轮一条 2500 字符消息，取最新 5 条。results.jsonl 每组 20 次。下表为最近秩 P50/P95/最大值，单位 ms，不含 HTTP、鉴权中间件和浏览器。
+
+| 智能体 × 每个会话数，目标轮数 | resolve | messages | 串行合计 |
+| --- | --- | --- | --- |
+| 1 × 5，5 | 0.43/0.51/1.43 | 4.35/4.67/4.92 | 4.81/5.35/6.10 |
+| 1 × 1000，500 | 5.12/5.53/6.95 | 39.32/92.97/93.35 | 44.55/98.00/98.50 |
+| 10 × 1000，5 | 55.42/113.19/121.58 | 38.24/47.35/95.93 | 95.44/153.91/161.42 |
+
+- [x] compare.py 交替对照，每组各 20 次，ab.jsonl。messages 每次调用 get_chat 7 次，含初查、steer 和 5 轮分叉能力查询。仅在临时脚本中复用同一请求第一次读取的对象，静态数据每对响应序列化一致。上表三组 messages P50 分别从 5.09、40.41、38.37 降至 3.07、9.97、8.12 ms。尚未验证并发删除、归属变化，未改后端。若获准优化，先测这些边界，避免跨请求缓存。
+- [x] 在 /tmp/copaw-654.cIroNZ 以 BUILD 指向 dist739、OUTPUT 指向证据目录，node /tmp/copaw-738.3Urb3m/fault.cjs fault。Chrome 模拟 A→B，resolve、messages 分别延迟 1100 ms，点击后 700 ms 采样均未出现旧正文，1550 ms 采样均有 B 正文。分别返回 503 一次场景，恢复接口后 resolve 可点重试并看到 B，messages 只显示请重试，无重试按钮，见 fault.log。
+- [ ] 新版首屏历史失败增加当前会话重试入口并验证切换隔离，待确认。两条强制延迟均超过 1000 ms，继续保留 §737 失败结论，未提交。
+
+## 739. FC31 已确认的重试与重复读取修复
+
+- [x] 首屏历史错误提示内增加重试，复用 activation.refresh。原有刷新功能保留。原测试找不到提示内重试按钮，修复后空历史恢复欢迎页，重试期间切换到另一智能体的同名会话，迟到响应不覆盖新正文，未发送消息。
+- [x] 复用请求内的会话信息计算分叉能力。原测试 5 轮调用 get_chat 7 次，现为 2 次。回执处理可能写入状态，保留二次查询，读取到会话删除、用户、频道、会话标识或应用归属变化时返回 503。独立分叉能力接口仍单独校验，无跨请求缓存。
+- [x] 2e8056bfa 工作树，临时证据 /tmp/copaw-738.3Urb3m。pytest -q tests/unit/app/chats/ -rs 通过 667，跳过 5 个 Windows 专项。Vitest ChatNext 及运行时定向测试 4 文件 156 项通过，保留 jsdom 样式及异常场景日志。两份前端文件 Prettier 通过。
+- [x] 用 §738 measure.py 重跑，每组 20 次，fixed.jsonl。按 §738 表顺序，messages P50/P95/最大值为 3.18/3.79/3.95、15.11/26.60/68.01、13.63/18.10/27.19 ms。resolve 加 messages 分别为 3.62/4.26/5.31、20.24/31.88/73.11、71.62/128.10/138.84 ms。单智能体 1000 条会话 500 轮 messages 中位数下降 61.6%。此为隔离函数计时，未测真实部署。
+- [x] [后端逐次对照](fc31/740-backend.csv)。page 和 enrich 为 messages 的子阶段。首屏重试只在未取得历史页时显示，翻页失败保留原位置，继续使用加载更早消息入口，已覆盖回归。
+- [x] 复测耗时，核对两条分支差异，保持原门槛和提交条件。见 §740。
+
+## 740. FC31 重试恢复与性能复测
+
+- [x] §731 同环境在临时目录更新两份前端源码后 npm run build:prod 通过，初始包 0.150 MiB，Brotli 0.046 MiB。保留 import.meta、动静态导入和大块提示。日志 /tmp/copaw-738.3Urb3m/buildfinal，浏览器原始记录在同级 final 目录。Chrome 159.0.8154.108，沿用 §737 HTTP/1.1 模拟 API 和计时口径。浏览器未接入 §739 的后端，不能合并两组耗时。
+- [x] fault.cjs 分别延迟 resolve、messages 1100 ms 以及分别注入 503。A→B 后 700 ms 采样无 A 正文。两项 503 均有重试入口，恢复接口点击后回到 B，四组后续采样均有目标正文。此处只判断恢复与隔离。
+- [ ] extra #14 messages 从 110.3 到 1213.6 ms，正文 1260 ms。#15 resolve 从 81.3 到 1184.8 ms，正文 1224 ms。两项注入耗时超过 1000 ms，FC31 仍未全部通过，未提交、未推送。
+- [x] prod730.cjs extra next、compare next 和 off739.cjs off next [逐次记录](fc31/740-samples.csv) 共 127 条，125 条达标。热刷新命中 42 条，禁用缓存命中 0 条。每组 20 次，单位 ms，P50/P95/最大值。git diff --check main 和 git diff --check upstream/main 通过。
+
+| 场景 | 正文 | 输入 |
+| --- | --- | --- |
+| 切换 | 73.3/90.9/103.7 | 53.3/68.4/85.5 |
+| 热刷新 | 172/184/240 | 155.4/171.1/220.8 |
+| 禁缓存刷新 | 180/212/220 | 202.1/209/209.7 |
+| 禁缓存切换 | 73.6/87.2/92.3 | 52.2/63.3/76.2 |
+| HTTP/1.1 弱网禁缓存刷新 | 796/808/812 | 1072.2/1088.3/1097.3 |
+
+## 741. 功能分支推送与下一步
+
+- [x] 用户授权按判断推送功能分支。代码和回归测试提交 35ea290dc，origin/unified-conversation-followup 从 2e8056bfa 快进，git ls-remote 已验证。保留 §740 两条失败，未合入 main，未切换默认版本。
+- [x] 复核 §672，当前 dist 中没有两种 harness 对应的 ZIP。未构建插件或改动用户环境。
+- [ ] 优先补 FC31 端到端证据。隔离生产包连接临时后端，使用合成会话和独立数据目录，实测 resolve、messages 和目标正文绘制，复查 1000 条目录、500 轮、跨智能体切换与冷、热刷新。分开记录故障注入、隔离实测和真实部署，保留 1 秒标准。
+- [ ] 发布前继续核对审批、任务和工具操作归属，待有真实插件产物和设备后补验。保持 legacy 默认。
