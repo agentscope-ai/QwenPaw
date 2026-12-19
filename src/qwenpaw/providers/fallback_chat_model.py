@@ -484,8 +484,12 @@ class FallbackChatModel(ChatModelBase):
             "to_provider_id": to_provider_id,
             "to_model_id": to_model_id,
             "reason_kind": decision.kind,
-            "model_requested": str(getattr(primary, "model", "unknown")),
-            "model_used": str(getattr(following, "model", "unknown")),
+            "model_requested": str(
+                getattr(primary, "model", "") or "unknown",
+            ),
+            "model_used": str(
+                getattr(following, "model", "") or "unknown",
+            ),
             "fallback_reason": FallbackChatModel._safe_fallback_reason(decision),
             "fallback_chain_position": chain_position,
         }
