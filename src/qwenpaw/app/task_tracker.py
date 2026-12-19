@@ -64,6 +64,7 @@ class _SubscriberQueue(asyncio.Queue):
         super().__init__(maxsize=maxsize)
         self._text_size = 0
         self.run_task: asyncio.Future | None = None
+        self.preempted = False
 
     def put_nowait(self, item: str | None) -> None:
         size = len(item or "") * 4
@@ -153,6 +154,9 @@ class _RunState:
     owner: object | None = None
     channel_id: str | None = None
     channel_handoff_safe: bool = False
+    preemptible: bool = False
+    preempted: bool = False
+    finishing: bool = False
 
 
 class TaskTracker:
@@ -706,113 +710,201 @@ class TaskTracker:
         *,
         can_start: Callable[[], Awaitable[bool]] | None = None,
         channel_handoff_safe: bool = False,
+        preemptible: bool = False,
+        preempt_notification: bool = False,
     ) -> tuple[asyncio.Queue, bool]:
         """Attach to an existing run or start a new one.
 
         Returns ``(queue, is_new_run)``.
         ``on_finished`` runs only after a successful response terminal and
         normal producer exhaustion; cleanup runs for every outcome.
+
+        A run started with ``preemptible=True`` may be replaced by a new run
+        started with ``preempt_notification=True``. The replacement waits for
+        the preempted producer to finish cleanup before starting; the old
+        subscriber queues are marked ``preempted``.
         """
-        async with self._lock:
-            if run_key in self._blocked_runs or (
-                can_start is not None and not await can_start()
-            ):
-                raise RunUnavailableError(
-                    "Conversation was deleted or deletion needs retry",
-                )
-            state = self._runs.get(run_key)
-            if state is not None and self._is_running(state):
-                return (
-                    self._attach_queue(
-                        state,
-                        include_replay_end=False,
-                    ),
-                    False,
-                )
-
-            my_queue: asyncio.Queue = _SubscriberQueue(
-                maxsize=self._subscriber_queue_max,
-            )
-            run = _RunState(
-                task=asyncio.Future(),  # placeholder, replaced below
-                queues=[my_queue],
-                owner=owner,
-                channel_id=channel_id,
-                channel_handoff_safe=channel_handoff_safe,
-            )
-
-            tracker_ref = weakref.ref(self)
-
-            async def _producer() -> None:
-                replay_receipt.set(None)
-                start_time = datetime.now(timezone.utc)
-                successful = False
-
-                try:
-                    tracker = tracker_ref()
-                    if tracker is not None:
-                        async with tracker.lock:
-                            run.start_time = start_time
-                            # pylint: disable=protected-access
-                            tracker._global_last_run_at = start_time
-
-                    async for sse in stream_fn(payload):
-                        tracker = tracker_ref()
-                        if tracker is None:
-                            return
-                        async with tracker.lock:
-                            run.replay.append(sse, replay_receipt.get())
-                            # pylint: disable-next=protected-access
-                            tracker._broadcast(run, sse)
-                        terminal = _response_success(sse)
-                        if terminal is not None:
-                            successful = terminal
-                except asyncio.CancelledError:
-                    successful = False
-                    logger.debug("run cancelled run_key=%s", run_key)
-                except Exception:
-                    successful = False
-                    logger.exception("run error run_key=%s", run_key)
-                    err_sse = (
-                        "data: "
-                        f"{json.dumps({'error': 'internal server error'})}\n\n"
+        while True:
+            cancel_task: asyncio.Future | None = None
+            wait_task: asyncio.Future | None = None
+            async with self._lock:
+                if run_key in self._blocked_runs or (
+                    can_start is not None and not await can_start()
+                ):
+                    raise RunUnavailableError(
+                        "Conversation was deleted or deletion needs retry",
                     )
-                    tracker = tracker_ref()
-                    if tracker is not None:
-                        async with tracker.lock:
-                            run.replay.append(err_sse)
-                            # pylint: disable-next=protected-access
-                            tracker._broadcast(run, err_sse)
-                finally:
-                    finish_time = datetime.now(timezone.utc)
-                    if successful and on_finished is not None:
+                state = self._runs.get(run_key)
+                if state is not None and self._is_running(state):
+                    if (
+                        preempt_notification
+                        and not state.preempted
+                        and state.preemptible
+                    ):
+                        state.preempted = True
+                        state.preemptible = False
+                        for subscriber in state.queues:
+                            if isinstance(subscriber, _SubscriberQueue):
+                                subscriber.preempted = True
+                        cancel_task = state.task
+                    elif (
+                        preempt_notification
+                        and not state.preempted
+                        and state.finishing
+                    ):
+                        wait_task = state.task
+                    else:
+                        return (
+                            self._attach_queue(
+                                state,
+                                include_replay_end=False,
+                            ),
+                            False,
+                        )
+
+                if cancel_task is None and wait_task is None:
+                    my_queue: asyncio.Queue = _SubscriberQueue(
+                        maxsize=self._subscriber_queue_max,
+                    )
+                    run = _RunState(
+                        task=asyncio.Future(),  # placeholder, replaced below
+                        queues=[my_queue],
+                        owner=owner,
+                        channel_id=channel_id,
+                        channel_handoff_safe=channel_handoff_safe,
+                        preemptible=preemptible,
+                    )
+
+                    tracker_ref = weakref.ref(self)
+
+                    async def _producer() -> None:
+                        replay_receipt.set(None)
+                        start_time = datetime.now(timezone.utc)
+                        successful = False
+
                         try:
-                            await on_finished(run_key, finish_time)
-                        except Exception:  # pylint: disable=broad-except
-                            logger.exception(
-                                "run completion callback failed run_key=%s",
+                            tracker = tracker_ref()
+                            if tracker is not None:
+                                async with tracker.lock:
+                                    run.start_time = start_time
+                                    # pylint: disable=protected-access
+                                    tracker._global_last_run_at = start_time
+
+                            async for sse in stream_fn(payload):
+                                tracker = tracker_ref()
+                                if tracker is None:
+                                    return
+                                async with tracker.lock:
+                                    run.replay.append(
+                                        sse,
+                                        replay_receipt.get(),
+                                    )
+                                    # pylint: disable-next=protected-access
+                                    tracker._broadcast(run, sse)
+                                terminal = _response_success(sse)
+                                if terminal is not None:
+                                    successful = terminal
+                                    if terminal:
+                                        # A completed response is already
+                                        # visible; do not let a late user
+                                        # request preempt and replay it.
+                                        run.preemptible = False
+                        except asyncio.CancelledError:
+                            successful = False
+                            logger.debug(
+                                "run cancelled run_key=%s",
                                 run_key,
                             )
-                    tracker = tracker_ref()
-                    if tracker is not None:
-                        async with tracker.lock:
-                            run.finish_time = finish_time
-                            # pylint: disable=protected-access
-                            tracker._global_last_finish_at = finish_time
-                            tracker._broadcast(run, _SENTINEL)
-                            tracker._retain_completed_locked(run_key, run)
+                        except Exception:
+                            successful = False
+                            logger.exception("run error run_key=%s", run_key)
+                            err_sse = (
+                                "data: "
+                                f"{json.dumps({'error': 'internal server error'})}"
+                                "\n\n"
+                            )
+                            tracker = tracker_ref()
+                            if tracker is not None:
+                                async with tracker.lock:
+                                    run.replay.append(err_sse)
+                                    # pylint: disable-next=protected-access
+                                    tracker._broadcast(run, err_sse)
+                        finally:
+                            finish_time = datetime.now(timezone.utc)
+                            # The stream is over, so a late user request
+                            # waits for this short finalization instead of
+                            # preempting an already-answered notification.
+                            run.preemptible = False
+                            run.finishing = True
 
-            # Register the run only once the producer task exists.
-            # Registering a placeholder first would leak a permanent
-            # "running" entry -- the status counters inspect the task and
-            # finish time, and a bare Future is never done --
-            # if task creation ever failed. This is defensive hardening:
-            # the window is synchronous and a running loop cannot be
-            # closed, so the failure is not reachable in practice.
-            run.task = _create_task(_producer())
-            my_queue.run_task = run.task
-            self._runs[run_key] = run
-            return my_queue, True
+                            async def _finalize() -> None:
+                                if (
+                                    successful
+                                    and on_finished is not None
+                                    and not run.preempted
+                                ):
+                                    try:
+                                        await on_finished(
+                                            run_key,
+                                            finish_time,
+                                        )
+                                    # pylint: disable-next=broad-except
+                                    except Exception:
+                                        logger.exception(
+                                            "run completion callback failed "
+                                            "run_key=%s",
+                                            run_key,
+                                        )
+                                tracker = tracker_ref()
+                                if tracker is not None:
+                                    async with tracker.lock:
+                                        run.finish_time = finish_time
+                                        # pylint: disable=protected-access
+                                        tracker._global_last_finish_at = (
+                                            finish_time
+                                        )
+                                        tracker._broadcast(run, _SENTINEL)
+                                        # pylint: disable=protected-access
+                                        tracker._retain_completed_locked(
+                                            run_key,
+                                            run,
+                                        )
+
+                            # Run finalization in the producer task itself.
+                            # A preemption cancels this producer task while
+                            # it is streaming; that cancellation is caught
+                            # above, and finishing runs are no longer
+                            # preemptible. Terminal bookkeeping still
+                            # completes so subscribers get the sentinel and
+                            # the notification claim can be released.
+                            await _finalize()
+
+                    # Register the run only once the producer task exists.
+                    # Registering a placeholder first would leak a permanent
+                    # "running" entry -- the status counters inspect the task
+                    # and finish time, and a bare Future is never done --
+                    # if task creation ever failed. This is defensive
+                    # hardening: the window is synchronous and a running loop
+                    # cannot be closed, so the failure is not reachable in
+                    # practice.
+                    run.task = _create_task(_producer())
+                    my_queue.run_task = run.task
+                    self._runs[run_key] = run
+                    return my_queue, True
+
+            if cancel_task is not None:
+                if not cancel_task.done():
+                    cancel_task.cancel("preempted_by_user")
+                await asyncio.gather(
+                    cancel_task,
+                    return_exceptions=True,
+                )
+                continue
+            if wait_task is not None:
+                # The old run already finished its stream and is only doing
+                # terminal bookkeeping; let it finish without cancelling it.
+                await asyncio.wait({wait_task})
+                continue
 
     async def stream_from_queue(
         self,
