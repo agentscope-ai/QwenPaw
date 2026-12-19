@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 
 
-from qwenpaw.loop.gates.base import StopAction
+from qwenpaw.loop.gates import StopAction, StopHandler
 from qwenpaw.modes.mission.gates import MissionGate
 
 
@@ -118,6 +118,31 @@ class TestCheckPhases:
 
         assert result.action == StopAction.BYPASS
         assert gate._state().phase == "prd_generation"
+
+    async def test_waiting_user_pauses_a_resumable_mission(self, tmp_path):
+        _write_prd(
+            tmp_path,
+            [{"id": "s1", "title": "blocked", "passes": False}],
+        )
+        gate = _make_gate(tmp_path)
+        handler = StopHandler()
+        handler.register(gate)
+
+        _write_loop_config(tmp_path, "execution")
+        assert (await handler({})).action == StopAction.INTERRUPT_AND_CONTINUE
+
+        _write_loop_config(tmp_path, "waiting_user")
+        assert (await handler({})).action == StopAction.TERMINATE
+        saved = await gate.persistence_snapshot()
+        assert saved is not None
+        assert saved["active"] and saved["phase"] == "waiting_user"
+
+        # A later turn can restore the same unfinished story and resume it.
+        restored = StopHandler()
+        restored.register(MissionGate())
+        _write_loop_config(tmp_path, "execution")
+        result = await restored({"mode_state": {"mission": saved}})
+        assert result.action == StopAction.INTERRUPT_AND_CONTINUE
 
     async def test_exec_phase_empty_prd_bypass(self, tmp_path):
         _write_loop_config(tmp_path, "execution_confirmed")
