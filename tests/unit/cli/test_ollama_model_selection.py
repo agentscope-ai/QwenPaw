@@ -141,17 +141,20 @@ def test_discovers_and_persists_selected_ollama_model(
     assert manager.get_provider("ollama").all_models() == []
     ollama_endpoint["models"] = ["qwen3:32b", "qwen3.5:9b"]
     args = ["models", command]
+    api_client_urls = []
     if remote:
         app = FastAPI()
         app.include_router(providers.router, prefix="/api")
         app.dependency_overrides[
             providers.get_provider_manager
         ] = lambda: manager
-        monkeypatch.setattr(
-            http,
-            "client",
-            lambda url: TestClient(app, base_url=url + "/api/"),
-        )
+
+        def make_api_client(url):
+            api_client_urls.append(url)
+            return TestClient(app, base_url=f"{url}/")
+
+        monkeypatch.delenv("QWENPAW_BASE_PATH", raising=False)
+        monkeypatch.setattr(http, "api_client", make_api_client)
         monkeypatch.setattr(
             providers_cmd,
             "_manager",
@@ -160,6 +163,10 @@ def test_discovers_and_persists_selected_ollama_model(
         args = ["--host", "selected-app", *args]
     result = CliRunner().invoke(cli, args, input="\n")
     assert result.exit_code == 0, result.output
+    if remote:
+        assert len(api_client_urls) == 1
+        assert api_client_urls[0].startswith("http://selected-app:")
+        assert api_client_urls[0].endswith("/api")
     assert ollama_endpoint["requests"][0] == (
         "/ollama-proxy/v1/models",
         "Bearer test-ollama-key",

@@ -243,6 +243,7 @@ async def create_channel_service(
     get_approval_service().set_channel_manager(cm, agent_id=ws.agent_id)
 
     agent_language = getattr(ws._config, "language", "zh") or "zh"
+    cm._agent_language = agent_language
     for ch in cm.channels:
         ch._language = agent_language
 

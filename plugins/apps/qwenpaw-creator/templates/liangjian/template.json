@@ -1,0 +1,28 @@
+{
+  "template_id": "builtin:liangjian_swap",
+  "name": "亮剑·名场面换角",
+  "description": "内置 10 秒亮剑名场面源片：把打人者与被打者分别换成图1、图2中的角色，保留其余人物、背景、原声与运镜。",
+  "content_type": "",
+  "scenario": "short_drama",
+  "default_transition_kind": "fade",
+  "transition_blend_seconds": 0.4,
+  "color_grade": "",
+  "energy": "low",
+  "density": "low",
+  "decoration": "low",
+  "preview_description": "亮剑名场面双人换角：打人者→图1、被打者→图2，原声与背景不变",
+  "icon_emoji": "⚔️",
+  "replica": {
+    "mode": "subject_swap",
+    "source_url": "liangjian.mp4",
+    "source_platform": "",
+    "subject_references": ["subject-0.jpg", "subject-1.jpg"],
+    "edit_model": "happywan-prime",
+    "segment_seconds": 0,
+    "audio_policy": "remux_origin",
+    "narrative_prompt": "",
+    "edit_prompt": "将源视频中的打人者替换为图1中的角色，将源视频中的被打者替换为图2中的角色；对打人者与被打者出现的全部画面和镜头逐一完成对应替换，不得漏换、半换或串脸；两人的外形、风格、材质、体型比例与四肢形态一律以对应主体图为最高优先级，高于原视频人物的体型与姿态，保持对应主体图的写实解剖结构与人物风格，禁止为贴合原人物姿态而拉长或变形肢体；仅替换这两人的脸部与形象，除打人者与被打者外的人物完全保持原样；保持原背景不变，保留源视频动作、节奏、运镜、构图、场景环境、原声和画面其余部分不变。",
+    "targets": [],
+    "background_ref": ""
+  }
+}
