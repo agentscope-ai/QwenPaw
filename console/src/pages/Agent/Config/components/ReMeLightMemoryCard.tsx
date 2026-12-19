@@ -17,6 +17,7 @@ import { useTranslation } from "react-i18next";
 import { agentsApi } from "@/api";
 import type { ReMeLightMemoryConfig } from "@/api/types/agent";
 import { useAppMessage } from "@/hooks/useAppMessage";
+import { RerankerModelCenter } from "./RerankerModelCenter";
 import { useAgentStore } from "@/stores/agentStore";
 import styles from "../index.module.less";
 import { useMemoryMaintenance } from "../memoryMaintenanceContext";
@@ -73,17 +74,17 @@ export function ReMeLightMemoryCard() {
     field,
   ];
 
-  // base_url and model_name only become required once reranking is enabled, and
-  // the rules carrying that condition are re-created by the render that follows
-  // the Switch flip. Validating inside the onChange would run against the
-  // previous render's rules (required: false) and pass silently, so the same
-  // validation is re-run after that render commits instead.
+  // Service fields become required after the enablement render commits.
   useEffect(() => {
     if (!rerankerEnabled) {
       return;
     }
     void form
-      .validateFields([rerankerPath("base_url"), rerankerPath("model_name")])
+      .validateFields([
+        rerankerPath("base_url"),
+        rerankerPath("model_name"),
+        rerankerPath("api_key"),
+      ])
       .catch(() => {
         // Rejection is the point: it records the field errors.
       });
@@ -94,6 +95,9 @@ export function ReMeLightMemoryCard() {
   const normalizeRerankerNumbersOnDisable = () => {
     const multiplier = form.getFieldValue(rerankerPath("candidate_multiplier"));
     const timeout = form.getFieldValue(rerankerPath("timeout"));
+    const autoVerifyInterval = form.getFieldValue(
+      rerankerPath("auto_verify_interval_hours"),
+    );
 
     const validMultiplier =
       typeof multiplier === "number" &&
@@ -102,6 +106,11 @@ export function ReMeLightMemoryCard() {
       Number.isInteger(multiplier);
     const validTimeout =
       typeof timeout === "number" && Number.isFinite(timeout) && timeout >= 1;
+    const validAutoVerifyInterval =
+      typeof autoVerifyInterval === "number" &&
+      Number.isFinite(autoVerifyInterval) &&
+      autoVerifyInterval >= 0 &&
+      Number.isInteger(autoVerifyInterval);
 
     form.setFields([
       {
@@ -113,6 +122,10 @@ export function ReMeLightMemoryCard() {
         errors: [],
       },
       {
+        name: rerankerPath("api_key"),
+        errors: [],
+      },
+      {
         name: rerankerPath("candidate_multiplier"),
         value: validMultiplier ? multiplier : 3,
         errors: [],
@@ -120,6 +133,11 @@ export function ReMeLightMemoryCard() {
       {
         name: rerankerPath("timeout"),
         value: validTimeout ? timeout : 10,
+        errors: [],
+      },
+      {
+        name: rerankerPath("auto_verify_interval_hours"),
+        value: validAutoVerifyInterval ? autoVerifyInterval : 0,
         errors: [],
       },
     ]);
@@ -942,6 +960,8 @@ export function ReMeLightMemoryCard() {
               <code>reranker-search</code>
             </div>
 
+            <RerankerModelCenter />
+
             <SettingsField
               label={t("agentConfig.rerankerEnabled")}
               name={["reme_light_memory_config", "reranker_config", "enabled"]}
@@ -1021,6 +1041,13 @@ export function ReMeLightMemoryCard() {
                   "reme_light_memory_config",
                   "reranker_config",
                   "api_key",
+                ]}
+                rules={[
+                  {
+                    required: rerankerEnabled,
+                    whitespace: rerankerEnabled,
+                    message: t("agentConfig.rerankerApiKeyRequired"),
+                  },
                 ]}
                 tooltip={t("agentConfig.rerankerApiKeyTooltip")}
               >
@@ -1110,6 +1137,56 @@ export function ReMeLightMemoryCard() {
                   style={{ width: "100%" }}
                   min={1}
                   step={1}
+                  disabled={!rerankerEnabled}
+                />
+              </SettingsField>
+
+              <SettingsField
+                label={t("agentConfig.rerankerAutoVerifyInterval")}
+                name={[
+                  "reme_light_memory_config",
+                  "reranker_config",
+                  "auto_verify_interval_hours",
+                ]}
+                initialValue={0}
+                rules={[
+                  {
+                    required: true,
+                    message: t("agentConfig.rerankerAutoVerifyIntervalMin"),
+                  },
+                  {
+                    type: "number",
+                    min: 0,
+                    message: t("agentConfig.rerankerAutoVerifyIntervalMin"),
+                  },
+                  {
+                    validator: (_, value) => {
+                      if (value == null) {
+                        return Promise.resolve();
+                      }
+                      const num = Number(value);
+                      if (
+                        !Number.isFinite(num) ||
+                        Number.isNaN(num) ||
+                        !Number.isInteger(num)
+                      ) {
+                        return Promise.reject(
+                          new Error(
+                            t("agentConfig.rerankerAutoVerifyIntervalMin"),
+                          ),
+                        );
+                      }
+                      return Promise.resolve();
+                    },
+                  },
+                ]}
+                tooltip={t("agentConfig.rerankerAutoVerifyIntervalTooltip")}
+              >
+                <InputNumber
+                  style={{ width: "100%" }}
+                  min={0}
+                  step={1}
+                  precision={0}
                   disabled={!rerankerEnabled}
                 />
               </SettingsField>
