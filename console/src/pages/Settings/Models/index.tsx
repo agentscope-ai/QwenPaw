@@ -38,6 +38,7 @@ import {
   groupProviders,
 } from "./utils";
 import { ProviderIcon } from "./components/ProviderIconComponent";
+import { QuickAddModelModal } from "./components/modals/QuickAddModelModal";
 import styles from "./index.module.less";
 
 /* ------------------------------------------------------------------ */
@@ -54,6 +55,7 @@ function ModelsPage() {
   const [addProviderOpen, setAddProviderOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [modelsOpen, setModelsOpen] = useState(false);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   // Prevent browsers from autofilling the search input with saved credentials
   // (e.g. the username from the login page). Browsers skip read-only inputs
@@ -387,6 +389,12 @@ function ModelsPage() {
                       onClick={() => fetchAll()}
                       className={styles.searchBtn}
                     />
+                    <Button
+                      icon={<Plus size={16} strokeWidth={1.5} />}
+                      onClick={() => setQuickAddOpen(true)}
+                    >
+                      {t("models.quickAdd")}
+                    </Button>
                   </div>
                   <Button
                     type="primary"
@@ -643,6 +651,12 @@ function ModelsPage() {
                 onProviderUpdated={(p) => setModelsModalProvider(p)}
               />
             )}
+            <QuickAddModelModal
+              open={quickAddOpen}
+              providers={providers}
+              onClose={() => setQuickAddOpen(false)}
+              onSaved={refreshProvidersSilently}
+            />
 
             <Modal
               open={!!variantSelectGroup}
