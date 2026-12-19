@@ -17,6 +17,7 @@ Covers:
 
 # pylint: disable=protected-access,unused-argument
 
+import asyncio
 import os
 import shlex
 import signal
@@ -975,6 +976,70 @@ async def test_execute_posix_host_slow_temp_io_does_not_block_loop(
     assert stdout == "ok"
     assert stderr == ""
     assert ticks >= 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX host subprocess path under test",
+)
+@pytest.mark.parametrize("phase", ["spawn", "watch"])
+async def test_execute_posix_host_cancel_during_startup_cleans_up(
+    tmp_path,
+    monkeypatch,
+    phase,
+):
+    """Stop must reap a child even before the process wait begins."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+    processes = []
+    real_spawn = asyncio.create_subprocess_exec
+
+    async def spawn(*args, **kwargs):
+        process = await real_spawn(*args, **kwargs)
+        processes.append(process)
+        if phase == "spawn":
+            started.set()
+            await release.wait()
+        return process
+
+    async def watch(*args, **kwargs):
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(
+        "qwenpaw.agents.tools.shell.watch_shell_process_async",
+        watch,
+    )
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    task = asyncio.create_task(
+        _execute_posix_host(
+            "sleep 30",
+            str(tmp_path),
+            40,
+            os.environ.copy(),
+            "/bin/sh",
+        ),
+    )
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        task.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=3)
+        assert len(processes) == 1
+        assert processes[0].returncode is not None
+        assert not list(tmp_path.glob("qwenpaw_*"))
+    finally:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        for process in processes:
+            if process.returncode is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                await process.wait()
 
 
 @pytest.mark.asyncio

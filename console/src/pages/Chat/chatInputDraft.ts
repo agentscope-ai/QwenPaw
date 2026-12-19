@@ -237,6 +237,7 @@ export function useChatInputDraft(
     storageKey: string;
     visit: number;
     handoffKey?: string;
+    lastSaved?: string | null;
   }>({ storageKey, visit: 0 });
   useLayoutEffect(() => {
     const previous = submitScope.current;
@@ -245,9 +246,45 @@ export function useChatInputDraft(
       storageKey,
       // Allocating a session for the current draft is not a new visit.
       visit: previous.visit + (previous.handoffKey === storageKey ? 0 : 1),
+      lastSaved: previous.handoffKey === storageKey ? previous.lastSaved : null,
     };
   }, [storageKey]);
   const getSubmitScope = useCallback(() => submitScope.current.visit, []);
+  const onDraftChange = useCallback(
+    (
+      value: string,
+      selectionStart = value.length,
+      selectionEnd = selectionStart,
+    ) => {
+      if (!active) return;
+      const scope = submitScope.current;
+      const key = scope.handoffKey ?? scope.storageKey;
+      const serialized = serializeDraft({
+        value,
+        selectionStart,
+        selectionEnd,
+      });
+      scope.lastSaved = serialized;
+      if (serialized) localStorage.setItem(key, serialized);
+      else localStorage.removeItem(key);
+    },
+    [active],
+  );
+  const onDraftConsumed = useCallback((originalContent: string) => {
+    // Only remove this composer's last write. Another tab may have saved
+    // a newer draft, and a first send may already have acquired a real id.
+    const scope = submitScope.current;
+    const key = scope.handoffKey ?? scope.storageKey;
+    const saved = scope.lastSaved;
+    if (
+      saved &&
+      parseDraft(saved)?.value === originalContent &&
+      localStorage.getItem(key) === saved
+    ) {
+      localStorage.removeItem(key);
+      scope.lastSaved = null;
+    }
+  }, []);
   const handoverComposerDraft = useCallback(
     (agentId: string, sessionId: string) => {
       handoverDraftToSession(agentId, sessionId);
@@ -284,29 +321,17 @@ export function useChatInputDraft(
       return sender?.querySelector("textarea") as HTMLTextAreaElement | null;
     };
 
-    const saveDraft = (textarea: HTMLTextAreaElement) => {
-      const draft: DraftState = {
-        value: textarea.value,
-        selectionStart: textarea.selectionStart,
-        selectionEnd: textarea.selectionEnd,
-      };
-      const serialized = serializeDraft(draft);
-      if (serialized) {
-        localStorage.setItem(storageKey, serialized);
-      } else {
-        localStorage.removeItem(storageKey);
-      }
-    };
-
     const handleInput = (e: Event) => {
       const target = e.target as HTMLElement;
       if (target?.tagName !== "TEXTAREA") return;
       if (!target?.closest('[class*="sender"]')) return;
 
-      saveDraft(target as HTMLTextAreaElement);
+      const { value, selectionStart, selectionEnd } =
+        target as HTMLTextAreaElement;
+      onDraftChange(value, selectionStart, selectionEnd);
 
       // Minimal loop mode detection: sync indicator with availableModes
-      const val = (target as HTMLTextAreaElement).value.trimStart();
+      const val = value.trimStart();
       const modes = useLoopStore.getState().availableModes;
       const match = modes.find((m) => {
         if (!m.slash_command) return false;
@@ -351,7 +376,13 @@ export function useChatInputDraft(
         clearInterval(restoreInterval);
         // A node that mounts later starts empty. Fill it from this session
         // only; do not wipe text the user already typed into it.
-        if (textarea !== existingTextarea && !textarea.value && storedDraft) {
+        if (
+          textarea !== existingTextarea &&
+          !textarea.value &&
+          storedDraft &&
+          parseDraft(localStorage.getItem(storageKey))?.value ===
+            storedDraft.value
+        ) {
           applyStoredDraft(textarea);
         }
       } else if (restoreAttempts >= maxRestoreAttempts) {
@@ -366,7 +397,12 @@ export function useChatInputDraft(
       // Input events already saved the draft. Cleanup must not overwrite it
       // with a cleared/remounted composer (including another browser tab).
     };
-  }, [active, agentId, storageKey]);
+  }, [active, agentId, storageKey, onDraftChange]);
 
-  return { getSubmitScope, handoverComposerDraft };
+  return {
+    getSubmitScope,
+    handoverComposerDraft,
+    onDraftChange,
+    onDraftConsumed,
+  };
 }

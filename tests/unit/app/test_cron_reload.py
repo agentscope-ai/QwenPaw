@@ -634,6 +634,60 @@ async def test_shutdown_immediately_after_reload_drains_cancelled_history(
         await manager.stop_all()
 
 
+@pytest.mark.parametrize("reload_first", [False, True])
+async def test_manual_heartbeat_survives_reload(
+    reload_pair,
+    monkeypatch,
+    reload_first,
+):
+    """Keep accepted heartbeats alive and route late ones to the new agent."""
+    from qwenpaw.app.routers.config import run_heartbeat_now
+
+    manager, old, new, _, _ = reload_pair
+    entered, release = asyncio.Event(), asyncio.Event()
+    completed = []
+
+    async def heartbeat(*, workspace, **_kwargs):
+        entered.set()
+        await release.wait()
+        await manager.wait_workspace_ready(workspace)
+        completed.append(workspace)
+
+    monkeypatch.setattr(
+        "qwenpaw.app.crons.manager.run_heartbeat_once",
+        heartbeat,
+    )
+    monkeypatch.setattr(
+        "qwenpaw.app.agent_context.get_agent_for_request",
+        AsyncMock(return_value=old),
+    )
+    try:
+        await old.start()
+        cron = old.cron_manager
+        if reload_first:
+            assert await manager.reload_agent(old.agent_id)
+            cron.run_heartbeat_now()
+        else:
+            assert await run_heartbeat_now(None) == {"started": True}
+        await asyncio.wait_for(entered.wait(), 3)
+        if not reload_first:
+            assert await manager.reload_agent(old.agent_id)
+            assert old._started
+        owner = new if reload_first else old
+        tasks = owner.cron_manager.snapshot_active_tasks()
+        assert len(tasks) == 1
+        release.set()
+        await asyncio.wait_for(
+            asyncio.gather(*tasks.values(), *manager._cleanup_tasks),
+            3,
+        )
+        assert completed == [owner]
+        assert not old._started
+    finally:
+        release.set()
+        await manager.stop_all()
+
+
 @pytest.mark.asyncio
 async def test_manual_request_crossing_handoff_runs_on_new_workspace(
     reload_pair,

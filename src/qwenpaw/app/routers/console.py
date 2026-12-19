@@ -24,6 +24,7 @@ from fastapi import (
 from pydantic import BaseModel
 from starlette.responses import Response, StreamingResponse
 
+from qwenpaw.constant import _normalize_resolved_path
 from qwenpaw.schemas import (
     AgentRequest,
     _coerce_content_item,
@@ -1167,7 +1168,7 @@ async def post_console_upload(
     path = (media_dir / stored_name).resolve()
     path.write_bytes(data)
     return {
-        "url": path,
+        "url": _normalize_resolved_path(path),
         "file_name": safe_name,
         "size": len(data),
     }

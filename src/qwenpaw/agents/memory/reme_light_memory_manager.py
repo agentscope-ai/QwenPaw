@@ -61,7 +61,11 @@ from .reme_reranker import (
     rerank_and_cap_response,
     rerank_search_results,
 )
-from .reme_tags import MAX_MEMORY_TAG_QUERY_LENGTH, list_tag_files
+from .reme_tags import (
+    MAX_MEMORY_TAG_QUERY_LENGTH,
+    list_tag_files,
+    require_healthy_tag_index,
+)
 from ..model_factory import create_model_and_formatter_async
 from ...app.inbox_store import append_event as append_inbox_event
 from ...app.crons.contracts import ServiceCronJob
@@ -1203,14 +1207,38 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
                     success=True,
                     answer=await list_tag_files(reme, **kwargs),
                 )
+            if action == "list_tags":
+                # ReMe 0.4.2.0 raises a plain RuntimeError from the tag index,
+                # so the route answered the list view with the old flat 503
+                # while the file view already carried the structured detail.
+                # Fail both entry points through the same dedicated error.
+                require_healthy_tag_index(reme)
             if action not in {"reindex", "undo_reindex"}:
-                return await self._run_reme_job(
-                    action,
-                    needs_llm=action in _REME_LLM_ACTIONS,
-                    raise_on_error=True,
-                    lifecycle_locked=True,
-                    **kwargs,
-                )
+                try:
+                    result = await self._run_reme_job(
+                        action,
+                        needs_llm=action in _REME_LLM_ACTIONS,
+                        raise_on_error=True,
+                        lifecycle_locked=True,
+                        **kwargs,
+                    )
+                except RuntimeError:
+                    if action == "list_tags":
+                        # The index can turn unhealthy between the pre-check
+                        # and the job. Re-check health instead of matching the
+                        # English exception text; unrelated failures stay on
+                        # the generic path.
+                        require_healthy_tag_index(reme)
+                    raise
+                if (
+                    action == "list_tags"
+                    and result is not None
+                    and not getattr(result, "success", True)
+                ):
+                    # ReMe's BaseJob can return success=False with the tag
+                    # index error in ``answer`` instead of raising it.
+                    require_healthy_tag_index(reme)
+                return result
 
         # Host-managed actions acquire the exclusive lifecycle lock and must
         # therefore run after releasing the ordinary ReMe job lease.

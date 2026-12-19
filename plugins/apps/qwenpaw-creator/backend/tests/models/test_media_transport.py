@@ -505,3 +505,179 @@ def test_wan_upload_receives_native_file_path(
         "oss://test/cat.jpg",
         "image",
     )
+
+
+# ── AgentScope model-proxy transport ─────────────────────────────────────────
+
+
+def test_agentscope_gateway_identity_is_parsed_not_substring_matched() -> None:
+    cases = {
+        "https://platform.agentscope.io/v1": True,
+        "https://platform.agentscope.io/v1/services/aigc/video-generation/video-synthesis": True,
+        "https://agentscope.io": True,
+        "https://dashscope.aliyuncs.com/api/v1": False,
+        "https://evil.example/agentscope.io": False,
+        "https://platform.agentscope.io.evil.com/v1": False,
+        "": False,
+    }
+    for base_url, expected in cases.items():
+        assert (
+            model_config.is_agentscope_endpoint(base_url) is expected
+        ), base_url
+
+    assert model_config.is_agentscope_gateway(protocol="AgentScope Platform")
+    assert model_config.is_agentscope_gateway(
+        base_url="https://platform.agentscope.io/v1",
+    )
+    # The saved label may still say DashScope; the host is what decides.
+    assert model_config.is_agentscope_gateway(
+        protocol="DashScope（百炼）",
+        base_url="https://platform.agentscope.io/v1",
+    )
+    assert not model_config.is_agentscope_gateway(
+        protocol="DashScope（百炼）",
+        base_url="https://dashscope.aliyuncs.com/api/v1",
+    )
+
+
+def test_platform_media_upload_url_is_rebuilt_from_the_origin() -> None:
+    expected = "https://platform.agentscope.io/v1/media/uploads"
+    assert (
+        media_transport.platform_media_upload_url(
+            "https://platform.agentscope.io/v1",
+        )
+        == expected
+    )
+    assert (
+        media_transport.platform_media_upload_url(
+            "https://platform.agentscope.io/v1/services/aigc/"
+            "video-generation/video-synthesis",
+        )
+        == expected
+    )
+    with pytest.raises(RuntimeError):
+        media_transport.platform_media_upload_url("")
+
+
+def test_agentscope_file_reference_uses_the_proxy_upload(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    calls: dict = {}
+
+    async def proxy_upload(path, *, api_key, base_url, media_type):
+        calls.update(
+            path=path,
+            api_key=api_key,
+            base_url=base_url,
+            media_type=media_type,
+        )
+        return "https://platform.agentscope.io/media/seg.mp4"
+
+    async def refuse(*_args, **_kwargs):
+        raise AssertionError(
+            "an AgentScope reference reached the Bailian upload API",
+        )
+
+    monkeypatch.setattr(
+        media_transport,
+        "upload_local_file_to_platform_media",
+        proxy_upload,
+    )
+    monkeypatch.setattr(
+        media_transport,
+        "upload_local_file_to_dashscope_temp",
+        refuse,
+    )
+    segment = tmp_path / "seg.mp4"
+    segment.write_bytes(b"segment-bytes")
+
+    url = asyncio.run(
+        media_transport.upload_reference_file_for_provider(
+            segment,
+            api_key="sk-as-test",
+            model_name="wan3.0-video",
+            media_type="video/mp4",
+            base_url="https://platform.agentscope.io/v1",
+            protocol="DashScope（百炼）",
+        ),
+    )
+
+    assert url == "https://platform.agentscope.io/media/seg.mp4"
+    assert calls == {
+        "path": segment,
+        "api_key": "sk-as-test",
+        "base_url": "https://platform.agentscope.io/v1",
+        "media_type": "video/mp4",
+    }
+
+
+def test_agentscope_bytes_reference_uses_the_proxy_upload(monkeypatch) -> None:
+    calls: dict = {}
+
+    async def proxy_upload(
+        content,
+        filename,
+        *,
+        api_key,
+        base_url,
+        media_type,
+    ):
+        calls.update(
+            content=content,
+            filename=filename,
+            api_key=api_key,
+            base_url=base_url,
+            media_type=media_type,
+        )
+        return "https://platform.agentscope.io/media/ref.png"
+
+    async def refuse(*_args, **_kwargs):
+        raise AssertionError(
+            "an AgentScope reference reached the Bailian upload API",
+        )
+
+    monkeypatch.setattr(
+        media_transport,
+        "upload_reference_bytes_to_platform_media",
+        proxy_upload,
+    )
+    monkeypatch.setattr(
+        media_transport,
+        "upload_reference_bytes_to_dashscope_temp",
+        refuse,
+    )
+    content = b"\x89PNG\r\n\x1a\n" + b"0" * 16
+
+    url = asyncio.run(
+        media_transport.upload_reference_bytes_for_provider(
+            content,
+            "ref.png",
+            api_key="sk-as-test",
+            model_name="qwen-image-3.0",
+            base_url="https://platform.agentscope.io/v1",
+        ),
+    )
+
+    assert url == "https://platform.agentscope.io/media/ref.png"
+    assert calls == {
+        "content": content,
+        "filename": "ref.png",
+        "api_key": "sk-as-test",
+        "base_url": "https://platform.agentscope.io/v1",
+        "media_type": "image/png",
+    }
+
+
+def test_unknown_gateway_bytes_fall_back_to_inline_base64() -> None:
+    url = asyncio.run(
+        media_transport.upload_reference_bytes_for_provider(
+            b"\x89PNG\r\n\x1a\n" + b"0" * 16,
+            "ref.png",
+            api_key="key",
+            model_name="model",
+            base_url="https://custom-gateway.example/v1",
+            protocol="自定义",
+        ),
+    )
+    assert url.startswith("data:image/png;base64,")

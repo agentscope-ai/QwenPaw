@@ -496,10 +496,12 @@ class _ResolvedR2V:
     slot_kind: str
     owner_ref: str
     mode: str = "r2v"
-    # Materialized Wan3.0 task-shape decisions (extension only): the
-    # provider duration is ``material + new`` so it differs from the
+    # Materialized Wan3.0 task-shape decisions (extension only): for Wan3.0
+    # the provider duration is ``material + new`` so it differs from the
     # Element's timeline duration, and the returned video carries a
-    # material prefix that must be trimmed before publication. Joined
+    # material prefix that must be trimmed before publication. HappyWan
+    # submits the extension length and returns only the extension, so its
+    # plan keeps trim_offset=0 and submit == timeline duration. Joined
     # into the frozen request only when non-default, so legacy tasks
     # keep their fingerprint identity (same convention as voices).
     continuity_shape: str = ""
@@ -963,31 +965,54 @@ def _assert_video_edit_input_duration(
         project_root,
         version_id,
     )
+    from models import config as model_config
     from models.video_capabilities import (
+        HAPPYWAN_MAX_REFERENCE_VIDEO_SECONDS,
+        HAPPYWAN_MIN_DURATION_SECONDS,
         HAPPYHORSE_VIDEO_EDIT_KEPT_SECONDS,
         HAPPYHORSE_VIDEO_EDIT_MAX_INPUT_SECONDS,
         HAPPYHORSE_VIDEO_EDIT_MIN_INPUT_SECONDS,
+        WAN_30_MAX_REFERENCE_VIDEO_SECONDS,
+        WAN_30_MIN_DURATION_SECONDS,
+        is_happywan_model,
+        is_wan3_video_model,
     )
+
+    model_name = model_config.get_video_model_name()
+    kept_note = ""
+    if is_happywan_model(model_name):
+        min_input = HAPPYWAN_MIN_DURATION_SECONDS
+        max_input = HAPPYWAN_MAX_REFERENCE_VIDEO_SECONDS
+    elif is_wan3_video_model(model_name):
+        min_input = WAN_30_MIN_DURATION_SECONDS
+        max_input = WAN_30_MAX_REFERENCE_VIDEO_SECONDS
+    elif "videoedit" in model_name.casefold():
+        # wan2.7-videoedit documents 2-10s single input (no truncation).
+        from models.video_capabilities import (
+            video_edit_max_input_seconds,
+        )
+
+        min_input = 2
+        max_input = int(video_edit_max_input_seconds(model_name))
+    else:
+        min_input = HAPPYHORSE_VIDEO_EDIT_MIN_INPUT_SECONDS
+        max_input = HAPPYHORSE_VIDEO_EDIT_MAX_INPUT_SECONDS
+        kept_note = (
+            f"；超过 {HAPPYHORSE_VIDEO_EDIT_KEPT_SECONDS} 秒时上游只取前 "
+            f"{HAPPYHORSE_VIDEO_EDIT_KEPT_SECONDS} 秒"
+        )
 
     if duration is None:
         raise ValidationError(
             f"无法确定 videoRef 的时长，而 video_edit 输入必须在 "
-            f"{HAPPYHORSE_VIDEO_EDIT_MIN_INPUT_SECONDS}–"
-            f"{HAPPYHORSE_VIDEO_EDIT_MAX_INPUT_SECONDS} 秒之间：该版本既未记录"
+            f"{min_input}–{max_input} 秒之间：该版本既未记录"
             " duration_seconds，本地文件也探测不到（缺失、不可读或无 "
             "ffprobe/ffmpeg）。请重新引入该视频以补齐元数据后重试",
         )
-    if (
-        duration < HAPPYHORSE_VIDEO_EDIT_MIN_INPUT_SECONDS
-        or duration > HAPPYHORSE_VIDEO_EDIT_MAX_INPUT_SECONDS
-    ):
+    if duration < min_input or duration > max_input:
         raise ValidationError(
-            f"video_edit 输入视频时长必须在 "
-            f"{HAPPYHORSE_VIDEO_EDIT_MIN_INPUT_SECONDS}–"
-            f"{HAPPYHORSE_VIDEO_EDIT_MAX_INPUT_SECONDS} 秒之间，"
-            f"当前 videoRef 为 {duration:.2f} 秒；超过 "
-            f"{HAPPYHORSE_VIDEO_EDIT_KEPT_SECONDS} 秒时上游只取前 "
-            f"{HAPPYHORSE_VIDEO_EDIT_KEPT_SECONDS} 秒",
+            f"video_edit 输入视频时长必须在 {min_input}–{max_input} 秒之间，"
+            f"当前 videoRef 为 {duration:.2f} 秒{kept_note}",
         )
 
 
@@ -1039,7 +1064,8 @@ def _assert_r2v_reference_budget(
     from models import config as model_config
     from models.video_capabilities import (
         effective_video_model_name,
-        is_wan3_video_model,
+        is_happywan_model,
+        uses_wan3_contract,
         video_backend_key,
         video_reference_capability,
         video_reference_violation,
@@ -1144,14 +1170,16 @@ def _assert_r2v_reference_budget(
             },
         )
 
-    if not is_wan3_video_model(effective_model) or not video_ids:
+    if not uses_wan3_contract(effective_model) or not video_ids:
         return
+    happywan_family = is_happywan_model(effective_model)
     max_input_duration = capability.max_reference_video_duration_seconds
     max_combined_duration = capability.max_input_output_duration_seconds
-    if max_input_duration is None or max_combined_duration is None:
+    if max_input_duration is None or (
+        max_combined_duration is None and not happywan_family
+    ):
         raise VideoModelCapabilityError(
-            "VIDEO_MODEL_CAPABILITY_UNKNOWN: Wan3.0 参考视频能力缺少官方时长"
-            "预算，未创建上游任务。",
+            "VIDEO_MODEL_CAPABILITY_UNKNOWN: 参考视频能力缺少官方时长" "预算，未创建上游任务。",
             details={**details, "knownDurationBudgetRequired": True},
         )
     durations: list[float] = []
@@ -1169,23 +1197,29 @@ def _assert_r2v_reference_budget(
             )
         if duration is None:
             raise VideoReferenceBudgetError(
-                "VIDEO_REFERENCE_DURATION_UNKNOWN: Wan3.0 参考视频"
+                "VIDEO_REFERENCE_DURATION_UNKNOWN: 参考视频"
                 f" {version_id} 缺少可验证的时长，未创建上游任务。",
                 details={**details, "unknownDurationVersionId": version_id},
             )
         durations.append(duration)
     durations.extend(continuity_video_durations)
     input_duration = sum(durations)
-    if input_duration > max_input_duration or (
-        output_duration_seconds is not None
+    combined_exceeded = (
+        not happywan_family
+        and output_duration_seconds is not None
+        and max_combined_duration is not None
         and input_duration + output_duration_seconds > max_combined_duration
-    ):
+    )
+    if input_duration > max_input_duration or combined_exceeded:
         raise VideoReferenceBudgetError(
-            "VIDEO_REFERENCE_DURATION_EXCEEDED: Wan3.0 参考视频总时长"
+            "VIDEO_REFERENCE_DURATION_EXCEEDED: 参考视频总时长"
             f" {input_duration:.2f} 秒，输出时长 {output_duration_seconds or 0} "
-            f"秒；官方要求参考视频合计不超过 {max_input_duration} 秒，且"
-            "输入视频与输出视频时长之和不超过 "
-            f"{max_combined_duration} 秒。",
+            f"秒；官方要求参考视频合计不超过 {max_input_duration} 秒"
+            + (
+                "，且输入视频与输出视频时长之和不超过 " f"{max_combined_duration} 秒。"
+                if not happywan_family
+                else "。"
+            ),
             details={
                 **details,
                 "inputVideoDurationSeconds": input_duration,
@@ -1939,6 +1973,13 @@ def _resolve_bgm_reference(
         model_config.get_video_backend(),
     )
     shape, budget = support or ("", 0)
+    from models.video_capabilities import is_happywan_model
+
+    audio_total_budget = (
+        45.0
+        if is_happywan_model(model_config.get_video_model_name())
+        else 15.0
+    )
     if shape != REFERENCE_VOICE_STANDALONE or voice_count + 1 > budget:
         report_error(
             component="r2v.bgm",
@@ -1952,12 +1993,15 @@ def _resolve_bgm_reference(
             audio_budget=budget,
         )
         return ""
-    remaining = 15.0 - max(voice_seconds, 0.0)
+    remaining = audio_total_budget - max(voice_seconds, 0.0)
     if remaining < 1.0:
         report_error(
             component="r2v.bgm",
             code="BGM_SKIPPED_AUDIO_BUDGET",
-            message=("角色音色参考音频已占满 15s 总时长预算，" "本段跳过 bgm 参考音频（音乐退回原生生成）"),
+            message=(
+                f"角色音色参考音频已占满 {audio_total_budget:g}s 总时长预算，"
+                "本段跳过 bgm 参考音频（音乐退回原生生成）"
+            ),
             project_id=str(project.project_id),
             element_id=element_id,
             voice_count=voice_count,
@@ -2180,21 +2224,62 @@ def _build_task_plan(
             "无法读取延长素材时长；请检查前段视频或重选生成方案",
         )
     material_seconds = _probe_duration(source, ffprobe)
-    budget = (
-        WAN_30_MAX_INPUT_PLUS_OUTPUT_SECONDS - WAN_30_EXTEND_HEADROOM_SECONDS
+    from models.video_capabilities import (
+        HAPPYWAN_MAX_DURATION_SECONDS,
+        HAPPYWAN_MAX_REFERENCE_VIDEO_SECONDS,
+        HAPPYWAN_MIN_DURATION_SECONDS,
+        is_happywan_model,
     )
-    if (
-        not 0 < material_seconds <= WAN_30_MAX_REFERENCE_VIDEO_SECONDS
-        or math.ceil(material_seconds + duration_seconds) > budget
-    ):
-        raise ValidationError("延长素材或总时长超过模型限制；请重选生成方案")
+
+    happywan = is_happywan_model(model_config.get_video_model_name())
+    # HappyWan's one-way extension reads ``duration`` as the EXTENSION length
+    # and the response contains ONLY that extension (documented), so it must
+    # neither be trimmed by the material offset nor charged as a combined
+    # material+extension ceiling. Wan3 documents the opposite (duration =
+    # combined output, response embeds the material) and keeps that path.
+    if happywan:
+        submit_seconds = math.ceil(duration_seconds)
+        if not (
+            HAPPYWAN_MIN_DURATION_SECONDS
+            <= material_seconds
+            <= HAPPYWAN_MAX_REFERENCE_VIDEO_SECONDS
+        ):
+            raise ValidationError(
+                "HappyWan 延长素材需在 "
+                f"{HAPPYWAN_MIN_DURATION_SECONDS}–"
+                f"{HAPPYWAN_MAX_REFERENCE_VIDEO_SECONDS} 秒之间；请重选生成方案",
+            )
+        if not (
+            HAPPYWAN_MIN_DURATION_SECONDS
+            <= submit_seconds
+            <= HAPPYWAN_MAX_DURATION_SECONDS
+        ):
+            raise ValidationError(
+                f"HappyWan 延长片段需在 {HAPPYWAN_MIN_DURATION_SECONDS}–"
+                f"{HAPPYWAN_MAX_DURATION_SECONDS} 秒之间；请重选生成方案",
+            )
+        trim_offset = 0.0
+    else:
+        budget = (
+            WAN_30_MAX_INPUT_PLUS_OUTPUT_SECONDS
+            - WAN_30_EXTEND_HEADROOM_SECONDS
+        )
+        if (
+            not 0 < material_seconds <= WAN_30_MAX_REFERENCE_VIDEO_SECONDS
+            or math.ceil(material_seconds + duration_seconds) > budget
+        ):
+            raise ValidationError("延长素材或总时长超过模型限制；请重选生成方案")
+        submit_seconds = math.ceil(material_seconds + duration_seconds)
+        trim_offset = _probe_video_end_offset(source, ffprobe)
     return VideoTaskPlan(
         kind=VideoTaskKind.VIDEO_EXTEND,
         predecessor_version_id=version,
         material_duration_seconds=material_seconds,
         ratio="adaptive",
-        submit_duration_seconds=math.ceil(material_seconds + duration_seconds),
-        trim_offset_seconds=_probe_video_end_offset(source, ffprobe),
+        submit_duration_seconds=submit_seconds,
+        # Wan3 extension responses embed the material (measured), so the
+        # material prefix is cut. HappyWan returns only the extension.
+        trim_offset_seconds=trim_offset,
     )
 
 
@@ -5902,7 +5987,9 @@ class FileR2VExecutionService:
                 )
             # Wan3.0 extension responses embed the material; cut it
             # before Asset staging so the published artifact is exactly
-            # the new segment. A failed trim degrades to keeping the
+            # the new segment. HappyWan returns ONLY the extension, so its
+            # plan carries trim_offset=0 and this block is a no-op there.
+            # A failed trim degrades to keeping the
             # paid full response (longer, untrimmed) instead of
             # terminalizing the task. Recovery from an already-trimmed
             # descriptor re-enters here and is rejected by the offset

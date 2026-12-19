@@ -236,7 +236,7 @@ const ChatHeaderTitle: React.FC<{ actions?: React.ReactNode }> = ({
         )}
       </div>
       <div className={styles.actions}>{actions}</div>
-      {validDate && (
+      {validDate && !editing && (
         <span
           className={styles.activity}
           title={validDate.toLocaleString(i18n.language)}
