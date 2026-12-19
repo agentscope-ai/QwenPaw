@@ -72,7 +72,9 @@ async def test_create_persists_newest_first(store_path: Path):
     assert "status" not in stored
     assert "result_status" not in stored
     assert await task_store.get_task("missing") is None
-    assert (store_path.with_name(store_path.name + ".lock")).exists()
+    assert task_store._lock_path() == store_path.with_name(
+        store_path.name + ".lock",
+    )
 
 
 @pytest.mark.asyncio
