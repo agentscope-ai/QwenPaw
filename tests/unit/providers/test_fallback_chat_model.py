@@ -260,6 +260,20 @@ async def test_fallback_response_carries_issue_8103_metadata() -> None:
     assert len(response.metadata["qwenpaw_model_fallbacks"]) == 1
 
 
+async def test_fallback_metadata_unknown_model_name() -> None:
+    """Empty/None model names report "unknown", not "" or "None"."""
+    primary = FakeModel("primary", HttpError(503))
+    fallback = FakeModel("fallback", lambda: _response("ok"))
+    primary.model = None  # type: ignore[assignment]
+    fallback.model = ""
+    model = FallbackChatModel([primary, fallback])
+
+    response = await model(messages=[], tools=[])
+
+    assert response.metadata["model_requested"] == "unknown"
+    assert response.metadata["model_used"] == "unknown"
+
+
 async def test_fallback_metadata_on_streaming_last_chunk() -> None:
     """Streaming fallbacks annotate the final chunk, not just the first."""
     primary = FakeModel("primary", HttpError(503))
