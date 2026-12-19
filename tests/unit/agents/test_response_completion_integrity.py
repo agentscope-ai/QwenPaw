@@ -9,7 +9,7 @@ import httpx
 import pytest
 from agentscope.agent import ReActConfig
 from agentscope.credential import DashScopeCredential, OpenAICredential
-from agentscope.event import ReplyEndEvent
+from agentscope.event import ModelCallEndEvent, ReplyEndEvent
 from agentscope.formatter import OpenAIChatFormatter
 from agentscope.message import (
     Base64Source,
@@ -49,7 +49,7 @@ from qwenpaw.tool_calls._context import CancelReason
 
 
 @asynccontextmanager
-async def model_response(provider, stream, replies, body=None):
+async def model_response(provider, stream, replies, body=None, usage=None):
     """Serve deterministic wire responses without a real model or API key."""
     requests = []
 
@@ -66,6 +66,7 @@ async def model_response(provider, stream, replies, body=None):
                 200,
                 json={
                     **common,
+                    **({"usage": usage} if usage is not None else {}),
                     f"object": f"chat.completion",
                     f"choices": [
                         {
@@ -91,6 +92,8 @@ async def model_response(provider, stream, replies, body=None):
                     {f"index": 0, f"delta": delta, f"finish_reason": finish},
                 ],
             }
+            if finish is not None and usage is not None:
+                chunk["usage"] = usage
             frames.append(f"data: {json.dumps(chunk)}\n\n")
         frames.append(f"data: [DONE]\n\n")
         return httpx.Response(
@@ -143,6 +146,42 @@ def question():
         role=f"user",
         content=[TextBlock(text=f"What is six times seven?")],
     )
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    ("input_tokens", "output_tokens"),
+    [(None, None), (None, 7), (23, None), (0, 0), (23, 7)],
+)
+async def test_null_usage_fields_do_not_abort_the_model_turn(
+    stream,
+    input_tokens,
+    output_tokens,
+):
+    async with model_response(
+        "openai",
+        stream,
+        [("42", None, "stop")],
+        usage={
+            "prompt_tokens": input_tokens,
+            "completion_tokens": output_tokens,
+            "total_tokens": (input_tokens or 0) + (output_tokens or 0),
+        },
+    ) as (model, requests):
+        events = [
+            event
+            async for event in make_agent(model)._reply(inputs=question())
+        ]
+
+    assert len(requests) == 1
+    assert [e.get_text_content() for e in events if isinstance(e, Msg)] == [
+        "42",
+    ]
+    end = [event for event in events if isinstance(event, ModelCallEndEvent)]
+    assert len(end) == 1
+    assert end[0].input_tokens == (input_tokens or 0)
+    assert end[0].output_tokens == (output_tokens or 0)
+    assert any(isinstance(event, ReplyEndEvent) for event in events)
 
 
 @pytest.mark.parametrize(f"provider", [f"openai", f"dashscope"])
