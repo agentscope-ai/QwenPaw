@@ -547,6 +547,63 @@ async def test_chat_with_agent_returns_error_for_single_tool_cancel(
     assert stop_calls
 
 
+async def test_chat_with_agent_propagates_task_timeout_cancel(monkeypatch):
+    from qwenpaw.tool_calls import reset_call_context, set_call_context
+    from qwenpaw.tool_calls._context import CancelReason, ToolCallContext
+
+    stop_calls = []
+
+    async def fake_collect_async(*_args, **_kwargs):
+        raise asyncio.CancelledError
+
+    async def fake_stop_async(*args, **kwargs):
+        stop_calls.append((args, kwargs))
+        return True
+
+    monkeypatch.setattr(
+        agent_management,
+        "collect_final_agent_chat_response_async",
+        fake_collect_async,
+    )
+    monkeypatch.setattr(
+        agent_management,
+        "stop_agent_chat_async",
+        fake_stop_async,
+    )
+    monkeypatch.setattr(
+        agent_management,
+        "agent_exists",
+        lambda _to_agent, _base_url=None: True,
+    )
+
+    ctx = ToolCallContext(
+        tool_call_id="call-1",
+        tool_name="chat_with_agent",
+        session_id="parent-session",
+        agent_id="parent-agent",
+        root_session_id="parent-session",
+        started_at=0.0,
+        offload_deadline=None,
+        cancel_event=asyncio.Event(),
+        cancel_reason=CancelReason.TASK_TIMEOUT,
+    )
+    ctx.cancel_event.set()
+    token = set_call_context(ctx)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await agent_management.chat_with_agent(
+                to_agent="bot_b",
+                text="Need help",
+                session_id="session-1",
+            )
+    finally:
+        reset_call_context(token)
+
+    assert stop_calls
+    assert stop_calls[0][1]["cancel_reason"] == "task_timeout"
+    assert stop_calls[0][1]["initiator"] == "parent-session"
+
+
 async def test_chat_with_agent_propagates_parent_task_cancel(monkeypatch):
     from qwenpaw.tool_calls import reset_call_context, set_call_context
     from qwenpaw.tool_calls._context import CancelReason, ToolCallContext
@@ -609,8 +666,17 @@ async def test_chat_with_agent_propagates_parent_task_cancel(monkeypatch):
     assert stop_calls
 
 
+@pytest.mark.parametrize(
+    ("reason_value", "expected_reason"),
+    [
+        ("timeout", "timeout"),
+        ("task_timeout", "task_timeout"),
+    ],
+)
 async def test_chat_with_agent_propagates_timeout_to_target_stop(
     monkeypatch,
+    reason_value,
+    expected_reason,
 ):
     from qwenpaw.tool_calls import reset_call_context, set_call_context
     from qwenpaw.tool_calls._context import CancelReason, ToolCallContext
@@ -630,7 +696,7 @@ async def test_chat_with_agent_propagates_timeout_to_target_stop(
         started_at=0.0,
         offload_deadline=None,
         cancel_event=asyncio.Event(),
-        cancel_reason=CancelReason.TIMEOUT,
+        cancel_reason=CancelReason(reason_value),
     )
     monkeypatch.setattr(
         agent_management,
@@ -650,7 +716,7 @@ async def test_chat_with_agent_propagates_timeout_to_target_stop(
         (
             (None, "child-session", "child-agent"),
             {
-                "cancel_reason": "timeout",
+                "cancel_reason": expected_reason,
                 "initiator": "parent-session",
             },
         ),

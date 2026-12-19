@@ -613,7 +613,7 @@ async def test_chat_task_timeout_coordinates_tools_before_producer(
     console_workspace,
     monkeypatch,
 ):
-    """Timeout guard must use the coordinated stop path with timeout reason."""
+    """Timeout guard must use the coordinated stop path with task-timeout reason."""
     hang = asyncio.Event()
 
     async def _hanging_stream(_payload):
@@ -682,8 +682,8 @@ async def test_chat_task_timeout_coordinates_tools_before_producer(
     assert last["status"] == "finished", last
     assert last["state"] == task_store.STATE_TIMED_OUT
     assert order == [
-        ("tools", "console:default", "default", CancelReason.TIMEOUT),
-        ("run", "chat-1", "timeout"),
+        ("tools", "console:default", "default", CancelReason.TASK_TIMEOUT),
+        ("run", "chat-1", "task_timeout"),
     ]
 
 
@@ -724,10 +724,15 @@ async def test_cancel_descendant_tasks_forwards_timeout_reason(monkeypatch):
         "parent",
         reason="Parent task timed out",
         wait=False,
-        cancel_reason=CancelReason.TIMEOUT,
+        cancel_reason=CancelReason.TASK_TIMEOUT,
     )
     assert calls == [
-        ("child", "Parent task timed out", False, CancelReason.TIMEOUT),
+        (
+            "child",
+            "Parent task timed out",
+            False,
+            CancelReason.TASK_TIMEOUT,
+        ),
     ]
     assert len(cancelled) == 1
 

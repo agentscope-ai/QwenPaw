@@ -332,7 +332,7 @@ def _background_task_cancel_reason(
     timed_out: bool,
 ) -> CancelReason:
     if timed_out:
-        return CancelReason.TIMEOUT
+        return CancelReason.TASK_TIMEOUT
     if running is not None and running.cancel_reason:
         return CancelReason(running.cancel_reason)
     return CancelReason.USER
@@ -1884,7 +1884,7 @@ async def post_console_chat_task(
                     task_id,
                     reason="Parent task timed out",
                     wait=False,
-                    cancel_reason=CancelReason.TIMEOUT,
+                    cancel_reason=CancelReason.TASK_TIMEOUT,
                 )
             # In-flight Git finalize is detached bookkeeping; do not race
             # it with mark_fork_failed or let it flip this result later.
@@ -1932,8 +1932,8 @@ async def post_console_chat_task(
             return
         if not atask.done():
             timed_out = True
-            running.cancel_reason = CancelReason.TIMEOUT.value
-            atask.cancel(CancelReason.TIMEOUT.value)
+            running.cancel_reason = CancelReason.TASK_TIMEOUT.value
+            atask.cancel(CancelReason.TASK_TIMEOUT.value)
 
     guard_task = asyncio.create_task(_timeout_guard())
 

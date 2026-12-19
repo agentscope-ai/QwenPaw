@@ -635,6 +635,8 @@ class Runtime:
             detail = "The tool call was cancelled by the user."
         elif cancel_reason == "timeout":
             detail = "The tool call was cancelled due to timeout."
+        elif cancel_reason == "task_timeout":
+            detail = "The tool call was cancelled because the task timed out."
         elif cancel_reason == "agent":
             detail = "The tool call was cancelled by the agent."
         elif cancel_reason == "shutdown":

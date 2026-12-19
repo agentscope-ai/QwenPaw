@@ -84,8 +84,9 @@ def _tool_text_response(text: str) -> ToolChunk:
 def _cooperative_cancel_response(tool_name: str) -> ToolChunk | None:
     """Return an ERROR result for a coordinator-owned single-tool cancel.
 
-    A parent task cancellation means the whole agent turn is stopping and
-    must keep propagating ``CancelledError``.  A cooperative cancellation
+    A parent task cancellation, including a task-level timeout, means the
+    whole agent turn is stopping and must keep propagating
+    ``CancelledError``.  A cooperative cancellation
     raised by ``cancellable_wait`` has no pending task cancellation, so it is
     safe to expose it as a normal tool error and let the agent loop continue.
     """
