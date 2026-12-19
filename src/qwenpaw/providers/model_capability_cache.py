@@ -32,11 +32,17 @@ logger = logging.getLogger(__name__)
 class _CacheEntry:
     """A learned value paired with the monotonic time it was set."""
 
-    __slots__ = ("value", "set_at")
+    __slots__ = ("value", "set_at", "ttl_seconds")
 
-    def __init__(self, value: Any, set_at: float) -> None:
+    def __init__(
+        self,
+        value: Any,
+        set_at: float,
+        ttl_seconds: float | None,
+    ) -> None:
         self.value = value
         self.set_at = set_at
+        self.ttl_seconds = ttl_seconds
 
 
 class ModelCapabilityCache:
@@ -57,6 +63,9 @@ class ModelCapabilityCache:
         ``rejects_video`` (bool):
             The endpoint rejects video input while other media can remain
             supported.
+        ``rejects_video_account`` (str):
+            HMAC fingerprint for an account whose video input is temporarily
+            unavailable.
     """
 
     _instance: ModelCapabilityCache | None = None
@@ -74,22 +83,36 @@ class ModelCapabilityCache:
                     cls._instance = cls()
         return cls._instance
 
-    def learn(self, model_key: str, capability: str, value: Any) -> None:
-        """Record a learned capability for *model_key*."""
+    def learn(
+        self,
+        model_key: str,
+        capability: str,
+        value: Any,
+        *,
+        ttl_seconds: float | None = None,
+        log: bool = True,
+    ) -> None:
+        """Record a learned capability, optionally with a custom TTL."""
         now = time.monotonic()
         with self._data_lock:
             bucket = self._learned.setdefault(model_key, {})
             existing = bucket.get(capability)
             if existing is not None and existing.value == value:
                 existing.set_at = now
+                existing.ttl_seconds = ttl_seconds
                 return
-            bucket[capability] = _CacheEntry(value=value, set_at=now)
-            logger.info(
-                "Learned capability for %s: %s=%r",
-                model_key,
-                capability,
-                value,
+            bucket[capability] = _CacheEntry(
+                value=value,
+                set_at=now,
+                ttl_seconds=ttl_seconds,
             )
+            if log:
+                logger.info(
+                    "Learned capability for %s: %s=%r",
+                    model_key,
+                    capability,
+                    value,
+                )
 
     def get(
         self,
@@ -105,9 +128,14 @@ class ModelCapabilityCache:
             entry = bucket.get(capability)
             if entry is None:
                 return default
-            if CAPABILITY_CACHE_TTL_SECONDS > 0:
+            ttl_seconds = (
+                entry.ttl_seconds
+                if entry.ttl_seconds is not None
+                else CAPABILITY_CACHE_TTL_SECONDS
+            )
+            if ttl_seconds > 0:
                 age = time.monotonic() - entry.set_at
-                if age >= CAPABILITY_CACHE_TTL_SECONDS:
+                if age >= ttl_seconds:
                     del bucket[capability]
                     if not bucket:
                         self._learned.pop(model_key, None)
