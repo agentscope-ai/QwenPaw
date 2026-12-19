@@ -58,6 +58,16 @@ def _clone_with_overrides(obj: Any, **overrides: Any) -> Any:
     return SimpleNamespace(**data)
 
 
+def _normalize_nullable_usage(usage: Any) -> None:
+    """Default null counters before strict model completion events consume them."""
+    if usage is None:
+        return
+    if usage.input_tokens is None:
+        usage.input_tokens = 0
+    if usage.output_tokens is None:
+        usage.output_tokens = 0
+
+
 def _sanitize_tool_call(tool_call: Any) -> Any | None:
     """Normalize a tool call for parser safety, or drop it if unusable."""
     if not hasattr(tool_call, "index"):
@@ -952,12 +962,13 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
         response,
         audio_format=f"wav",
     ):
-        """Preserve cache counters omitted by the base SDK parser."""
+        """Normalize nullable token usage and preserve provider cache counters."""
         parsed = super()._parse_completion_response(
             start_datetime,
             response,
             audio_format,
         )
+        _normalize_nullable_usage(parsed.usage)
         cache_usage(
             parsed.usage,
             getattr(response, f"usage", None),
@@ -979,6 +990,7 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
             start_datetime=start_datetime,
             response=sanitized_response,
         ):
+            _normalize_nullable_usage(parsed.usage)
             cache_usage(
                 parsed.usage,
                 sanitized_response.raw_usage,
