@@ -102,11 +102,9 @@ def _wait_for_task_notification(
         messages = body.get("messages")
         assert isinstance(messages, list), body
         has_notification = any(
-            "<task-notification>" in serialized
-            and task_id in serialized
+            "<task-notification>" in serialized and task_id in serialized
             for serialized in (
-                json.dumps(message, ensure_ascii=False)
-                for message in messages
+                json.dumps(message, ensure_ascii=False) for message in messages
             )
         )
         if has_notification and body.get("status") == "idle":
