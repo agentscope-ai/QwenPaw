@@ -815,3 +815,98 @@ class TestConversationOverrides:
         )
         current = await handler._show_current_model(context)
         assert "Model: `selected`" in current
+
+    async def test_model_inherit_cannot_clear_a_parent_chat(
+        self,
+        handler,
+        context,
+    ):
+        context.args = {"_raw_args": "inherit"}
+        context.payload = {
+            "request_context": {
+                "_spawn_subagent": True,
+                "parent_session_id": "parent",
+            },
+        }
+        manager = context.workspace.chat_manager
+        chat = manager.get_chat.return_value
+        chat.session_id = "parent"
+        chat.user_id = context.user_id
+        manager.set_session_model = AsyncMock()
+        await handler.handle(context)
+        manager.set_session_model.assert_not_awaited()
+
+    async def test_model_inherit_without_saved_selection_keeps_thinking(
+        self,
+        handler,
+        context,
+    ):
+        context.args = {"_raw_args": "inherit"}
+        manager = context.workspace.chat_manager
+        chat = manager.get_chat.return_value
+        chat.session_id = context.session_id
+        chat.user_id = context.user_id
+        chat.meta = {
+            "runtime_context": {"thinking": {"model": {"level": "high"}}},
+        }
+        manager.set_session_model = AsyncMock()
+        result = await handler.handle(context)
+        assert "already" in result
+        manager.set_session_model.assert_not_awaited()
+
+
+@pytest.mark.parametrize("channel", ["feishu", "console"])
+async def test_model_inherit_recovers_only_the_current_chat(
+    handler,
+    tmp_path,
+    channel,
+):
+    """Exercise the command adapter and persisted chat settings together."""
+    from qwenpaw.app.chats.manager import ChatManager
+    from qwenpaw.app.chats.repo import JsonChatRepository
+    from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
+    from qwenpaw.runtime.builtin_commands import _make_control_adapter
+    from qwenpaw.services.session_thinking import apply_session_thinking
+
+    path = tmp_path / "chats.json"
+    manager = ChatManager(repo=JsonChatRepository(path))
+    default = ModelSlotConfig(provider_id="active", model="default")
+    config = AgentProfileConfig(
+        id="default",
+        name="Agent",
+        active_model=default,
+    )
+    ctx = SimpleNamespace(
+        workspace=SimpleNamespace(config=config, chat_manager=manager),
+        session_id="shared",
+        agent_id="default",
+        request=SimpleNamespace(channel=channel, user_id="owner"),
+    )
+    stale = {"provider_id": "disabled", "model": "old"}
+    for user in ("owner", "other"):
+        chat = await manager.get_or_create_chat("shared", user, channel)
+        await manager.set_session_model(chat.id, stale)
+
+    command = _make_control_adapter(handler, "model")
+    shown = await command.handler(ctx, "")
+    assert "/model inherit" in shown.content[0].text
+    result = await command.handler(ctx, "inherit")
+    assert "agent default" in result.content[0].text
+
+    # Reload from disk so an in-memory config change cannot pass this test.
+    reloaded = ChatManager(repo=JsonChatRepository(path))
+    ctx.workspace.chat_manager = reloaded
+    with patch.object(ProviderManager, "get_instance") as get_manager:
+        get_manager.return_value.get_provider.return_value.enabled = True
+        resolved = await apply_session_thinking(ctx, config)
+    assert resolved.active_model == default
+    assert config.active_model == default
+    other_id = await reloaded.get_chat_id_by_session(
+        "shared",
+        channel,
+        "other",
+    )
+    other = await reloaded.get_chat(other_id)
+    assert other.meta["runtime_context"]["model"] == stale
+    again = await command.handler(ctx, "inherit")
+    assert "already" in again.content[0].text

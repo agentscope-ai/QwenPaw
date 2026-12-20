@@ -700,6 +700,7 @@ Commands for managing and switching AI models. These commands execute directly w
 | `/model -h` or `/model help`     | Show help information                            | ✅   |
 | `/model list`                    | List all available models                        | ✅   |
 | `/model <provider>:<model>`      | Change the agent default model                   | ✅   |
+| `/model inherit`                 | Use the agent default for this conversation      | ✅   |
 | `/model reset`                   | Reset to global default model                    | ✅   |
 | `/model info <provider>:<model>` | Show detailed information about a specific model | ✅   |
 
@@ -752,6 +753,8 @@ Manage and switch AI models for the current agent.
 `/model` - Show current active model
 `/model list` - List all available models
 `/model <provider>:<model>` - Switch to specified model
+`/model inherit` - Use the agent default for this conversation and clear its saved model and thinking preferences
+
 `/model reset` - Reset to global default model
 `/model info <provider>:<model>` - Show model information
 `/model help` or `/model -h` - Show this help message
@@ -847,6 +850,14 @@ The new agent default will be used for subsequent messages that inherit it.
 ```
 
 > 💡 **Tip**: Model changes only affect the current agent. Other agents continue using their configured models.
+
+---
+
+### /model inherit - Use the Agent Default for This Conversation
+
+If the provider saved for a conversation is disabled or removed, send `/model inherit` in that conversation. The command works without calling the selected model, including in messaging channels.
+
+This clears the conversation's saved model and thinking preferences. Future messages follow the agent default, which may use a different provider. An explicit model on a request still takes precedence. Other conversations and the agent configuration stay unchanged.
 
 ---
 

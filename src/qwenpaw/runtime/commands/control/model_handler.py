@@ -42,6 +42,7 @@ class ModelCommandHandler(BaseControlCommandHandler):
     - Show help: /model -h, /model --help, /model help
     - List all models: /model list
     - Switch model: /model <provider_id>:<model_id>
+    - Clear the conversation override: /model inherit
     - Reset to global default: /model reset
     - Show model info: /model info <provider_id>:<model_id>
 
@@ -50,6 +51,7 @@ class ModelCommandHandler(BaseControlCommandHandler):
         /model -h
         /model list
         /model openai:gpt-4o
+        /model inherit
         /model reset
         /model info anthropic:claude-3-5-sonnet-20241022
     """
@@ -74,6 +76,8 @@ class ModelCommandHandler(BaseControlCommandHandler):
             return self._show_help()
         elif args_str.lower() == "list":
             return await self._list_models(context)
+        elif args_str.lower() == "inherit":
+            return await self._inherit_model(context)
         elif args_str.lower() == "reset":
             return await self._reset_model(context)
         elif args_str.lower() == "info":
@@ -104,6 +108,8 @@ class ModelCommandHandler(BaseControlCommandHandler):
             "`/model` - Show current active model\n\n"
             "`/model list` - List all available models\n\n"
             "`/model <provider>:<model>` - Switch to specified model\n\n"
+            "`/model inherit` - Use the agent default for this conversation "
+            "and clear its saved model and thinking preferences\n\n"
             "`/model reset` - Reset to global default model\n\n"
             "`/model info <provider>:<model>` - Show model information\n\n"
             "`/model help` or `/model -h` - Show this help message\n\n"
@@ -183,15 +189,48 @@ class ModelCommandHandler(BaseControlCommandHandler):
 
         return await run_sync_io(_resolve_agent_or_global)
 
+    @staticmethod
+    async def _inherit_model(context: ControlContext) -> str:
+        """Clear only this user's saved conversation selection."""
+        chat = await get_session_chat(context)
+        # Reads can inherit a parent session or use an unscoped lookup.
+        # Neither is a valid target for a persistent change.
+        if (
+            chat is None
+            or not context.user_id
+            or chat.user_id != context.user_id
+            or chat.session_id != context.session_id
+        ):
+            return "Could not identify your current conversation."
+        runtime = (chat.meta or {}).get("runtime_context") or {}
+        if runtime.get("model") is None:
+            return "This conversation already inherits the agent default."
+        updated = await context.workspace.chat_manager.set_session_model(
+            chat.id,
+            None,
+        )
+        if updated is None:
+            return "Conversation no longer exists. No settings were changed."
+        return (
+            "Cleared this conversation's saved model and thinking preferences. "
+            "Future messages inherit the agent default unless a request "
+            "specifies a model."
+        )
+
     async def _override_notice(self, context: ControlContext) -> str:
         """Explain why an agent-default update cannot replace an override."""
         selected, source = await self._conversation_model(context)
         if selected is None:
             return ""
+        hint = (
+            " Use `/model inherit` to clear this conversation's selection."
+            if source == "session override"
+            else ""
+        )
         return (
             f"\n\nThis conversation keeps its {source}: "
             f"`{selected.provider_id}:{selected.model}`. "
-            "The agent default applies to conversations that inherit it."
+            f"The agent default applies to conversations that inherit it.{hint}"
         )
 
     async def _show_current_model(self, context: ControlContext) -> str:
@@ -212,11 +251,19 @@ class ModelCommandHandler(BaseControlCommandHandler):
                 "then use `/model <provider>:<model>` to select one."
             )
 
-        return (
+        summary = (
             f"**Current Model** ({source})\n\n"
             f"Provider: `{active_model.provider_id}`\n"
-            f"Model: `{active_model.model}` ✓"
+            f"Model: `{active_model.model}`"
         )
+        if source == "session override":
+            return (
+                f"{summary}\n\n"
+                "If this model is unavailable, use `/model inherit` to "
+                "clear this conversation's saved model and thinking "
+                "preferences and use the agent default."
+            )
+        return f"{summary} ✓"
 
     async def _list_models(self, context: ControlContext) -> str:
         """List all available providers and models.

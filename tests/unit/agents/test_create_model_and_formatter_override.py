@@ -557,6 +557,7 @@ async def test_saved_session_model_on_disabled_provider_keeps_raising(
         match=(
             f"Provider 'default-provider' is disabled; "
             f"choose another model for agent 'agent-1'"
+            r".*?/model inherit"
         ),
     ):
         model_factory.create_model_and_formatter(

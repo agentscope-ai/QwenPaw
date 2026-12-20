@@ -699,6 +699,7 @@ skill。
 | `/model -h` 或 `/model help`     | 显示帮助信息           | ✅   |
 | `/model list`                    | 列出所有可用模型       | ✅   |
 | `/model <provider>:<model>`      | 修改 Agent 默认模型    | ✅   |
+| `/model inherit`                 | 当前会话恢复跟随 Agent | ✅   |
 | `/model reset`                   | 重置为全局默认模型     | ✅   |
 | `/model info <provider>:<model>` | 显示指定模型的详细信息 | ✅   |
 
@@ -751,6 +752,8 @@ Manage and switch AI models for the current agent.
 `/model` - Show current active model
 `/model list` - List all available models
 `/model <provider>:<model>` - Switch to specified model
+`/model inherit` - Use the agent default for this conversation and clear its saved model and thinking preferences
+
 `/model reset` - Reset to global default model
 `/model info <provider>:<model>` - Show model information
 `/model help` or `/model -h` - Show this help message
@@ -846,6 +849,14 @@ The new agent default will be used for subsequent messages that inherit it.
 ```
 
 > 💡 **提示**：模型切换只影响当前 Agent，其他 Agent 继续使用各自配置的模型。
+
+---
+
+### `/model inherit` - 当前会话恢复跟随 Agent 默认模型
+
+如果当前会话选用的模型服务商已被禁用或移除，可以直接在该会话中发送 `/model inherit`。这条命令无需调用原模型，在飞书等消息渠道中也能使用。
+
+命令会清除本会话保存的模型和思考偏好。后续消息将使用 Agent 默认模型，服务商可能随之改变。单次请求中明确指定的模型仍然优先。其他会话和 Agent 配置保持不变。
 
 ---
 

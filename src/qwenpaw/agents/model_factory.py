@@ -2746,7 +2746,7 @@ class _AgentModelSettings:
     """Model routing settings loaded for one agent."""
 
     model_slot: Any = None
-    explicit_model_slot: bool = False
+    model_source: str | None = None
     retry_config: RetryConfig | None = None
     rate_limit_config: RateLimitConfig | None = None
     fallback_slots: list[Any] = field(default_factory=list)
@@ -2774,10 +2774,7 @@ def _load_agent_model_settings(
         settings.model_slot = agent_config.active_model
         source_getter = getattr(agent_config, f"active_model_source", None)
         model_source = source_getter() if callable(source_getter) else None
-        settings.explicit_model_slot = model_source in {
-            f"request",
-            f"session",
-        }
+        settings.model_source = model_source
         settings.thinking_level = getattr(
             agent_config,
             "thinking_level",
@@ -3018,7 +3015,7 @@ def _resolve_effective_model_slot(
     agent_slot: Any,
     agent_label: str,
     is_hub: bool,
-    allow_disabled_fallback: bool = True,
+    model_source: str | None = None,
 ) -> tuple[Any, Any, Any]:
     """Resolve the effective model slot and provider before builder dispatch.
 
@@ -3040,13 +3037,19 @@ def _resolve_effective_model_slot(
         if is_hub and model_slot and model_slot.provider_id == PROVIDER_ID:
             return model_slot, None, None
 
+    recovery = (
+        " Use /model inherit to clear this conversation's saved model "
+        "and thinking preferences and use the agent default."
+        if model_source == "session" and not explicit
+        else ""
+    )
     if not is_complete_model_slot(model_slot):
-        raise ProviderError(message=f"No active model configured")
+        raise ProviderError(message=f"No active model configured{recovery}")
 
     provider = manager.get_provider(model_slot.provider_id)
     if provider is None:
         raise ProviderError(
-            message=f"Provider '{model_slot.provider_id}' not found.",
+            message=f"Provider '{model_slot.provider_id}' not found.{recovery}",
         )
     if provider.enabled:
         return model_slot, provider, None
@@ -3055,11 +3058,11 @@ def _resolve_effective_model_slot(
     # provider disabled after selection. Fall back to the global default
     # instead of failing every request, while keeping explicit per-request
     # and saved session model selections strict.
-    if explicit or not allow_disabled_fallback:
+    if explicit or model_source in {"request", "session"}:
         raise ProviderError(
             message=(
                 f"Provider '{model_slot.provider_id}' is disabled; "
-                f"choose another model for agent '{agent_label}'"
+                f"choose another model for agent '{agent_label}'{recovery}"
             ),
         )
 
@@ -3143,7 +3146,7 @@ def create_model_and_formatter(
         agent_slot=settings.model_slot,
         agent_label=agent_id or f"default",
         is_hub=is_hub,
-        allow_disabled_fallback=not settings.explicit_model_slot,
+        model_source=settings.model_source,
     )
 
     if provider is None:
