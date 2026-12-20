@@ -1602,6 +1602,84 @@ async def _call_fork_api(
         return {"error": str(exc)}
 
 
+_detached_fork_submissions: set[asyncio.Task] = set()
+
+
+def _finish_detached_fork_submission(task: asyncio.Task) -> None:
+    """Observe a late submission error when the caller is already gone."""
+    _detached_fork_submissions.discard(task)
+    if not task.cancelled() and (error := task.exception()) is not None:
+        logger.warning(
+            "Background fork submission failed after cancellation",
+            exc_info=error,
+        )
+
+
+async def _submit_background_fork(
+    request_payload: dict,
+    current_agent_id: str,
+    timeout: Optional[int],
+    worktree_path: str,
+    worktree_branch: str,
+    fork_scope_id: str,
+) -> ToolChunk:
+    """Submit once and record the acknowledgement under the original scope."""
+    from ..fork_project import bind_fork_task, mark_fork_failed
+
+    result = await asyncio.to_thread(
+        submit_agent_chat_task,
+        None,
+        request_payload,
+        current_agent_id,
+        int(DEFAULT_AGENT_API_TIMEOUT),
+        timeout,
+    )
+    text = format_background_submission_text(
+        result,
+        request_payload["session_id"],
+    )
+    if not worktree_path:
+        return _tool_text_response(text)
+
+    # Only an explicit refusal establishes that no worker was admitted.
+    # A transport error or missing ID does not justify retrying the POST.
+    if result.get("error"):
+        await asyncio.to_thread(
+            mark_fork_failed,
+            worktree_path,
+            worktree_branch,
+            reason="Background fork submission rejected",
+            expected_scope=fork_scope_id or None,
+        )
+        return _tool_text_response(text)
+
+    task_id = result.get("task_id")
+    if not task_id:
+        return _tool_text_response(text)
+
+    await asyncio.to_thread(
+        bind_fork_task,
+        worktree_path,
+        worktree_branch,
+        str(task_id),
+        expected_scope=fork_scope_id or None,
+    )
+    # The console hook is primary. Finalization is idempotent if both run.
+    asyncio.create_task(
+        _watch_background_fork_finalize(
+            str(task_id),
+            worktree_path,
+            worktree_branch,
+            timeout=_watchdog_timeout_from_submit_result(result),
+            expected_scope=fork_scope_id or None,
+        ),
+    )
+    return _tool_text_response(
+        f"{text}\n\n[FORK_BRANCH: {worktree_branch}]"
+        "\nWorktree cleanup is not automatic in background mode.",
+    )
+
+
 async def _spawn_forked_subagent(
     task: str,
     current_agent_id: str,
@@ -1644,7 +1722,6 @@ async def _spawn_forked_subagent(
 
     from ..fork_project import (
         FORK_WORKER_COMMIT_PROTOCOL,
-        bind_fork_task,
         finalize_fork_worktree_or_fail,
         get_active_fork_scope,
         mark_fork_failed,
@@ -1707,47 +1784,26 @@ async def _spawn_forked_subagent(
     }
 
     if background:
-        result = await asyncio.to_thread(
-            submit_agent_chat_task,
-            None,
+        submission = _submit_background_fork(
             request_payload,
             current_agent_id,
-            int(DEFAULT_AGENT_API_TIMEOUT),
-            # Explicit budget as-is; omit None so /chat/task applies default.
             timeout,
+            worktree_path,
+            worktree_branch,
+            fork_scope_id,
         )
-        task_id = result.get("task_id") if isinstance(result, dict) else None
-        if worktree_path and task_id:
-            await asyncio.to_thread(
-                bind_fork_task,
-                worktree_path,
-                worktree_branch,
-                str(task_id),
-                expected_scope=fork_scope_id or None,
-            )
-            # Poller fallback if the console completion hook is unavailable.
-            # finalize_fork_worktree is claim/idempotent so overlapping
-            # console-hook / check_agent_task paths are safe.
-            asyncio.create_task(
-                _watch_background_fork_finalize(
-                    str(task_id),
-                    worktree_path,
-                    worktree_branch,
-                    timeout=_watchdog_timeout_from_submit_result(result),
-                    expected_scope=fork_scope_id or None,
-                ),
-            )
-        submission_text = format_background_submission_text(
-            result,
-            fork_session_id,
-        )
-        if worktree_path:
-            submission_text += (
-                f"\n\n[FORK_BRANCH: {worktree_branch}]"
-                "\nWorktree cleanup is not automatic in "
-                "background mode."
-            )
-        return _tool_text_response(submission_text)
+        if not worktree_path:
+            return await submission
+
+        # Cancelling the waiter cannot stop a POST running in a thread.
+        # Keep its response handling alive without delaying cancellation.
+        pending = asyncio.create_task(submission)
+        try:
+            return await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            _detached_fork_submissions.add(pending)
+            pending.add_done_callback(_finish_detached_fork_submission)
+            raise
 
     wait_seconds = _foreground_wait_seconds(timeout)
 
