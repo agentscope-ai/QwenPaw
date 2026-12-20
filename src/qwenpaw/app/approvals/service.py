@@ -336,7 +336,7 @@ class ApprovalService:
 
         Args:
             scope: how widely an APPROVED call should be remembered
-                (EXACT vs SIMILAR). Stashed on ``pending.scope`` so the
+                (ONCE, EXACT or SIMILAR). Stashed on ``pending.scope`` so the
                 governance consumer can pick the rule target. ``None`` is
                 treated as EXACT. Ignored for non-APPROVED decisions.
             actor: caller identity used by policies stricter than ``AGENT``.

@@ -2,6 +2,7 @@
 """Plugin loader for discovering and loading plugins."""
 
 import asyncio
+import copy
 import inspect
 import json
 import logging
@@ -6313,4 +6314,7 @@ def _manifest_as_dict(manifest: PluginManifest) -> Dict[str, Any]:
         ]
     if manifest.extensions:
         result["extensions"] = manifest.model_dump(mode="json")["extensions"]
-    return result
+    # register() may add runtime entries, such as SDK tool settings under
+    # meta["tools"]. Copy so they never reach the parsed manifest, which
+    # reinstall and update compare against plugin.json.
+    return copy.deepcopy(result)

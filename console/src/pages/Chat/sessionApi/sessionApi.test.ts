@@ -10,6 +10,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 vi.mock("@agentscope-ai/chat", () => ({}));
 
 import sessionApi, { __test__ as T } from "./index";
+import {
+  captureLiveTurn,
+  captureResumedTurn,
+  hasPendingLiveTurn,
+  reconcileHistorySnapshot,
+  preserveLiveBubbleIds,
+  historyPagingId,
+} from "../chatHistoryRefresh";
+import { projectTurnTimeline } from "../steerTimeline";
 import api, { type ChatHistory, type ChatSpec } from "../../../api";
 import { chatApi } from "../../../api/modules/chat";
 import { createSdkSessionAdapter } from "../sdkSessionAdapter";
@@ -1419,6 +1428,7 @@ describe("buildUserCard", () => {
       }) as never,
     );
     expect(card.id).toBe("fixed-id");
+    expect(card.cards?.[0].data.input[0].id).toBeUndefined();
     expect(card.role).toBe("user");
     expect(card.cards![0].code).toBe("AgentScopeRuntimeRequestCard");
     expect(card.cards![0].data.created_at).toBeGreaterThan(0);
@@ -1456,6 +1466,9 @@ describe("history bubble identity", () => {
       "stored-user-1",
       "stored-user-2",
     ]);
+    expect(
+      messages.map((bubble) => bubble.cards?.[0].data.input[0].id),
+    ).toEqual(["stored-user-1", "stored-user-2"]);
     expect(T.mergeHistoryMessages(messages, nextPage)).toHaveLength(2);
   });
 
@@ -1948,3 +1961,201 @@ it.each(["running", "canceled", "failed", "completed"])(
     ).toEqual(["steer-2", "steer-3"]);
   },
 );
+
+describe("issue 9071 phase2: handoff identity regression", () => {
+  const raw = (id: string, role: string, turn = 1, extra = {}) => ({
+    id,
+    role,
+    content: [{ type: "text", text: "same text" }],
+    metadata: {
+      qwenpaw_transcript_position: {
+        turn_id: `client:r${turn}`,
+        turn_seq: turn,
+        ordinal: role === "user" ? 0 : 1,
+      },
+      qwenpaw_client_message_id: `r${turn}`,
+      ...extra,
+    },
+  });
+  const livePair = () => {
+    const pair = T.convertMessages([raw("u1", "user"), raw("a1", "assistant")]);
+    pair[0].id = "local-user";
+    pair[1].id = "local-reply";
+    return pair.map((m) => ({ ...m, history: false }));
+  };
+
+  it("keeps four bubbles without alignment; aligned live reply acquires history ownership", () => {
+    const live = livePair();
+    const saved = T.convertMessages(
+      [raw("u1", "user"), raw("a1", "assistant")],
+      true,
+    );
+    expect(T.mergeHistoryMessages(saved, live)).toHaveLength(4);
+    const aligned = preserveLiveBubbleIds(live, saved);
+    const merged = T.mergeHistoryMessages(aligned, live);
+    expect(merged).toHaveLength(2);
+    expect(merged[1]).toMatchObject({ id: "local-reply", history: true });
+    expect(
+      merged.filter((m) => !(m as { history?: boolean }).history),
+    ).not.toContainEqual(expect.objectContaining({ id: "local-reply" }));
+    expect(historyPagingId(aligned[0])).toBe("u1");
+    live[1].cards![0].data.status = "in_progress";
+    live[1].msgStatus = "generating";
+    captureResumedTurn(live, {});
+    const reconciled = reconcileHistorySnapshot(live, saved);
+    expect(reconciled).toHaveLength(2);
+    expect(reconciled[1]).toBe(live[1]);
+    expect(historyPagingId(reconciled[0])).toBe("u1");
+  });
+
+  it("projects one steer leaf twice under distinct response parents in assistant-only overlap", () => {
+    const steer = raw("steer-1", "user", 1, {
+      input_kind: "steer",
+      client_message_id: "s1",
+      qwenpaw_transcript_position: {
+        turn_id: "client:r1",
+        turn_seq: 1,
+        ordinal: 2,
+      },
+    });
+    const saved = T.convertMessages([raw("a1", "assistant"), steer], true);
+    const live = [{ ...saved[0], id: "local-reply", history: false }];
+    const aligned = preserveLiveBubbleIds(live, saved);
+    expect(aligned[0].id).toBe("local-reply");
+    const merged = T.mergeHistoryMessages(saved, live);
+    const receipt = {
+      turn_id: "client:r1",
+      client_message_id: "s1",
+      user_message_id: "steer-1",
+      content: [],
+      append_seq: 1,
+      revision: 2,
+      status: "applied",
+    };
+    const leaves = merged.flatMap((m) =>
+      projectTurnTimeline(m.cards![0].data.output, [receipt], "client:r1")
+        .filter((r) => r.kind === "user")
+        .map((r) => ({ parent: m.id, id: r.messageId })),
+    );
+    expect(leaves).toHaveLength(2); // Negative control: the old union duplicates parents.
+    live[0].cards![0].data.status = "in_progress";
+    live[0].msgStatus = "generating";
+    captureResumedTurn(live, {});
+    const reconciled = reconcileHistorySnapshot(live, saved);
+    expect(reconciled).toHaveLength(1);
+    expect(reconciled[0]).toBe(live[0]);
+    expect(
+      projectTurnTimeline(
+        reconciled[0].cards![0].data.output,
+        [receipt],
+        "client:r1",
+      ).filter((row) => row.kind === "user"),
+    ).toHaveLength(1);
+  });
+
+  it("keeps empty failed response beside its user in a complete snapshot", () => {
+    const saved = T.convertMessages(
+      [
+        raw("u1", "user", 1, { qwenpaw_turn_state: { status: "failed" } }),
+        raw("u2", "user", 2),
+        raw("a2", "assistant", 2),
+      ],
+      true,
+    );
+    expect(saved.map((m) => m.id)).toEqual([
+      "u1",
+      "history-turn:client:r1",
+      "u2",
+      "history-turn:client:r2",
+    ]);
+    expect(saved[1].cards![0].data.output).toEqual([]);
+    // A generic carry-over append would move the failed card after turn 2.
+    const pendingFailure = { ...saved[1], id: "local-failed", history: false };
+    const carried = T.mergeHistoryMessages(
+      saved.filter((_, i) => i !== 1),
+      [pendingFailure],
+    );
+    expect(carried.map((m) => m.id)).toEqual([
+      "u1",
+      "u2",
+      "history-turn:client:r2",
+      "local-failed",
+    ]);
+  });
+
+  it("full legacy snapshots replace cleanly but repeated fragment-style merge accumulates wire IDs", () => {
+    const snapshot = (version: number) =>
+      T.convertMessages(
+        [
+          {
+            id: `wire-u${version}`,
+            role: "user",
+            content: "same text",
+            metadata: { original_id: "old-user" },
+          },
+          {
+            id: `wire-a${version}`,
+            role: "assistant",
+            content: "same text",
+            metadata: { original_id: "old-reply" },
+          },
+        ],
+        true,
+      );
+    const first = snapshot(1),
+      second = snapshot(2),
+      third = snapshot(3);
+    expect(first.map((m) => m.id)).toEqual(second.map((m) => m.id));
+    expect(third[1].cards![0].data.output).toHaveLength(1);
+    const combined = T.mergeHistoryMessages(
+      T.mergeHistoryMessages(first, second),
+      third,
+    );
+    expect(combined[1].cards![0].data.output).toHaveLength(3);
+    const replaced = reconcileHistorySnapshot(
+      reconcileHistorySnapshot(first, second),
+      third,
+    );
+    expect(replaced[1].cards![0].data.output).toHaveLength(1);
+  });
+
+  it("latest complete snapshot is bounded while retaining all local terminal turns is not", () => {
+    const all = Array.from({ length: 12 }, (_, n) =>
+      T.convertMessages([
+        raw(`u${n + 1}`, "user", n + 1),
+        raw(`a${n + 1}`, "assistant", n + 1),
+      ]),
+    ).flat();
+    const latest = all.slice(-10);
+    expect(latest).toHaveLength(10);
+    expect(T.mergeHistoryMessages(latest, all)).toHaveLength(24);
+    expect(reconcileHistorySnapshot(all, latest)).toHaveLength(10);
+    let previous: typeof all = [];
+    for (let n = 1; n <= 100; n += 1) {
+      const pair = T.convertMessages([
+        raw(`u${n}`, "user", n),
+        raw(`a${n}`, "assistant", n),
+      ]);
+      const cards = pair[1].cards;
+      pair[1].cards = [];
+      pair[1].msgStatus = "generating";
+      captureLiveTurn(pair, pair[0].cards![0].data.input[0], `r${n}`, {});
+      pair[1].cards = cards;
+      pair[1].msgStatus = "finished";
+      previous.push(...pair);
+      const snapshot = T.convertMessages(
+        Array.from({ length: Math.min(n, 5) }, (_, i) => {
+          const turn = n - Math.min(n, 5) + i + 1;
+          return [
+            raw(`u${turn}`, "user", turn),
+            raw(`a${turn}`, "assistant", turn),
+          ];
+        }).flat(),
+        true,
+      );
+      previous = reconcileHistorySnapshot(previous, snapshot);
+      expect(hasPendingLiveTurn(previous)).toBe(false);
+      expect(previous).toHaveLength(Math.min(n, 5) * 2);
+    }
+  });
+});

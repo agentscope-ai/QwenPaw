@@ -8,6 +8,7 @@ import {
 } from "@agentscope-ai/chat";
 import {
   DeferredHistoryContent,
+  EagerHistoryContent,
   HostRequestCard,
   HostResponseCard,
 } from "./HostBubbles";
@@ -189,6 +190,141 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   vi.unstubAllGlobals();
+});
+
+describe("response rendering continuity", () => {
+  let callbacks: IntersectionObserverCallback[];
+  beforeEach(() => {
+    callbacks = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(callback: IntersectionObserverCallback) {
+          callbacks.push(callback);
+        }
+        observe() {}
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(
+      ({ content }) => <span>{content}</span>,
+    );
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  function response(history: boolean, status: string, steer = false) {
+    const output = [
+      {
+        id: "continuity-answer",
+        type: "message",
+        role: "assistant",
+        status,
+        content: [{ type: "text", text: "already rendered answer" }],
+        metadata: { qwenpaw_history: history, after_user_message_id: "u1" },
+      },
+    ];
+    if (steer)
+      output.unshift({
+        ...output[0],
+        id: "continuity-steer",
+        role: "user",
+        content: [{ type: "text", text: "steer instruction" }],
+      });
+    return {
+      id: "continuity-response",
+      status,
+      output,
+      metadata: {
+        turn_id: "continuity-turn",
+        steer_scope: "continuity-scope",
+        initial_user_message_id: "u1",
+        qwenpaw_history: history,
+        steer_receipts_loaded: true,
+      },
+    };
+  }
+
+  function card(data: ReturnType<typeof response>, id = "continuity-response") {
+    return provider(<HostResponseCard id={id} data={data as never} />);
+  }
+
+  it.each([
+    [false, "completed"],
+    [true, "completed"],
+    [false, "canceled"],
+    [true, "canceled"],
+  ] as const)(
+    "keeps rendered text at terminal (steer=%s, status=%s)",
+    (steer, status) => {
+      const view = render(card(response(false, "in_progress", steer)));
+      expect(screen.getByText("already rendered answer")).toBeInTheDocument();
+      view.rerender(card(response(true, status, steer)));
+      expect(screen.getByText("already rendered answer")).toBeInTheDocument();
+    },
+  );
+
+  it("renders an assistant-only historical fragment when generation resumes", () => {
+    const view = render(card(response(true, "completed")));
+    expect(screen.queryByText("already rendered answer")).toBeNull();
+    view.rerender(card(response(true, "in_progress")));
+    expect(screen.getByText("already rendered answer")).toBeInTheDocument();
+    view.rerender(card(response(true, "completed")));
+    expect(screen.getByText("already rendered answer")).toBeInTheDocument();
+  });
+
+  it.each(["message", "turn", "unmount"])(
+    "resets live rendering for a new %s identity",
+    (identity) => {
+      const view = render(card(response(false, "in_progress")));
+      expect(screen.getByText("already rendered answer")).toBeInTheDocument();
+      const saved = response(true, "completed");
+      if (identity === "turn") saved.metadata.turn_id = "another-turn";
+      if (identity === "unmount") view.rerender(provider(null));
+      view.rerender(
+        card(saved, identity === "message" ? "another-response" : undefined),
+      );
+      expect(screen.queryByText("already rendered answer")).toBeNull();
+      act(() =>
+        callbacks.forEach((callback) =>
+          callback(
+            [{ isIntersecting: true } as IntersectionObserverEntry],
+            {} as IntersectionObserver,
+          ),
+        ),
+      );
+      expect(screen.getByText("already rendered answer")).toBeInTheDocument();
+    },
+  );
+
+  it.each([false, true])("keeps cold history deferred (steer=%s)", (steer) => {
+    render(card(response(true, "completed", steer)));
+    expect(screen.queryByText("already rendered answer")).toBeNull();
+    act(() =>
+      callbacks.forEach((callback) =>
+        callback(
+          [{ isIntersecting: true } as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        ),
+      ),
+    );
+    expect(screen.getByText("already rendered answer")).toBeInTheDocument();
+  });
+
+  it("inherits eager history rendering from its parent", () => {
+    render(
+      provider(
+        <EagerHistoryContent>
+          <HostResponseCard
+            id="continuity-response"
+            data={response(true, "completed") as never}
+          />
+        </EagerHistoryContent>,
+      ),
+    );
+    expect(screen.getByText("already rendered answer")).toBeInTheDocument();
+    expect(callbacks).toHaveLength(0);
+  });
 });
 
 describe("merged host bubbles behavior", () => {

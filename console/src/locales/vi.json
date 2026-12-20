@@ -1305,6 +1305,7 @@
     "runtimeRestartFailed": "Không thể khởi động lại môi trường"
   },
   "chat": {
+    "recoveryExhausted": "Đã dừng tự động kết nối lại sau nhiều lần thất bại. Hãy tải lại trang để thử lại.",
     "fork": "Tạo nhánh",
     "forkTitle": "Tạo nhánh từ lượt này?",
     "forkDescription": "Cuộc trò chuyện độc lập mới sẽ bao gồm lượt này và tất cả các lượt trước đó.",
@@ -1325,6 +1326,8 @@
     },
     "historyLoadFailed": "Không thể tải cuộc trò chuyện. Vui lòng thử lại.",
     "routeNotFound": "Cuộc trò chuyện này không khả dụng hoặc đã bị xóa.",
+    "routeNotFoundTitle": "Cuộc trò chuyện không tồn tại hoặc đã bị xóa",
+    "routeNotFoundDescription": "Bạn có thể bắt đầu tác vụ mới hoặc chọn cuộc trò chuyện khác từ thanh bên.",
     "routeAmbiguous": "Liên kết này khớp với nhiều cuộc trò chuyện. Hãy mở cuộc trò chuyện từ thanh bên.",
     "newTask": "Tác vụ mới",
     "newChat": "Cuộc trò chuyện mới",
@@ -3660,6 +3663,8 @@
     "remarkPlaceholder": "Nhập ghi chú (tùy chọn)",
     "requireMention": "Yêu cầu nhắc @bot",
     "requireMentionTooltip": "Chỉ trả lời tin nhắn nhóm khi được nhắc tên trực tiếp",
+    "ignoreMentionAll": "Bỏ qua @mọi người",
+    "ignoreMentionAllTooltip": "Khi bật, tin nhắn nhóm nhắc đến tất cả thành viên sẽ bị bỏ qua nếu không nhắc trực tiếp đến bot.",
     "selectToOperate": "Chọn mục để thao tác",
     "selectedCount": "Đã chọn {{count}}",
     "settings": "Cài đặt",

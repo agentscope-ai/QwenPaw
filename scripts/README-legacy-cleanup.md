@@ -1,89 +1,124 @@
-# Offline cleanup of legacy migration states
+# Legacy migration recovery and offline maintenance
 
-New migrations retain only the final turn's actual runtime state. Earlier turns
-remain available for viewing and search, but cannot be forked. New turns created
-after migration are unaffected. This script reclaims obsolete states in a
-single-conversation database whose legacy migration has already completed.
-It does not change the schema or delete legacy JSON files, the global
-`history.db`, or other backups.
+New legacy migrations keep display/search history and only the final runtime
+anchor. Earlier imported turns cannot be forked; normal turns created after
+migration retain their fork states. No database schema change is required.
 
-## Usage
+## Online recovery
 
-Run from the repository root using a QwenPaw Python environment with the current
-code installed. Target an individual conversation database, not `catalog.db` or
-the global `history.db`. Quote paths containing spaces. Process one database at
-a time.
+Accessing an incomplete migrated conversation joins its shared migration task.
+If no migration is running, the task validates the legacy sources, drains old
+catalog leases, deletes the failed transcript and its sidecars, atomically publishes an
+initialized replacement, and runs the normal migration again. The catalog
+mapping remains registered during recovery. The storage ID, chat ID,
+session/user/channel identity and channel binding remain unchanged.
+
+There is no startup database scan and no backup. Original legacy JSON, history
+and binding sources remain untouched. Missing/corrupt sources, conflicting
+identities, real post-import revisions or unrecoverable provider bindings cause
+an error before deletion. An active migration is awaited, not deleted. A failed
+attempt is reported once; the next access can retry after the cause is fixed.
+
+## Unified offline cleanup, migration and recovery
+
+The cleanup script accepts either a conversation DB path or a workspace with
+an explicit conversation selection. Workspace mode chooses migration, recovery
+or cleanup from each conversation's recorded state.
+
+Run with the updated QwenPaw Python environment from the repository root. Pass
+an actual agent workspace, not a parent containing several agents. Targets
+come from `chats.json` and the catalog, including catalog-only ACP sessions. Stop every service using this workspace before applying changes.
 
 ```bash
-# Preview only by default; no data is deleted.
-python scripts/cleanup_legacy_sessions.py "/absolute/path/to/chat.db"
+# Read-only preview of one conversation.
+python scripts/cleanup_legacy_sessions.py \
+  --workspace "/absolute/path/to/workspace" --chat-id "chat-id"
 
-# Stop QwenPaw and all other processes accessing this database first.
-# --offline confirms that you have stopped them; it does not stop services.
-python scripts/cleanup_legacy_sessions.py "/absolute/path/to/chat.db" \
-  --apply --offline --backup "/absolute/path/to/chat.before-cleanup.db"
+# Apply to one conversation; no backup is created.
+python scripts/cleanup_legacy_sessions.py \
+  --workspace "/absolute/path/to/workspace" --chat-id "chat-id" \
+  --apply --offline
+
+# Select a catalog-only conversation, such as an ACP session.
+python scripts/cleanup_legacy_sessions.py \
+  --workspace "/absolute/path/to/workspace" --storage-id "storage-id" \
+  --apply --offline
+
+# Explicitly inspect and process all recorded conversations serially.
+python scripts/cleanup_legacy_sessions.py \
+  --workspace "/absolute/path/to/workspace" --all --apply --offline
 ```
 
-You can also use `python -m qwenpaw.app.chats.legacy_cleanup` with the same
-arguments. The backup directory must exist, and the backup file must not exist.
-The script never overwrites an existing file.
+The module entry point is `python -m qwenpaw.app.chats.legacy_maintenance`.
+`--offline` acknowledges downtime; it does not stop services. The maintenance
+lock excludes another maintenance script, not the app itself. Concurrent service
+processes writing the same workspace are not supported by this operation.
 
-Allow enough disk space for a full backup, SQLite VACUUM temporary files, and the
-WAL. Space requirements depend on the database size and filesystem; do not budget
-only for the expected size after cleanup.
+Actions:
 
-## Cleanup scope and validation
+- Unmigrated conversation: migrate using the online implementation.
+- Incomplete migration: delete disposable import storage and migrate again.
+- Completed migration: reclaim obsolete approximate revisions and compact.
+- Native conversation without a legacy source: skip.
+- Invalid or unavailable source/identity: report the error and continue the batch.
 
-- Reject unsupported databases, incomplete migrations, missing final migration
-  anchors, running turns, and failed integrity or foreign key checks.
-- Recheck after acquiring the SQLite writer lock. Create and validate a backup
-  using the SQLite backup API, including committed WAL data. Do not simply copy
-  the main database file, which could omit WAL contents.
-- Retire only `migration_approximate` revisions that precede the final migration
-  anchor and are not the current state. Preserve the final migration anchor and
-  normal revisions created after migration.
-- Preserve revision metadata, parent chains, and original events. Append
-  retirement events to the existing `event_log`, and remove the corresponding
-  turn bindings and state components. Projection rebuilding recognizes these
-  events and does not restore the retired bindings.
-- Collect candidate objects and context nodes only from retired components.
-  Preserve objects and ancestor chains still referenced by other components,
-  events, context descriptors, or nodes outside the candidate set.
-- Before committing, reread all retained runtime states and compare their
-  digests, verify current runtime consistency, and run integrity and foreign key
-  checks. Commit logical deletion and retirement events in the same transaction.
-- After committing, run VACUUM, an integrity check, and a WAL checkpoint. Report
-  the main database size in bytes before and after cleanup. If WAL data remains,
-  the previewed main-file size does not represent the conversation's total disk
-  usage. The byte difference is not an exact estimate of logical data reclaimed.
-  Backup files continue to occupy disk space.
+Codex-bound migrations requiring native turn-history recovery need the online
+backend runtime. The standalone script reports this before deleting anything;
+open that conversation in the app to migrate it. Already completed Codex
+migrations can still be reclaimed offline. Qoder source recovery uses the same
+existing migration logic as online access.
 
-After cleanup, keep using a version of the application that includes this change.
-An unchanged schema does not mean older application versions understand
-retirement events.
+The stored channel is preserved exactly: ACP uses `""`, not `console` or
+`acp`. Conflicting ChatSpec/catalog identities are reported, not merged.
 
-## Failure handling and recovery
+Preview and execution both check surviving provider bindings against the
+failed import before reporting it recoverable. Execution rechecks under the
+reset owner before deletion. Preview releases each JSON snapshot after its
+conversation is checked instead of retaining the online migration cache.
+Preview does not initialize writable catalog services. Orphan legacy files with
+no registered chat identity are not guessed or automatically registered.
+Results include action, elapsed time, DB+WAL sizes and success/error per chat.
+A batch with any error exits nonzero. No message bodies are included in reports.
 
-1. **Backup failure or failure before commit:** The cleanup transaction rolls
-   back, and the original state remains available. A failure may leave an empty
-   or incomplete backup file; its existence alone does not prove that the backup
-   succeeded. Fix the cause and retry with a new backup path.
-2. **VACUUM/checkpoint failure or interruption after commit:** Logical cleanup
-   may already have succeeded. SQLite transaction guarantees still protect the
-   database, but the file may not have shrunk. Keep the application offline,
-   preview the database, and rerun with a new backup path. Already retired
-   revisions are skipped, but compaction still runs.
-3. **Restoring the state before cleanup:** Keep services stopped. First preserve
-   the current database and its `-wal`/`-shm` files for investigation. Validate
-   the backup with `PRAGMA integrity_check` and `PRAGMA foreign_key_check`, then
-   restore the verified backup to the original path. Do not pair the restored
-   database with an old WAL. The operator must explicitly perform this recovery;
-   the script never automatically restores an older backup.
-4. **Services have resumed and new data has been written:** Do not overwrite the
-   database with the old backup, as that would discard data created after
-   cleanup. Stop services and preserve the current state before deciding how to
-   recover.
+## Cleanup of an individual completed database
 
-Delete backups manually once they are no longer needed. The script returns a
-nonzero exit code on failure. Do not run failure retries as an online maintenance
-job.
+The same script also retains the positional DB-path mode for completed
+migrations, without a backup parameter:
+
+```bash
+python scripts/cleanup_legacy_sessions.py "/absolute/path/to/chat.db"
+python scripts/cleanup_legacy_sessions.py "/absolute/path/to/chat.db" \
+  --apply --offline
+```
+
+Target the conversation database, not `transcript_catalog.db` or the shared
+legacy `history.db`. The module is `qwenpaw.app.chats.legacy_cleanup`.
+
+Cleanup checks integrity, foreign keys, migration completion, final anchor and
+running turns. It retires only obsolete `migration_approximate` revisions before
+the final anchor, preserves current state and normal revisions, and conservatively
+collects unreferenced content. Retained-state digests are checked before commit.
+The existing retirement events prevent projection rebuilds from restoring old
+fork boundaries. VACUUM and checkpoint reclaim physical space afterward.
+
+## Failure and retry
+
+- Failure before cleanup commit rolls back the transaction.
+- Compaction failure reports `cleanup committed; compaction incomplete`.
+  Keep services stopped and rerun; already retired states are skipped, while
+  compaction is retried. Allow space for SQLite VACUUM temporary files and WAL.
+- Interrupted incomplete-migration removal can leave a catalog mapping without
+  its main DB. Recovery validates the source and finishes removal, including
+  sidecars, before initializing a replacement in `<storage>.db.migrating`.
+  The replacement is closed (checkpointing its WAL) before an atomic rename
+  publishes it. Initialization/publication failure leaves the formal DB absent
+  or fully initialized; the next retry removes abandoned staging files.
+- Deletion waits for an active reset. The deletion API records its existing
+  durable deletion owner before draining migration tasks, preventing new imports
+  from starting while files are staged. Mapping rollback preserves the session.
+- Interrupted reimport leaves another incomplete migration; the next access or
+  maintenance execution starts again from the surviving source.
+- Once completion is recorded, accesses use the new state without reimporting.
+
+No backup or rollback copy is produced. Keep using an application version that
+understands migration retirement events after cleanup.

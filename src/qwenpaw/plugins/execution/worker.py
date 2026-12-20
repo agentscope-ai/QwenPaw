@@ -370,14 +370,15 @@ async def _prepare_component(
     if accepted != {"accepted": True}:
         raise boot.BootstrapError("HELLO_REJECTED", "evidence rejected")
     if mode == "audit":
-        if (
-            boot._hash_code_root(Path(packet["code_root"]))
-            != packet["source_revision"]
-        ):
-            raise boot.BootstrapError(
-                "SOURCE_REVISION_MISMATCH",
-                "source mismatch",
-            )
+        if packet.get("verify_source_digest", True):
+            if (
+                boot._hash_code_root(Path(packet["code_root"]))
+                != packet["source_revision"]
+            ):
+                raise boot.BootstrapError(
+                    "SOURCE_REVISION_MISMATCH",
+                    "source mismatch",
+                )
         return None
     packet["dependency_versions"] = dict(snapshot.versions)
     diagnostics.mark("driver_verify")
