@@ -476,8 +476,11 @@ cd ..
 mkdir -p src/qwenpaw/console
 cp -R console/dist/. src/qwenpaw/console/
 
+# Nâng cấp pip (bắt buộc để cài đặt phụ thuộc cho plugin)
+python -m pip install --upgrade "pip>=26.2.2"
+
 # Cài đặt gói Python
-pip install -e .
+python -m pip install -e .
 ```
 
 - **Dev** (kiểm thử, định dạng): `pip install -e ".[dev,test,full]"`

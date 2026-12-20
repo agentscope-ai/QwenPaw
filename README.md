@@ -471,8 +471,11 @@ cd ..
 mkdir -p src/qwenpaw/console
 cp -R console/dist/. src/qwenpaw/console/
 
+# Upgrade pip (required for plugin dependency installation)
+python -m pip install --upgrade "pip>=26.2.2"
+
 # Install Python package
-pip install -e .
+python -m pip install -e .
 ```
 
 - **Dev** (tests, formatting): `pip install -e ".[dev,test,full]"`

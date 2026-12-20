@@ -109,9 +109,15 @@ def _require_installer_version(
     )
     if not match or tuple(map(int, match[1].split("."))) < minimum:
         version = ".".join(map(str, minimum))
+        if name == "pip":
+            hint = (
+                f'Run "{command[0]}" -m pip install --upgrade '
+                f'"pip>={version}", or update QwenPaw Desktop.'
+            )
+        else:
+            hint = f"Upgrade {name} or update QwenPaw Desktop."
         raise RuntimeError(
-            f"Unsafe {name} at {command[0]}; requires >= {version}. "
-            "Upgrade this installer or update QwenPaw Desktop.",
+            f"Unsafe {name} at {command[0]}; requires >= {version}. {hint}",
         )
     return True
 

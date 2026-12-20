@@ -497,8 +497,13 @@ def test_dependency_installer_security_versions(
     if safe:
         check()
     else:
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError) as exc_info:
             check()
+        if tool == "pip":
+            assert str(exc_info.value).endswith(
+                'Run "chosen-python" -m pip install --upgrade '
+                '"pip>=26.2.2", or update QwenPaw Desktop.',
+            )
     assert calls == [expected]
 
 

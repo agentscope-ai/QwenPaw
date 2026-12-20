@@ -478,8 +478,11 @@ cd ..
 mkdir -p src/qwenpaw/console
 cp -R console/dist/. src/qwenpaw/console/
 
+# Обновите pip, необходимый для установки зависимостей плагинов
+python -m pip install --upgrade "pip>=26.2.2"
+
 # Установите Python-пакет
-pip install -e .
+python -m pip install -e .
 ```
 
 - **Разработка** (тесты, форматирование): `pip install -e ".[dev,test,full]"`

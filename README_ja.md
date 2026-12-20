@@ -477,8 +477,11 @@ cd ..
 mkdir -p src/qwenpaw/console
 cp -R console/dist/. src/qwenpaw/console/
 
+# プラグインの依存関係のインストールに必要な pip をアップグレード
+python -m pip install --upgrade "pip>=26.2.2"
+
 # Python パッケージのインストール
-pip install -e .
+python -m pip install -e .
 ```
 
 - **開発**（テスト、フォーマット）: `pip install -e ".[dev,test,full]"`

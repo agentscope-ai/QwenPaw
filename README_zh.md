@@ -471,8 +471,11 @@ cd ..
 mkdir -p src/qwenpaw/console
 cp -R console/dist/. src/qwenpaw/console/
 
+# 升级插件依赖安装所需的 pip
+python -m pip install --upgrade "pip>=26.2.2"
+
 # 安装 Python 包
-pip install -e .
+python -m pip install -e .
 ```
 
 - **开发**（测试、格式化）：`pip install -e ".[dev,test,full]"`
