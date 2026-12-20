@@ -119,8 +119,13 @@ class ConversationEventStore:
         self._conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
         try:
             # On exFAT the first schema write can change the file's inode.
-            self._conn.execute("PRAGMA journal_mode=WAL")
+            # Validate existing databases before changing their journal mode.
+            empty = self._conn.execute("PRAGMA page_count").fetchone()[0] == 0
+            if empty:
+                self._conn.execute("PRAGMA journal_mode=WAL")
             initialize_database(self._conn)
+            if not empty:
+                self._conn.execute("PRAGMA journal_mode=WAL")
         except BaseException:
             self._conn.close()
             self._closed = True
