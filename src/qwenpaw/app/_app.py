@@ -1079,6 +1079,11 @@ def get_doctor_runtime():
 app.include_router(runtime_router)
 
 
+# The chat composer requests these on mount. Match them before FastAPI
+# prepares the remaining API routers on their first visit.
+app.include_router(tool_calls_router, prefix="/api")
+app.include_router(coding_mode_router, prefix="/api")
+app.include_router(loops_router, prefix="/api")
 app.include_router(api_router, prefix="/api")
 app.include_router(platform_callback_router)
 app.include_router(platform_runtime_router)
@@ -1103,19 +1108,11 @@ app.include_router(browser_chrome_ws_router, prefix="/api")
 app.include_router(browser_chrome_status_router, prefix="/api")
 register_builtin_control_links()
 
-app.include_router(tool_calls_router, prefix="/api")
-
 # Approval router: /api/approval/approve, /api/approval/deny, etc.
 app.include_router(approval_router, prefix="/api")
 
-# Coding Mode router: /api/coding-mode
-app.include_router(coding_mode_router, prefix="/api")
-
 # Advisor Mode router: /api/advisor-mode
 app.include_router(advisor_mode_router, prefix="/api")
-
-# Loops router: /api/loops
-app.include_router(loops_router, prefix="/api")
 
 # Agent-scoped router: /api/agents/{agentId}/chats, etc.
 agent_scoped_router = create_agent_scoped_router()

@@ -138,6 +138,9 @@ function DesktopContent({
     const frame = requestAnimationFrame(() => {
       preload = requestAnimationFrame(() => {
         void loadConsole().catch(() => undefined);
+        // Load the initial route while the host starts. ChatRouteGate still
+        // controls when the page mounts and resolves the selected session.
+        void import("../pages/Chat/index").catch(() => undefined);
       });
     });
     return () => {
