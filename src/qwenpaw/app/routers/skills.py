@@ -76,6 +76,7 @@ from ...security.skill_scanner import SkillScanError
 from ...utils.io_utils import rename_or_copy_directory
 from ..inbox_store import append_event as append_inbox_event
 from ..utils import check_upload_size, schedule_agent_reload
+from .market import wait_for_market_ready
 
 logger = logging.getLogger(__name__)
 
@@ -1379,6 +1380,7 @@ async def start_install_from_hub(
     request_body: HubInstallRequest,
     request: Request,
 ) -> HubInstallTask:
+    await wait_for_market_ready(request)
     workspace_dir = await _request_workspace_dir(request)
     task = HubInstallTask(
         bundle_url=request_body.bundle_url,
@@ -1650,7 +1652,9 @@ async def upload_skill_pool_zip(
 @router.post("/pool/import")
 async def import_skill_pool_from_hub(
     body: HubInstallRequest,
+    request: Request,
 ) -> dict[str, Any]:
+    await wait_for_market_ready(request)
     try:
         result = await import_pool_skill_from_hub(
             bundle_url=body.bundle_url,

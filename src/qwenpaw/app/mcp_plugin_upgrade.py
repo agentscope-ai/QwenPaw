@@ -1170,7 +1170,7 @@ async def prepare_startup_plugins(
         return result
     await loader.load_all_plugins(
         configs=_root_plugins(root),
-        types=["channel", "memory", "hub"],
+        types=["channel", "memory"],
         capabilities=["drivers"],
         activate=False,
     )

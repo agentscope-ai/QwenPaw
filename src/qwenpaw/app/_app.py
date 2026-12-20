@@ -558,7 +558,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     async def _background_startup():  # pylint: disable=too-many-statements
         try:
             # ---- Plugin System (phase 1: startup-critical plugins) ----
-            # Channels, memory backends and Hubs register before readiness.
+            # Workspaces need channels, memory backends and drivers at startup.
             logger.debug("Initializing plugin system...")
 
             from ..config.utils import get_plugins_dir
@@ -676,7 +676,6 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
             logger.debug(
                 "Phase 1: workspace plugins registered and providers activated",
             )
-            app.state.market_ready.set()
 
             def _mark_core_agents_ready(_results: dict[str, bool]) -> None:
                 """Publish readiness after the core agent phase."""
@@ -710,14 +709,15 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 name="qwenpaw-provider-catalog-sync",
             )
 
-            # Phase 2: load remaining plugins (channel plugins already
-            # loaded — load_plugin skips them automatically)
+            # Phase 2 registers Hub providers alongside the remaining plugins.
+            # Only market consumers need to wait for the full provider list.
             plugin_configs = load_config(get_config_path()).plugins
             loaded_plugins = await plugin_loader.load_all_plugins(
                 configs=plugin_configs,
                 activate=False,
                 exclude=deferred_providers,
             )
+            app.state.market_ready.set()
             app.state.pawapp_scan_pending = False
             logger.debug(
                 f"Loaded {len(loaded_plugins)} plugin(s) with "

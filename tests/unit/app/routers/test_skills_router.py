@@ -21,7 +21,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 from qwenpaw.app.routers import skills as skills_module
@@ -90,8 +90,6 @@ def test_list_skills_returns_workspace_specs(client, patch_get_agent):
 
 
 def test_list_skills_404_when_agent_lookup_fails(client):
-    from fastapi import HTTPException
-
     with patch(
         "qwenpaw.app.agent_context.get_agent_for_request",
         new=AsyncMock(
@@ -153,6 +151,34 @@ def test_list_pool_skills_returns_pool_specs(client):
 # ---------------------------------------------------------------------------
 # Hub install lifecycle
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "handler",
+    [
+        skills_module.start_install_from_hub,
+        skills_module.import_skill_pool_from_hub,
+    ],
+)
+async def test_direct_install_waits_for_market_failure(app, handler):
+    app.state.market_ready = asyncio.Event()
+    request = Request({"type": "http", "app": app})
+    body = skills_module.HubInstallRequest(
+        bundle_url="https://example.invalid/skill",
+        provider_key="custom-hub",
+    )
+    with patch.object(skills_module, "import_pool_skill_from_hub") as fetch:
+        task = asyncio.create_task(handler(body, request))
+        await asyncio.sleep(0)
+        assert not task.done()
+        app.state.market_startup_failed = True
+        app.state.market_ready.set()
+        with pytest.raises(HTTPException) as exc:
+            await asyncio.wait_for(task, timeout=5)
+        assert exc.value.status_code == 503
+        fetch.assert_not_awaited()
+        assert not skills_module._hub_install_tasks
 
 
 def test_start_install_registers_task_and_returns_id(
