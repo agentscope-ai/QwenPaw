@@ -17,7 +17,14 @@ export function toDisplayUrl(url: string): string {
   if (!url) return "";
   if (url.startsWith("http://") || url.startsWith("https://")) return url;
   if (url.startsWith("data:")) return url;
-  if (url.startsWith("file://")) url = url.replace("file://", "");
+  if (url.startsWith("file://")) {
+    url = url.slice("file://".length);
+    try {
+      url = decodeURIComponent(url);
+    } catch {
+      // Keep legacy file URLs containing malformed percent escapes usable.
+    }
+  }
   return chatApi.filePreviewUrl(url.startsWith("/") ? url : `/${url}`);
 }
 

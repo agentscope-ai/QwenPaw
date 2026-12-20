@@ -74,6 +74,13 @@ describe("toDisplayUrl (tool card shared utils)", () => {
     expect(chatApi.filePreviewUrl).toHaveBeenCalledWith("/uploads/img.png");
   });
 
+  it("decodes a file:// URI exactly once before preview encoding", () => {
+    expect(toDisplayUrl("file:///tmp/a%20b%2520.txt")).toBe(
+      "http://localhost:8000/tmp/a b%20.txt",
+    );
+    expect(chatApi.filePreviewUrl).toHaveBeenCalledWith("/tmp/a b%20.txt");
+  });
+
   it("resolves an already-rooted backend path through the preview endpoint", () => {
     expect(toDisplayUrl("/uploads/img.png")).toBe(
       "http://localhost:8000/uploads/img.png",

@@ -64,7 +64,16 @@ export const chatApi = {
     if (!filename) return "";
     if (filename.startsWith("http://") || filename.startsWith("https://"))
       return filename;
-    const cleaned = filename.replace(/^\/+/, "");
+    // Input is a raw filesystem path. Escape each segment exactly once so
+    // literal `%`, `#`, and `?` survive the browser/ASGI round trip.
+    const cleaned = filename
+      .replace(/^\/+/, "")
+      .split("/")
+      .map((segment) =>
+        // `:` is valid in a path segment and existing Windows paths use it.
+        encodeURIComponent(segment).replace(/%3A/gi, ":"),
+      )
+      .join("/");
     const path = `${FILES_PREVIEW}/${cleaned}`;
     const url = getApiUrl(path);
 
