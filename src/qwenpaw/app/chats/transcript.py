@@ -109,8 +109,9 @@ class TranscriptStore(SteerStoreMixin):
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
         try:
-            initialize_database(self._conn)
+            # On exFAT the first schema write can change the file's inode.
             self._conn.execute("PRAGMA journal_mode=WAL")
+            initialize_database(self._conn)
             if storage_id is None:
                 row = self._conn.execute(
                     "SELECT storage_id FROM transcript_sessions LIMIT 1",
