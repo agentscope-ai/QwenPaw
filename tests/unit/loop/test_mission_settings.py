@@ -111,3 +111,53 @@ async def test_start_mission_persists_editable_defaults(tmp_path) -> None:
     assert config["source_project_dir"] == str(tmp_path)
     assert config["workspace_dir"] == str(tmp_path / "agent-workspace")
     assert config["mission_run_dir"] == str(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "git_context",
+    [
+        {"git_installed": True, "is_git_repo": True},
+        {"git_installed": True, "is_git_repo": False},
+        {"git_installed": False},
+    ],
+)
+def test_mission_worktree_instructions(git_context) -> None:
+    prompt = build_master_prompt(
+        loop_dir="/state",
+        source_project_dir="/source",
+        agent_id="agent",
+        git_context=git_context,
+    )
+    worker = prompt.split("## Worker Instructions (include")[1].split(
+        "## Verifier Instructions (include",
+    )[0]
+    assert "cd /source" not in prompt
+    assert "fork/<id>" in worker
+    assert "relative paths" in worker
+    assert "check it out or create from main" not in worker
+    assert "/state/prd.json" in worker
+    assert "/state/progress.txt" in worker
+    assert "git commit -am" not in prompt
+    assert "git add -A -- <story paths>" in worker
+    assert "git commit -m" in worker
+    assert "one story at a time" in prompt
+    assert "git init` in the loop directory" not in prompt
+
+
+def test_mission_merges_completed_forks_before_verification() -> None:
+    prompt = build_master_prompt(
+        loop_dir="/state",
+        source_project_dir="/source",
+        agent_id="agent",
+        git_context={"git_installed": True, "is_git_repo": True},
+    )
+    dispatch = prompt.index("spawn_subagent(task=worker_prompt, fork=True")
+    monitor = prompt.index("### 4. Monitor")
+    verify = prompt.index("spawn_subagent(task=verifier_prompt")
+    assert "[FORK_BRANCH:" in prompt[dispatch:monitor]
+    integration = prompt[monitor:verify]
+    assert "git merge --no-ff" in integration
+    assert "git merge-base --is-ancestor" in integration
+    assert "conflict" in integration
+    assert "Do not verify" in integration
+    assert "/source" in integration
