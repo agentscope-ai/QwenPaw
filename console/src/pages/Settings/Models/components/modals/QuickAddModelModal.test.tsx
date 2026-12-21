@@ -196,7 +196,10 @@ describe("QuickAddModelModal", () => {
       JSON.stringify(messageMocks.warning.mock.calls),
     );
     console.log("QAM_DIAG_OK", JSON.stringify(messageMocks.success.mock.calls));
-    console.log("QAM_DIAG_ADDMODEL", JSON.stringify(api.addModel.mock.calls));
+    console.log(
+      "QAM_DIAG_ADDMODEL",
+      JSON.stringify(vi.mocked(api.addModel).mock.calls),
+    );
 
     await waitFor(() => {
       expect(api.addModel).toHaveBeenCalledWith("openai", {
