@@ -211,6 +211,16 @@ def main() -> None:
         print(f"python-runtime already staged ({marker_value}); skipping")
         return
 
+    # Build-time escape hatch: allow the Dockerfile to point at a faster
+    # mirror of the very same official release asset when github.com is
+    # throttled. The resolved URL (and therefore the staged artifact) is
+    # otherwise unchanged.
+    url_override = os.environ.get(
+        "QWENPAW_PYTHON_BUILD_STANDALONE_URL", ""
+    ).strip()
+    if url_override:
+        url = url_override
+
     print(f"Staging standalone CPython {xy} for {triple}...")
     print(f"Downloading {url}")
 

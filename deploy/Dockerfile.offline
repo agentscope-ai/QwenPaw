@@ -1,45 +1,45 @@
-# QwenPaw offline-ready image with the Office / PDF toolchain preinstalled.
+# QwenPaw 2.3.1 "anonymous" offline image.
 #
-# The default `deploy/Dockerfile` stays lean: its docx/pptx/xlsx/pdf skills
-# install missing tools at task time (or fail if the container has no network).
-# This variant bakes the toolchain in, at the cost of a much larger image, so it
-# works in air-gapped / offline deployments or for workloads that edit documents
-# often.
+# Baseline: upstream tag v2.3.1 (48ed7eb7d51e12642b46d2e293d85363af9b828b).
+# Everything outside the explicitly marked blocks below is identical to
+# v2.3.1's deploy/Dockerfile, including its console-builder changes and the
+# plugins/protocol/mcp, plugins/provider and plugins/transcription copies.
+# Added on top of that baseline:
+#   * the current branch's Office / PDF offline toolchain (apt + npm + Python),
+#   * Typst: static CLI (/usr/local/bin/typst, sha256-pinned) plus the `typst`
+#     Python binding,
+#   * 公文字体 + Windows-style 黑体/宋体/Arial/Times New Roman installed via
+#     fontconfig; see deploy/fonts/README.md,
+#   * the current branch's deploy/entrypoint.sh (identical to v2.3.1's).
+#
+# No plugins are baked into this image: baked-plugin support was removed, so the
+# image ships only upstream QwenPaw code, and plugins must be installed at
+# runtime via the plugin manager. No authentication/config changes are made;
+# "anonymous" only names the image variant.
+#
+# Base images are the official ones, pulled directly (no ACR / aliyun mirror):
+#   node:22.23.4-slim                 (matches .nvmrc)
+#   ghcr.io/astral-sh/uv:0.13.4      (v2.3.1 requires uv >= 0.13.4)
 #
 # Build (from repo root):
-#   DOCKERFILE=deploy/Dockerfile.offline bash scripts/docker_build.sh qwenpaw:offline
-# or:
-#   docker build -f deploy/Dockerfile.offline \
-#     --build-arg QWENPAW_MANAGED_RUNTIME_BOUNDARY_VERSION=<version> \
-#     -t qwenpaw:offline .
+#   bash deploy/build-anonymous.sh
+# or manually:
+#   DOCKER_BUILDKIT=1 docker build -f deploy/Dockerfile.offline \
+#     --build-arg QWENPAW_MANAGED_RUNTIME_BOUNDARY_VERSION=2.3.1 \
+#     -t qwenpaw:2.3.1 .
 #
-# The 2.3.0-baseline offline image is built from a v2.3.0 checkout: that
-# checkout carries its own deploy/Dockerfile.offline whose shared layers track
-# v2.3.0's deploy/Dockerfile, plus the same font/Office additions and
-# deploy/build-anonymous.sh as the build entrypoint.
-#
-# 公文字体 (仿宋_GB2312 / 方正小标宋简体 / 楷体_GB2312) plus the Windows-style
-# 黑体/SimHei, 宋体/SimSun (+新宋体/NSimSun, SimSun-ExtB), Arial and
-# Times New Roman faces are installed with fontconfig; see
-# deploy/fonts/README.md.
-#
-# Keep this file in sync with `deploy/Dockerfile`: everything outside the
-# explicitly marked "Office / PDF toolchain" and "公文字体" blocks below must
-# stay identical. If that becomes a maintenance burden, the alternative is an
-# opt-in build arg in the default Dockerfile, which was intentionally avoided
-# here so the default image and its build cache are unaffected.
-#
-# Base images — override with --build-arg for environments without ACR access.
-ARG NODE_IMAGE=agentscope-registry.ap-southeast-1.cr.aliyuncs.com/agentscope/node:slim
-ARG UV_IMAGE=agentscope-registry.ap-southeast-1.cr.aliyuncs.com/agentscope/uv:latest
+ARG NODE_IMAGE=node:22.23.4-slim
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.4
 
 # -----------------------------------------------------------------------------
 # Stage 1: build console frontend (dist not committed in repo).
 # -----------------------------------------------------------------------------
-FROM ${NODE_IMAGE} AS console-builder
+FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS console-builder
 WORKDIR /app
 COPY console /app/console
-RUN cd /app/console && npm ci --include=dev && npm run build
+COPY src/qwenpaw/plugins/frontend /app/src/qwenpaw/plugins/frontend
+COPY plugins/bundle/computer-use/frontend/src/locale.ts /app/plugins/bundle/computer-use/frontend/src/locale.ts
+RUN cd /app/console && npm ci --include=dev && NODE_OPTIONS=--max-old-space-size=6144 npm run build
 
 # Alias for uv binary so COPY --from can reference a build-arg image.
 FROM ${UV_IMAGE} AS uv-src
@@ -52,6 +52,16 @@ FROM ${NODE_IMAGE}
 ARG QWENPAW_MANAGED_RUNTIME_BOUNDARY_VERSION
 LABEL io.qwenpaw.managed-runtime-boundary.version=\
 ${QWENPAW_MANAGED_RUNTIME_BOUNDARY_VERSION}
+
+# Fail the build when NODE_IMAGE does not match the repository runtime pin.
+COPY .nvmrc /tmp/qwenpaw-node-version
+RUN expected_version="v$(tr -d '[:space:]' < /tmp/qwenpaw-node-version)" \
+  && actual_version="$(node --version)" \
+  && if [ "${actual_version}" != "${expected_version}" ]; then \
+       echo "Node version mismatch: expected ${expected_version}, got ${actual_version}" >&2; \
+       exit 1; \
+     fi \
+  && rm /tmp/qwenpaw-node-version
 
 # ENV variables
 ENV NODE_ENV=production
@@ -69,10 +79,27 @@ ENV QWENPAW_ENABLED_CHANNELS=${QWENPAW_ENABLED_CHANNELS}
 
 ARG DEBIAN_FRONTEND=noninteractive
 
+# Optional mirror URL for the official python-build-standalone release asset.
+# Empty by default (the upstream script resolves the GitHub release URL).
+ARG PYTHON_STANDALONE_URL=""
+
+# Optional build-time apt mirror. By default the image keeps upstream's
+# official deb.debian.org sources. Set APT_MIRROR to a Debian mirror base
+# (for example http://mirrors.ustc.edu.cn) when the build network throttles
+# deb.debian.org. The original sources are restored at the end of the build,
+# so the resulting image keeps the upstream apt configuration.
+ARG APT_MIRROR=""
+RUN if [ -n "${APT_MIRROR}" ]; then \
+      cp /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list.d/debian.sources.official \
+      && sed -i "s#http://deb.debian.org/debian#${APT_MIRROR}/debian#g" /etc/apt/sources.list.d/debian.sources \
+      && echo "Using build-time apt mirror: ${APT_MIRROR}" \
+      && cat /etc/apt/sources.list.d/debian.sources; \
+    fi
+
 RUN apt-get update && apt-get install -y --fix-missing \
+    ca-certificates \
     curl  \
     python3  \
-    python3-pip  \
     python3-venv \
     build-essential  \
     libssl-dev  \
@@ -87,6 +114,7 @@ RUN apt-get update && apt-get install -y --fix-missing \
     fonts-wqy-zenhei \
     fonts-wqy-microhei \
     fontconfig \
+  && update-ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
   && apt-get clean
 
@@ -120,7 +148,9 @@ ENV PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 # Indicate running in container (used e.g. for Chromium --no-sandbox).
 ENV QWENPAW_RUNNING_IN_CONTAINER=1
-
+# Python packages live in the container layer. A replacement image needs
+# its own dependency check when it takes over an existing plugin data volume.
+ENV QWENPAW_LOCAL_MODEL_UPGRADE_MARKER=/app/.local-model-upgrade-checked
 
 # -----------------------------------------------------------------------------
 # BEGIN 字体 (公文 + Windows 常用字体), registered with fontconfig.
@@ -182,7 +212,7 @@ RUN install -d /usr/share/fonts/truetype/qwenpaw-gw \
 # END 字体.
 
 # -----------------------------------------------------------------------------
-# Office / PDF toolchain (system packages).
+# BEGIN Office / PDF toolchain (system packages) — current branch feature.
 # Preinstalled so the docx/pptx/xlsx/pdf skills never have to apt-install at
 # task time; see src/qwenpaw/agents/skills/{docx,pptx,xlsx,pdf}/SKILL.md for the
 # authoritative prerequisite list.
@@ -212,7 +242,54 @@ RUN apt-get update && apt-get install -y --fix-missing --no-install-recommends \
 
 
 # -----------------------------------------------------------------------------
-# Office / PDF toolchain (global npm packages).
+# BEGIN Typst (markup-based typesetting; PDF / PNG / SVG export).
+# Preinstalled so document-generation tasks work offline. Two independent
+# pieces:
+#   /usr/local/bin/typst   static musl binary from the official GitHub release
+#                          (no runtime libraries; `typst compile in.typ
+#                          out.pdf`, `typst watch`, `typst query`)
+#   typst (PyPI)           Python binding installed into the venv below; it
+#                          bundles its own compiler, so typst.compile() /
+#                          typst.query() / typst.eval() need neither the CLI
+#                          nor network access.
+# Typst discovers system fonts under /usr/share/fonts, so the 公文字体 block
+# above (仿宋 / 楷体 / 方正小标宋 / 黑体 / 宋体 / Arial / Times New Roman) is
+# usable from markup, e.g. `#set text(font: "SimSun")`.
+# The sha256 pins make a truncated or tampered download fail the build.
+# Override TYPST_VERSION / TYPST_BASE_URL to build from an internal mirror;
+# update the pins together with TYPST_VERSION.
+# -----------------------------------------------------------------------------
+ARG TYPST_VERSION=0.15.1
+ARG TYPST_BASE_URL=https://github.com/typst/typst/releases/download/v${TYPST_VERSION}
+RUN set -eux; \
+    case "$(dpkg --print-architecture)" in \
+      amd64) target=x86_64-unknown-linux-musl; \
+        sha256=a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c ;; \
+      arm64) target=aarch64-unknown-linux-musl; \
+        sha256=5aa8d74a3d906e60ea12a66ac2f37f8eef1b14cbad7182a745e393a10c23dcee ;; \
+      *) echo "typst: unsupported architecture $(dpkg --print-architecture)" >&2; \
+        exit 1 ;; \
+    esac; \
+    command -v xz >/dev/null 2>&1 || { \
+      apt-get update \
+      && apt-get install -y --no-install-recommends xz-utils \
+      && rm -rf /var/lib/apt/lists/* \
+      && apt-get clean; }; \
+    curl -fsSL --retry 3 -o /tmp/typst.tar.xz \
+      "${TYPST_BASE_URL}/typst-${target}.tar.xz"; \
+    echo "${sha256}  /tmp/typst.tar.xz" | sha256sum -c -; \
+    tar -xJf /tmp/typst.tar.xz -C /tmp "typst-${target}/typst"; \
+    install -m 0755 "/tmp/typst-${target}/typst" /usr/local/bin/typst; \
+    rm -rf /tmp/typst.tar.xz "/tmp/typst-${target}"; \
+    typst --version; \
+    printf '= typst\nbuild smoke test\n' > /tmp/typst-smoke.typ; \
+    typst compile /tmp/typst-smoke.typ /tmp/typst-smoke.pdf; \
+    head -c 4 /tmp/typst-smoke.pdf | grep -q '%PDF'; \
+    rm -f /tmp/typst-smoke.typ /tmp/typst-smoke.pdf
+# END Typst.
+
+# -----------------------------------------------------------------------------
+# BEGIN Office / PDF toolchain (global npm packages) — current branch feature.
 #   docx                  create .docx from scratch
 #   pptxgenjs             create .pptx from scratch
 #   pdf-lib, pdfjs-dist   create / modify / render PDFs from JavaScript
@@ -231,34 +308,55 @@ RUN npm install -g --no-fund --no-audit \
     react-dom \
     sharp \
   && npm cache clean --force
+# END Office / PDF toolchain (system + npm packages).
 
 WORKDIR ${WORKSPACE_DIR}
 
 # Keep Debian's Python for system services; use the desktop runtime for QwenPaw.
 COPY scripts/pack-tauri/stage_python_runtime.py /tmp/stage_python_runtime.py
-RUN python3 /tmp/stage_python_runtime.py \
+RUN QWENPAW_PYTHON_BUILD_STANDALONE_URL="${PYTHON_STANDALONE_URL}" \
+    python3 /tmp/stage_python_runtime.py \
     --dest /opt/qwenpaw-python --python-version 3.11 \
+  && /opt/qwenpaw-python/python/bin/python3 -m pip install --upgrade "pip>=26.2.2" \
+  && /opt/qwenpaw-python/python/bin/python3 -m pip install --upgrade "certifi>=2026.10.19" \
   && /opt/qwenpaw-python/python/bin/python3 -m venv /app/venv \
+  && /app/venv/bin/python -m pip install --upgrade "pip>=26.2.2" \
+  && /app/venv/bin/python -m pip install --upgrade "certifi>=2026.10.19" \
   && rm /tmp/stage_python_runtime.py
 ENV PATH="/app/venv/bin:$PATH"
 
 # Speed up Python package installation with uv. Copied early because the
 # office/PDF skill libraries below are installed into the venv before the app.
 COPY --from=uv-src /uv /bin/uv
+# Validate the binary, including when UV_IMAGE points at an internal mirror.
+RUN python -c 'import re, subprocess, sys; \
+    output = subprocess.check_output(["/bin/uv", "--version"], text=True); \
+    match = re.match(r"uv (\d+)\.(\d+)\.(\d+)(?:\s|$)", output); \
+    sys.exit(0 if match and tuple(map(int, match.groups())) >= (0, 13, 4) \
+    else "uv >= 0.13.4 is required")'
+
+# Optional build-time PyPI index. Defaults to the upstream official index;
+# set UV_INDEX_URL when the build network throttles files.pythonhosted.org.
+# Passed only to the install commands below, never persisted as an ENV.
+ARG UV_INDEX_URL="https://pypi.org/simple"
 
 # -----------------------------------------------------------------------------
-# Office / PDF toolchain (Python libraries).
+# BEGIN Office / PDF toolchain (Python libraries) — current branch feature.
 #   pypdf, pdfplumber, reportlab   PDF read/write, text+table extraction, creation
 #   openpyxl, pandas, xlrd         XLSX/XLS creation, editing and analysis
 #   python-docx, python-pptx       programmatic Office read/write
 #   markitdown[...]                text extraction (pptx/docx/xlsx read paths)
 #   pdf2image, pytesseract         OCR of scanned PDFs (backed by apt packages)
 #   lxml, defusedxml               XML handling for docx/pptx edit workflows
+#   typst                          Python binding to the Typst compiler
+#                                  (typst.compile / query / eval; see the
+#                                  Typst block above)
 # Installed *before* the app so the app's own pins win in the final resolve
 # (e.g. markitdown's magika pulls onnxruntime, and the app pins
 # onnxruntime<1.24).
 # -----------------------------------------------------------------------------
-RUN uv pip install --python /app/venv/bin/python --no-cache-dir \
+RUN UV_INDEX_URL="${UV_INDEX_URL}" \
+    uv pip install --python /app/venv/bin/python --no-cache-dir \
     pypdf \
     pdfplumber \
     reportlab \
@@ -271,11 +369,27 @@ RUN uv pip install --python /app/venv/bin/python --no-cache-dir \
     pdf2image \
     pytesseract \
     lxml \
-    defusedxml
+    defusedxml \
+    typst
+# END Office / PDF toolchain (Python libraries).
 
-COPY pyproject.toml setup.py README.md ./
+# BEGIN Typst (Python binding smoke test).
+# The wheel bundles its own compiler, so this needs neither the CLI nor network
+# access; it fails the build early when the binding is unusable.
+RUN python -c 'import typst; \
+    pdf = typst.compile(b"= typst\npython smoke test\n"); \
+    assert pdf.startswith(b"%PDF"), pdf[:8]; \
+    print("typst python binding ok:", len(pdf), "bytes")'
+# END Typst.
+
+COPY pyproject.toml setup.py MANIFEST.in README.md ./
+COPY scripts/pack ./scripts/pack
+COPY plugins/channel ./plugins/channel
 COPY src ./src
 COPY plugins/hub ./plugins/hub
+COPY plugins/protocol/mcp ./plugins/protocol/mcp
+COPY plugins/provider ./plugins/provider
+COPY plugins/transcription ./plugins/transcription
 COPY packages/qwenpawmail-mcp/src/qwenpawmail_mcp ./packages/qwenpawmail-mcp/src/qwenpawmail_mcp
 COPY website/public/docs/ ./src/qwenpaw/docs/
 # Inject console dist from build stage (repo does not commit dist).
@@ -289,9 +403,23 @@ COPY --from=console-builder /app/console/dist/ ./src/qwenpaw/console/
 # half-removed pkg_resources (module present, declare_namespace gone), which
 # raises an AttributeError the fallback does not catch — crashing the Feishu
 # channel. The pin keeps every environment in the known-good state.
-RUN uv pip install --python /app/venv/bin/python \
-    --no-cache-dir . "setuptools<82" && rm -rf ./build
+RUN UV_INDEX_URL="${UV_INDEX_URL}" \
+    uv pip install --python /app/venv/bin/python --no-cache-dir "setuptools<82" wheel -r scripts/pack/channel-contract-requirements.txt \
+    && python scripts/pack/validate_channel_contracts.py \
+    && python -c 'import setuptools.build_meta as b; b.build_wheel("/tmp/qwenpaw-wheel")' \
+    && set -- /tmp/qwenpaw-wheel/*.whl \
+    && UV_INDEX_URL="${UV_INDEX_URL}" \
+       uv pip install --python /app/venv/bin/python --no-cache-dir "$1[channels]" \
+    && rm -rf ./build /tmp/qwenpaw-wheel
 
+# No plugin is baked into this image. Do not add plugin archives here: the image
+# must stay limited to upstream QwenPaw plus the Office/PDF toolchain, and
+# plugins are installed at runtime through the plugin manager.
+
+# Restore the upstream apt sources if a build-time mirror was used.
+RUN if [ -f /etc/apt/sources.list.d/debian.sources.official ]; then \
+      mv /etc/apt/sources.list.d/debian.sources.official /etc/apt/sources.list.d/debian.sources; \
+    fi
 
 # QwenPaw app port (default 8088). Override at runtime with -e QWENPAW_PORT=3000.
 ENV QWENPAW_PORT=8088
