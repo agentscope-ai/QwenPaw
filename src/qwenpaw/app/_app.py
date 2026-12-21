@@ -514,6 +514,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     app.state.get_agent_by_id = _get_agent_by_id
 
     app.state.startup_ready = asyncio.Event()
+    app.state.market_requested = asyncio.Event()
     app.state.market_ready = asyncio.Event()
     app.state.market_startup_failed = False
     app.state.startup_time = startup_start_time
@@ -681,7 +682,9 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 "Phase 1: workspace plugins registered and providers activated",
             )
 
-            async def _register_markets() -> None:
+            async def _register_requested_markets() -> None:
+                await app.state.market_requested.wait()
+                await app.state.startup_ready.wait()
                 # SDK plugins can provide markets without being Hub plugins.
                 try:
                     await plugin_loader.load_all_plugins(
@@ -701,19 +704,24 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 logger.info(f"Core agents ready in {core_elapsed:.3f}s")
                 startup_display.mark_core_ready(core_elapsed)
                 app.state.startup_ready.set()
-                startup_tasks.create_task(_register_markets())
 
-            # Register markets alongside custom agents, before other plugins.
+            # Only an early market request should compete with the first chat.
             async with asyncio.TaskGroup() as startup_tasks:
+                early_markets = startup_tasks.create_task(
+                    _register_requested_markets(),
+                )
                 startup_results = (
                     await workspace_registry.start_all_configured_agents(
                         on_core_ready=_mark_core_agents_ready,
                         startup_display=startup_display,
                     )
                 )
-                if not app.state.startup_ready.is_set():
-                    # No core-ready callback if default is disabled or failed.
-                    await _register_markets()
+                if not (
+                    app.state.market_requested.is_set()
+                    and app.state.startup_ready.is_set()
+                ):
+                    # No demand or no core-ready callback. Use phase 2.
+                    early_markets.cancel()
             if startup_results.get("default") is False:
                 startup_display.mark_failed(
                     "Default agent failed to start",
@@ -733,13 +741,14 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 name="qwenpaw-provider-catalog-sync",
             )
 
-            # Phase 2 skips plugins already registered above.
+            # The normal pass skips any markets registered on demand.
             plugin_configs = load_config(get_config_path()).plugins
             loaded_plugins = await plugin_loader.load_all_plugins(
                 configs=plugin_configs,
                 activate=False,
                 exclude=deferred_providers,
             )
+            app.state.market_ready.set()
             app.state.pawapp_scan_pending = False
             logger.debug(
                 f"Loaded {len(loaded_plugins)} plugin(s) with "

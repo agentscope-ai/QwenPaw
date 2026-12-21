@@ -178,12 +178,13 @@ async def test_market_install_stops_before_writes(
     key,
 ):
     app.state.market_ready = asyncio.Event()
+    app.state.market_requested = asyncio.Event()
     messages = asyncio.Queue()
     request = Request({"type": "http", "app": app}, receive=messages.get)
     body = skills_module.HubInstallRequest(bundle_url=url, provider_key=key)
     with patch.object(skills_module, "import_pool_skill_from_hub") as fetch:
         task = asyncio.create_task(handler(body, request))
-        await asyncio.sleep(0)
+        await asyncio.wait_for(app.state.market_requested.wait(), timeout=5)
         assert not task.done()
         if disconnect:
             messages.put_nowait({"type": "http.disconnect"})
@@ -197,10 +198,17 @@ async def test_market_install_stops_before_writes(
         assert not skills_module._hub_install_tasks
 
 
-def test_direct_links_work_when_market_failed(app, client, patch_get_agent):
+@pytest.mark.parametrize("failed", [False, True])
+def test_direct_links_skip_market(app, client, patch_get_agent, failed):
     app.state.market_ready = asyncio.Event()
-    app.state.market_ready.set()
-    app.state.market_startup_failed = True
+    app.state.market_requested = asyncio.Event()
+    if failed:
+        app.state.market_ready.set()
+        app.state.market_startup_failed = True
+    else:
+        app.state.market_ready.wait = AsyncMock(
+            side_effect=AssertionError("Direct link waited for the market"),
+        )
     payload = {"bundle_url": "https://github.com/owner/skill"}
     with patch.object(skills_module, "_run_hub_install_task"), patch.object(
         skills_module,
@@ -213,6 +221,7 @@ def test_direct_links_work_when_market_failed(app, client, patch_get_agent):
         pool = client.post("/api/skills/pool/import", json=payload)
         assert pool.status_code == 200 and pool.json()["installed"]
         fetch.assert_awaited_once()
+        assert not app.state.market_requested.is_set()
 
 
 def test_start_install_registers_task_and_returns_id(
