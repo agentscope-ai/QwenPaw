@@ -39,6 +39,7 @@ OFFICIAL_DOCKER_TAGS = ("latest", "pre")
 PULL_POLICIES = frozenset({"always", "if_not_present", "never"})
 
 _IMAGE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,511}$")
+_CONTAINER_PORT = 8088
 _START_TIMEOUT_SECONDS = 90.0
 _STOP_TIMEOUT_SECONDS = 20
 
@@ -210,6 +211,9 @@ class DockerRuntimeProvisioner(RuntimeProvisioner):
                 "QWENPAW_RUNTIME_ID": record.runtime_id,
                 "QWENPAW_TENANT_ID": record.tenant_id,
                 "QWENPAW_RUNTIME_INTERNAL_TOKEN": runtime_token,
+                "QWENPAW_RUNTIME_API_URL": (
+                    f"http://127.0.0.1:{_CONTAINER_PORT}"
+                ),
             },
         )
         for name in ("QWENPAW_HUB_MODEL_URL", "QWENPAW_HUB_MODEL_TOKEN"):
@@ -225,7 +229,7 @@ class DockerRuntimeProvisioner(RuntimeProvisioner):
             init=True,
             labels=labels,
             name=self._container_name(record.runtime_id),
-            ports={"8088/tcp": ("127.0.0.1", None)},
+            ports={f"{_CONTAINER_PORT}/tcp": ("127.0.0.1", None)},
             restart_policy={"Name": "no"},
             security_opt=["no-new-privileges:true"],
             volumes={
@@ -580,7 +584,7 @@ class DockerRuntimeProvisioner(RuntimeProvisioner):
                     "Ports",
                     {},
                 )
-                .get("8088/tcp")
+                .get(f"{_CONTAINER_PORT}/tcp")
             )
             if bindings:
                 host_ip = str(bindings[0].get("HostIp") or "")

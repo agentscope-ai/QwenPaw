@@ -13,12 +13,15 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from fastapi import FastAPI
 
+from qwenpaw.app.auth import RuntimeBoundaryMiddleware
 from qwenpaw.hub.docker_images import DockerImagePullStore
 from qwenpaw.hub import docker_provisioner as docker_module
 from qwenpaw.hub.docker_provisioner import DockerRuntimeProvisioner
 from qwenpaw.hub.models import RuntimeState
 from qwenpaw.hub.provisioner import RuntimeProvisioner
+from qwenpaw.utils.runtime_api import async_api_client
 from tests.unit.hub.factories import runtime_record
 
 _record = partial(runtime_record, provisioner="docker", port=0)
@@ -267,6 +270,50 @@ def test_container_launch_applies_persistence_security_and_limits(
     assert volumes[str(running.working_dir)]["bind"] == "/data/member"
     assert running.metadata["docker"]["image_id"] == ("sha256:resolved-image")
     assert running.metadata["docker"]["boundary_mode"] == "token"
+
+
+async def test_docker_runtime_authenticates_internal_agent_requests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    provisioner = DockerRuntimeProvisioner(tmp_path, client=client)
+    _configure(provisioner)
+    monkeypatch.setattr(provisioner, "_wait_until_ready", lambda *_: "token")
+    running = provisioner.start(
+        _record(tmp_path),
+        {"QWENPAW_RUNTIME_INTERNAL_TOKEN": "runtime-token"},
+    )
+
+    # Use only the runtime settings that Hub passed to the container.
+    environment = client.containers.run_kwargs["environment"]
+    assert isinstance(environment, dict)
+    assert environment["QWENPAW_RUNTIME_INTERNAL_TOKEN"] == "runtime-token"
+    monkeypatch.delenv("QWENPAW_RUNTIME_API_URL", raising=False)
+    for name, value in environment.items():
+        if name.startswith("QWENPAW_RUNTIME_"):
+            monkeypatch.setenv(name, value)
+
+    app = FastAPI()
+    app.add_middleware(RuntimeBoundaryMiddleware)
+
+    @app.post("/api/console/chat")
+    async def chat() -> dict[str, bool]:
+        return {"ok": True}
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        partial(httpx.AsyncClient, transport=httpx.ASGITransport(app=app)),
+    )
+    async with async_api_client("http://127.0.0.1:8088/api") as api:
+        response = await api.post("/console/chat")
+        published = await api.post(
+            f"http://127.0.0.1:{running.port}/api/console/chat",
+        )
+    assert response.status_code == 200, response.text
+    assert published.status_code == 401
+    assert "X-QwenPaw-Runtime-Token" not in published.request.headers
 
 
 def test_pinned_runtime_uses_saved_image_id_after_policy_change(
