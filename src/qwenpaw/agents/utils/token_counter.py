@@ -18,9 +18,11 @@ def get_token_counter(
         agent_config: Agent profile configuration containing running settings.
 
     Returns:
-        An EstimatedTokenCounter instance with the configured divisor.
+        An EstimatedTokenCounter instance with the configured divisor and
+        CJK factor.
     """
-    divisor = (
-        agent_config.running.light_context_config.token_count_estimate_divisor
+    light = agent_config.running.light_context_config
+    return EstimatedTokenCounter(
+        estimate_divisor=light.token_count_estimate_divisor,
+        cjk_token_factor=light.token_count_cjk_factor,
     )
-    return EstimatedTokenCounter(estimate_divisor=divisor)
