@@ -32,6 +32,7 @@ from ...agents.skill_system.hub import (
     search_hub_skills,
     import_pool_skill_from_hub,
     install_skill_from_hub,
+    match_builtin_provider,
 )
 from ...agents.skill_system import (
     SkillConflictError,
@@ -74,6 +75,10 @@ from ...agents.skill_system.store import (
 )
 from ...security.skill_scanner import SkillScanError
 from ...utils.io_utils import rename_or_copy_directory
+from ...utils.request_cancellation import (
+    ClientDisconnected,
+    cancel_on_disconnect,
+)
 from ..inbox_store import append_event as append_inbox_event
 from ..utils import check_upload_size, schedule_agent_reload
 from .market import wait_for_market_ready
@@ -1375,12 +1380,39 @@ async def list_workspace_skill_sources() -> list[WorkspaceSkillSummary]:
     return summaries
 
 
+async def _wait_for_install_market(
+    request: Request,
+    body: HubInstallRequest,
+) -> None:
+    ready = getattr(request.app.state, "market_ready", None)
+    if ready is None or (
+        ready.is_set()
+        and not getattr(request.app.state, "market_startup_failed", False)
+    ):
+        return
+    if body.provider_key is None:
+        try:
+            if match_builtin_provider(body.bundle_url):
+                return
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # A disconnected caller cannot receive a task ID or cancel the install.
+    try:
+        async with cancel_on_disconnect(request):
+            await wait_for_market_ready(request)
+    except ClientDisconnected as exc:
+        raise HTTPException(status_code=499) from exc
+    if await request.is_disconnected():
+        raise HTTPException(status_code=499)
+
+
 @router.post("/hub/install/start", response_model=HubInstallTask)
 async def start_install_from_hub(
     request_body: HubInstallRequest,
     request: Request,
 ) -> HubInstallTask:
-    await wait_for_market_ready(request)
+    await _wait_for_install_market(request, request_body)
     workspace_dir = await _request_workspace_dir(request)
     task = HubInstallTask(
         bundle_url=request_body.bundle_url,
@@ -1654,7 +1686,7 @@ async def import_skill_pool_from_hub(
     body: HubInstallRequest,
     request: Request,
 ) -> dict[str, Any]:
-    await wait_for_market_ready(request)
+    await _wait_for_install_market(request, body)
     try:
         result = await import_pool_skill_from_hub(
             bundle_url=body.bundle_url,

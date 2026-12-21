@@ -2209,12 +2209,21 @@ PROVIDERS: list[tuple[InstallOrigin, _ProviderMatcher, _ProviderFetcher]] = [
 ]
 
 
-def _match_provider(
+def match_builtin_provider(
     bundle_url: str,
-) -> tuple[InstallOrigin, _ProviderFetcher | None]:
+) -> tuple[InstallOrigin, _ProviderFetcher] | None:
+    """Match direct links without consulting the plugin registry."""
     for name, matcher, fetcher in PROVIDERS:
         if matcher(bundle_url):
             return name, fetcher
+    return None
+
+
+def _match_provider(
+    bundle_url: str,
+) -> tuple[InstallOrigin, _ProviderFetcher | None]:
+    if builtin := match_builtin_provider(bundle_url):
+        return builtin
     from ...market.registry import market_registry
 
     for key, provider in market_registry.snapshot().items():
