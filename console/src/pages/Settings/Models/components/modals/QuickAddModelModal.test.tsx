@@ -63,7 +63,8 @@ describe("QuickAddModelModal", () => {
     });
     const configured = makeProvider();
     const oauth = makeProvider({
-      id: "oauth",
+      id: "openai-chatgpt",
+      name: "ChatGPT",
       api_key: undefined,
       require_api_key: true,
       oauth_connected: true,
@@ -84,7 +85,7 @@ describe("QuickAddModelModal", () => {
     fireEvent.mouseDown(select);
     expect(screen.getByText("OpenAI")).toBeTruthy();
     expect(screen.queryByText("nokey")).toBeNull();
-    expect(screen.queryByText("oauth")).toBeTruthy();
+    expect(screen.queryByText("ChatGPT")).toBeTruthy();
     expect(screen.queryByText("disabled")).toBeNull();
   });
 
@@ -105,11 +106,11 @@ describe("QuickAddModelModal", () => {
     fireEvent.click(screen.getByText("OpenAI"));
 
     // Type whitespace-only ID
-    const idInput = screen.getByPlaceholderText("e.g. gpt-4o-mini");
+    const idInput = screen.getByPlaceholderText("models.quickAddModelIdPlaceholder");
     await userEvent.type(idInput, "   ");
 
     // Click Add
-    fireEvent.click(screen.getByText("Add Model"));
+    fireEvent.click(screen.getByText("models.quickAddAddModel"));
 
     await waitFor(() => {
       // Should not call the API
@@ -134,10 +135,10 @@ describe("QuickAddModelModal", () => {
     fireEvent.mouseDown(select);
     fireEvent.click(screen.getByText("OpenAI"));
 
-    const idInput = screen.getByPlaceholderText("e.g. gpt-4o-mini");
+    const idInput = screen.getByPlaceholderText("models.quickAddModelIdPlaceholder");
     await userEvent.type(idInput, "gpt-4o");
 
-    fireEvent.click(screen.getByText("Add Model"));
+    fireEvent.click(screen.getByText("models.quickAddAddModel"));
 
     await waitFor(() => {
       expect(api.addModel).not.toHaveBeenCalled();
@@ -159,10 +160,10 @@ describe("QuickAddModelModal", () => {
     fireEvent.mouseDown(select);
     fireEvent.click(screen.getByText("OpenAI"));
 
-    const idInput = screen.getByPlaceholderText("e.g. gpt-4o-mini");
+    const idInput = screen.getByPlaceholderText("models.quickAddModelIdPlaceholder");
     await userEvent.type(idInput, "gpt-4o-mini");
 
-    fireEvent.click(screen.getByText("Add Model"));
+    fireEvent.click(screen.getByText("models.quickAddAddModel"));
 
     await waitFor(() => {
       expect(api.addModel).toHaveBeenCalledWith("openai", {
@@ -190,10 +191,10 @@ describe("QuickAddModelModal", () => {
     fireEvent.mouseDown(select);
     fireEvent.click(screen.getByText("OpenAI"));
 
-    const idInput = screen.getByPlaceholderText("e.g. gpt-4o-mini");
+    const idInput = screen.getByPlaceholderText("models.quickAddModelIdPlaceholder");
     await userEvent.type(idInput, "new-model");
 
-    fireEvent.click(screen.getByText("Add Model"));
+    fireEvent.click(screen.getByText("models.quickAddAddModel"));
 
     await waitFor(() => {
       expect(api.addModel).toHaveBeenCalled();
