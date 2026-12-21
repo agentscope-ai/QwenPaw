@@ -42,7 +42,6 @@ import logging
 from typing import Any
 
 from ..constant import TASK_NOTIFICATION_MESSAGE_TAG
-from ..security.tool_guard.execution_level import ToolExecutionLevel
 from .console_push_store import append as push_store_append
 from .task_store import (
     NOTIFY_POLICY_USER,
@@ -180,9 +179,8 @@ def _build_request(
         channel=channel,
         request_context={
             "source": "task_notification",
-            # Nobody is watching this turn: never block on an approval
-            # prompt that cannot be answered.
-            "approval_level": ToolExecutionLevel.OFF.value,
+            # Do not override approval_level here: server-initiated turns
+            # follow normal approval resolution instead of bypassing with OFF.
         },
     )
     # Private attribute, stripped from any client body by the request
