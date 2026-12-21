@@ -19,6 +19,14 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
+vi.mock("@agentscope-ai/design", async (importOriginal) => {
+  const antd = await import("antd");
+  const original = (await importOriginal()) as Record<string, unknown>;
+  // Bridge to the real antd Form/Input so form validation paths execute
+  // (the global design stub's Form.useForm returns [{}] without validateFields).
+  return { ...original, Form: antd.Form, Input: antd.Input };
+});
+
 vi.mock("../../../../../hooks/useAppMessage", () => ({
   useAppMessage: () => ({
     message: {
