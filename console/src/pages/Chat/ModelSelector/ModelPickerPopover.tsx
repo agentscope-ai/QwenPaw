@@ -20,12 +20,14 @@ export function ModelPickerPopover({
   content,
   children,
   picker = true,
+  fresh = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   content: ReactNode;
   children: ReactNode;
   picker?: boolean;
+  fresh?: boolean;
 }) {
   const { t } = useTranslation();
   const anchor = useRef<HTMLSpanElement>(null);
@@ -98,6 +100,7 @@ export function ModelPickerPopover({
         autoAdjustOverflow
         classNames={{ root: styles.pickerOverlay }}
         destroyOnHidden
+        fresh={fresh}
         content={panel}
       >
         <span

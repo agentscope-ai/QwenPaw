@@ -1134,6 +1134,40 @@ describe("ModelSelector", () => {
     );
   });
 
+  it("refreshes the memory catalog only once on reopen", async () => {
+    // HTTP responses have distinct array identities even for identical data.
+    vi.mocked(providerApi.listProviders)
+      .mockResolvedValueOnce([mockProvider])
+      .mockResolvedValueOnce([mockProvider]);
+    const user = userEvent.setup();
+    renderWithProviders(<MemoryModelChoice />);
+    const button = screen.getByRole("button", {
+      name: "agentConfig.memoryModelLabel",
+    });
+    await user.click(button);
+    await screen.findByText("GPT-4");
+    expect(providerApi.listProviders).toHaveBeenCalledOnce();
+    await user.click(screen.getByText("GPT-4"));
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    await user.click(button);
+    await screen.findByText("GPT-4");
+    expect(providerApi.listProviders).toHaveBeenCalledTimes(2);
+    expect(providerApi.getActiveModels).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the latest pick callback without reloading on a parent render", async () => {
+    const first = vi.fn();
+    const next = vi.fn();
+    const view = renderWithProviders(<ModelSelector embedded onPick={first} />);
+    await screen.findByText("GPT-4");
+    view.rerender(<ModelSelector embedded onPick={next} />);
+    await userEvent.click(await screen.findByText("GPT-4"));
+    expect(first).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith("openai", "gpt-4");
+    expect(providerApi.listProviders).toHaveBeenCalledOnce();
+    expect(providerApi.getActiveModels).toHaveBeenCalledOnce();
+  });
+
   it.each([false, true])(
     "refreshes the memory label after saving a provider's first model (initial request pending: %s)",
     async (delayInitial) => {

@@ -38,6 +38,8 @@ export function ModelChoice({
   };
   return (
     <ModelPickerPopover
+      // Unmount the selector even if reopened during the exit animation.
+      fresh
       open={open}
       onOpenChange={(next) => !disabled && setOpen(next)}
       content={

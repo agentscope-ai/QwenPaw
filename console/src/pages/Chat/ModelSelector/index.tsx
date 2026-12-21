@@ -181,12 +181,13 @@ export default function ModelSelector({
     providerName: string;
   }>({ open: false, providerId: "", providerName: "" });
 
+  const isPicker = Boolean(onPick);
   const handleActiveModels = useCallback(
     (activeData: ActiveModelsInfo) => {
-      if (!onPick)
+      if (!isPicker)
         publishActiveMaxInputLength(activeData.effective_max_input_length);
     },
-    [onPick],
+    [isPicker],
   );
   const {
     activeModels,
