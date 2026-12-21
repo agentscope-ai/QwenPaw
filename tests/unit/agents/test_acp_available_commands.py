@@ -803,20 +803,6 @@ async def test_approval_bridge_survives_wait_for_timeout(monkeypatch):
     assert pending.status == ApprovalDecision.TIMEOUT.value
 
 
-def test_acp_bootstrap_includes_runtime_slash_commands():
-    from qwenpaw.app.app_services import AppServiceManager
-
-    kwargs = QwenPawACPAgent._build_bootstrap_kwargs(AppServiceManager())
-    command_names = {
-        spec.name for spec in kwargs.get("builtin_command_specs", [])
-    }
-
-    # Verify that builtin commands are collected via the shared factory.
-    # The exact set depends on what's registered in builtin_commands.py.
-    assert len(command_names) > 0, "Expected at least some builtin commands"
-    assert kwargs.get("builtin_hook_clses"), "Expected hook classes to be set"
-
-
 def _text_event(text: str, *, delta: bool, msg_id: str = "msg-1"):
     from qwenpaw.schemas import TextContent
 

@@ -12,7 +12,6 @@ proactive send arrives, it is pretty-printed to the terminal.
 from __future__ import annotations
 
 import asyncio
-import copy
 import errno
 import json as _json
 import logging
@@ -24,8 +23,6 @@ from typing import Any, AsyncGenerator, Dict, List, Optional, Union
 
 from qwenpaw.schemas import (
     AgentResponse,
-    MessageType,
-    Message,
     RunStatus,
 )
 
@@ -43,17 +40,11 @@ from ..private_reply import PrivateReply
 from ..renderer import ChannelDisplayConfig
 from ..base import (
     BaseChannel,
-    AudioContent,
     ContentType,
-    FileContent,
-    ImageContent,
     OnReplySent,
     OutgoingContentPart,
     ProcessHandler,
-    VideoContent,
-    TextContent,
 )
-from ..utils import file_url_to_local_path
 
 logger = logging.getLogger(__name__)
 
@@ -238,57 +229,6 @@ class ConsoleChannel(BaseChannel):
             return channel_meta["session_id"]
         return f"{self.channel}:{sender_id}"
 
-    def _resolve_console_upload_refs(
-        self,
-        content_parts: List[Any],
-    ) -> List[Any]:
-        """Resolve Image/File/Audio/VideoContent."""
-        if not self._media_dir:
-            return content_parts
-
-        def resolve_one(part: Any) -> Optional[OutgoingContentPart]:
-            content_type = getattr(part, "type", None)
-            if content_type == ContentType.IMAGE:
-                url = getattr(part, "image_url", None)
-                if url:
-                    return ImageContent(
-                        type=ContentType.IMAGE,
-                        image_url=url,
-                    )
-            elif content_type == ContentType.VIDEO:
-                url = getattr(part, "video_url", None)
-                if url:
-                    return VideoContent(
-                        type=ContentType.VIDEO,
-                        video_url=url,
-                    )
-            elif content_type == ContentType.AUDIO:
-                url = getattr(part, "data", None)
-                if url:
-                    return AudioContent(
-                        type=ContentType.AUDIO,
-                        data=url,
-                    )
-            elif content_type == ContentType.FILE:
-                url = getattr(part, "file_url", None)
-                if url:
-                    return FileContent(
-                        type=ContentType.FILE,
-                        filename=getattr(part, "filename", None)
-                        or Path(url).name,
-                        file_url=url,
-                    )
-            elif content_type == ContentType.TEXT:
-                return TextContent(type=ContentType.TEXT, text=part.text)
-            return part
-
-        input_content_parts = []
-        for content in content_parts:
-            part = resolve_one(content)
-            if part is not None:
-                input_content_parts.append(part)
-        return input_content_parts
-
     def build_agent_request_from_native(self, native_payload: Any) -> Any:
         """
         Build AgentRequest from console native payload (dict with
@@ -322,49 +262,6 @@ class ConsoleChannel(BaseChannel):
         if mso is not None:
             request.model_slot_override = mso
         return request
-
-    async def _extract_media_message(self, message: Message) -> Message | None:
-        """Extract media message from message."""
-        parts = self._message_to_content_parts(message)
-        media_message = None
-        if message.type in (
-            MessageType.FUNCTION_CALL_OUTPUT,
-            MessageType.PLUGIN_CALL_OUTPUT,
-            MessageType.MCP_TOOL_CALL_OUTPUT,
-        ):
-            new_parts = []
-            for part in parts:
-                if part.type == ContentType.IMAGE:
-                    new_part = copy.deepcopy(part)
-                    new_part.image_url = file_url_to_local_path(
-                        new_part.image_url,
-                    )
-                    new_parts.append(new_part)
-                elif part.type == ContentType.VIDEO:
-                    new_part = copy.deepcopy(part)
-                    new_part.video_url = file_url_to_local_path(
-                        new_part.video_url,
-                    )
-                    new_parts.append(new_part)
-                elif part.type == ContentType.AUDIO:
-                    new_part = copy.deepcopy(part)
-                    new_part.data = file_url_to_local_path(new_part.data)
-                    new_parts.append(new_part)
-                elif part.type == ContentType.FILE:
-                    new_part = copy.deepcopy(part)
-                    new_part.file_url = file_url_to_local_path(
-                        new_part.file_url,
-                    )
-                    new_parts.append(new_part)
-            if new_parts:
-                media_message = Message(
-                    type=MessageType.MESSAGE,
-                    role="assistant",
-                    content=new_parts,
-                    status=RunStatus.Completed,
-                )
-                media_message.object = "message"
-        return media_message
 
     def _on_turn_usage_ready(
         self,

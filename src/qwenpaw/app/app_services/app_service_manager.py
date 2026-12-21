@@ -1,58 +1,23 @@
 # -*- coding: utf-8 -*-
-"""The single cross-workspace service container.
-
-Strict whitelist of three fields (``task_tracker`` / ``tool_coordinator`` /
-``approval_coordinator``). Adding any other field here is a contract
-break — per-workspace state belongs on ``Workspace.service_manager`` /
-``Workspace.plugins`` instead.
-
-``start`` / ``stop`` are called by FastAPI lifespan (the very first thing
-to come up so hooks running in any later phase can read
-``ctx.app_services.*`` safely). The legacy app-wide tracker field is available to installed integrations.
-User chats are owned by the agent-scoped registry on each Workspace.
-"""
+"""Shared tool and approval services for all workspaces."""
 
 from __future__ import annotations
 
 import json
 import logging
-from typing import TYPE_CHECKING
 
 from .approval_coordinator import ApprovalCoordinator
 from ...tool_calls import ToolCoordinator
 
 logger = logging.getLogger(__name__)
 
-if TYPE_CHECKING:
-    from ..sessions import SessionRegistry
-
 
 class AppServiceManager:
-    """Hold the three cross-workspace coordinators and own their lifecycle.
+    """Own cross-workspace coordinators. Each workspace owns its sessions."""
 
-    Fields (frozen by contract — do not extend):
+    __slots__ = ("tool_coordinator", "approval_coordinator")
 
-    * ``task_tracker``        — :class:`SessionRegistry`
-    * ``tool_coordinator``    — :class:`ToolCoordinator`
-    * ``approval_coordinator`` — :class:`ApprovalCoordinator`
-    """
-
-    __slots__ = (
-        "task_tracker",
-        "tool_coordinator",
-        "approval_coordinator",
-    )
-
-    def __init__(
-        self,
-        *,
-        task_tracker: "SessionRegistry | None" = None,
-    ) -> None:
-        if task_tracker is None:
-            from ..sessions import SessionRegistry
-
-            task_tracker = SessionRegistry()
-        self.task_tracker = task_tracker
+    def __init__(self) -> None:
         self.tool_coordinator = ToolCoordinator(
             offload_on_deadline=self._load_offload_policy(),
         )
@@ -72,18 +37,9 @@ class AppServiceManager:
             logger.debug("Could not load offload_policy, using default")
         return False
 
-    async def start(self) -> None:
-        """Bring coordinators online; called once in lifespan startup."""
-        start_fn = getattr(self.task_tracker, "start", None)
-        if callable(start_fn):
-            await start_fn()  # pylint: disable=not-callable
-
     async def stop(self) -> None:
-        """Tear down coordinators in reverse dependency order."""
+        """Release tool resources when the host shuts down."""
         await self.tool_coordinator.shutdown()
-        stop_fn = getattr(self.task_tracker, "stop", None)
-        if callable(stop_fn):
-            await stop_fn()  # pylint: disable=not-callable
 
 
 __all__ = ["AppServiceManager"]

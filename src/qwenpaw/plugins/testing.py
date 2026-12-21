@@ -206,7 +206,6 @@ class PluginTestHost:  # pylint: disable=too-many-public-methods
                         dependency_install_target=site,
                     ),
                 )
-            await self._app_services.start()
             return result
         except BaseException:
             if _ACTIVE_HOST is self:

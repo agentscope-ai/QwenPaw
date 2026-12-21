@@ -578,7 +578,7 @@ plugin = Plugin()
 | 市场       | `markets.MarketSpec`, `SearchPage`, `MarketResult`, `SkillBundle`, `Availability`                   | 原 Market 搜索及 Hub 安装/扫描                                    |
 | 技能       | `skills.SkillSpec`                                                                                  | 原技能投影、inventory、三方合并                                   |
 | 提示词     | `prompts.PromptSpec`                                                                                | PromptManager，真实 priority 排序                                 |
-| 渠道       | `channels.ChannelSpec`, `ChannelBackend`, `ChannelMessage`, `OutgoingMessage`                       | 原 ChannelManager 队列、ACL、TaskTracker、Runtime                 |
+| 渠道       | `channels.ChannelSpec`, `ChannelBackend`, `ChannelMessage`, `OutgoingMessage`                       | ChannelManager、访问控制、SessionRegistry、Runtime                |
 | 应用       | `apps.PawApp`, `AppContext`, HTTP/流/WS DTO                                                         | 原 PawApp 聚合、身份与标准能力路由                                |
 | 观察       | `events.EventSubscription`, `RunEvent`, `ApprovalEvent`, `SubscriptionGap`                          | 真实 Workspace.stream_query 和审批状态变更                        |
 | 资源       | `resources.ResourceScope`, `Registration`, `ResourceOwner`                                          | 原 custody 及生命周期清理账本                                     |
@@ -809,9 +809,8 @@ Console 的既有授权允许认证用户访问已配置工作区；此接口不
 不能继续使用已经结束的 HTTP 请求的 `resources`。
 退出或取消后的 `AppContext` 不能直接写数据、开始聊天/任务或处理审批，
 会抛 `StaleContextError`；只有同身份的 `for_workspace` 委托可留存并重新进入。
-已经由 `start_task` 接受的任务独立归属 TaskTracker 和当前插件代次，不随
-启动它的 HTTP 请求结束而失效。
-任务使用真实 TaskTracker 的 run ID（ChatSpec.id），不是 session_id。
+`start_task` 受理后，工作区的会话注册表和当前插件代次负责管理任务。发起请求的 HTTP 连接关闭后，任务仍可继续执行。
+查询、订阅或取消任务时，请使用返回的 `TaskSnapshot.run_id`。该字段对应 `ChatSpec.id`，与 `session_id` 和单次执行的 `AgentRun.run_id` 各自独立。
 `cancel_task` 只有本次运行的模型/工具等 SDK 流实际结束才返回 `stopped=True`。
 若下游不响应取消，超时返回 `stopped=False`，任务仍保留运行归属并阻止冲突替换；
 不会仅因外层 Runtime 已返回而写入终态。 SDK 运行还会持有实际模型恢复流，在消费结束后显式关闭外层流，再清理子作用域；关闭失败保留归属，等待公开生命周期操作重试，不依赖垃圾回收。清理开始后禁止该调用链再启动新 SDK 流，

@@ -339,13 +339,7 @@ class CronExecutor:
                 )
 
         async def _run_tracked() -> None:
-            sessions = getattr(self._workspace, "sessions", None)
-            if sessions is None:
-                async with aclosing(_run(None)) as events:
-                    async for _ in events:
-                        pass
-                return
-
+            sessions = self._workspace.sessions
             if _chat_spec is not None:
                 key = chat_id = _chat_spec.id
             else:

@@ -1283,10 +1283,5 @@ class Envelope:
     def response(self) -> Any:
         return self._response
 
-    @property
-    def agent_ref(self) -> Any:
-        """Access point for the agent reference used in session save."""
-        return None
-
 
 __all__ = ["Envelope"]

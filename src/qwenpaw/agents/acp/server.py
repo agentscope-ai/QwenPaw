@@ -421,7 +421,6 @@ class QwenPawACPAgent(Agent):
         self._workspace_ready = False
         self._workspace_lock = asyncio.Lock()
         self._app_services: Any | None = None
-        self._app_services_started = False
         self._mcp_loader = None
         self._mcp_prepare_lock = asyncio.Lock()
         self._mcp_http_app = None
@@ -622,49 +621,6 @@ class QwenPawACPAgent(Agent):
         self._runtime_provider_session = None
         self._previous_active_model = None
 
-    async def _ensure_app_services(self) -> Any:
-        """Create and start ACP-local cross-workspace services."""
-        if self._app_services is None:
-            from ...app.app_services import AppServiceManager
-
-            self._app_services = AppServiceManager()
-        if not self._app_services_started:
-            await self._app_services.start()
-            self._app_services_started = True
-        return self._app_services
-
-    @staticmethod
-    def _build_bootstrap_kwargs(app_services: Any) -> dict[str, Any]:
-        """Build bootstrap kwargs using the shared factory.
-
-        ACP-specific HITL tool commands are passed via extra_command_specs.
-        """
-        from ...app.workspace.bootstrap_factory import (
-            WorkspaceBootstrapFactory,
-        )
-
-        extra_command_specs: list[Any] = []
-        try:
-            from ...app.app_services._builtin_tool_commands import (
-                build_tool_command_specs,
-            )
-
-            extra_command_specs.extend(
-                build_tool_command_specs(app_services.tool_coordinator),
-            )
-        except Exception:
-            logger.debug(
-                "ACP bootstrap: HITL tool commands skipped",
-                exc_info=True,
-            )
-
-        return WorkspaceBootstrapFactory.build_bootstrap_kwargs(
-            app_services,
-            extra_command_specs=(
-                extra_command_specs if extra_command_specs else None
-            ),
-        )
-
     async def _workspace_candidate(self):
         """Return the same unstarted candidate used by admission and bootstrap.
 
@@ -709,11 +665,19 @@ class QwenPawACPAgent(Agent):
             workspace = await self._workspace_candidate()
             agent_id = workspace.agent_id
             workspace_dir = workspace.workspace_dir
-            app_services = await self._ensure_app_services()
-            workspace.bootstrap_plugins(
-                **self._build_bootstrap_kwargs(app_services),
+            from ...app.app_services import AppServiceManager
+            from ...app.workspace.bootstrap_factory import (
+                WorkspaceBootstrapFactory,
             )
-            workspace.set_app_services(app_services)
+
+            if self._app_services is None:
+                self._app_services = AppServiceManager()
+            workspace.bootstrap_plugins(
+                **WorkspaceBootstrapFactory.build_bootstrap_kwargs(
+                    self._app_services.tool_coordinator,
+                ),
+            )
+            workspace.set_app_services(self._app_services)
             try:
                 await workspace.start()
                 self._install_stop_gate_bridge(agent_id, workspace)
@@ -763,12 +727,12 @@ class QwenPawACPAgent(Agent):
                 )
             self._workspace = None
             self._workspace_ready = False
-        if self._app_services is not None and self._app_services_started:
+        if self._app_services is not None:
             try:
                 await self._app_services.stop()
             except Exception:
                 logger.exception("Error stopping ACP app services")
-            self._app_services_started = False
+            self._app_services = None
         self._remove_runtime_provider()
         async with self._mcp_prepare_lock:
             loader = self._mcp_loader

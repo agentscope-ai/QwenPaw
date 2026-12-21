@@ -21,6 +21,7 @@ class _Workspace:
     chat_manager = None
 
     def __init__(self, events=None) -> None:
+        self.sessions = SessionRegistry()
         self.events_consumed = 0
         self.events = events if events is not None else ("first", "second")
         self.requests = []
@@ -264,7 +265,6 @@ async def test_agent_run_is_tracked_by_chat_id_and_can_stop(
             await asyncio.Event().wait()
 
     workspace = SlowWorkspace()
-    workspace.sessions = SessionRegistry()
     workspace.chat_manager = AsyncMock()
     workspace.chat_manager.get_or_create_chat.return_value = SimpleNamespace(
         id="cron-chat",
@@ -342,7 +342,6 @@ async def test_tracked_agent_run_preserves_execution_error(monkeypatch):
             yield
 
     workspace = FailingWorkspace()
-    workspace.sessions = SessionRegistry()
     workspace.chat_manager = AsyncMock()
     workspace.chat_manager.get_or_create_chat.return_value = SimpleNamespace(
         id="cron-chat",
@@ -375,7 +374,6 @@ async def test_shared_cron_keeps_user_run_and_reports_terminal_failure(
         ],
     )
     workspace.agent_id = "agent"
-    workspace.sessions = SessionRegistry()
     workspace.chat_manager = AsyncMock()
     workspace.chat_manager.get_or_create_chat.return_value = SimpleNamespace(
         id="same-chat",
