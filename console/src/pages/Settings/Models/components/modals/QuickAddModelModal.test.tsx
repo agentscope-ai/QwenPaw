@@ -106,7 +106,9 @@ describe("QuickAddModelModal", () => {
     fireEvent.click(screen.getByText("OpenAI"));
 
     // Type whitespace-only ID
-    const idInput = screen.getByPlaceholderText("models.quickAddModelIdPlaceholder");
+    const idInput = screen.getByPlaceholderText(
+      "models.quickAddModelIdPlaceholder",
+    );
     await userEvent.type(idInput, "   ");
 
     // Click Add
@@ -135,7 +137,9 @@ describe("QuickAddModelModal", () => {
     fireEvent.mouseDown(select);
     fireEvent.click(screen.getByText("OpenAI"));
 
-    const idInput = screen.getByPlaceholderText("models.quickAddModelIdPlaceholder");
+    const idInput = screen.getByPlaceholderText(
+      "models.quickAddModelIdPlaceholder",
+    );
     await userEvent.type(idInput, "gpt-4o");
 
     fireEvent.click(screen.getByText("models.quickAddAddModel"));
@@ -160,7 +164,9 @@ describe("QuickAddModelModal", () => {
     fireEvent.mouseDown(select);
     fireEvent.click(screen.getByText("OpenAI"));
 
-    const idInput = screen.getByPlaceholderText("models.quickAddModelIdPlaceholder");
+    const idInput = screen.getByPlaceholderText(
+      "models.quickAddModelIdPlaceholder",
+    );
     await userEvent.type(idInput, "gpt-4o-mini");
 
     fireEvent.click(screen.getByText("models.quickAddAddModel"));
@@ -191,7 +197,9 @@ describe("QuickAddModelModal", () => {
     fireEvent.mouseDown(select);
     fireEvent.click(screen.getByText("OpenAI"));
 
-    const idInput = screen.getByPlaceholderText("models.quickAddModelIdPlaceholder");
+    const idInput = screen.getByPlaceholderText(
+      "models.quickAddModelIdPlaceholder",
+    );
     await userEvent.type(idInput, "new-model");
 
     fireEvent.click(screen.getByText("models.quickAddAddModel"));
