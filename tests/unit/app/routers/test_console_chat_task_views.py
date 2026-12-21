@@ -185,6 +185,7 @@ def test_submit_persists_owner_target_and_metadata(
     assert record["target_agent_id"] == "default"
     assert record["title"] == "hello"
     assert record["metadata"] == {"batch": {"id": "b-1"}}
+    assert record["notify_policy"] == task_store.NOTIFY_POLICY_USER
     assert record["timeout_s"] == DEFAULT_STREAM_TASK_TIMEOUT_SECONDS
     assert record["state"] in {
         task_store.STATE_RUNNING,
@@ -215,6 +216,77 @@ def test_submit_persists_explicit_caller_identity(
     assert record["caller_agent_id"] == "agent-real"
     assert record["caller_user_id"] == "user-real"
     assert record["caller_channel"] == "web"
+    assert record["notify_policy"] == task_store.NOTIFY_POLICY_USER
+
+
+def test_derive_notify_policy_from_trusted_context():
+    derive = console_mod._derive_notify_policy
+
+    assert derive({"meta": {}}, parent_task_id=None) == (
+        task_store.NOTIFY_POLICY_USER
+    )
+    assert derive(
+        {"meta": {"request_context": {"root_agent_id": "root"}}},
+        parent_task_id=None,
+    ) == task_store.NOTIFY_POLICY_USER
+    assert derive(
+        {"meta": {"request_context": {"_spawn_subagent": True}}},
+        parent_task_id=None,
+    ) == task_store.NOTIFY_POLICY_NONE
+    assert derive(
+        {"meta": {"request_context": {"_background_task_id": "task-bg"}}},
+        parent_task_id=None,
+    ) == task_store.NOTIFY_POLICY_NONE
+    assert derive(
+        {"meta": {"request_context": {"_background_task_id": "   "}}},
+        parent_task_id=None,
+    ) == task_store.NOTIFY_POLICY_USER
+    assert derive(
+        {"meta": {"request_context": {"_spawn_subagent": False}}},
+        parent_task_id=None,
+    ) == task_store.NOTIFY_POLICY_USER
+    assert derive({"meta": {}}, parent_task_id="task-parent") == (
+        task_store.NOTIFY_POLICY_NONE
+    )
+
+
+def test_submit_ignores_request_body_notify_policy(
+    client: TestClient,
+    console_workspace,
+):
+    response = client.post(
+        "/api/console/chat/task",
+        json=_chat_task_body(notify_policy=task_store.NOTIFY_POLICY_NONE),
+    )
+    assert response.status_code == 200, response.text
+    task_id = response.json()["task_id"]
+
+    record = asyncio.run(task_store.get_task(task_id))
+    assert record is not None
+    assert record["notify_policy"] == task_store.NOTIFY_POLICY_USER
+
+
+def test_submit_subagent_worker_ignores_request_body_notify_policy(
+    client: TestClient,
+    console_workspace,
+):
+    response = client.post(
+        "/api/console/chat/task",
+        json=_chat_task_body(
+            notify_policy=task_store.NOTIFY_POLICY_USER,
+            request_context={
+                "_spawn_subagent": True,
+                "parent_session_id": "console:default",
+                "root_session_id": "console:default",
+            },
+        ),
+    )
+    assert response.status_code == 200, response.text
+    task_id = response.json()["task_id"]
+
+    record = asyncio.run(task_store.get_task(task_id))
+    assert record is not None
+    assert record["notify_policy"] == task_store.NOTIFY_POLICY_NONE
 
 
 def test_submit_is_idempotent_by_client_request_id(
@@ -300,6 +372,7 @@ def test_submit_derives_parent_lineage(
     assert child["parent_task_id"] == "task-parent"
     assert child["root_task_id"] == "task-parent"
     assert child["depth"] == parent["depth"] + 1
+    assert child["notify_policy"] == task_store.NOTIFY_POLICY_NONE
 
     _seed("task-foreign", caller_session_id="other")
     forbidden = client.post(
@@ -1059,6 +1132,7 @@ async def test_submit_uses_caller_scope_and_exposes_task_to_the_turn(
     # Only ownership moved; the run still targets the resolved session.
     assert record["target_session_id"] == "console:default"
     assert record["target_agent_id"] == "default"
+    assert record["notify_policy"] == task_store.NOTIFY_POLICY_USER
 
     run_context = captured["payload"]["meta"]["request_context"]
     assert run_context["_background_task_id"] == task_id
@@ -1093,6 +1167,7 @@ async def test_nested_submission_derives_lineage_from_caller_scope(
     assert child["parent_task_id"] == "task-root"
     assert child["root_task_id"] == "task-root"
     assert child["depth"] == parent["depth"] + 1
+    assert child["notify_policy"] == task_store.NOTIFY_POLICY_NONE
 
 
 @pytest.mark.asyncio

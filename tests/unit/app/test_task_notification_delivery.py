@@ -36,6 +36,7 @@ def _record(task_id: str, **overrides: object) -> dict:
         "caller_session_id": "session-1",
         "caller_user_id": "user-1",
         "caller_channel": "console",
+        "notify_policy": "user",
         "notified_at": None,
     }
     record.update(overrides)
@@ -114,11 +115,14 @@ class _FakeSession:
 
 
 class _FakeChatManager:
-    def __init__(self):
-        self.get_or_create_calls: list[dict[str, Any]] = []
+    def __init__(self, *, chat_exists: bool = True):
+        self.chat_exists = chat_exists
+        self.lookup_calls: list[dict[str, Any]] = []
 
-    async def get_or_create_chat(self, **kwargs):
-        self.get_or_create_calls.append(kwargs)
+    async def get_chat_by_identity(self, **kwargs):
+        self.lookup_calls.append(kwargs)
+        if not self.chat_exists:
+            return None
         return SimpleNamespace(
             id=(
                 f"chat:{kwargs.get('session_id')}:" f"{kwargs.get('user_id')}"
@@ -128,16 +132,17 @@ class _FakeChatManager:
             channel=kwargs.get("channel") or "console",
         )
 
+    async def get_or_create_chat(self, **kwargs):
+        raise AssertionError("notification must not create chats")
+
     async def mark_chat_finished(self, *_args) -> None:
         return None
 
 
-class _ForbiddenLookupChatManager(_FakeChatManager):
-    async def get_chat_id_by_session(self, *_args, **_kwargs):
-        raise AssertionError("notification must not look up chats by user")
-
-    async def get_chat(self, *_args, **_kwargs):
-        raise AssertionError("notification must not look up chats by user")
+class _BrokenLookupChatManager(_FakeChatManager):
+    async def get_chat_by_identity(self, **kwargs):
+        self.lookup_calls.append(kwargs)
+        raise RuntimeError("chat store unavailable")
 
 
 class _FakeChannelManager:
@@ -321,7 +326,7 @@ async def test_delivery_wakes_idle_caller_once(pushed, claimed):
 async def test_delivery_uses_exact_caller_chat_identity(claimed):
     claimed["task-a"] = _record("task-a")
     tracker = _FakeTracker()
-    chat_manager = _ForbiddenLookupChatManager()
+    chat_manager = _FakeChatManager()
     workspace = _FakeWorkspace(
         tracker=tracker,
         channel=_FakeChannel(),
@@ -337,7 +342,7 @@ async def test_delivery_uses_exact_caller_chat_identity(claimed):
     )
 
     assert delivered == 1
-    assert chat_manager.get_or_create_calls == [
+    assert chat_manager.lookup_calls == [
         {
             "session_id": "session-1",
             "user_id": "user-1",
@@ -370,7 +375,108 @@ async def test_delivery_falls_back_to_agent_user_only_when_missing(
     )
 
     assert delivered == 1
-    assert chat_manager.get_or_create_calls[0]["user_id"] == "agent-1"
+    assert chat_manager.lookup_calls[0]["user_id"] == "agent-1"
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_missing_caller_chat_leaves_tasks_unclaimed_without_wake(
+    pushed,
+    claimed,
+):
+    claimed["task-a"] = _record("task-a")
+    tracker = _FakeTracker()
+    chat_manager = _FakeChatManager(chat_exists=False)
+    workspace = _FakeWorkspace(
+        tracker=tracker,
+        channel=_FakeChannel(),
+        chat_manager=chat_manager,
+    )
+
+    delivered = await delivery.deliver_for_caller(
+        _FakeManager(workspace),
+        caller_agent_id="agent-1",
+        caller_session_id="session-1",
+        caller_user_id="user-1",
+        caller_channel="console",
+    )
+
+    assert delivered == 0
+    assert chat_manager.lookup_calls == [
+        {
+            "session_id": "session-1",
+            "user_id": "user-1",
+            "channel": "console",
+        },
+    ]
+    assert claimed["task-a"]["notified_at"] is None
+    assert tracker.attached is None
+    assert pushed == []
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_caller_chat_lookup_failure_leaves_tasks_unclaimed(
+    claimed,
+):
+    claimed["task-a"] = _record("task-a")
+    tracker = _FakeTracker()
+    chat_manager = _BrokenLookupChatManager()
+    workspace = _FakeWorkspace(
+        tracker=tracker,
+        channel=_FakeChannel(),
+        chat_manager=chat_manager,
+    )
+
+    delivered = await delivery.deliver_for_caller(
+        _FakeManager(workspace),
+        caller_agent_id="agent-1",
+        caller_session_id="session-1",
+        caller_user_id="user-1",
+        caller_channel="console",
+    )
+
+    assert delivered == 0
+    assert claimed["task-a"]["notified_at"] is None
+    assert tracker.attached is None
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "policy",
+    ["none", None],
+)
+async def test_delivery_skips_non_user_notify_policy(
+    claimed,
+    policy,
+):
+    record = _record("task-a")
+    if policy is None:
+        record.pop("notify_policy")
+    else:
+        record["notify_policy"] = policy
+    claimed["task-a"] = record
+    tracker = _FakeTracker()
+    chat_manager = _FakeChatManager()
+    workspace = _FakeWorkspace(
+        tracker=tracker,
+        channel=_FakeChannel(),
+        chat_manager=chat_manager,
+    )
+
+    delivered = await delivery.deliver_for_caller(
+        _FakeManager(workspace),
+        caller_agent_id="agent-1",
+        caller_session_id="session-1",
+        caller_user_id="user-1",
+        caller_channel="console",
+    )
+
+    assert delivered == 0
+    assert chat_manager.lookup_calls == []
+    assert claimed["task-a"]["notified_at"] is None
+    assert tracker.attached is None
     _assert_no_in_flight()
 
 

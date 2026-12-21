@@ -830,6 +830,34 @@ def _chat_registration_fields(native_payload: dict[str, Any]) -> dict:
     }
 
 
+def _derive_notify_policy(
+    native_payload: dict[str, Any],
+    *,
+    parent_task_id: Optional[str],
+) -> str:
+    """Derive the completion-notification policy on the server.
+
+    Only a top-level user-initiated submission may wake a caller. Internal
+    subagent workers (``_spawn_subagent``) and nested submissions inside a
+    background task (``parent_task_id`` or inherited ``_background_task_id``)
+    report through the parent instead of auto-notifying. The request body's
+    own ``notify_policy`` field is never consulted.
+    """
+    if parent_task_id:
+        return task_store.NOTIFY_POLICY_NONE
+    request_context = native_payload["meta"].get("request_context")
+    if isinstance(request_context, dict):
+        if request_context.get("_spawn_subagent") is True:
+            return task_store.NOTIFY_POLICY_NONE
+        background_task_id = request_context.get("_background_task_id")
+        if (
+            isinstance(background_task_id, str)
+            and background_task_id.strip()
+        ):
+            return task_store.NOTIFY_POLICY_NONE
+    return task_store.NOTIFY_POLICY_USER
+
+
 _SSE_HEADERS = {
     "Cache-Control": "no-cache",
     "Connection": "keep-alive",
@@ -1644,6 +1672,13 @@ async def post_console_chat_task(
                 "deduplicated": True,
             }
 
+    # Derive before run_context receives this task's own
+    # ``_background_task_id``; otherwise every task would look nested.
+    notify_policy = _derive_notify_policy(
+        native_payload,
+        parent_task_id=parent_task_id,
+    )
+
     name, _ = _extract_placeholder_name(native_payload["content_parts"])
     chat = await workspace.chat_manager.get_or_create_chat(
         session_id,
@@ -1742,6 +1777,7 @@ async def post_console_chat_task(
                 title=_task_title(name),
                 metadata=metadata,
                 timeout_s=effective_timeout,
+                notify_policy=notify_policy,
             ),
         )
     except BaseException:

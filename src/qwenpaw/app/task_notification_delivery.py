@@ -15,6 +15,9 @@ a bounded background task, so a slow turn in one caller session does not
 delay discovery or delivery for other callers. The wake turn targets the
 caller chat identified by the exact ``(session_id, user_id, channel)``
 recorded on the task, never a chat matched only by session and channel.
+Delivery only looks up an existing chat and never creates one: if the
+caller chat no longer exists the task stays unclaimed and its result
+remains available through the task query APIs.
 
 Delivery is exactly-once per task: :func:`qwenpaw.app.task_store.mark_notified`
 claims each record before the turn starts, so a later sweep cannot
@@ -41,7 +44,12 @@ from typing import Any
 from ..constant import TASK_NOTIFICATION_MESSAGE_TAG
 from ..security.tool_guard.execution_level import ToolExecutionLevel
 from .console_push_store import append as push_store_append
-from .task_store import list_notifiable, mark_notified, release_notification
+from .task_store import (
+    NOTIFY_POLICY_USER,
+    list_notifiable,
+    mark_notified,
+    release_notification,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -232,6 +240,7 @@ def _filter_records(
         if (record.get("caller_agent_id") or "") == caller_agent_id
         and str(record.get("caller_user_id") or "") == caller_user_id
         and _record_channel(record) == channel_name
+        and record.get("notify_policy") == NOTIFY_POLICY_USER
     ]
     return pending[:MAX_TASKS_PER_WAKE]
 
@@ -313,16 +322,27 @@ async def _deliver_caller(
     if wake_channel is None or not hasattr(wake_channel, "stream_one"):
         return 0
     try:
-        chat = await workspace.chat_manager.get_or_create_chat(
+        # Notifications must never create a chat. Look up only the exact
+        # existing caller chat; a missing chat leaves the tasks unclaimed
+        # so they stay queryable and no wake turn is started.
+        chat = await workspace.chat_manager.get_chat_by_identity(
             session_id=caller_session_id,
             user_id=caller_user_id or caller_agent_id,
             channel=channel_name,
         )
     except Exception:
         logger.debug(
-            "task_notification: caller chat unavailable for %s",
+            "task_notification: caller chat lookup failed for %s",
             caller_session_id,
             exc_info=True,
+        )
+        return 0
+    if chat is None:
+        logger.debug(
+            "task_notification: no existing caller chat for %s; "
+            "leaving %d task(s) unclaimed",
+            caller_session_id,
+            len(pending),
         )
         return 0
 

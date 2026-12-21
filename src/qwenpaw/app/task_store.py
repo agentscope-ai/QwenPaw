@@ -61,6 +61,10 @@ TERMINAL_STATES = frozenset(
 )
 ALL_STATES = frozenset({STATE_RUNNING, *TERMINAL_STATES})
 
+NOTIFY_POLICY_USER = "user"
+NOTIFY_POLICY_NONE = "none"
+NOTIFY_POLICIES = frozenset({NOTIFY_POLICY_USER, NOTIFY_POLICY_NONE})
+
 # asyncio locks are bound to the loop that first uses them. The server runs
 # one loop, but tests and embedders may drive these coroutines from several
 # loops in one process, so the lock is created per loop instead of import.
@@ -285,14 +289,19 @@ def new_task_record(
     client_request_id: str | None = None,
     metadata: dict[str, Any] | None = None,
     timeout_s: float | None = None,
+    notify_policy: str = NOTIFY_POLICY_NONE,
     state: str = STATE_RUNNING,
 ) -> dict[str, Any]:
     """Build a record with all lifecycle fields present.
 
     Ownership and parent/root values are expected to be derived by the
     caller from the authenticated session; they are not accepted from the
-    request body directly.
+    request body directly. ``notify_policy`` is likewise server-derived;
+    the default is fail-closed so only an explicit ``user`` policy can
+    trigger a completion notification.
     """
+    if notify_policy not in NOTIFY_POLICIES:
+        raise ValueError(f"invalid notify_policy: {notify_policy}")
     now = time.time()
     return {
         "task_id": task_id,
@@ -309,6 +318,7 @@ def new_task_record(
         "target_agent_id": target_agent_id,
         "title": title,
         "metadata": dict(metadata or {}),
+        "notify_policy": notify_policy,
         "state": state,
         "result": None,
         "result_summary": None,
@@ -338,6 +348,7 @@ _TASK_VIEW_FIELDS = (
     "depth",
     "title",
     "metadata",
+    "notify_policy",
     "state",
     "result_summary",
     "error",
@@ -595,7 +606,9 @@ async def list_notifiable(
     ``notified_at`` is the claim: a record owes exactly one notification
     once it reaches a terminal state, and the delivery sweep skips any
     record that already carries it. Records without a caller cannot be
-    woken and are left alone.
+    woken and are left alone. Only records whose server-derived
+    ``notify_policy`` is ``user`` are notifiable; internal/nested tasks
+    and legacy records missing the field are skipped (fail-closed).
     """
     tasks = await run_sync_io(_load_tasks)
     pending = [
@@ -603,6 +616,7 @@ async def list_notifiable(
         for item in tasks
         if item.get("state") in TERMINAL_STATES
         and not item.get("notified_at")
+        and item.get("notify_policy") == NOTIFY_POLICY_USER
         and item.get("caller_session_id")
         and item.get("caller_agent_id")
         and (
@@ -618,8 +632,9 @@ async def mark_notified(task_id: str, when: float | None = None) -> bool:
     """Claim the single completion notification for ``task_id``.
 
     Returns ``True`` only for the caller that flips ``notified_at`` from
-    null on a terminal record, so duplicate delivery is impossible even
-    when several delivery paths race.
+    null on a terminal record whose ``notify_policy`` is ``user``, so
+    duplicate delivery is impossible even when several delivery paths
+    race and non-notifiable records can never be claimed.
     """
 
     def mutate(tasks: list[dict[str, Any]]) -> bool:
@@ -627,6 +642,8 @@ async def mark_notified(task_id: str, when: float | None = None) -> bool:
             if item.get("task_id") != task_id:
                 continue
             if item.get("state") not in TERMINAL_STATES:
+                return False
+            if item.get("notify_policy") != NOTIFY_POLICY_USER:
                 return False
             if item.get("notified_at"):
                 return False
