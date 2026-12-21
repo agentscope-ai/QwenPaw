@@ -4090,6 +4090,8 @@
     "configSaved": "配置已保存",
     "configSaveError": "配置保存失败",
     "webSearchProviderLabel": "搜索服务商",
+    "webSearchContextDevKey": "API 密钥（必填）",
+    "webSearchContextDevHint": "查询将发送至 Context.dev，可能消耗额度。获取密钥：",
     "webSearchApiKeyLabel": "API 密钥（可选）",
     "webSearchQuotaHintBefore": "未注册每日限 100 次，前往 ",
     "webSearchQuotaHintAfter": " 注册可享每日 1000 次免费额度。",

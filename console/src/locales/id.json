@@ -2261,6 +2261,8 @@
     "configSaved": "Konfigurasi tersimpan",
     "configSaveError": "Gagal menyimpan konfigurasi",
     "webSearchProviderLabel": "Penyedia",
+    "webSearchContextDevKey": "Kunci API (wajib)",
+    "webSearchContextDevHint": "Kueri dikirim ke Context.dev dan dapat menggunakan kredit. Dapatkan kunci di",
     "webSearchApiKeyLabel": "Kunci API (opsional)",
     "webSearchQuotaHintBefore": "Gratis 100 panggilan/hari. Daftar di ",
     "webSearchQuotaHintAfter": " untuk 1.000/hari.",
