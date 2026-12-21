@@ -65,6 +65,12 @@ NOTIFY_POLICY_USER = "user"
 NOTIFY_POLICY_NONE = "none"
 NOTIFY_POLICIES = frozenset({NOTIFY_POLICY_USER, NOTIFY_POLICY_NONE})
 
+
+def is_notifiable_record(record: dict[str, Any]) -> bool:
+    """Return whether a stored task record may trigger a notification."""
+    return record.get("notify_policy") == NOTIFY_POLICY_USER
+
+
 # asyncio locks are bound to the loop that first uses them. The server runs
 # one loop, but tests and embedders may drive these coroutines from several
 # loops in one process, so the lock is created per loop instead of import.
@@ -348,7 +354,6 @@ _TASK_VIEW_FIELDS = (
     "depth",
     "title",
     "metadata",
-    "notify_policy",
     "state",
     "result_summary",
     "error",
@@ -616,7 +621,7 @@ async def list_notifiable(
         for item in tasks
         if item.get("state") in TERMINAL_STATES
         and not item.get("notified_at")
-        and item.get("notify_policy") == NOTIFY_POLICY_USER
+        and is_notifiable_record(item)
         and item.get("caller_session_id")
         and item.get("caller_agent_id")
         and (
@@ -643,7 +648,7 @@ async def mark_notified(task_id: str, when: float | None = None) -> bool:
                 continue
             if item.get("state") not in TERMINAL_STATES:
                 return False
-            if item.get("notify_policy") != NOTIFY_POLICY_USER:
+            if not is_notifiable_record(item):
                 return False
             if item.get("notified_at"):
                 return False

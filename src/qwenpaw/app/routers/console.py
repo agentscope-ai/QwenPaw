@@ -845,15 +845,15 @@ def _derive_notify_policy(
     """
     if parent_task_id:
         return task_store.NOTIFY_POLICY_NONE
-    request_context = native_payload["meta"].get("request_context")
+    meta = native_payload.get("meta")
+    request_context = (
+        meta.get("request_context") if isinstance(meta, dict) else None
+    )
     if isinstance(request_context, dict):
         if request_context.get("_spawn_subagent") is True:
             return task_store.NOTIFY_POLICY_NONE
         background_task_id = request_context.get("_background_task_id")
-        if (
-            isinstance(background_task_id, str)
-            and background_task_id.strip()
-        ):
+        if isinstance(background_task_id, str) and background_task_id.strip():
             return task_store.NOTIFY_POLICY_NONE
     return task_store.NOTIFY_POLICY_USER
 

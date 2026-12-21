@@ -326,6 +326,22 @@ async def test_mutations_wait_for_another_process_lock(store_path: Path):
         holder.wait()
 
 
+def test_is_notifiable_record_only_accepts_user_policy():
+    assert (
+        task_store.is_notifiable_record(
+            {"notify_policy": task_store.NOTIFY_POLICY_USER},
+        )
+        is True
+    )
+    assert (
+        task_store.is_notifiable_record(
+            {"notify_policy": task_store.NOTIFY_POLICY_NONE},
+        )
+        is False
+    )
+    assert task_store.is_notifiable_record({}) is False
+
+
 def test_new_task_record_notify_policy_defaults_to_none():
     default_record = task_store.new_task_record(task_id="task-default")
     assert default_record["notify_policy"] == task_store.NOTIFY_POLICY_NONE
@@ -429,9 +445,7 @@ async def test_list_notifiable_skips_none_and_legacy_records(
 
     assert await task_store.mark_notified("internal-task") is False
     assert await task_store.mark_notified("legacy-task") is False
-    assert (
-        await task_store.get_task("internal-task")
-    )["notified_at"] is None
+    assert (await task_store.get_task("internal-task"))["notified_at"] is None
     assert (await task_store.get_task("legacy-task"))["notified_at"] is None
     assert await task_store.mark_notified("user-task") is True
 
@@ -514,7 +528,7 @@ def test_task_view_projects_legacy_status(store_path: Path):
     assert view["state"] == "running"
     assert view["status"] == "running"
     assert view["metadata"] == {"batch": "b-1"}
-    assert view["notify_policy"] == task_store.NOTIFY_POLICY_USER
+    assert "notify_policy" not in view
     assert "result" not in view
 
     done = _record(
