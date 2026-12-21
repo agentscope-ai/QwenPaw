@@ -65,12 +65,16 @@ from .input_capacity import (
     input_size,
 )
 from ...channel_protocol.outbound_budget import await_send, send_budget
+from .session_feedback import (
+    admission_feedback,
+    queue_feedback,
+    session_command_error,
+    stop_feedback,
+)
 from .command_registry import (
     SESSION_COMMAND_INTENTS,
     queue_control,
-    queue_feedback,
     session_command,
-    session_command_error,
     session_command_request,
 )
 from ...config.utils import load_config
@@ -975,16 +979,9 @@ class BaseChannel(ABC):
             and receipt.disposition != "rejected"
         ):
             self._observe_private_reply(envelope)
-        if (
-            not duplicate
-            and receipt.opened_queue
-            and receipt.status == "pending"
-        ):
-            number = receipt.queue_number
-            await self._send_queue_feedback(
-                request,
-                f"Queued #{number}. Waiting: 1. /queue to view · /sendnow #{number} · /cancel #{number}",
-            )
+            feedback = admission_feedback(envelope, receipt, self._language)
+            if feedback:
+                await self._send_session_feedback(request, feedback)
         if not duplicate and receipt.disposition not in (
             "rejected",
             "stopped",
@@ -1007,14 +1004,17 @@ class BaseChannel(ABC):
                     receipt,
                     items,
                     envelope.route.is_private,
+                    self._language,
                 )
                 del items
-                await self._send_queue_feedback(request, feedback)
+                if feedback:
+                    await self._send_session_feedback(request, feedback)
                 outcome = "completed"
             else:
-                text = "Task Stopped"
-                if self._workspace.sessions.active_run(chat_id):
-                    text += ". Queued work continues."
+                text = stop_feedback(
+                    self._workspace.sessions.active_run(chat_id) is not None,
+                    self._language,
+                )
                 await self.send_content_parts(
                     self.get_to_handle_from_request(request),
                     [TextContent(text=text)],
@@ -1116,7 +1116,7 @@ class BaseChannel(ABC):
         finally:
             native_reply_text.reset(token)
 
-    async def _send_queue_feedback(self, request, text):
+    async def _send_session_feedback(self, request, text):
         """Admission is final even if its short acknowledgement cannot be sent."""
         try:
             # A failed acknowledgement must not poison the eventual answer.
@@ -1130,7 +1130,7 @@ class BaseChannel(ABC):
                     ),
                 )
         except Exception:
-            logger.warning("Channel queue feedback failed", exc_info=True)
+            logger.warning("Channel session feedback failed", exc_info=True)
 
     async def report_session_input_failure(
         self,
@@ -1142,7 +1142,7 @@ class BaseChannel(ABC):
         await self._on_consume_error(
             request,
             self.get_to_handle_from_request(request),
-            session_command_error(command, reason),
+            session_command_error(command, reason, self._language),
         )
 
     _STREAMABLE_TYPES = {"reasoning", "message"}
@@ -1476,7 +1476,7 @@ class BaseChannel(ABC):
             )
             if self._superseded_text(event):
                 return True
-            accumulated = streaming_buffers.pop(stream_type, f"")
+            accumulated = streaming_buffers.pop(stream_type)
             end_result = await self._run_delivery_hook(
                 request,
                 send_meta,
@@ -1550,9 +1550,8 @@ class BaseChannel(ABC):
 
         # Fire-and-forget flush
         flush_meta["last_ts"] = now
-        from qwenpaw.agents.context.scroll.serialize import strip_headline
 
-        display_text = strip_headline(streaming_buffers[stream_type]) or ""
+        display_text = streaming_buffers[stream_type]
         timeout = self._stream_flush_timeout()
         deadline = (
             None
@@ -1606,15 +1605,13 @@ class BaseChannel(ABC):
             self._await_stream_flush(send_meta, stream_type),
         )
         buffered = streaming_buffers.pop(stream_type)
-        from qwenpaw.agents.context.scroll.serialize import strip_headline
 
         closing = event
         if self._superseded_text(event):
             accumulated = ""
             closing = self._stream_end_event(event)
         else:
-            text = self._extract_text_from_event(event) or buffered
-            accumulated = strip_headline(text) or ""
+            accumulated = self._extract_text_from_event(event) or buffered
         delivered_message = await self._run_delivery_hook(
             request,
             send_meta,
@@ -1952,7 +1949,6 @@ class BaseChannel(ABC):
         last_response = None
         flush_cleanup_attempted = False
         flush_cleanup_complete = False
-        headline_stream_states: dict[str, Any] = {}
         try:
             async with (
                 self._native_reply_sender(
@@ -1968,39 +1964,12 @@ class BaseChannel(ABC):
                     process_cleanup.push_async_callback(close_process)
                 async for event in process_iterator:
                     obj = getattr(event, "object", None)
-                    status = getattr(event, "status", None)
-                    if obj == "message" and status == RunStatus.Completed:
-                        msg_id = str(
-                            getattr(event, "msg_id", "")
-                            or getattr(event, "id", "")
-                            or "",
-                        )
-                        for pending_data in self._flush_headline_stream_states(
-                            headline_stream_states,
-                            msg_id=msg_id,
-                        ):
-                            yield f"data: {pending_data}\n\n"
-                    elif obj == "response" and status == RunStatus.Completed:
-                        for pending_data in self._flush_headline_stream_states(
-                            headline_stream_states,
-                        ):
-                            yield f"data: {pending_data}\n\n"
-
-                    data = self._serialize_event_for_sse(
-                        event,
-                        headline_stream_states,
-                    )
-
+                    data = self._serialize_event_for_sse(event)
                     yield f"data: {data}\n\n"
 
                     if obj == "response":
                         last_response = event
                     await enqueue(event)
-
-            for pending_data in self._flush_headline_stream_states(
-                headline_stream_states,
-            ):
-                yield f"data: {pending_data}\n\n"
 
             err_msg = self._get_response_error_message(last_response)
             if err_msg:
@@ -2109,78 +2078,8 @@ class BaseChannel(ABC):
             return out
         return value
 
-    @staticmethod
-    def _strip_event_headlines(
-        event: Any,
-        fallback: str,
-        headline_stream_states: dict[str, Any] | None = None,
-    ) -> str:
-        """Drop scroll headlines (``<!-- ⟦ … ⟧ -->``) from an SSE payload.
-
-        Channels strip headlines via ``MessageRenderer``, but this raw-event
-        SSE path (console + web UI) bypasses it, so the comment leaks into the
-        rendered chat. We strip a dumped *copy* here — the live event, the
-        persisted ``conversation_history`` row, and the durable index all keep
-        the headline verbatim (those go through separate paths). A no-op on any
-        text block that holds no headline, so user/tool text is untouched.
-        """
-        from qwenpaw.agents.context.scroll.serialize import (
-            HeadlineDeltaState,
-            strip_headline,
-            strip_headline_delta,
-        )
-
-        try:
-            payload = event.model_dump(mode="json")
-        except Exception:  # noqa: BLE001 - fall back to the unstripped data
-            return fallback
-
-        # A content delta may split the protocol line over several events.
-        # Track that state inside the current SSE request rather than on the
-        # shared channel instance, where concurrent sessions could interfere.
-        if (
-            headline_stream_states is not None
-            and getattr(event, "object", None) == "content"
-            and getattr(event, "delta", False)
-        ):
-            msg_id = str(getattr(event, "msg_id", "") or "")
-            index = int(getattr(event, "index", 0) or 0)
-            stream_key = f"{msg_id}:{index}"
-            raw_text = getattr(event, "text", "") or ""
-            state = headline_stream_states.get(
-                stream_key,
-                HeadlineDeltaState(),
-            )
-            clean_text, state = strip_headline_delta(
-                raw_text,
-                state=state,
-            )
-            if isinstance(payload, dict) and "text" in payload:
-                payload["text"] = clean_text
-            if state.suppressing or state.pending:
-                headline_stream_states[stream_key] = state
-            else:
-                headline_stream_states.pop(stream_key, None)
-
-        def walk(node: Any) -> Any:
-            if isinstance(node, str):
-                return strip_headline(node)
-            if isinstance(node, dict):
-                for key, value in list(node.items()):
-                    node[key] = walk(value)
-                return node
-            if isinstance(node, list):
-                return [walk(value) for value in node]
-            return node
-
-        payload = walk(payload)
-        return json.dumps(payload, ensure_ascii=False, default=str)
-
-    def _serialize_event_for_sse(
-        self,
-        event: Any,
-        headline_stream_states: dict[str, Any] | None = None,
-    ) -> str:
+    def _serialize_event_for_sse(self, event: Any) -> str:
+        """Encode the workspace's visible event without rewriting user or tool data."""
         try:
             if hasattr(event, "model_dump_json"):
                 data = event.model_dump_json()
@@ -2188,27 +2087,6 @@ class BaseChannel(ABC):
                 data = event.json()
             else:
                 data = json.dumps({"text": str(event)}, ensure_ascii=True)
-
-            # Headlines reach the UI only through this raw-event path; rewrite
-            # to strip them, but only when a fence marker is actually present
-            # so the common (headline-free) event pays nothing.
-            is_tracked_delta = (
-                headline_stream_states is not None
-                and getattr(event, "object", None) == "content"
-                and getattr(event, "delta", False)
-            )
-            should_strip = (
-                "⟦" in data
-                or "〚" in data
-                or bool(headline_stream_states)
-                or is_tracked_delta
-            )
-            if hasattr(event, "model_dump") and should_strip:
-                data = self._strip_event_headlines(
-                    event,
-                    data,
-                    headline_stream_states,
-                )
 
             return self._sanitize_surrogate_text(data)
 
@@ -2238,46 +2116,6 @@ class BaseChannel(ABC):
                     },
                     ensure_ascii=True,
                 )
-
-    @staticmethod
-    def _flush_headline_stream_states(
-        headline_stream_states: dict[str, Any],
-        *,
-        msg_id: str | None = None,
-    ) -> list[str]:
-        """Finalize buffered marker prefixes as ordinary content deltas."""
-        from qwenpaw.agents.context.scroll.serialize import (
-            flush_headline_delta,
-        )
-
-        flushed: list[str] = []
-        for stream_key, state in list(headline_stream_states.items()):
-            stream_msg_id, separator, raw_index = stream_key.rpartition(":")
-            if not separator:
-                stream_msg_id, raw_index = stream_key, "0"
-            if msg_id is not None and stream_msg_id != msg_id:
-                continue
-            headline_stream_states.pop(stream_key, None)
-            text = flush_headline_delta(state)
-            if not text:
-                continue
-            try:
-                index = int(raw_index)
-            except ValueError:
-                index = 0
-            flushed.append(
-                json.dumps(
-                    {
-                        "object": "content",
-                        "delta": True,
-                        "msg_id": stream_msg_id,
-                        "index": index,
-                        "text": text,
-                    },
-                    ensure_ascii=False,
-                ),
-            )
-        return flushed
 
     @classmethod
     def from_env(

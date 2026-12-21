@@ -15,7 +15,6 @@ Example:
 from __future__ import annotations
 
 import logging
-from collections import Counter
 from typing import Dict, Callable
 
 from ...runtime.slash_command_registry import (
@@ -58,45 +57,6 @@ def queue_control(command):
     return None
 
 
-def queue_preview(work, private):
-    """Only show authored text in private; never expand media into previews."""
-    parts = [
-        part for msg in work.envelope.payload.messages for part in msg.content
-    ]
-    media = Counter(part.type for part in parts if part.type != "text")
-    preview = ""
-    if private:
-        text = next(
-            (part.text for part in parts if part.type == "text" and part.text),
-            "",
-        )
-        preview = " ".join(text[:64].split()) + ("…" if len(text) > 64 else "")
-    attachments = ", ".join(f"{n} {kind}" for kind, n in media.items())
-    return f"#{work.receipt.queue_number} " + " · ".join(
-        filter(None, (preview, attachments)),
-    )
-
-
-def queue_feedback(action, receipt, items, private):
-    if action == "list":
-        if not items:
-            return "No messages waiting."
-        lines = [f"Waiting: {len(items)}"]
-        lines.extend(queue_preview(item, private) for item in items)
-        lines.append(
-            "/sendnow #N · /cancel #N · /cancel all · /stop · /stop all",
-        )
-        return "\n".join(lines)
-    if action == "promote":
-        return f"Sending #{items[0].receipt.queue_number} now."
-    result = f"Cancelled {len(items)} waiting."
-    if receipt.disposition == "stopped":
-        return "Stopping current task. " + result
-    if receipt.reason:
-        return result + " " + session_command_error(None, receipt.reason)
-    return result
-
-
 def session_command_request(request, command):
     """Strip the prefix from its text block, preserving authored content and IDs."""
     name, body = command
@@ -132,35 +92,6 @@ def session_command_request(request, command):
     request = request.model_copy(update={"input": messages})
     request._channel_command_parsed = True
     return request, stop_session, None
-
-
-def session_command_error(command, reason):
-    if reason == "steer_not_applied":
-        return "The task could not use this addition. You can send it as a new message."
-    if reason == "previous_stop_failed":
-        return (
-            "The previous task could not stop. This message was not started."
-        )
-    if command and reason == "missing_command_body":
-        return f"Usage: /{command[0]} <message>"
-    return {
-        "unexpected_stop_arguments": "Usage: /stop [all | session=<session_id>]",
-        "invalid_queue_command": "Use /queue, /cancel #N, /cancel all or /sendnow #N.",
-        "unknown_input": "That message is no longer waiting. Use /queue.",
-        "queue_unavailable": "Message not queued. Please try again later.",
-        "no_active_run": "There is no active task for this command.",
-        "stale_run": "The targeted task has already ended.",
-        "run_not_accepting_steering": "This task cannot accept the requested input.",
-        "unauthorized_source": "You cannot control this task from this conversation.",
-        "run_control_denied": "You cannot control this task from this conversation.",
-        "stop_failed": "The task did not finish stopping.",
-        "busy": "The current task is stopping.",
-        "run_already_stopping": "The current task is already stopping.",
-        "capacity": "The agent is at capacity. Please try again later.",
-        "upload_full": "Attachment not accepted. Send a caption for earlier files first.",
-        "input_too_large": "Message too large. Send a smaller message or a file link.",
-        "inbox_full": "Queue full. Message not accepted. Use /queue or /cancel #N.",
-    }.get(reason, reason)
 
 
 class CommandRegistry:

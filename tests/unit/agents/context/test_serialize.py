@@ -23,6 +23,7 @@ from qwenpaw.agents.context.scroll.serialize import (
             "legacy headline",
         ),
         ("done\n〚 lookalike brackets 〛", "lookalike brackets"),
+        ("done\r\n⟦ checkpoint ⟧\r\n", "checkpoint"),
     ],
 )
 def test_extract_headline_accepts_plain_and_legacy_fences(
@@ -30,41 +31,7 @@ def test_extract_headline_accepts_plain_and_legacy_fences(
     expected: str,
 ) -> None:
     assert extract_headline(text) == expected
-
-
-@pytest.mark.parametrize(
-    f"text",
-    [
-        f"⟦ fixed </div> tag ⟧",
-        f"<!-- ⟦ handles <a href=x></a> ⟧ -->",
-        f"〚 Docs | A --> B flow 〛",
-        f"⟦ unfinished </item>",
-    ],
-)
-def test_headline_only_accepts_technical_text(text: str) -> None:
-    assert is_headline_only(text)
-    assert not strip_headline(text)
-
-
-@pytest.mark.parametrize(
-    f"text",
-    [
-        f" ",
-        f"⟦",
-        f"⟦  ⟧",
-        f"answer\n⟦ title ⟧",
-        f"⟦ title ⟧ answer",
-        f"⟦ one ⟧〚 two 〛",
-        f"⟦ one\ntwo ⟧",
-        f"⟦ one 〚 two",
-    ],
-)
-def test_headline_only_requires_one_nonempty_line(text: str) -> None:
-    assert not is_headline_only(text)
-
-
-def test_strip_headline_removes_plain_fence() -> None:
-    assert strip_headline("done\n⟦ shipped the fix ⟧") == "done"
+    assert strip_headline(text) == "done"
 
 
 def test_structured_task_state_headline_is_extracted_and_hidden() -> None:
@@ -138,6 +105,7 @@ def test_headline_over_2000_chars_is_compatibly_truncated() -> None:
 @pytest.mark.parametrize(
     "text",
     [
+        "done\n⟦ checkpoint cut off\r\n",
         "done\n⟦ NEXT_RID is 1003</arg_value></tool_call>",
         "done<!-- ⟦ NEXT_RID is 1003</arg_value></tool_call>",
     ],
@@ -161,22 +129,20 @@ def test_strip_headline_delta_suppresses_split_protocol_line() -> None:
         "done\n⟦ model discovery |",
         state=state,
     )
-    assert visible == "done"
-    assert state.suppressing is True
+    assert visible == "done\n"
 
     visible, state = strip_headline_delta(
         " status: fixed; next: test",
         state=state,
     )
     assert visible == ""
-    assert state.suppressing is True
 
     visible, state = strip_headline_delta(
         " | anchors: TC-1 ⟧",
         state=state,
     )
     assert visible == ""
-    assert state.suppressing is False
+    assert flush_headline_delta(state) == ""
 
 
 @pytest.mark.parametrize(
@@ -197,7 +163,7 @@ def test_strip_headline_delta_buffers_every_legacy_marker_split(
         state=state,
     )
 
-    assert first + second == "answer\n"
+    assert first + second + flush_headline_delta(state) == "answer\n"
     assert state == HeadlineDeltaState()
 
 
@@ -207,7 +173,7 @@ def test_strip_headline_delta_releases_non_protocol_prefix() -> None:
     second, state = strip_headline_delta("important", state=state)
 
     assert first + second == "answer\n<!important"
-    assert state == HeadlineDeltaState()
+    assert state == HeadlineDeltaState(at_line_start=False)
 
 
 @pytest.mark.parametrize("suffix", ("<", "<!", "<!--"))
@@ -233,6 +199,35 @@ def test_flush_headline_delta_discards_confirmed_headline() -> None:
     )
 
     assert visible == "answer\n"
-    assert state.suppressing is True
     assert flush_headline_delta(state) == ""
     assert state == HeadlineDeltaState()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "⟦x⟧ + 2 = 3",
+        "⟦x⟧ = ⟦y⟧",
+        "```inline```",
+        "⟦x⟧ 符号介绍\n下一行",
+        "    indented text\n\n\ncompare ⟦x⟧",
+        "示例\n```text\n⟦ literal ⟧\n<!-- ⟦ old ⟧ -->\n```",
+        "~~~~\n~~~\n〚 example 〛\n~~~~",
+    ],
+)
+def test_literal_text_survives_every_split_and_is_not_indexed(body):
+    raw = body + "\n⟦ actual ⟦x⟧ title ⟧"
+    assert strip_headline(raw) == body
+    assert extract_headline(raw) == "actual ⟦x⟧ title"
+    for split in range(1, len(raw)):
+        first, state = strip_headline_delta(raw[:split])
+        second, state = strip_headline_delta(raw[split:], state=state)
+        assert (first + second + flush_headline_delta(state)).rstrip(
+            "\r\n",
+        ) == body
+
+
+def test_incomplete_marker_does_not_consume_the_next_line():
+    text = "answer\n⟦ cut off\nnext line"
+    first, state = strip_headline_delta(text)
+    assert "next line" in first + flush_headline_delta(state)

@@ -18,6 +18,7 @@ from ...constant import QWENPAW_CLIENT_MESSAGE_ID_KEY
 from ...schemas import Message, TextContent
 from ...token_usage.turn_usage import TURN_USAGE_META_KEY
 from ...utils.sqlite_uri import sqlite_uri
+from ..visible_output import visible_replay_message
 from .steer_store import SteerStoreMixin, steer_fork_boundary
 from .models import session_storage_identity
 from .context_revisions import (
@@ -30,6 +31,8 @@ from .event_schema import advance_projection_watermark
 from .event_store import ConversationEventStore, EventDraft
 from .transcript_blocks import (
     message_envelope,
+    replacement_ordinal,
+    supersede_messages,
     write_message_blocks,
     write_message_envelope,
 )
@@ -52,12 +55,13 @@ _BUSY_TIMEOUT_MS = 5000
 TurnStatus = Literal["running", "completed", "failed", "cancelled"]
 _DEFAULT_PAGE_MAX_BYTES = 2 * 1024 * 1024
 _DEFAULT_PAGE_MAX_CONTENT_BLOCKS = 40
-_VISIBLE_TURN_AT_SNAPSHOT = (
-    "NOT EXISTS (SELECT 1 FROM transcript_turns replacement "
+_VISIBLE_MESSAGE_AT_SNAPSHOT = (
+    "(m.superseded_at IS NULL OR NOT EXISTS ("
+    "SELECT 1 FROM transcript_turns replacement "
     "JOIN event_log terminal ON terminal.turn_id = replacement.turn_id "
     "WHERE replacement.session_id = t.session_id "
     "AND replacement.replaces_turn_id = t.turn_id "
-    "AND terminal.event_type = 'turn.completed' AND terminal.seq <= ?) "
+    "AND terminal.event_type = 'turn.completed' AND terminal.seq <= ?)) "
 )
 
 
@@ -1428,6 +1432,11 @@ class TranscriptStore(SteerStoreMixin):
             channel=target_channel,
             turn_id=source_turn_id,
             replaces_turn_id=turn["replaces_turn_id"],
+            replaces_from_ordinal=(
+                replacement_ordinal(source, source_turn_id)
+                if turn["replaces_turn_id"] is not None
+                else 0
+            ),
             created_at=str(turn["created_at"]),
         )
         if restore_active and recorded_start:
@@ -2095,9 +2104,13 @@ class TranscriptStore(SteerStoreMixin):
         channel: str,
         turn_id: str,
         replaces_turn_id: str | None = None,
+        replaces_from_ordinal: int = 0,
         created_at: str | None = None,
     ) -> None:
         """Create a running turn if it does not already exist."""
+        replacement_fields = {"replaces_turn_id": replaces_turn_id}
+        if replaces_from_ordinal:
+            replacement_fields["replaces_from_ordinal"] = replaces_from_ordinal
         timestamp = created_at or _utc_now()
         with self._transaction():
             self._conn.execute(
@@ -2141,7 +2154,7 @@ class TranscriptStore(SteerStoreMixin):
                     event_type="turn.started",
                     payload={
                         "created_at": original_timestamp,
-                        "replaces_turn_id": replaces_turn_id,
+                        **replacement_fields,
                         "turn_seq": int(existing["turn_seq"]),
                     },
                     idempotency_key=f"turn:{turn_id}:started",
@@ -2177,7 +2190,7 @@ class TranscriptStore(SteerStoreMixin):
                 event_type="turn.started",
                 payload={
                     "created_at": timestamp,
-                    "replaces_turn_id": replaces_turn_id,
+                    **replacement_fields,
                     "turn_seq": turn_seq,
                 },
                 idempotency_key=f"turn:{turn_id}:started",
@@ -2342,7 +2355,9 @@ class TranscriptStore(SteerStoreMixin):
                     raise ValueError("replay message exceeds byte budget")
                 if result and size + length > 2 * 1024 * 1024:
                     break
-                result.append((int(row["ordinal"]), payload))
+                result.append(
+                    (int(row["ordinal"]), visible_replay_message(payload)),
+                )
                 size += length
         return result
 
@@ -2496,18 +2511,14 @@ class TranscriptStore(SteerStoreMixin):
                 session_id=session_id,
                 turn_id=turn_id,
             )
-            if status == "completed":
-                if existing["replaces_turn_id"] is not None:
-                    self._conn.execute(
-                        "UPDATE transcript_messages SET superseded_at = ? "
-                        "WHERE session_id = ? AND turn_id = ? "
-                        "AND superseded_at IS NULL",
-                        (
-                            timestamp,
-                            session_id,
-                            existing["replaces_turn_id"],
-                        ),
-                    )
+            if status == "completed" and existing["replaces_turn_id"]:
+                supersede_messages(
+                    self._conn,
+                    session_id,
+                    existing["replaces_turn_id"],
+                    turn_id,
+                    timestamp,
+                )
 
     def attach_turn_usage(
         self,
@@ -2718,12 +2729,12 @@ class TranscriptStore(SteerStoreMixin):
                 turn_sql += f"AND t.turn_seq {operator} ? "
                 params.append(before.turn_seq)
             turn_sql += (
-                "AND EXISTS (SELECT 1 FROM transcript_messages vm "
-                "WHERE vm.session_id = t.session_id "
-                "AND vm.turn_id = t.turn_id "
-                "AND (t.status != 'running' OR vm.role = 'user')) AND "
-                + _VISIBLE_TURN_AT_SNAPSHOT
-                + "ORDER BY t.turn_seq DESC LIMIT ?"
+                "AND EXISTS (SELECT 1 FROM transcript_messages m "
+                "WHERE m.session_id = t.session_id "
+                "AND m.turn_id = t.turn_id "
+                "AND (t.status != 'running' OR m.role = 'user') AND "
+                + _VISIBLE_MESSAGE_AT_SNAPSHOT
+                + ") ORDER BY t.turn_seq DESC LIMIT ?"
             )
             params.extend([snapshot_event_seq, limit + 1])
             candidates = connection.execute(turn_sql, params).fetchall()
@@ -2743,7 +2754,7 @@ class TranscriptStore(SteerStoreMixin):
                 "FROM transcript_turns t CROSS JOIN transcript_messages m "
                 "ON m.session_id = t.session_id AND m.turn_id = t.turn_id "
                 "WHERE t.session_id = ? AND "
-                + _VISIBLE_TURN_AT_SNAPSHOT
+                + _VISIBLE_MESSAGE_AT_SNAPSHOT
                 + "AND (t.status != 'running' OR m.role = 'user') "
                 "AND t.turn_seq IN (SELECT value FROM json_each(?)) "
             )
@@ -2890,7 +2901,7 @@ class TranscriptStore(SteerStoreMixin):
                 "ON m.session_id = t.session_id "
                 "AND m.turn_id = t.turn_id "
                 "WHERE t.session_id = ? AND t.turn_seq <= ? "
-                "AND m.role = 'user' AND " + _VISIBLE_TURN_AT_SNAPSHOT
+                "AND m.role = 'user' AND " + _VISIBLE_MESSAGE_AT_SNAPSHOT
             )
             params: list[Any] = [
                 session_id,
@@ -2903,7 +2914,7 @@ class TranscriptStore(SteerStoreMixin):
                     "JOIN transcript_messages AS m "
                     "ON m.session_id = t.session_id AND m.turn_id = t.turn_id "
                     "WHERE t.session_id = ? AND t.turn_seq <= ? "
-                    "AND m.role = 'user' AND " + _VISIBLE_TURN_AT_SNAPSHOT,
+                    "AND m.role = 'user' AND " + _VISIBLE_MESSAGE_AT_SNAPSHOT,
                     params,
                 ).fetchone()[0],
             )
@@ -3003,7 +3014,7 @@ class TranscriptStore(SteerStoreMixin):
                 offset += len(text)
         return "".join(preview)
 
-    def find_turn_for_message(
+    def find_message_position(
         self,
         *,
         session_id: str,
@@ -3011,30 +3022,21 @@ class TranscriptStore(SteerStoreMixin):
         channel: str | None = None,
         message_id: str | None = None,
         client_message_id: str | None = None,
-    ) -> str | None:
-        """Resolve a regeneration target to its transcript turn."""
+    ) -> tuple[str, int] | None:
+        """Locate a user input without losing its position within the turn."""
         del user_id, channel
         if not message_id and not client_message_id:
             return None
         with self._read_connection() as connection:
-            if message_id:
-                row = connection.execute(
-                    "SELECT turn_id FROM transcript_messages "
-                    "WHERE session_id = ? AND message_id = ?",
-                    (session_id, message_id),
-                ).fetchone()
-                if row is not None:
-                    return str(row["turn_id"])
-            if client_message_id:
-                row = connection.execute(
-                    "SELECT turn_id FROM transcript_messages "
-                    "WHERE session_id = ? AND client_message_id = ? "
-                    "ORDER BY created_at DESC LIMIT 1",
-                    (session_id, client_message_id),
-                ).fetchone()
-                if row is not None:
-                    return str(row["turn_id"])
-        return None
+            row = connection.execute(
+                "SELECT turn_id, ordinal FROM transcript_messages "
+                "WHERE session_id = ? AND role = 'user' "
+                "AND superseded_at IS NULL "
+                "AND (message_id = ? OR client_message_id = ?) "
+                "ORDER BY message_id = ? DESC, created_at DESC LIMIT 1",
+                (session_id, message_id, client_message_id, message_id),
+            ).fetchone()
+            return (row["turn_id"], row["ordinal"]) if row else None
 
     def close(self) -> None:
         """Close the SQLite connection idempotently."""

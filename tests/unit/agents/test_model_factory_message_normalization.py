@@ -2129,7 +2129,6 @@ async def test_openai_hint_prepares_supported_local_media(
                             url=image_path.as_uri(),
                             media_type="image/png",
                         ),
-                        detail="high",
                     ),
                 ],
             ),
@@ -2140,7 +2139,6 @@ async def test_openai_hint_prepares_supported_local_media(
 
     image_item = formatted[0]["content"][0]
     assert image_item["type"] == "image_url"
-    assert image_item["image_url"]["detail"] == "high"
     assert image_item["image_url"]["url"].startswith(
         "data:image/png;base64,",
     )

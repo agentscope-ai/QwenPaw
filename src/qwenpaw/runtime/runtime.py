@@ -223,6 +223,9 @@ class Runtime:
                             break
                         yield ev
 
+                if inbox is not None and not inbox.closed:
+                    await inbox.close(inbox.unavailable or "turn_finished")
+
             # --- [phase 6] POST_RESPONSE ---
             await hooks.run(Phase.POST_RESPONSE, ctx)
 

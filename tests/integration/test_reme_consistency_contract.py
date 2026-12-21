@@ -14,7 +14,7 @@ from watchfiles import Change
 from qwenpaw.agents.memory.reme_config import get_reme_app_config
 from qwenpaw.agents.memory.reme_light_memory_manager import (
     ReMeLightMemoryManager,
-    _load_validated_reme_app,
+    _create_reme_app,
 )
 from qwenpaw.config.config import AgentProfileConfig
 
@@ -37,7 +37,7 @@ def make_embedded_memory(tmp_path):
     }
     manager = object.__new__(ReMeLightMemoryManager)
     manager.agent_id = profile.id
-    manager._reme = _load_validated_reme_app()(**cfg)
+    manager._reme = _create_reme_app(cfg)
     manager._lifecycle_condition = asyncio.Condition()
     manager._lifecycle_operation = None
     manager._active_reme_jobs = 0
@@ -207,5 +207,86 @@ async def test_missing_tag_write_preserves_memory_and_warns_host(
         assert "Durable memory" in (tmp_path / note_path).read_text(
             encoding="utf-8",
         )
+    finally:
+        await app.close()
+
+
+@pytest.mark.asyncio
+async def test_memory_extracts_authored_steer_without_rewriting_archive(
+    embedded_memory,
+    tmp_path,
+    monkeypatch,
+):
+    from agentscope.message import HintBlock, Msg, TextBlock
+
+    from qwenpaw.constant import SESSION_NOTICE_SOURCE, STEERING_HISTORY
+
+    manager, _ = embedded_memory
+    app = manager._reme
+    reply = AsyncMock(return_value={"result": "", "last_message": {}})
+    monkeypatch.setattr(
+        app.context.components["agent_wrapper"]["default"],
+        "reply",
+        reply,
+    )
+    correction = HintBlock(source="steering", hint=[TextBlock(text="⟦GREEN⟧")])
+    answer = Msg(
+        name="assistant",
+        role="assistant",
+        content=[
+            TextBlock(text="first answer"),
+            HintBlock(source="internal", hint="private hint"),
+            correction,
+            TextBlock(text="revised answer\n⟦ retrieval checkpoint ⟧"),
+        ],
+        metadata={
+            STEERING_HISTORY: {
+                correction.id: {
+                    "role": "user",
+                    "id": "correction",
+                    "metadata": {"sender_id": "Alice"},
+                    "content": [{"type": "text", "text": "⟦GREEN⟧"}],
+                },
+            },
+        },
+    )
+    notice = Msg(
+        name="external",
+        role="assistant",
+        content=[
+            HintBlock(source=SESSION_NOTICE_SOURCE, hint="external data"),
+        ],
+    )
+    try:
+        await app.start()
+        for job in ("auto_memory", "auto_memory_with_tags"):
+            result = await app.run_job(
+                job,
+                session_id="review",
+                messages=[m.model_dump(mode="json") for m in (notice, answer)],
+            )
+            assert result.success, result.answer
+            prompt = reply.await_args.args[0]
+            assert (
+                prompt.index("first answer")
+                < prompt.index("Alice")
+                < prompt.index("⟦GREEN⟧")
+                < prompt.index("revised answer")
+            )
+            assert prompt.count("⟦GREEN⟧") == 1
+            assert "retrieval checkpoint" not in prompt
+            assert (
+                "external data" not in prompt and "private hint" not in prompt
+            )
+        archive = next(tmp_path.rglob("dialog/review.jsonl"))
+        rows = [
+            Msg.model_validate_json(line)
+            for line in archive.read_text().splitlines()
+        ]
+        assert len(rows) == 2
+        assert {row.id: row.content for row in rows} == {
+            notice.id: notice.content,
+            answer.id: answer.content,
+        }
     finally:
         await app.close()

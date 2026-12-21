@@ -1548,7 +1548,10 @@ class TranscriptCatalog:
                 result.append((session_id, channel, snapshot.state))
         return result
 
-    def find_turn_for_message(self, **kwargs: Any) -> str | None:
+    def find_message_position(
+        self,
+        **kwargs: Any,
+    ) -> tuple[str, int] | None:
         session_id = str(kwargs["session_id"])
         route_user = kwargs.pop("user_id", None)
         route_channel = kwargs.pop("channel", None)
@@ -1567,7 +1570,7 @@ class TranscriptCatalog:
         ) as handle:
             if handle is None:
                 return None
-            return handle.store.find_turn_for_message(**kwargs)
+            return handle.store.find_message_position(**kwargs)
 
     def delete_session(
         self,

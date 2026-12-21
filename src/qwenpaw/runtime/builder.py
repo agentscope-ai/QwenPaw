@@ -16,7 +16,7 @@ from pathlib import Path
 from functools import partial
 from typing import Any, Iterable
 
-from .steer import RunInbox, SessionSteeringMiddleware
+from .steer import RunInbox, RequestNoticeMiddleware
 
 from .._session_request import is_ephemeral_request
 from ..agents.acp.meta import ACP_PROJECT_DIR_META_KEY
@@ -611,7 +611,7 @@ class AgentBuilder:
 
         inbox = RunInbox.for_request(getattr(ctx, "request", None))
         agent = QwenPawAgent(
-            has_follow_up=inbox.has_follow_up if inbox else None,
+            inbox=inbox,
             name=agent_config.name or "QwenPaw",
             model=model,
             system_prompt=sys_prompt,
@@ -1445,7 +1445,7 @@ class AgentBuilder:
         """Build middleware list.
 
         Order (onion model, outermost first):
-        1. SessionSteeringMiddleware — authored steering and passive notices
+        1. RequestNoticeMiddleware — renew temporary grants for each attempt
         2. Tool pruning and coordination, memory and tool observability
         3. Plugin-registered middlewares (sorted by priority)
         4. VisualCompressionMiddleware — pre-provider transform
@@ -1454,7 +1454,7 @@ class AgentBuilder:
         """
         inbox = RunInbox.for_request(getattr(ctx, "request", None))
         mws: list[Any] = (
-            [SessionSteeringMiddleware(inbox)] if inbox is not None else []
+            [RequestNoticeMiddleware(inbox)] if inbox is not None else []
         )
 
         pruning_middleware = None

@@ -141,3 +141,34 @@ async def test_delete_trace_idempotent(trace_dir: Path):
     await trace_store.create_trace("run-1")
     assert await trace_store.delete_trace("run-1") is True
     assert await trace_store.delete_trace("run-1") is False
+
+
+@pytest.mark.asyncio
+async def test_legacy_trace_projects_assistant_text_only(trace_dir: Path):
+    body = "☁️ 多云\n🌡️ 气温 23℃\n💧 湿度 78%"
+    title = "⟦ 杭州天气查询｜完成 ⟧"
+    original = f"{body}\n\n{title}"
+    tool = {"type": "tool_result", "output": [{"type": "text", "text": title}]}
+    entries = [
+        {"role": "assistant", "content": original},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": f"<!-- {title} -->"},
+                {"type": "text", "text": original},
+                tool,
+            ],
+        },
+        {"role": "user", "content": [{"type": "text", "text": title}]},
+    ]
+    trace_store._write_trace(
+        "old",
+        {"events": [{"event": e} for e in entries]},
+    )
+    trace = await trace_store.get_trace("old")
+    plain, blocks, user = [e["event"] for e in trace["events"]]
+    assert plain["content"] == body
+    assert [b["text"] for b in blocks["content"][:2]] == ["", body]
+    assert blocks["content"][2] == tool
+    assert user == entries[2]
+    assert trace_store._read_trace("old")["events"][0]["event"] == entries[0]

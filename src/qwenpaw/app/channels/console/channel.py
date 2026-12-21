@@ -474,7 +474,6 @@ class ConsoleChannel(BaseChannel):
             last_response = None
             event_count = 0
             last_usage = None
-            headline_stream_states: dict[str, Any] = {}
             completed_response: Any | None = None
 
             process_iterator = self._process(request)
@@ -518,30 +517,10 @@ class ConsoleChannel(BaseChannel):
                     ev_type,
                 )
 
-                if obj == "message" and status == RunStatus.Completed:
-                    msg_id = str(
-                        getattr(event, "msg_id", "")
-                        or getattr(event, "id", "")
-                        or "",
-                    )
-                    for pending_data in self._flush_headline_stream_states(
-                        headline_stream_states,
-                        msg_id=msg_id,
-                    ):
-                        yield f"data: {pending_data}\n\n"
-                elif obj == "response" and status == RunStatus.Completed:
-                    for pending_data in self._flush_headline_stream_states(
-                        headline_stream_states,
-                    ):
-                        yield f"data: {pending_data}\n\n"
-
                 if obj == "response" and status == RunStatus.Completed:
                     completed_response = event
                 else:
-                    data = self._serialize_event_for_sse(
-                        event,
-                        headline_stream_states,
-                    )
+                    data = self._serialize_event_for_sse(event)
                     yield _replay_event(event, data, request)
 
                 if obj == "message" and status == RunStatus.Completed:
@@ -554,11 +533,6 @@ class ConsoleChannel(BaseChannel):
 
                 elif obj == "response":
                     last_response = event
-
-            for pending_data in self._flush_headline_stream_states(
-                headline_stream_states,
-            ):
-                yield f"data: {pending_data}\n\n"
 
             err_msg = self._get_response_error_message(last_response)
             usage_sse: list[str] = []
@@ -596,10 +570,7 @@ class ConsoleChannel(BaseChannel):
                         result = "failed"
                     delivery = {"type": "private_reply", "status": result}
                     yield f"data: {_json.dumps(delivery)}\n\n"
-                data = self._serialize_event_for_sse(
-                    completed_response,
-                    headline_stream_states,
-                )
+                data = self._serialize_event_for_sse(completed_response)
                 yield _replay_event(completed_response, data, request)
 
             logger.info(

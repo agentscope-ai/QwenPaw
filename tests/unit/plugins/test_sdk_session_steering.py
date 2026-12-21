@@ -425,7 +425,7 @@ async def test_app_inject_at_natural_steps(tmp_path):
         if index == 2:
             final.set()
             await finish.wait()
-        return ContentBlock(text="done")
+        return ContentBlock(text="done\n⟦ CI checkpoint ⟧")
 
     async with sdk_channel(tmp_path) as (host, plugin, workspace):
         plugin.choose_output, plugin.read_sales = answer, tool
@@ -521,12 +521,10 @@ async def test_app_inject_at_natural_steps(tmp_path):
                 channel=chat.channel,
             )
             store = workspace.transcript_store
-            assert "build-green" in str(
-                store.read_runtime_state(**identity).state,
-            )
-            assert "build-green" not in str(
-                store.get_page(**identity).messages,
-            )
+            state = str(store.read_runtime_state(**identity).state)
+            history = str(store.get_page(**identity).messages)
+            assert "build-green" in state and "build-green" not in history
+            assert "CI checkpoint" in state and "CI checkpoint" not in history
             assert (await inject("revoked"))["status"] == "pending"
             workspace.sessions.notice_policy = lambda *_: None
             assert (await inject("vetoed"))["reason"] == "unauthorized_source"
@@ -905,9 +903,9 @@ async def test_busy_command_reaches_model_at_its_execution_boundary(
         if index == 0:
             sampling.set()
             await finish_sample.wait()
-            return ContentBlock(text="share price")
+            return ContentBlock(text="share price\n⟦ checkpoint ⟧")
         assert "switch to dinner" in call["texts"]
-        return ContentBlock(text="dinner menu")
+        return ContentBlock(text="dinner menu\n⟦ checkpoint ⟧")
 
     async with sdk_channel(tmp_path) as (host, plugin, workspace):
         if boundary == "goal":
@@ -973,14 +971,12 @@ async def test_busy_command_reaches_model_at_its_execution_boundary(
                         "process_file_and_media_blocks_in_message",
                         revoke_during_read,
                     )
-                await host.receive_channel(
-                    CHANNEL,
-                    replace(
-                        follow_up,
-                        thread_id="topic",
-                        reply_to="route-b",
-                    ),
+                follow_up = replace(
+                    follow_up,
+                    thread_id="topic",
+                    reply_to="route-b",
                 )
+                await host.receive_channel(CHANNEL, follow_up)
                 second = await admissions.get()
                 assert second.status == "pending"
                 assert len(plugin.storage.read_json("requests.json")) == 1
@@ -989,6 +985,11 @@ async def test_busy_command_reaches_model_at_its_execution_boundary(
                         "steer_accepted",
                         first.run_id,
                     )
+                    if boundary == "next":
+                        await host.receive_channel(CHANNEL, follow_up)
+                        assert await admissions.get() is second
+                    ack = {"text": "已收到对当前任务的补充。", "target": "route-b"}
+                    assert plugin.storage.read_json("sent.json") == [ack]
                 else:
                     assert second.disposition == "followup_queued"
             finally:
@@ -1004,7 +1005,8 @@ async def test_busy_command_reaches_model_at_its_execution_boundary(
                     "authorization_changed",
                 )
                 assert len(plugin.storage.read_json("requests.json")) == 1
-                assert [m["target"] for m in sent].count("route-b") == 1
+                assert sent[0] == ack
+                assert [m["target"] for m in sent[1:]].count("route-b") == 1
                 assert sent[-1] == {
                     "text": "share price",
                     "target": "route-a",
@@ -1024,10 +1026,10 @@ async def test_busy_command_reaches_model_at_its_execution_boundary(
                 assert second.status == "unconsumed"
                 assert len(plugin.storage.read_json("requests.json")) == 1
                 assert sent == [
+                    ack,
                     {"text": "share price", "target": "route-a"},
                     {
-                        "text": "The task could not use this addition. "
-                        "You can send it as a new message.",
+                        "text": "当前任务未能使用这条补充。请作为新消息发送。",
                         "target": "route-b",
                     },
                 ]
@@ -1041,12 +1043,15 @@ async def test_busy_command_reaches_model_at_its_execution_boundary(
             )
             if command == "/steer":
                 assert starts == [first.run_id]
-                assert [reply["text"] for reply in sent] == ["dinner menu"]
+                assert sent == [
+                    ack,
+                    {"text": "dinner menu", "target": "route-a"},
+                ]
             else:
                 assert starts == [first.run_id, second.run_id]
                 assert first.run_id != second.run_id
                 assert sent[0]["text"].startswith(
-                    f"Queued #{second.queue_number}.",
+                    f"#{second.queue_number} 已进入消息队列。",
                 )
                 assert sent[0]["target"] == "route-b"
                 assert [reply["text"] for reply in sent[1:]] == [
@@ -1074,13 +1079,20 @@ async def test_busy_command_reaches_model_at_its_execution_boundary(
 
 
 @pytest.mark.parametrize(
-    "action",
-    ["fifo", "promote", "cancel all", "stop all"],
+    ("action", "scope"),
+    [
+        ("fifo", "sender"),
+        ("fifo", "group"),
+        ("promote", "group"),
+        ("cancel all", "group"),
+        ("stop all", "group"),
+    ],
 )
 async def test_native_waiting_inputs_keep_their_own_identity(
     tmp_path,
     admissions,
     action,
+    scope,
     monkeypatch,
 ):
     from qwenpaw.app.channels import input_capacity
@@ -1102,7 +1114,7 @@ async def test_native_waiting_inputs_keep_their_own_identity(
         async def send(text, event, **identity):
             await host.receive_channel(
                 CHANNEL,
-                incoming(text, event, **identity),
+                incoming(text, event, scope=scope, **identity),
             )
             return await admissions.get()
 
@@ -1124,19 +1136,52 @@ async def test_native_waiting_inputs_keep_their_own_identity(
                 assert (await send("travel", "c")) is travel
                 assert (await send("dinner", "b")) is dinner
                 confirmations = plugin.storage.read_json("sent.json")
-                assert len(confirmations) == 1
-                assert confirmations[0]["text"].startswith(
-                    f"Queued #{dinner.queue_number}.",
-                )
+                # The two retries above must not duplicate either acknowledgement.
+                assert [m["text"] for m in confirmations] == [
+                    f"#{number} {preview}已进入消息队列。\n\n"
+                    f"/queue 查看队列 | /sendnow #{number} 立即处理 | "
+                    f"/cancel #{number} 取消该条 | /stop 停止当前任务 | "
+                    "/stop all 停止当前任务并清空队列"
+                    for number, preview in (
+                        (
+                            dinner.queue_number,
+                            "【dinner】" if scope == "sender" else "",
+                        ),
+                        (
+                            travel.queue_number,
+                            "【travel】" if scope == "sender" else "",
+                        ),
+                    )
+                ]
                 if action == "promote":
+                    invalid = await send(
+                        f"/stop #{travel.queue_number}",
+                        "wrong-command",
+                    )
+                    assert invalid.reason == "unexpected_stop_arguments"
+                    hint = plugin.storage.read_json("sent.json")[-1]["text"]
+                    assert "停止当前任务" in hint and "/cancel #" in hint
+                    assert travel.status == "pending"
                     refused = await send("/sendnow overflow", "full")
                     assert refused.reason == "inbox_full"
+                    feedback = plugin.storage.read_json("sent.json")[-1][
+                        "text"
+                    ]
+                    assert "队列已满" in feedback and "/queue" in feedback
                     assert budget.count == 3
                 await send("/queue", "show")
                 listing = plugin.storage.read_json("sent.json")[-1]["text"]
-                assert f"#{dinner.queue_number}" in listing
-                assert f"#{travel.queue_number}" in listing
-                assert "travel" not in listing  # Shared group.
+                assert listing.split("\n\n") == [
+                    "你的消息队列（2 条）",
+                    f"#{dinner.queue_number}"
+                    + (" dinner" if scope == "sender" else ""),
+                    f"#{travel.queue_number}"
+                    + (" travel" if scope == "sender" else ""),
+                    "可用命令（N 为消息编号）",
+                    "/sendnow #N 立即处理 | /cancel #N 取消该条 | "
+                    "/cancel all 清空队列 | /stop 停止当前任务 | "
+                    "/stop all 停止当前任务并清空队列",
+                ]
                 assert len(plugin.storage.read_json("requests.json")) == 1
                 if action == "promote":
                     other = await send(
@@ -1173,7 +1218,7 @@ async def test_native_waiting_inputs_keep_their_own_identity(
                         fresh = await send("summary", "d")
                         assert plugin.storage.read_json("sent.json")[-1][
                             "text"
-                        ].startswith(f"Queued #{fresh.queue_number}.")
+                        ].startswith(f"#{fresh.queue_number} 已进入消息队列。")
             finally:
                 release.set()
             assert await workspace.sessions.wait_all_done(3)
@@ -1249,7 +1294,9 @@ async def test_native_interrupt_or_stop_joins_foreground_tool(
                 arguments="{}",
             )
         assert finished.is_set()
-        return ContentBlock(text="answer: " + call["texts"][-1])
+        return ContentBlock(
+            text="answer: " + call["texts"][-1] + "\n⟦ checkpoint ⟧",
+        )
 
     async with sdk_channel(tmp_path) as (host, plugin, workspace):
         plugin.choose_output = answer
@@ -1376,14 +1423,14 @@ async def test_native_interrupt_or_stop_joins_foreground_tool(
                     "answer: send report",
                     "answer: library hours",
                 ]
-                assert sent.count("Task Stopped. Queued work continues.") == 1
+                assert sent.count("当前任务已停止。\n队列中的消息将继续处理。") == 1
             elif busy_message == "/stop":
                 assert starts == [first.run_id]
                 assert not answers
-                assert "Task Stopped" in sent
+                assert "当前任务已停止。" in sent
                 if scenario == "other_chat":
                     assert {
-                        "text": "Task Stopped",
+                        "text": "当前任务已停止。",
                         "target": "command-origin",
                     } in plugin.storage.read_json("sent.json", [])
             elif scenario == "join":
@@ -1442,8 +1489,8 @@ async def test_native_interrupt_or_stop_joins_foreground_tool(
                     "send report",
                     "buy groceries",
                 ]
-                assert "This task cannot accept the requested input." in sent
-                assert "The current task is already stopping." in sent
+                assert "当前任务无法接收补充消息。" in sent
+                assert "当前任务正在停止，请稍候。" in sent
             else:
                 assert starts == [first.run_id, second.run_id]
                 assert first.run_id != second.run_id
@@ -1761,7 +1808,7 @@ async def test_private_reply_is_scoped_to_one_console_submission(
     from qwenpaw.app.routers import console
 
     async def answer(call, index):
-        return ContentBlock(text=f"reply {index}")
+        return ContentBlock(text=f"reply {index}\n\n⟦ internal checkpoint ⟧")
 
     async with sdk_channel(tmp_path) as (host, plugin, workspace):
         plugin.choose_output = answer
@@ -1831,6 +1878,7 @@ async def test_private_reply_is_scoped_to_one_console_submission(
                     payload["private_reply_question"] = question
                 response = await client.post("/console/chat", json=payload)
                 response.raise_for_status()
+                assert "internal checkpoint" not in response.text
                 assert await workspace.sessions.wait_all_done(3)
                 events = [
                     json.loads(line[6:])
@@ -1861,7 +1909,8 @@ async def test_private_reply_is_scoped_to_one_console_submission(
             ]
             assert sent[:2] == ["reply 0", "reply 1"]
             assert re.fullmatch(
-                r"【你的消息 · \d{2}:\d{2}】\nweb\nsecond line\n\nreply 2",
+                r"\(你的消息 · \d{2}:\d{2}\)\n"
+                "web\nsecond line\n\n================\n\nreply 2",
                 sent[2],
             )
             assert sent[3:] == ["reply 3", "reply 4"]
@@ -1910,41 +1959,55 @@ async def test_private_reply_is_scoped_to_one_console_submission(
             assert plugin.storage.read_json("sent.json") == before
 
 
-@pytest.mark.parametrize("stop_all", [False, True])
-async def test_second_promotion_during_slow_confirmation(
+@pytest.mark.parametrize("action", ["apply", "stop_all", "interrupt"])
+async def test_second_promotion_during_handoff(
     tmp_path,
     admissions,
     monkeypatch,
-    stop_all,
+    action,
 ):
     """Both selections reach the host during A. The second is processed during B."""
     stock, dinner, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    travel = asyncio.Event()
 
     async def generate(call, index):
         if index < 2:
             (stock if not index else dinner).set()
+            await finish.wait()
+        elif index == 2 and action == "interrupt":
+            travel.set()
             await finish.wait()
         return ContentBlock(text="Answer " + call["texts"][-1])
 
     async with sdk_channel(tmp_path) as (host, plugin, workspace):
         plugin.choose_output = generate
         channel = await workspace.channel_manager.get_channel(CHANNEL)
-        send = channel._send_queue_feedback
+        control = workspace.sessions.control_numbered_inputs
 
-        async def slow_confirmation(request, text):
-            if text.startswith("Sending"):
+        async def wait_for_successor(caller, action, number, authorize):
+            result = await control(caller, action, number, authorize)
+            if action == "promote":
                 await dinner.wait()
-            await send(request, text)
+            return result
 
-        monkeypatch.setattr(channel, "_send_queue_feedback", slow_confirmation)
+        monkeypatch.setattr(
+            workspace.sessions,
+            "control_numbered_inputs",
+            wait_for_successor,
+        )
+
+        async def submit(text, key):
+            await host.receive_channel(CHANNEL, incoming(text, key))
+            return await admissions.get()
+
         async with asyncio.timeout(10):
             try:
-                await host.receive_channel(CHANNEL, incoming("stocks", "a"))
-                await admissions.get()
+                await submit("stocks", "a")
                 await stock.wait()
-                for key, text in [("b", "dinner"), ("c", "vegetarian")]:
-                    await host.receive_channel(CHANNEL, incoming(text, key))
-                b, c = await admissions.get(), await admissions.get()
+                b = await submit("dinner", "b")
+                c = await submit("vegetarian", "c")
+                number = c.queue_number
+                before = plugin.storage.read_json("sent.json")
                 for item in (b, c):
                     channel._sdk_context.receive(
                         incoming(
@@ -1957,19 +2020,34 @@ async def test_second_promotion_during_slow_confirmation(
                 assert promotion.status == "completed"
                 assert b.run_id and b.run_id == c.run_id
                 assert c.disposition == "steer_accepted"
-                if stop_all:
-                    await host.receive_channel(
-                        CHANNEL,
-                        incoming("/stop all", "stop"),
-                    )
-                    await admissions.get()
+                assert plugin.storage.read_json("sent.json") == before
+                if action == "stop_all":
+                    await submit("/stop all", "stop")
+                elif action == "interrupt":
+                    # B never read C. While the next request runs, the user
+                    # must be able to find and cancel C under its old number.
+                    trip = await submit("/sendnow travel", "d")
+                    await travel.wait()
+                    assert plugin.storage.read_json("sent.json") == before
+                    await submit("/queue", "list")
+                    listing = plugin.storage.read_json("sent.json")[-1]["text"]
+                    assert f"#{number}" in listing
+                    await submit("/cancel all", "cancel")
             finally:
                 finish.set()
             assert await workspace.sessions.wait_all_done(3)
             calls = plugin.storage.read_json("requests.json")
-            if stop_all:
+            if action == "stop_all":
                 assert b.status == c.status == "cancelled"
                 assert len(calls) == 2
+            elif action == "interrupt":
+                assert b.status == c.status == "cancelled"
+                assert trip.status == "completed"
+                assert [call["texts"][-1] for call in calls] == [
+                    "stocks",
+                    "dinner",
+                    "travel",
+                ]
             else:
                 assert b.status == "completed" and c.status == "applied"
                 assert calls[-1]["corrections"][0][1] == c.input_id

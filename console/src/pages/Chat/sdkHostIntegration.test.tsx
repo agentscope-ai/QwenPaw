@@ -1440,7 +1440,7 @@ describe("ChatPage coverage", () => {
     expect(positions(history[1].cards![0].data.output)).toEqual(expected);
   });
 
-  it("parses folded reconnect output with ordered usage, notices and hidden headlines", async () => {
+  it("parses folded reconnect output with ordered usage, notices and literal text", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
@@ -1472,7 +1472,10 @@ describe("ChatPage coverage", () => {
         type: "message",
         role: "assistant",
         content: [
-          { type: "text", text: "⟦ hidden headline ⟧\nvisible answer" },
+          {
+            type: "text",
+            text: "⟦ example in a replayed block ⟧\nvisible answer",
+          },
         ],
       },
       {
@@ -1496,6 +1499,10 @@ describe("ChatPage coverage", () => {
     expect(JSON.parse(frames[1].slice(6)).type).toBe("heartbeat");
     const parsed = frames.map((frame) => parse!(frame.slice(6)));
     expect(parsed[0]).toBeNull();
+    for (const text of [" think ", "\n\n", "⟦x⟧ = 2", "⟦ split"]) {
+      const delta = { object: "content", type: "text", delta: true, text };
+      expect(parse!(JSON.stringify(delta))).toEqual(delta);
+    }
     const output = parsed[2].output;
     expect(output).toHaveLength(3);
     expect(
@@ -1506,7 +1513,7 @@ describe("ChatPage coverage", () => {
     ).toHaveLength(1);
     expect(JSON.stringify(output)).toContain("visible answer");
     expect(JSON.stringify(output)).toContain("provider media limit");
-    expect(JSON.stringify(output)).not.toContain("hidden headline");
+    expect(JSON.stringify(output)).toContain("⟦ example in a replayed block ⟧");
   });
 
   it("renders the media-omission notice into the completed output", async () => {

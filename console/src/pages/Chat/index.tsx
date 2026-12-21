@@ -226,13 +226,6 @@ import {
 } from "./sdkRequestSnapshot";
 import { DownloadableAudios } from "../../components/Chat/MediaDownload";
 import { withGenericFallback } from "../../components/Chat/ToolCards/adapters/v1Adapter";
-import {
-  createHeadlineFilterState,
-  filterHeadlineDelta,
-  flushHeadlineFilter,
-  type HeadlineStreamFilterState,
-  stripScrollHeadlineTextBlocks,
-} from "./headlineFilter";
 import FilesDrawer from "../../features/files-workspace/FilesDrawer";
 import SessionProjectDirectory from "../../features/project-directory/SessionProjectDirectory";
 import TerminalDock from "../../features/terminal/TerminalDock";
@@ -633,20 +626,6 @@ function isSkillAvailableInConsole(skill: SkillSpec): boolean {
   if (!skill.enabled) return false;
   const channels = skill.channels?.length ? skill.channels : ["all"];
   return channels.includes("all") || channels.includes(DEFAULT_CHANNEL);
-}
-
-function sanitizeHeadlinePayload(
-  node: unknown,
-  streamState: HeadlineStreamFilterState,
-): void {
-  if (!node || typeof node !== "object") return;
-  if (!Array.isArray(node)) {
-    const record = node as Record<string, unknown>;
-    if (typeof record.delta === "string") {
-      record.delta = filterHeadlineDelta(record.delta, streamState);
-    }
-  }
-  stripScrollHeadlineTextBlocks(node);
 }
 
 // ---------------------------------------------------------------------------
@@ -1255,9 +1234,6 @@ export default function ChatPage() {
     [],
   );
   const runtimeLoadingBridgeRef = useRef<RuntimeLoadingBridgeApi | null>(null);
-  const headlineStreamFilterRef = useRef<HeadlineStreamFilterState>(
-    createHeadlineFilterState(),
-  );
   const pendingFallbackEventsRef = useRef<ModelFallbackEvent[]>([]);
   const pendingFallbackEventKeysRef = useRef<Set<string>>(new Set());
   const pendingMediaOmittedRef = useRef<MediaOmittedNotice | null>(null);
@@ -4340,8 +4316,6 @@ export default function ChatPage() {
         appliedProjectDir = pendingRequest.projectDir ?? null;
       }
 
-      headlineStreamFilterRef.current = createHeadlineFilterState();
-
       assertCurrentSubmission();
       // The SDK's ordinary sender may have no Run handle. A running status
       // during this POST belongs to us. Resuming it would abort the original
@@ -6273,7 +6247,6 @@ export default function ChatPage() {
             }
           }
           markLoopModeRunning();
-          sanitizeHeadlinePayload(payload, headlineStreamFilterRef.current);
 
           if (payloadResetsContext(payload)) {
             resetCurrentContextUsage();
@@ -6299,15 +6272,7 @@ export default function ChatPage() {
           }
 
           if (payloadCompletesResponse(payload)) {
-            const trailing = flushHeadlineFilter(
-              headlineStreamFilterRef.current,
-            );
-            headlineStreamFilterRef.current = createHeadlineFilterState();
             const output = payload.output;
-            // A completed response normally carries canonical full output,
-            // which already contains any ordinary trailing prefix. Use the
-            // flushed delta only when that canonical output is absent, so it
-            // is neither lost nor duplicated.
             if (!output || (Array.isArray(output) && output.length === 0)) {
               const errorMsg =
                 (payload.error as { message?: string } | undefined)?.message ||
@@ -6316,7 +6281,7 @@ export default function ChatPage() {
                 {
                   type: "message",
                   role: "assistant",
-                  content: [{ type: "text", text: trailing || errorMsg }],
+                  content: [{ type: "text", text: errorMsg }],
                 },
               ];
             }
@@ -6536,7 +6501,6 @@ export default function ChatPage() {
           const usageTurn = useTurnUsageStore
             .getState()
             .beginTurn(snapshot.agentId, snapshot.sessionId);
-          headlineStreamFilterRef.current = createHeadlineFilterState();
           const priorRunId = syncState.key === syncKey ? syncState.runId : null;
           // A queued successor may start between refreshing history and attaching.
           const query = new URLSearchParams({ materialized_replay: "1" });

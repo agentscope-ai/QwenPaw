@@ -904,13 +904,26 @@ def tracked_proxy(route_proxy, tmp_path):
     return channel, workspace
 
 
-@pytest.mark.parametrize("has_discard", [True, False])
+@pytest.mark.parametrize(
+    ("has_discard", "language", "failure"),
+    [
+        (True, "zh", "上个任务未能停止，这条消息尚未执行。"),
+        (
+            False,
+            "en",
+            "The previous task could not stop. This message was not started.",
+        ),
+    ],
+)
 async def test_failed_tool_cleanup_releases_each_send_now_route_once(
     tracked_proxy,
     monkeypatch,
     has_discard,
+    language,
+    failure,
 ):
     channel, workspace = tracked_proxy
+    channel._language = language
     entered, cancel_started, finish_cancel = (
         asyncio.Event(),
         asyncio.Event(),
@@ -983,7 +996,7 @@ async def test_failed_tool_cleanup_releases_each_send_now_route_once(
     for call in send.await_args_list:
         target, parts, metadata = call.args
         assert target == metadata["response_handle"]
-        assert "could not stop" in parts[0].text
+        assert parts[0].text == failure
 
 
 async def test_revoked_interrupt_is_denied_once_and_leaves_the_run_alive(

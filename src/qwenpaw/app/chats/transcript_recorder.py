@@ -166,7 +166,7 @@ class TranscriptRecorder:
             )
             if self._degraded:
                 return
-        replaces_turn_id = await self._replacement_turn_id()
+        replacement = await self._replacement_position()
         if self._degraded:
             return
         await self._write(
@@ -175,7 +175,8 @@ class TranscriptRecorder:
             user_id=self._user_id,
             channel=self._channel,
             turn_id=self._turn_id,
-            replaces_turn_id=replaces_turn_id,
+            replaces_turn_id=replacement[0] if replacement else None,
+            replaces_from_ordinal=replacement[1] if replacement else 0,
         )
         if self._degraded:
             return
@@ -326,7 +327,7 @@ class TranscriptRecorder:
                 ),
             )
 
-    async def _replacement_turn_id(self) -> str | None:
+    async def _replacement_position(self) -> tuple[str, int] | None:
         if self._store is None:
             return None
         request_context = getattr(self._request, "request_context", None) or {}
@@ -343,7 +344,7 @@ class TranscriptRecorder:
         else:
             client_message_id = str(target)
         return await self._write(
-            self._store.find_turn_for_message,
+            self._store.find_message_position,
             session_id=self._session_id,
             user_id=self._user_id,
             channel=self._channel,

@@ -362,46 +362,42 @@ describe("merged host bubbles behavior", () => {
     expect(view.queryByText("bounded-reason-199")).toBeNull();
   });
 
-  it.each(["⟦ internal summary ⟧", "<!-- ⟦ internal summary ⟧ -->"])(
-    "hides historical headline %s without mutating stored content",
-    (headline) => {
-      vi.stubGlobal("IntersectionObserver", undefined);
-      const original = `Visible reply\n\n${headline}`;
-      const content = [{ type: "text" as const, text: original }];
-      const markdown = vi
-        .spyOn(assistantMarkdown, "AssistantMarkdown")
-        .mockImplementation(({ content: text }) => <span>{text}</span>);
-      try {
-        setAssistantMessageDisplayPreference("expanded");
-        render(
-          provider(
-            <HostResponseCard
-              id="headline-history"
-              data={{
-                id: "response",
-                status: AgentScopeRuntimeRunStatus.Completed,
-                output: [
-                  {
-                    id: "reply",
-                    role: "assistant",
-                    type: AgentScopeRuntimeMessageType.MESSAGE,
-                    status: AgentScopeRuntimeRunStatus.Completed,
-                    metadata: { qwenpaw_history: true },
-                    content,
-                  },
-                ],
-              }}
-            />,
-          ),
-        );
-        expect(screen.getByText("Visible reply")).toBeInTheDocument();
-        expect(screen.queryByText(/internal summary/)).toBeNull();
-        expect(content[0].text).toBe(original);
-      } finally {
-        markdown.mockRestore();
-      }
-    },
-  );
+  it("renders projected history literally without mutating its blocks", () => {
+    vi.stubGlobal("IntersectionObserver", undefined);
+    const original = "⟦ example in a history fragment ⟧";
+    const content = [{ type: "text" as const, text: original }];
+    const markdown = vi
+      .spyOn(assistantMarkdown, "AssistantMarkdown")
+      .mockImplementation(({ content: text }) => <span>{text}</span>);
+    try {
+      setAssistantMessageDisplayPreference("expanded");
+      render(
+        provider(
+          <HostResponseCard
+            id="headline-history"
+            data={{
+              id: "response",
+              status: AgentScopeRuntimeRunStatus.Completed,
+              output: [
+                {
+                  id: "reply",
+                  role: "assistant",
+                  type: AgentScopeRuntimeMessageType.MESSAGE,
+                  status: AgentScopeRuntimeRunStatus.Completed,
+                  metadata: { qwenpaw_history: true },
+                  content,
+                },
+              ],
+            }}
+          />,
+        ),
+      );
+      expect(screen.getByText(original)).toBeInTheDocument();
+      expect(content[0].text).toBe(original);
+    } finally {
+      markdown.mockRestore();
+    }
+  });
 
   it("retains the same step group and expansion key when history prepends reasoning", () => {
     setAssistantMessageDisplayPreference("result-collapsed");

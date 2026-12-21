@@ -462,6 +462,21 @@ class SessionRegistry:
                 number = next(self._queue_numbers)
             return number
 
+    async def resolve_destination(self, chat_id, lookup, authorize=None):
+        """Discard stale address and permission reads across chat deletion."""
+        while chat_id not in self._closing_chats:
+            epoch = self._deletion_epoch
+            chat = await lookup(chat_id) if lookup else None
+            if lookup and chat is None:
+                break
+            if authorize and (reason := await authorize()):
+                return None, reason
+            if epoch == self._deletion_epoch:
+                if chat_id in self._closing_chats:
+                    break
+                return chat, None
+        return None, "unknown_session"
+
     async def _admission_error(
         self,
         work: RunRequest,
@@ -489,30 +504,23 @@ class SessionRegistry:
                 channel=work.channel_id,
                 client_message_id=envelope.input_id,
             )
-        # Resolve the address before granting control. A concurrent deletion
-        # invalidates the lookup even if it finished while the ACL was read.
-        while True:
-            epoch = self._deletion_epoch
-            if envelope.session_id in self._closing_chats or (
-                resolve_chat
-                and await resolve_chat(envelope.session_id) is None
-            ):
-                return "unknown_session"
-            if authorize and (reason := await authorize()):
-                return reason
-            if not authorize or epoch == self._deletion_epoch:
-                break
-        if not console_input:
-            return None
         run = self.active_run(envelope.session_id)
         if (
-            run
+            console_input
+            and run
             and run.inbox
             and run.inbox.recording_input_id == envelope.input_id
         ):
             # Only a retry of the exact input waits for its durable write.
             async with run.inbox.lock:
                 pass
+        _, reason = await self.resolve_destination(
+            envelope.session_id,
+            resolve_chat,
+            authorize,
+        )
+        if reason:
+            return reason
         # Only a live receipt can verify the full submission, including
         # approval and intent. A transcript alone proves the ID was used.
         if stored is not None and self.input_receipt(envelope) is None:
@@ -576,11 +584,6 @@ class SessionRegistry:
                 "steer_accepted",
             ):
                 receipt.queue_number = number
-                if number and receipt.disposition == "followup_queued":
-                    # Capture the transition before route cleanup can yield.
-                    receipt.opened_queue = (
-                        len(session.numbered_inputs(work)) == 1
-                    )
             self._remember(envelope, receipt)
         stopping = accepted and receipt.disposition == "stopped"
         if settled or stopping:
@@ -988,6 +991,9 @@ class SessionRegistry:
         )
         if join and not run.can_join_handoff(expected_run_id):
             return receipt, "queue_changed"
+        if join and receipt.run_id == run.run_id:
+            # A retried selection must keep its place in the successor's inbox.
+            return receipt, None
         if receipt.disposition == "interrupt_accepted" or (
             run and run.request.owner is not owner
         ):

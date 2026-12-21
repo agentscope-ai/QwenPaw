@@ -656,3 +656,15 @@ def test_clean_title_keeps_long_title():
     long_title = "x" * 200
     result = _clean_title(long_title)
     assert result == long_title
+
+
+def test_history_keeps_user_literal_headlines():
+    text = "⟦A ∧ B⟧\n<!-- ⟦ quoted ⟧ -->\n〚unfinished"
+    [message] = agentscope_msg_to_message(
+        Msg(
+            name="user",
+            role="user",
+            content=[{"type": "text", "text": text}],
+        ),
+    )
+    assert message.content[0].text == text

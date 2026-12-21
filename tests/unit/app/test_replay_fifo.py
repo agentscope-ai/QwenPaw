@@ -77,6 +77,9 @@ async def test_fifo_restores_evicted_messages_in_creation_order(tmp_path):
         # Completion order differs from creation order, as with tools.
         for position, index in enumerate(reversed(range(12))):
             item = message(index)
+            if position == 0:
+                # This completed message will be read back from disk.
+                item.content[0].text += "\n⟦ checkpoint ⟧"
             item.sequence_number = 100 + position
             await record(recorder, replay, item)
         prefix = replay.capture()
@@ -269,11 +272,14 @@ async def test_terminal_partial_messages_survive_fifo(tmp_path, status):
         for index in range(9):
             item = message(index)
             item.status = status
+            if index == 0:
+                item.content[0].text += "\n⟦ interrupted checkpoint"
             await record(recorder, replay, item)
         prefix = replay.capture()
         events = [event async for event in prefix]
         output = json.loads(materialize_replay(events)[0][6:])["output"]
         assert len(output) == 9
+        assert output[0]["content"][0]["text"] == "answer-0"
         assert all(item["status"] == status for item in output)
     finally:
         store.close()

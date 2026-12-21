@@ -27,6 +27,7 @@ from qwenpaw.app.channels.renderer import (
     _fmt_tool_call,
     _fmt_tool_output_label,
 )
+from qwenpaw.app.visible_output import VisibleOutput, visible_message
 from qwenpaw.schemas import (
     AgentRequest,
     AudioContent,
@@ -190,6 +191,18 @@ class TestMessageToParts:
         ]
         assert len(refusals) == 1
         assert refusals[0].refusal == "no"
+
+    def test_headline_only_does_not_send_a_placeholder(self):
+        renderer = MessageRenderer()
+        for text in ("⟦ internal ⟧", ""):
+            message = _mk_message([TextContent(text=text)])
+            assert renderer.message_to_parts(visible_message(message)) == []
+            if text:
+                message.role = "user"
+                assert (
+                    renderer.message_to_parts(visible_message(message))[0].text
+                    == text
+                )
 
     def test_empty_content_with_msg_type_returns_placeholder(self):
         r = MessageRenderer()
@@ -562,35 +575,30 @@ class TestStreamingChunkSplitting:
         msg_id_to_stream_type = {"m1": "message"}
         buffers = {"message": ""}
 
-        # Segment 1 (index=0): "hello world"
-        await streaming_channel._on_stream_content_delta(
-            req,
-            "u",
-            SimpleNamespace(delta=True, msg_id="m1", index=0, text="hello"),
-            send_meta,
-            msg_id_to_stream_type,
-            buffers,
-        )
-        await streaming_channel._on_stream_content_delta(
-            req,
-            "u",
-            SimpleNamespace(delta=True, msg_id="m1", index=0, text=" world"),
-            send_meta,
-            msg_id_to_stream_type,
-            buffers,
-        )
-        # Segment 2 (index=1): "second"
-        await streaming_channel._on_stream_content_delta(
-            req,
-            "u",
-            SimpleNamespace(delta=True, msg_id="m1", index=1, text="second"),
-            send_meta,
-            msg_id_to_stream_type,
-            buffers,
-        )
+        output = VisibleOutput()
+        for index, text in [
+            (0, "hello"),
+            (0, " world\n⟦ checkpoint ⟧"),
+            (1, "second"),
+        ]:
+            delta = TextContent(
+                delta=True,
+                msg_id="m1",
+                index=index,
+                text=text,
+            )
+            for event in output.events(delta):
+                await streaming_channel._on_stream_content_delta(
+                    req,
+                    "u",
+                    event,
+                    send_meta,
+                    msg_id_to_stream_type,
+                    buffers,
+                )
 
         # First segment finalized with its accumulated text
-        assert ("message", "hello world") in streaming_channel.end_calls
+        assert ("message", "hello world\n") in streaming_channel.end_calls
         # New segment started with empty accumulated text
         assert ("message", "") in streaming_channel.start_calls
         # Buffer reset and now holds only the second segment's text

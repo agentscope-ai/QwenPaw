@@ -12,7 +12,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from agentscope.message import Msg
 from agentscope.state import AgentState
 from pydantic import ValidationError
-from qwenpaw.agents.context.scroll.serialize import strip_headline
 from qwenpaw.schemas import (
     Message,
     TextContent,
@@ -30,6 +29,7 @@ from qwenpaw.exceptions import (
     AgentRuntimeErrorException,
 )
 
+from ..visible_output import visible_text
 from ...config import load_config
 from ...config.timezone import detect_system_timezone
 from ...constant import (
@@ -598,7 +598,7 @@ def _build_media_message_from_block(
 # slash-command skill expansion
 # (runtime.builtin_commands._skill_fallback_handler).
 _INJECTED_SKILL_BLOCK_RE = re.compile(
-    r"\s*<skill\b[^>]*>.*</skill>\s*$",
+    r"\s*<skill\b[^>]*>.*</skill>\s*(?:<!--\s*[⟦〚][^\n]*[⟧〛]\s*-->)?\s*$",
     re.DOTALL,
 )
 
@@ -617,14 +617,8 @@ def strip_injected_skill_block(text: str, role: str) -> str:
 
 
 def clean_display_text(text: str, role: str) -> str:
-    """Hide model-facing artifacts from the transcript: the ``⟦ … ⟧``
-    headline fence and the injected ``<skill>`` block. The SSE stream already
-    strips the headline; the HTTP history path didn't, so it reappeared on
-    reload — do both here so every display path matches. Headline first: the
-    ``<skill>`` regex is ``$``-anchored, so a trailing headline would leave it
-    un-anchored.
-    """
-    return strip_injected_skill_block(strip_headline(text) or "", role)
+    """Only assistant output carries Scroll protocol. Keep authored text intact."""
+    return strip_injected_skill_block(visible_text(text, role), role)
 
 
 def _original_user_message(msg: Msg, metadata: dict) -> Message | None:

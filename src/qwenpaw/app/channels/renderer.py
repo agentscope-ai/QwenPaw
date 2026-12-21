@@ -16,11 +16,14 @@ from qwenpaw.schemas import (
     ContentType,
     FileContent,
     ImageContent,
+    MessageType,
     RefusalContent,
     TextContent,
     VideoContent,
 )
 from qwenpaw.utils.markdown_cjk import normalize_cjk_emphasis
+
+from ..visible_output import visible_text
 
 logger = logging.getLogger(__name__)
 
@@ -193,9 +196,6 @@ class MessageRenderer:
         *,
         semantic: bool,
     ) -> List[SemanticContentPart]:
-        from qwenpaw.agents.context.scroll.serialize import strip_headline
-        from qwenpaw.schemas import MessageType
-
         msg_type = getattr(message, "type", None)
         content = getattr(message, "content", None) or []
         s = self.style
@@ -210,7 +210,7 @@ class MessageRenderer:
             return [
                 SemanticContentPart(TextContent(text=text), "reasoning")
                 for item in content
-                if (text := strip_headline(getattr(item, "text", None)))
+                if (text := getattr(item, "text", None))
             ]
 
         logger.debug(
@@ -381,20 +381,20 @@ class MessageRenderer:
         def append(part: _OutgoingPart, role: str = "message") -> None:
             result.append(SemanticContentPart(part, role))
 
-        suppressed_tool_data = False
+        suppressed_content = False
         for c in content:
             ctype = getattr(c, "type", None)
-            if ctype == ContentType.TEXT and getattr(c, "text", None):
-                # Hide the scroll headline (⟦ … ⟧) from display; it stays in
-                # context and the durable index. No-op when absent.
-                text = strip_headline(c.text)
-                if text:
-                    if s.supports_markdown:
-                        # Repair CJK emphasis boundaries (e.g. ``**中文。**后``)
-                        # so channels that render Markdown do not leak the raw
-                        # ``**`` markers.
-                        text = normalize_cjk_emphasis(text)
-                    append(TextContent(text=text))
+            if ctype == ContentType.TEXT:
+                text = getattr(c, "text", None)
+                if not text:
+                    suppressed_content = True
+                    continue
+                if s.supports_markdown:
+                    # Repair CJK emphasis boundaries (e.g. ``**中文。**后``)
+                    # so channels that render Markdown do not leak the raw
+                    # ``**`` markers.
+                    text = normalize_cjk_emphasis(text)
+                append(TextContent(text=text))
             elif ctype == ContentType.REFUSAL and getattr(c, "refusal", None):
                 append(RefusalContent(refusal=c.refusal), "refusal")
             elif ctype == ContentType.IMAGE and getattr(c, "image_url", None):
@@ -426,13 +426,16 @@ class MessageRenderer:
                             if (
                                 isinstance(block, dict)
                                 and block.get("type") == "thinking"
-                                and (
-                                    text := strip_headline(
-                                        block.get("thinking", ""),
-                                    )
-                                )
+                                and (text := block.get("thinking"))
                             ):
-                                append(TextContent(text=text), "reasoning")
+                                # Legacy reasoning embedded in DataContent
+                                # bypasses the assistant TextContent stream.
+                                text = visible_text(
+                                    text,
+                                    getattr(message, "role", None),
+                                )
+                                if text:
+                                    append(TextContent(text=text), "reasoning")
                     name = data.get("name")
                     output = data.get("output")
                     args = data.get("arguments")
@@ -446,7 +449,7 @@ class MessageRenderer:
                             else s.display_config.show_tool_results
                         )
                         if not allowed:
-                            suppressed_tool_data = True
+                            suppressed_content = True
                             continue
                         preview_limit = (
                             s.display_config.tool_result_max_length
@@ -468,7 +471,7 @@ class MessageRenderer:
                             ),
                             "rendered",
                         )
-        if not result and msg_type and not suppressed_tool_data:
+        if not result and msg_type and not suppressed_content:
             append(TextContent(text=f"[Message type: {msg_type}]"), "rendered")
         return result
 

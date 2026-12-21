@@ -22,14 +22,19 @@ def test_two_send_now_clicks_reach_the_successor_in_order(app_server):
     class Model(MockLLMHandler):
         def _read_body(self):
             body = super()._read_body()
-            if body.get("stream"):
+            if body.get("stream") and "You generate short titles" not in str(
+                body["messages"][0],
+            ):
                 calls.append(json.dumps(body["messages"], ensure_ascii=False))
                 entered.set()
                 assert release.wait(30)
             return body
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
-        server.response_text = "Dinner recommendation"
+        answer = "Dinner recommendation"
+        hidden = "internal retrieval checkpoint"
+        example = "⟦literal⟧"
+        server.response_text = f"{answer}\n\n```txt\n{example}\n```\n⟦ {hidden} ⟦x⟧ private tail ⟧"
         worker = threading.Thread(target=server.serve_forever)
         worker.start()
         try:
@@ -87,12 +92,27 @@ def test_two_send_now_clicks_reach_the_successor_in_order(app_server):
                     assert all(r.ok and run_id in r.url for r in selections)
                     release.set()
                     expect(
-                        page.get_by_text(server.response_text).last,
+                        page.get_by_text(answer).last,
                     ).to_be_visible(timeout=15000)
+                    expect(page.locator("body")).not_to_contain_text(hidden)
+                    expect(page.locator("body")).to_contain_text(example)
                     page.reload()
                     expect(
-                        page.get_by_text(server.response_text).last,
+                        page.get_by_text(answer).last,
                     ).to_be_visible()
+                    expect(page.locator("body")).not_to_contain_text(hidden)
+                    expect(page.locator("body")).to_contain_text(example)
+                    # The UI also hides headlines for older servers. Check
+                    # the restored wire payload independently of rendering.
+                    chat_id = added.value.json()["session_id"]
+                    history = page.request.get(
+                        f"{app_server.base_url}/api/chats/{chat_id}",
+                    )
+                    assert history.ok
+                    assert (
+                        answer in history.text() and example in history.text()
+                    )
+                    assert hidden not in history.text()
                     assert calls[-1].count("Choose dinner") == 1
                     assert calls[-1].count("Vegetarian only") == 1
                     assert calls[-1].index("Choose dinner") < calls[-1].index(

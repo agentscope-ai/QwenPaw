@@ -36,36 +36,133 @@ from ...utils.tool_message_utils import (
 # Qwen routinely substitutes the visually-identical white square brackets
 # U+301A/U+301B (``〚 〛``) for the intended U+27E6/U+27E7 (``⟦ ⟧``). Accept both
 # pairs on each side so a lookalike fence is still stripped from display and
-# captured into the index rather than leaking as a visible comment. The inner
-# text never contains a closing bracket of either variant.
-_OPEN = r"[⟦〚]"
-_CLOSE = r"[⟧〛]"
-_HEADLINE_RE = re.compile(
-    rf"^[ \t]*(?:<!--)?[ \t]*{_OPEN}[ \t]*(.+?)[ \t]*{_CLOSE}"
-    rf"[ \t]*(?:-->)?[ \t]*$",
-    re.MULTILINE,
-)
-# Display cleanup is deliberately more tolerant than index extraction. If a
-# model starts a final headline but mixes it with provider tool-protocol tokens
-# or never closes the fence, hide that trailing protocol line without treating
-# it as a valid index entry (issue #6240).
-_TRAILING_HEADLINE_RE = re.compile(
-    rf"(?:<!--[ \t]*{_OPEN}|(?:^|\n)[ \t]*{_OPEN})[^\r\n]*\Z",
-)
-_HEADLINE_MAX = 2000  # safety ceiling; prompts still ask for concise headlines
-_LEGACY_START_RE = re.compile(r"<!--\s*[⟦〚]")
-_PLAIN_START_RE = re.compile(r"(?:^|\n)[ \t]*[⟦〚]")
-_LEGACY_CLOSE_RE = re.compile(r"[⟧〛]\s*-->")
-_PLAIN_CLOSE_RE = re.compile(r"[⟧〛]")
+# captured into the index. A headline may itself quote a bracketed example.
+_HEADLINE_MAX = 2000
+_HEADLINE_RE = re.compile(r"[⟦〚](.*)[⟧〛]")
+_SEPARATE_EXPRESSIONS = re.compile(r"[^⟦〚⟧〛]*[⟧〛].*[⟦〚]")
+_LEGACY_START = re.compile(r"<!--[ \t]*[⟦〚]")
+_CODE_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+_LEGACY = re.compile(r"<!--[ \t]*[⟦〚].*?(?:[⟧〛][ \t]*-->|$)")
+_LEGACY_PREFIX = re.compile(r"<(?:!(?:-(?:-[ \t]*)?)?)?$")
 
 
 @dataclass
 class HeadlineDeltaState:
-    """Per-output-stream state for hiding a chunked headline protocol."""
+    """One text block. Only ambiguous line prefixes need to wait for more input."""
 
     pending: str = ""
-    suppressing: bool = False
-    legacy_comment: bool = False
+    at_line_start: bool = True
+    fence: str = ""
+
+    def line(self, text: str) -> tuple[str, str | None]:
+        """Project a complete line and return its optional Scroll index entry."""
+        if self.at_line_start:
+            match = _CODE_FENCE.match(text)
+            if match:
+                run, tail = match.groups()
+                if not self.fence and not (run[0] == "`" and "`" in tail):
+                    self.fence = run
+                elif run.startswith(self.fence) and not tail.strip():
+                    self.fence = ""
+                return text, None
+            if not self.fence:
+                candidate = (
+                    text.strip(" \t\r")
+                    .removeprefix("<!--")
+                    .removesuffix("-->")
+                )
+                match = _HEADLINE_RE.fullmatch(candidate.strip(" \t"))
+                if match:
+                    # Two independent expressions, e.g. ⟦x⟧ = ⟦y⟧, are prose.
+                    if _SEPARATE_EXPRESSIONS.match(match[1]):
+                        return text, None
+                    return "", match[1].strip()[:_HEADLINE_MAX] or None
+                # A truncated protocol line (#6240) must not swallow the
+                # next line or a closed expression such as "⟦x⟧ = 1".
+                if text.lstrip(" \t").startswith(("⟦", "〚")) and not (
+                    "⟧" in text or "〛" in text
+                ):
+                    return "", None
+        if not self.fence and "<!--" in text:
+            return _LEGACY.sub("", text), None
+        return text, None
+
+
+def has_headline_marker(text: str) -> bool:
+    """Fast precheck for text blocks and canonical UTF-8 replay messages."""
+    return "⟦" in text or "〚" in text
+
+
+def extract_headline(text: str | None) -> str | None:
+    """Only a standalone protocol line outside Markdown code is indexable."""
+    if text and has_headline_marker(text):
+        state = HeadlineDeltaState()
+        for line in text.split("\n"):
+            _, headline = state.line(line)
+            if headline:
+                return headline
+    return None
+
+
+def strip_headline(text: str | None) -> str | None:
+    """Preserve the original Markdown around hidden Scroll protocol lines."""
+    if not text or not has_headline_marker(text):
+        return text
+    state = HeadlineDeltaState()
+    lines = []
+    for line in text.split("\n"):
+        visible, _ = state.line(line)
+        if visible or not line:
+            lines.append(visible)
+    result = "\n".join(lines)
+    return text if result == text else result.rstrip("\r\n")
+
+
+def strip_headline_delta(
+    text: str,
+    *,
+    state: HeadlineDeltaState | None = None,
+) -> tuple[str, HeadlineDeltaState]:
+    """Stream ordinary text immediately. Resolve ambiguous lines on LF or EOF."""
+    state = state or HeadlineDeltaState()
+    lines = (state.pending + text).split("\n")
+    state.pending = ""
+    tail = lines.pop()
+    visible = []
+    for line in lines:
+        part, _ = state.line(line)
+        if part or not line:
+            visible.append(part + "\n")
+        state.at_line_start = True
+
+    start = tail.lstrip(" \t")
+    if state.at_line_start and (
+        start in ("`", "``", "~", "~~")
+        or start.startswith(("```", "~~~"))
+        or (not state.fence and start.startswith(("⟦", "〚")))
+    ):
+        state.pending = tail
+    else:
+        if not state.fence and "<" in tail:
+            # An old HTML headline may follow prose on the same line.
+            marker = _LEGACY_START.search(tail) or _LEGACY_PREFIX.search(tail)
+            if marker:
+                tail, state.pending = (
+                    tail[: marker.start()],
+                    tail[marker.start() :],
+                )
+        if tail.strip(" \t"):
+            state.at_line_start = False
+        visible.append(tail)
+    return "".join(visible), state
+
+
+def flush_headline_delta(state: HeadlineDeltaState) -> str:
+    """Resolve a pending line when its block ends."""
+    text, _ = state.line(state.pending)
+    state.pending = state.fence = ""
+    state.at_line_start = True
+    return text
 
 
 def _state_value(state: Any) -> str | None:
@@ -74,143 +171,6 @@ def _state_value(state: Any) -> str | None:
     if isinstance(state, str):
         return state
     return getattr(state, "value", state)
-
-
-def extract_headline(text: str | None) -> str | None:
-    """Return a valid ``⟦ … ⟧`` headline, otherwise ``None``."""
-    if text:
-        m = _HEADLINE_RE.search(text)
-        if m and m.group(1).strip():
-            return m.group(1).strip()[:_HEADLINE_MAX]
-    return None
-
-
-def is_headline_only(text: str) -> bool:
-    """Recognize one nonempty index line, including a missing end fence."""
-    line = text.strip()
-    match = _HEADLINE_RE.fullmatch(line)
-    if match:
-        body = match.group(1)
-    elif _TRAILING_HEADLINE_RE.fullmatch(line):
-        body = re.split(_OPEN, line, maxsplit=1)[1]
-    else:
-        return False
-    return bool(body.strip()) and not re.search(rf"{_OPEN}|{_CLOSE}", body)
-
-
-def strip_headline(text: str | None) -> str | None:
-    """Remove Scroll's headline protocol line for display.
-
-    Complete fences remain extractable by :func:`extract_headline`. A malformed
-    trailing fence is also removed from display but is intentionally not
-    indexed. The live context and persisted row keep the original text; this
-    function only cleans channel/console output.
-    """
-    if not text:
-        return text
-    m = _HEADLINE_RE.search(text)
-    if not m or not m.group(1).strip():
-        m = _TRAILING_HEADLINE_RE.search(text)
-        if not m:
-            return text
-    start, end = m.span()  # one line: ``.`` never crosses a newline
-    cleaned = text[:start] + text[end:]
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)  # collapse blank line left
-    return cleaned.strip()
-
-
-def strip_headline_delta(
-    text: str,
-    *,
-    state: HeadlineDeltaState | None = None,
-) -> tuple[str, HeadlineDeltaState]:
-    """Hide one streamed headline fragment and return its updated state.
-
-    SSE content events carry deltas rather than the complete assistant text.
-    Both the opening and closing markers may straddle chunk boundaries, so
-    ambiguous trailing prefixes are buffered until the next delta.
-
-    Headlines are a trailing protocol line, so any text after their opening
-    fence in the same delta is intentionally hidden.
-    """
-    state = state or HeadlineDeltaState()
-    text = state.pending + text
-    state.pending = ""
-    visible: list[str] = []
-
-    while text:
-        if state.suppressing:
-            close_re = (
-                _LEGACY_CLOSE_RE if state.legacy_comment else _PLAIN_CLOSE_RE
-            )
-            close = close_re.search(text)
-            if close is not None:
-                text = text[close.end() :]
-                state.suppressing = False
-                state.legacy_comment = False
-                continue
-            if state.legacy_comment:
-                close_start = max(text.rfind("⟧"), text.rfind("〛"))
-                if close_start >= 0 and _possible_legacy_close_prefix(
-                    text[close_start:],
-                ):
-                    state.pending = text[close_start:]
-            return "".join(visible), state
-
-        legacy = _LEGACY_START_RE.search(text)
-        plain = _PLAIN_START_RE.search(text)
-        starts = [
-            (match.start(), match.end(), is_legacy)
-            for match, is_legacy in ((legacy, True), (plain, False))
-            if match is not None
-        ]
-        if starts:
-            start, end, is_legacy = min(starts, key=lambda item: item[0])
-            visible.append(text[:start])
-            text = text[end:]
-            state.suppressing = True
-            state.legacy_comment = is_legacy
-            continue
-
-        prefix_start = text.rfind("<")
-        if prefix_start >= 0 and _possible_legacy_start_prefix(
-            text[prefix_start:],
-        ):
-            visible.append(text[:prefix_start])
-            state.pending = text[prefix_start:]
-            return "".join(visible), state
-
-        visible.append(text)
-        break
-
-    return "".join(visible), state
-
-
-def flush_headline_delta(state: HeadlineDeltaState) -> str:
-    """Finalize one stream, releasing only an unconfirmed marker prefix."""
-    visible = "" if state.suppressing else state.pending
-    state.pending = ""
-    state.suppressing = False
-    state.legacy_comment = False
-    return visible
-
-
-def _possible_legacy_start_prefix(value: str) -> bool:
-    marker = "<!--"
-    if len(value) < len(marker):
-        return marker.startswith(value)
-    return value.startswith(marker) and not value[len(marker) :].strip()
-
-
-def _possible_legacy_close_prefix(value: str) -> bool:
-    if not value or value[0] not in "⟧〛":
-        return False
-    suffix = value[1:]
-    marker_start = next(
-        (index for index, char in enumerate(suffix) if not char.isspace()),
-        len(suffix),
-    )
-    return "-->".startswith(suffix[marker_start:])
 
 
 def authored_segments(msg: Msg):
@@ -274,7 +234,11 @@ def msg_to_entries(msg: Msg) -> list[LogEntry]:
         # Headline only on the model's own turns; user/placeholder rows
         # need none. Computed from the model's own text, before media refs
         # are appended, so a placeholder line can't be mistaken for a fence.
-        headline = extract_headline(text) if msg.role == "assistant" else None
+        headline = (
+            extract_headline(text)
+            if msg.role == "assistant" and msg.name != "external"
+            else None
+        )
         # Append a text reference for any media/file block so a turn that
         # carried only an image isn't stored (and recalled) as empty content.
         media = [r for r in (_media_ref(b) for b in dumped) if r]

@@ -897,6 +897,10 @@ class SessionRuntime:
                     or run.successor is not None
                     or run.pending_on_stop == "continue"
                 ):
+                    # An unread offer now waits for an independent turn.
+                    if receipt.disposition == "steer_accepted":
+                        receipt.disposition = "followup_queued"
+                        receipt.run_id = None
                     continue
             if run.stopping or outcome == "cancelled":
                 receipt.status = "cancelled"

@@ -21,7 +21,7 @@ from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.app.routers import console
 from qwenpaw.app.sessions import SessionRegistry
 from qwenpaw.app.workspace.workspace import Workspace
-from tests.unit.runtime.steering_support import read_at_sdk_boundary
+from tests.unit.runtime.steering_support import consume_steer_events
 
 from qwenpaw.runtime.console_turn_state import CLIENT_ID
 from qwenpaw.runtime.steering_history import authored_corrections
@@ -625,35 +625,58 @@ async def test_paused_inputs_follow_the_chat_to_a_replacement_workspace(
             )
 
 
-@pytest.fixture
-def reasoning_boundary(tmp_path):
-    """Expose the interval between reading an input and committing it."""
-    from qwenpaw.app.chats.transcript import TranscriptStore
+async def start_recording(run, store):
+    """Connect the HTTP test stream to the real recorder and output envelope."""
     from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
     from qwenpaw.runtime.envelope import Envelope
 
+    control = run.inbox
+    request = run.request.payload
+    control.recorder = TranscriptRecorder(store=store, request=request)
+    await control.recorder.start()
+    control.agent = SimpleNamespace(
+        name="test",
+        state=AgentState(),
+        react_config=SimpleNamespace(max_iters=10),
+    )
+    control.envelope = Envelope(request.session_id)
+    return control
+
+
+@pytest.fixture
+def reasoning_boundary(tmp_path, monkeypatch):
+    """Expose the interval between reading an input and committing it."""
+    from qwenpaw.app.chats.transcript import TranscriptStore
+
+    from qwenpaw.runtime import steer
+
     store = TranscriptStore(tmp_path / "inputs.db")
 
+    @asynccontextmanager
     async def open_boundary(run):
-        control = run.inbox
-        recorder = TranscriptRecorder(store=store, request=run.request.payload)
-        await recorder.start()
-        control.recorder = recorder
-        control.agent = SimpleNamespace(
-            name="test",
-            compress_context=AsyncMock(),
-            state=AgentState(),
-            react_config=SimpleNamespace(max_iters=10),
-        )
-        control.envelope = Envelope("test")
+        control = await start_recording(run, store)
 
-        # The source exposes a non-destructive read to the SDK. The test can
-        # pause or withdraw after claim and before acknowledgement.
-        await control.read(
-            control.agent.state.session_id,
-            control.agent.state.reply_id,
-        )
-        return read_at_sdk_boundary(control)
+        entered, release = asyncio.Event(), asyncio.Event()
+        prepare = steer._context_messages
+
+        async def blocked(*args):
+            entered.set()
+            await release.wait()
+            return await prepare(*args)
+
+        monkeypatch.setattr(steer, "_context_messages", blocked)
+        task = asyncio.create_task(consume_steer_events(control))
+
+        async def commit():
+            release.set()
+            return await asyncio.wait_for(task, 2)
+
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            yield commit
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     yield open_boundary
     store.close()
@@ -735,19 +758,17 @@ async def test_pause_parks_waiting_inputs_without_stopping_the_current_reply(
         ]
         assert rows[0]["status"] == "pending"
         assert (await client.post(pause)).json() == [input_id, "delivery"]
-        reading = await reasoning_boundary(run)
-        pinned = await client.get(f"{inputs}/pinned")
-        assert pinned.json()["status"] == "claimed"
-        assert sessions.active_run(chat.id) is run and not run.stopping
-        assert (
-            await client.post(
-                resume,
-                params={"input_id": input_id, "scope": "next"},
-            )
-        ).json()["status"] == "pending"
-        assert (await client.post(pause)).json() == [input_id, "delivery"]
-
-        await reading.aclose()
+        async with reasoning_boundary(run):
+            pinned = await client.get(f"{inputs}/pinned")
+            assert pinned.json()["status"] == "claimed"
+            assert sessions.active_run(chat.id) is run and not run.stopping
+            assert (
+                await client.post(
+                    resume,
+                    params={"input_id": input_id, "scope": "next"},
+                )
+            ).json()["status"] == "pending"
+            assert (await client.post(pause)).json() == [input_id, "delivery"]
         release.set()
         assert await sessions.wait_all_done(2)
         assert executed == ["compare"]
@@ -853,6 +874,7 @@ async def test_withdraw_before_model_read_and_retry_after_run_ends(
 ):
     executed = []
     entered, release = asyncio.Event(), asyncio.Event()
+    following, finish = asyncio.Event(), asyncio.Event()
 
     async def stream(request):
         text = request.input[0].content[0].text
@@ -860,6 +882,9 @@ async def test_withdraw_before_model_read_and_retry_after_run_ends(
         if text == "compare":
             entered.set()
             await release.wait()
+        elif text == "maximum budget":
+            following.set()
+            await finish.wait()
         yield DONE
 
     async with console_chat(tmp_path, monkeypatch, stream) as (
@@ -883,6 +908,7 @@ async def test_withdraw_before_model_read_and_retry_after_run_ends(
             "steer_accepted",
             run_id,
         )
+        await submit(client, chat.id, "include tax", "tax")
         target = {"intent": "steer", "expected_run_id": run_id}
         await submit(
             client,
@@ -901,25 +927,31 @@ async def test_withdraw_before_model_read_and_retry_after_run_ends(
             assert response.status_code == 200
             assert response.json()["status"] == "withdrawn"
 
-        reading = await reasoning_boundary(run)
-        assert (
-            await client.post(f"/console/chat/queue/{chat.id}/pause")
-        ).json() == []
-        assert (
-            await client.delete(f"{endpoint}/correction")
-        ).status_code == 409
-        receipts = await client.post(
-            f"/console/chat/queue/{chat.id}/receipts",
-            json=["correction", withdrawn_id, "missing", "targeted"],
-        )
-        assert [r["status"] if r else None for r in receipts.json()] == [
-            "claimed",
-            "withdrawn",
-            None,
-            "claimed",
-        ]
-        assert not run.stopping
-        await reading.aclose()  # Execution exits before committing the inputs.
+        async with reasoning_boundary(run):
+            assert (
+                await client.post(f"/console/chat/queue/{chat.id}/pause")
+            ).json() == []
+            assert (
+                await client.delete(f"{endpoint}/correction")
+            ).status_code == 409
+            receipts = await client.post(
+                f"/console/chat/queue/{chat.id}/receipts",
+                json=[
+                    "correction",
+                    "tax",
+                    withdrawn_id,
+                    "missing",
+                    "targeted",
+                ],
+            )
+            assert [r["status"] if r else None for r in receipts.json()] == [
+                "claimed",
+                "claimed",
+                "withdrawn",
+                None,
+                "claimed",
+            ]
+            assert not run.stopping
         await run.inbox.close()
         # The HTTP reader may poll while this reply is still closing.
         assert (await client.get(f"{endpoint}/correction")).json()[
@@ -930,13 +962,29 @@ async def test_withdraw_before_model_read_and_retry_after_run_ends(
         ] == "pending"
         assert executed == ["compare"]
         release.set()
+        await following.wait()
+        # Uncommitted ordinary inputs can run independently. The targeted
+        # input must stay with its original run.
+        queue = f"/console/chat/queue/{chat.id}"
+        assert [r["input_id"] for r in (await client.get(queue)).json()] == [
+            "tax",
+        ]
+        tax = (await client.get(f"{endpoint}/tax")).json()
+        assert tax["disposition"] == "followup_queued"
+        assert tax["status"] == "pending" and tax["run_id"] is None
+        inbox = sessions.active_run(chat.id).inbox
+        assert inbox.has_follow_up()
+        withdrawn = await client.delete(f"{endpoint}/tax")
+        assert withdrawn.json()["status"] == "withdrawn"
+        assert not inbox.has_follow_up()
+        finish.set()
         assert await sessions.wait_all_done(2)
 
         settled = (await client.get(f"{endpoint}/correction")).json()
         assert (
             settled["status"],
             settled["disposition"],
-        ) == ("completed", "steer_accepted")
+        ) == ("completed", "followup_queued")
         assert settled["run_id"] and settled["run_id"] != run_id
         assert (
             await client.get(endpoint, params={"input_id": withdrawn_id})
@@ -1084,7 +1132,11 @@ async def test_second_send_now_joins_the_selected_run(
         original = await submit(client, chat.id, "stock", "a")
         await entered.wait()
         entered.clear()
-        for key, text in [("b", "dinner"), ("c", "vegetarian")]:
+        for key, text in [
+            ("b", "dinner"),
+            ("c", "vegetarian"),
+            ("d", "for two"),
+        ]:
             await submit(client, chat.id, text, key, intent="follow_up")
 
         async def select(key):
@@ -1103,10 +1155,16 @@ async def test_second_send_now_joins_the_selected_run(
         second = await select("c")
         assert first["run_id"] == second["run_id"]
         assert second["disposition"] == "steer_accepted"
+        assert (await select("d"))["run_id"] == first["run_id"]
+        # A lost response can cause a retry before either offer is claimed.
+        assert await select("c") == second
         run = workspace.sessions.active_run(chat.id)
-        reading = await reasoning_boundary(run)
-        messages = [message async for message in reading]
-        assert [m.content[0].text for m in messages] == ["vegetarian"]
+        async with reasoning_boundary(run) as commit:
+            messages = await commit()
+        assert [m.content[0].text for m in messages] == [
+            "vegetarian",
+            "for two",
+        ]
         assert (await select("c"))["status"] == "applied"
         finish.set()
         assert await workspace.sessions.wait_all_done(2)
@@ -1312,17 +1370,16 @@ async def test_console_receives_authored_steering_while_the_run_is_active(
         live = run.events.subscribe()
         await submit(client, chat.id, "only A shares", "correction")
         assert live.empty()
-        reading = await reasoning_boundary(run)
-        assert live.empty()
-        response = await client.post(
-            f"/console/chat/input/{chat.id}/correction/resume?scope=input",
-        )
-        assert response.status_code == 200
-        assert response.json()["status"] == "claimed"
-        assert response.json()["run_id"] == run.run_id
-        assert not run.stopping
-
-        applied = [event async for event in reading]
+        async with reasoning_boundary(run) as commit:
+            assert live.empty()
+            response = await client.post(
+                f"/console/chat/input/{chat.id}/correction/resume?scope=input",
+            )
+            assert response.status_code == 200
+            assert response.json()["status"] == "claimed"
+            assert response.json()["run_id"] == run.run_id
+            assert not run.stopping
+            applied = await commit()
         assert len(applied) == 1
         message = applied[0]
         assert message.role == "user"
@@ -1347,8 +1404,6 @@ async def test_console_receives_authored_steering_while_the_run_is_active(
 @asynccontextmanager
 async def recorded_console_chat(tmp_path, monkeypatch, initial_id="first"):
     from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
-    from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
-    from qwenpaw.runtime.envelope import Envelope
 
     gate = asyncio.Event()
 
@@ -1369,19 +1424,7 @@ async def recorded_console_chat(tmp_path, monkeypatch, initial_id="first"):
             workspace.transcript_store = store
             await submit(client, chat.id, "inspect login", initial_id)
             run = workspace.sessions.active_run(chat.id)
-            control = run.inbox
-            control.recorder = TranscriptRecorder(
-                store=store,
-                request=run.request.payload,
-            )
-            await control.recorder.start()
-            control.envelope = Envelope(chat.session_id)
-            control.agent = SimpleNamespace(
-                name="test",
-                compress_context=AsyncMock(),
-                state=AgentState(),
-                react_config=SimpleNamespace(max_iters=10),
-            )
+            control = await start_recording(run, store)
             yield client, workspace, chat, control, gate
     finally:
         gate.set()
@@ -1438,7 +1481,7 @@ async def test_applied_input_cannot_enter_another_turn_after_restart(
         gate,
     ):
         await submit(client, chat.id, "keep the API", "edit")
-        applied = [m async for m in read_at_sdk_boundary(control)]
+        applied = await consume_steer_events(control)
         assert [m.content[0].text for m in applied] == ["keep the API"]
         await control.recorder.observe(
             AgentResponse(status=RunStatus.Completed),
@@ -1461,7 +1504,7 @@ async def test_applied_input_cannot_enter_another_turn_after_restart(
                 "detail": "idempotency_conflict",
             }
         await submit(client, chat.id, "run tests", "fresh")
-        applied = [m async for m in read_at_sdk_boundary(control)]
+        applied = await consume_steer_events(control)
         assert [m.content[0].text for m in applied] == ["run tests"]
 
 
@@ -1518,7 +1561,7 @@ async def test_both_console_protocols_keep_batch_and_retry_ids_distinct(
             assert send_now.status_code == 409
             assert send_now.json()["detail"] == "input_requires_original_turn"
             assert not workspace.sessions.active_run(chat.id).stopping
-        applied = [event async for event in read_at_sdk_boundary(control)]
+        applied = await consume_steer_events(control)
         assert [m.content[0].text for m in applied] == [
             "edit login",
             "keep tests",
@@ -1632,7 +1675,7 @@ async def test_concurrent_input_survives_rejected_durable_admission(
             tracked.status_code == 200
             and tracked.json()["status"] == "pending"
         )
-        applied = [event async for event in read_at_sdk_boundary(control)]
+        applied = await consume_steer_events(control)
         assert sorted(m.content[0].text for m in applied) == [
             "correction",
             "independent",
@@ -1676,4 +1719,4 @@ async def test_durable_retry_observes_concurrent_queue_action(
         assert response.json()["reason"] == status
         stored = await control.recorder.steer_io("list_steers")
         assert stored == [response.json()]
-        assert not [event async for event in read_at_sdk_boundary(control)]
+        assert not await consume_steer_events(control)

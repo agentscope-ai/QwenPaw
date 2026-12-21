@@ -13,6 +13,7 @@ from ..utils.io_utils import (
     unlink_async,
     write_json_atomic,
 )
+from .visible_output import visible_text
 
 if TYPE_CHECKING:
     from .inbox_execution import InboxExecutionTrace
@@ -94,7 +95,30 @@ async def get_trace(run_id: str) -> dict[str, Any] | None:
     if not path.exists():
         return None
     async with _LOCK:
-        return await run_sync_io(_read_trace, run_id)
+        return await run_sync_io(_read_visible_trace, run_id)
+
+
+def _read_visible_trace(run_id: str) -> dict[str, Any]:
+    trace = _read_trace(run_id)
+    # Earlier executions stored raw assistant snapshots. Only project the
+    # freshly decoded read result, never the file used by the trace writer.
+    for entry in trace["events"] or []:
+        event = entry.get("event") if isinstance(entry, dict) else None
+        if not isinstance(event, dict):
+            continue
+        role = event.get("role")
+        content = event.get("content")
+        if isinstance(content, str):
+            event["content"] = visible_text(content, role)
+        elif isinstance(content, list):
+            for block in content:
+                if (
+                    isinstance(block, dict)
+                    and block.get("type") == "text"
+                    and isinstance(block.get("text"), str)
+                ):
+                    block["text"] = visible_text(block["text"], role)
+    return trace
 
 
 async def delete_trace(run_id: str) -> bool:

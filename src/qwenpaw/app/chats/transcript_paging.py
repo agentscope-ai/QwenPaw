@@ -9,6 +9,7 @@ from typing import Any, Iterator
 
 from ...runtime.console_turn_state import TURN_STATE
 from ...schemas import Message, RunStatus, TextContent
+from ..visible_output import visible_message
 from .transcript_models import TranscriptCursor, PageSelection
 
 _PAGE_ENVELOPE_RESERVE_BYTES = 1024
@@ -68,7 +69,10 @@ class TranscriptPageBuilder:
                 remaining_blocks,
                 remaining_bytes,
             )
-            full_message = self._message_from_row(row, content)
+            # Apply the display projection before computing text offsets.
+            full_message = visible_message(
+                self._message_from_row(row, content),
+            )
             partial = start > 0 or end < total
             if partial:
                 metadata = dict(full_message.metadata or {})

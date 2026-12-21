@@ -283,7 +283,6 @@ class InputReceipt(BaseModel):
     )
     sequence: int | None = None
     queue_number: int | None = None
-    opened_queue: bool = Field(default=False, exclude=True)
     guarantee: Literal["process_local", "durably_committed"] = "process_local"
     disposition: Literal[
         "started",

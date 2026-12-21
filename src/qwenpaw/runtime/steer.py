@@ -5,11 +5,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import aclosing
 from dataclasses import dataclass
 from fnmatch import fnmatch
 from typing import Awaitable, Callable
 
+from agentscope.event import HintBlockEvent
 from agentscope.message import (
     AssistantMsg,
     Base64Source,
@@ -18,15 +18,12 @@ from agentscope.message import (
     TextBlock,
     URLSource,
 )
-from agentscope.middleware import (
-    SteeringInput,
-    SteeringMiddleware,
-    SteeringSource,
-)
+from agentscope.middleware import MiddlewareBase
 
 from .._session_signals import TRANSCRIPT_TURN_ID_CONTEXT_KEY
 from ..constant import SESSION_NOTICE_SOURCE, STEERING_HISTORY
 from ..schemas import ImageContent, Message
+from ..utils.io_utils import run_async_to_completion
 from .session_input import InputReceipt, SessionInput, UserInput
 from .message_convert import _request_input_to_msgs
 from .steering_history import authored_corrections, restore_authored_correction
@@ -65,11 +62,16 @@ class PendingInput:
                     self.receipt.input_id,
                 )
 
-    def project(self, item, hints, envelope):
+    def project(self, messages, envelope):
         """Pair each SDK hint with the user message rendered at that position."""
-        for index, (original, msg, hint) in enumerate(
-            zip(self.messages, item.messages, hints, strict=True),
+        for index, (original, msg) in enumerate(
+            zip(self.messages, messages, strict=True),
         ):
+            hint = HintBlock(
+                id=f"{self.receipt.input_id}:{index}",
+                hint=msg.content,
+                source="steering",
+            )
             record = original.model_dump(mode="json", exclude_none=True)
             display = original
             if frozen := msg.metadata.get("frozen_image_blocks"):
@@ -80,10 +82,10 @@ class PendingInput:
                 )
             display = envelope.prepare_steer(
                 display,
-                item.id if index == 0 else None,
+                self.receipt.input_id if index == 0 else None,
                 self.receipt.sequence or 0,
             )
-            yield hint.id, record, display
+            yield hint, record, display
 
 
 async def _prepare_media(msg, display, supported_types):
@@ -136,6 +138,11 @@ async def _context_messages(messages, agent):
                 display,
                 agent.model.formatter.supported_input_media_types,
             )
+        if not msg.content or any(
+            not isinstance(block, (TextBlock, DataBlock))
+            for block in msg.content
+        ):
+            raise ValueError("unsupported_steering_content")
     return converted
 
 
@@ -150,23 +157,11 @@ class ModelNotice:
     size: int
 
 
-class SessionSteeringMiddleware(SteeringMiddleware):
-    """Separate natural reasoning steps, SDK steering and request-only data."""
+class RequestNoticeMiddleware(MiddlewareBase):
+    """Reauthorize temporary data for every provider attempt, including retries."""
 
     def __init__(self, inbox):
-        super().__init__(inbox)
         self.inbox = inbox
-
-    async def on_reasoning(self, agent, input_kwargs, next_handler):
-        # The SDK can read steering again after final text to continue a reply.
-        # Only the opening of an already scheduled step can claim notices.
-        if await self.inbox.apply_context():
-            await agent.compress_context()
-        async with aclosing(
-            super().on_reasoning(agent, input_kwargs, next_handler),
-        ) as events:
-            async for event in events:
-                yield event
 
     async def on_model_call(self, agent, input_kwargs, next_handler):
         notices = await self.inbox.model_notices()
@@ -178,18 +173,21 @@ class SessionSteeringMiddleware(SteeringMiddleware):
         return await next_handler(**input_kwargs)
 
 
-class RunInbox(SteeringSource):
+def _no_follow_up() -> bool:
+    return False
+
+
+class RunInbox:
     """Own a run's authored inputs, acknowledged edits and notice offers."""
 
     def __init__(self, recorder=None):
         self.recorder = recorder
-        self.has_follow_up: Callable[[], bool] | None = None
+        self.has_follow_up: Callable[[], bool] = _no_follow_up
         self.scope = ""
         self.lock = asyncio.Lock()
         self.agent = None
         self.envelope = None
         self.closed = False
-        self._last_read_step = None
         self.pending: dict[str, PendingInput] = {}
         self._notices: dict[int, ModelNotice] = {}
         self.has_durable_offers = False
@@ -207,7 +205,7 @@ class RunInbox(SteeringSource):
         on_settled=None,
         authorize=None,
     ):
-        """Hold an admitted user input until the SDK claims it."""
+        """Hold an admitted user input until a reasoning step claims it."""
         if self.closed:
             raise ValueError("run_closing")
         if (
@@ -325,13 +323,16 @@ class RunInbox(SteeringSource):
     async def model_notices(self):
         """Renew each temporary grant at dispatch without changing saved context."""
         authorized = [
-            notice async for _, notice in self._authorized_notices(save=False)
+            item async for item in self._authorized_notices(save=False)
         ]
-        if self.closed:
-            return []
-        for notice in authorized:
+        messages = []
+        for key, notice in authorized:
+            # A later policy lookup may have outlived an earlier offer.
+            if self._notices.get(key) is not notice:
+                continue
             notice.receipt.status = "applied"
-        return [notice.message for notice in authorized]
+            messages.append(notice.message)
+        return messages
 
     def withdraw_offer(self, receipt):
         self._notices.pop(id(receipt), None)
@@ -346,7 +347,7 @@ class RunInbox(SteeringSource):
                 entry.receipt.status = "pending"
         self.pending.clear()
         self._notices.clear()
-        self.has_follow_up = None
+        self.has_follow_up = _no_follow_up
         self.agent = None
         self.envelope = None
 
@@ -413,21 +414,18 @@ class RunInbox(SteeringSource):
                 )
         return receipt
 
-    async def read(self, session_id, reply_id):
-        """Claim the current batch before attachment I/O allows another offer."""
+    async def consume_steer(
+        self,
+        at_text_exit: bool = False,
+    ) -> list[HintBlockEvent]:
+        """Claim one batch. At text exit a correction needs a normal step left."""
         async with self.lock:
-            if self.closed or self.agent is None:
-                return []
-            step = (reply_id, self.agent.state.cur_iter)
-            finishing_step = self._last_read_step == step
-            self._last_read_step = step
-            if not self.pending:
+            if self.closed or not self.pending:
                 return []
             reason = self.unavailable
-            # A second read in one step follows its final text. Continuing then
-            # needs another normal iteration; the SDK reserves one finalization call.
             if (
-                finishing_step
+                not reason
+                and at_text_exit
                 and self.agent.state.cur_iter + 1
                 >= self.agent.react_config.max_iters
             ):
@@ -438,6 +436,19 @@ class RunInbox(SteeringSource):
             batch = list(self.pending.items())
             for _, entry in batch:
                 entry.receipt.status = "claimed"
+
+        authorized = await self._prepare_steers(batch)
+        if not authorized:
+            return []
+        async with self.lock:
+            if self.closed:
+                return []
+            # Once the transaction starts, stop must wait for the transcript,
+            # context and receipt to agree before taking a snapshot.
+            return await run_async_to_completion(self._commit(authorized))
+
+    async def _prepare_steers(self, batch):
+        """Read attachments outside the lock and recheck the whole batch."""
         prepared = []
         for item_id, entry in batch:
             # Check before opening attachments. A slow read can outlive the
@@ -458,67 +469,67 @@ class RunInbox(SteeringSource):
             except (ValueError, OSError):
                 await self._reject_input(item_id, "unsupported_content")
             else:
-                prepared.append((entry, SteeringInput(item_id, messages)))
-        inputs = []
-        for entry, item in prepared:
+                prepared.append((entry, messages))
+        authorized = []
+        for entry, messages in prepared:
             reason = await _authorization_error(entry.authorize)
             if self.closed:
                 return []
             if reason:
-                await self._reject_input(item.id, reason)
+                await self._reject_input(entry.receipt.input_id, reason)
             else:
-                inputs.append(item)
-        return inputs
+                authorized.append((entry, messages))
+        return authorized
 
-    async def acknowledge(self, session_id, reply_id, inputs):
-        """Commit the authored transcript once the SDK has appended the hints."""
-        async with self.lock:
-            entries = [self.pending[item.id] for item in inputs]
-            assistant = self.agent.state.context[-1]
-            count = sum(len(item.messages) for item in inputs)
-            hints = assistant.content[-count:]
-            if len(hints) != count or not all(
-                isinstance(hint, HintBlock) for hint in hints
-            ):
-                raise RuntimeError(
-                    "Missing AgentScope steering hints at acknowledgement",
-                )
-
-            prefix = [obj async for obj in self.envelope.close_input_segment()]
-            projections = []
-            offset = 0
-            for entry, item in zip(entries, inputs):
-                end = offset + len(item.messages)
-                projections.extend(
-                    entry.project(item, hints[offset:end], self.envelope),
-                )
-                offset = end
-            await self.recorder.apply_steers(
-                [display for _, _, display in projections],
-                self.agent.state.cur_iter,
-                admitted_inputs={
-                    m.id: m.content
-                    for entry in entries
-                    for m in entry.messages
-                },
+    async def _commit(self, batch):
+        """Prepare both projections before committing the authored transcript."""
+        state = self.agent.state
+        prefix = [obj async for obj in self.envelope.close_input_segment()]
+        projections = [
+            projection
+            for entry, messages in batch
+            for projection in entry.project(messages, self.envelope)
+        ]
+        events = [
+            HintBlockEvent(
+                reply_id=state.reply_id,
+                block_id=hint.id,
+                source=hint.source,
+                hint=hint.hint,
             )
-            if prefix:
-                self.envelope.publish_input_boundary(hints[0].id, prefix)
-            authored = dict(authored_corrections(assistant.metadata))
-            for hint_id, record, display in projections:
-                record["metadata"] = display.metadata
-                authored[hint_id] = record
-                self.envelope.publish_steer(hint_id, display)
-            assistant.metadata = {
-                **(assistant.metadata or {}),
-                STEERING_HISTORY: authored,
-            }
-            for item, entry in zip(inputs, entries):
-                del self.pending[item.id]
-                entry.settle("applied")
-
-    async def reject(self, session_id, reply_id, item, error):
-        await self._reject_input(item.id, error)
+            for hint, _, _ in projections
+        ]
+        await self.recorder.apply_steers(
+            [display for _, _, display in projections],
+            state.cur_iter,
+            admitted_inputs={
+                msg.id: msg.content
+                for entry, _ in batch
+                for msg in entry.messages
+            },
+        )
+        # Publish synchronously after storage succeeds. A failed write leaves
+        # no correction in model context.
+        state.append_context(
+            self.agent.name,
+            [hint for hint, _, _ in projections],
+        )
+        assistant = state.context[-1]
+        if prefix:
+            self.envelope.publish_input_boundary(events[0].block_id, prefix)
+        authored = dict(authored_corrections(assistant.metadata))
+        for hint, record, display in projections:
+            record["metadata"] = display.metadata
+            authored[hint.id] = record
+            self.envelope.publish_steer(hint.id, display)
+        assistant.metadata = {
+            **(assistant.metadata or {}),
+            STEERING_HISTORY: authored,
+        }
+        for entry, _ in batch:
+            del self.pending[entry.receipt.input_id]
+            entry.settle("applied")
+        return events
 
     async def _reject_input(self, input_id, error):
         async with self.lock:
@@ -533,10 +544,6 @@ class RunInbox(SteeringSource):
                 )
             del self.pending[input_id]
             entry.settle("failed", error)
-
-    async def finish_reply(self, session_id, reply_id):
-        if not self.closed:
-            await self.close(self.unavailable or "turn_finished")
 
     async def _close(self, reason):
         self.closed = True

@@ -39,7 +39,7 @@ from .base_memory_manager import (
 )
 from .embedding_model import EmbeddingTestResult
 from .prompts import build_memory_guidance_prompt
-from .reme_config import get_reme_app_config
+from .reme_config import AUTO_MEMORY_STEP, get_reme_app_config
 from .reme_embedding import (
     EmbeddingReindexUnavailableError,
     MemoryReindexConflictError,
@@ -255,6 +255,16 @@ def _load_validated_reme_app() -> type:
     return ReMeApp
 
 
+def _create_reme_app(config):
+    """Register host steps on this app before ReMe resolves jobs at start."""
+    app_type = _load_validated_reme_app()
+    from .reme_history import QwenPawAutoMemoryStep
+
+    app = app_type(**config)
+    app.context.registry.register(QwenPawAutoMemoryStep, AUTO_MEMORY_STEP)
+    return app
+
+
 def _to_reme_session_id(session_id: str) -> str:
     """Return a fixed-length, cross-platform ReMe storage identifier.
 
@@ -327,16 +337,14 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         """Build the embedded ReMe application from persisted config."""
 
         try:
-            ReMeApp = _load_validated_reme_app()
-
             agent_config: AgentProfileConfig = load_agent_config(self.agent_id)
             memory_config = agent_config.running.reme_light_memory_config
             self._active_embedding_config = (
                 memory_config.embedding_model_config.model_copy(deep=True)
             )
             global_config = load_config()
-            self._reme = ReMeApp(
-                **get_reme_app_config(
+            self._reme = _create_reme_app(
+                get_reme_app_config(
                     working_dir=self.working_dir,
                     agent_config=agent_config,
                     user_timezone=getattr(

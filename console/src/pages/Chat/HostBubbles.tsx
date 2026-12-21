@@ -57,7 +57,6 @@ import { AlertTriangle } from "lucide-react";
 import { hasTruncatedModelOutput } from "./completionNotice";
 import { AssistantMarkdown } from "./AssistantMarkdown";
 import { useEffectiveFontSize } from "@/contexts/FontSizeContext";
-import { stripScrollHeadlines } from "./headlineFilter";
 import {
   useChatScalarSnapshot,
   useChatListSnapshot,
@@ -242,37 +241,20 @@ const HostMessage = React.memo(function HostMessage({
                       data.role === "assistant" ? "true" : undefined
                     }
                   >
-                    {history ? (
-                      <AssistantMarkdown
-                        // Commit the new prefix before the history window
-                        // measures the anchor, bypassing deferred text reuse.
-                        key={
-                          fragment &&
-                          fragment.text_content_index ===
-                            fragment.content_start + index
-                            ? fragment.text_start
-                            : 0
-                        }
-                        messageId={contentId(index)}
-                        content={stripScrollHeadlines(item.text)}
-                        cursor={false}
-                        isStreaming={false}
-                      />
-                    ) : (
-                      <AssistantMarkdown
-                        messageId={contentId(index)}
-                        content={item.text}
-                        cursor={
-                          item.status === AgentScopeRuntimeRunStatus.InProgress
-                        }
-                        // Native text deltas omit content.status; the message owns
-                        // their lifecycle. Keep the legacy cursor separate.
-                        isStreaming={
-                          (item.status ?? data.status) ===
+                    <AssistantMarkdown
+                      messageId={`${data.id}:${index}`}
+                      content={item.text}
+                      cursor={
+                        !history &&
+                        item.status === AgentScopeRuntimeRunStatus.InProgress
+                      }
+                      // Live text deltas can inherit the enclosing message status.
+                      isStreaming={
+                        !history &&
+                        (item.status ?? data.status) ===
                           AgentScopeRuntimeRunStatus.InProgress
-                        }
-                      />
-                    )}
+                      }
+                    />
                   </div>
                 </DeferredHistoryContent>
               );

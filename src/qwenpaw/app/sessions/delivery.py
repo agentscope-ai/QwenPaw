@@ -260,9 +260,12 @@ async def deliver(
         envelope = envelope.model_copy(deep=True)
         if not await workspace_accepts_input(workspace):
             return InputReceipt.for_input(envelope, "workspace_unavailable")
-    chat = await workspace.chat_manager.get_chat(envelope.session_id)
-    if chat is None:
-        return InputReceipt.for_input(envelope, "unknown_session")
+    chat, reason = await workspace.sessions.resolve_destination(
+        envelope.session_id,
+        workspace.chat_manager.get_chat,
+    )
+    if reason:
+        return InputReceipt.for_input(envelope, reason)
     source = envelope.source
     if isinstance(envelope.payload, ExternalNotice):
 

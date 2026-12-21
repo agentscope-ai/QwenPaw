@@ -276,10 +276,12 @@ async def test_commands_in_one_group_batch_keep_their_own_bodies_and_routes(
             await receive_batch(host, monkeypatch, stop)
             sent = ctx.storage.read_json("sent.json", [])
             assert [row["text"] for row in sent] == [
-                "There is no active task for this command.",
-                "There is no active task for this command.",
-                "Queued #1. Waiting: 1. /queue to view · /sendnow #1 · /cancel #1",
-                "Usage: /sendnow <message>",
+                "当前没有正在执行的任务。",
+                "当前没有正在执行的任务。",
+                "#1 已进入消息队列。\n\n/queue 查看队列 | /sendnow #1 立即处理 | "
+                "/cancel #1 取消该条 | /stop 停止当前任务 | "
+                "/stop all 停止当前任务并清空队列",
+                "请在 /sendnow 后输入消息内容。",
             ]
             assert all(row["target"] == "target:allowed-name" for row in sent)
         finally:
@@ -318,8 +320,8 @@ async def test_channel_rejects_new_input_during_workspace_shutdown(
             await host.receive_channel(CHANNEL, incoming("new input", "new"))
             await wait_for(lambda: ctx.storage.read_json("sent.json", []))
         assert (
-            "workspace_unavailable"
-            in ctx.storage.read_json("sent.json")[-1]["text"]
+            ctx.storage.read_json("sent.json")[-1]["text"]
+            == "工作区暂不可用，消息未被接收。请稍后重试。"
         )
         assert not ctx.storage.read_json("model.json", [])
         assert not await workspace.sessions.has_active_tasks()

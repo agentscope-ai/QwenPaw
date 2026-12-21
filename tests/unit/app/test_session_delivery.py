@@ -349,6 +349,45 @@ async def test_idle_inject_owns_no_execution_slot_and_settles_on_cleanup(
         assert await sessions.wait_all_done(1)
 
 
+@pytest.mark.parametrize("producer", ["notice", "task"])
+async def test_deletion_during_address_lookup_rejects_late_admission(
+    notice_workspace,
+    monkeypatch,
+    producer,
+):
+    workspace, calls = notice_workspace
+    workspace.config.backend = "qwenpaw"
+    sessions = workspace.sessions
+    sessions.notice_policy = lambda *_: "inject_context"
+    manager = workspace.chat_manager
+    chat = await manager.get_or_create_chat("s", "user", "console")
+    lookup = manager.get_chat
+
+    async def lookup_and_delete(chat_id):
+        result = await lookup(chat_id)
+        if result is not None:
+            async with sessions.close_chats([chat_id]):
+                await manager.delete_chats([chat_id])
+        return result
+
+    monkeypatch.setattr(manager, "get_chat", lookup_and_delete)
+    if producer == "notice":
+        result = await workspace.deliver(build_notice(chat.id, "late"))
+    else:
+        result, _ = await sessions.admit(
+            RunRequest(
+                None,
+                workspace.stream_query,
+                workspace,
+                envelope=user_input(chat.id, "late"),
+            ),
+            resolve_chat=manager.get_chat,
+        )
+    assert result.reason == "unknown_session"
+    assert not sessions.active_payloads(chat.id)
+    assert not calls
+
+
 async def test_retired_workspace_releases_only_its_passive_context(
     tmp_path,
     notice_workspace,

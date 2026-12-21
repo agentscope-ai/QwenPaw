@@ -936,11 +936,21 @@ Send `/daemon <subcommand>` or short names (e.g., `/status`) in chat, or run `qw
 
 ### /stop - Stop Task
 
-In native messaging channels, messages sent while the agent is busy wait in order. You get one confirmation when your first message starts waiting. Use `/queue` to check later messages. Each conversation can hold up to 20 waiting messages. Large messages may fill the queue sooner. The bot tells you if it cannot accept a message. Pending work is held in memory and does not survive a restart. In Console, regular Send still tries to update the current answer.
+In native messaging channels, messages sent while the agent is busy wait in order. Each newly queued message gets a number and a short list of commands. Only confirmed private chats include a short preview. Use `/queue` to see your full queue. Each conversation can hold up to 20 waiting messages. Large messages may fill the queue sooner. The bot tells you if it cannot accept a message. Pending work is held in memory and does not survive a restart.
+
+In Console, pressing Enter or clicking Send while a task is running tries to update that task. If it cannot accept the message, the message waits in the queue. Press Ctrl + Enter (⌘ + Enter on Mac) to queue a separate task.
+
+Example confirmation in a private chat
+
+```text
+Message #12 “Dinner ideas?” is in your queue.
+
+/queue View queue | /sendnow #12 Send now | /cancel #12 Cancel message | /stop Stop current task | /stop all Stop current task and clear your queue
+```
 
 - Use `/queue` to list the waiting messages you control in this conversation. Use `/queue write a summary` for a separate task.
-- Use `/steer focus on tech stocks` to add instructions at the next input boundary of the current task.
-- Use `/sendnow #12` to bring waiting message #12 forward or `/sendnow what's for dinner?` to switch to a new question. When two selections target the same run, both inputs are kept and may share one answer. `/sendnow 2026` sends the text “2026”.
+- Use `/steer focus on tech stocks` to update the current task. The bot confirms receipt and reads the update at the next opportunity. If the task ends before it can use the update, the bot lets you know.
+- Use `/sendnow #12` to bring waiting message #12 forward or `/sendnow what's for dinner?` to switch to a new question. Successful requests proceed without a separate confirmation. When two selections target the same run, both inputs are kept and may share one answer. `/sendnow 2026` sends the text “2026”.
 - Use `/cancel #12` to remove one waiting message or `/cancel all` to clear your waiting messages. Current work continues.
 - Use `/stop` to stop the current task and let waiting work continue. `/stop all` also clears your waiting work. You can only stop tasks you control. The Console Stop button pauses pending messages.
 

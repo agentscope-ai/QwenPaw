@@ -1,5 +1,4 @@
 import type { PushMessage } from "../types";
-import { stripScrollHeadlines } from "../../Chat/headlineFilter";
 
 export type TraceDisplayItem = {
   at: number;
@@ -79,9 +78,7 @@ export const extractTraceText = (event: Record<string, unknown>): string => {
   if (blockType === "text") {
     const text = block.text;
     if (typeof text === "string" && text.trim()) {
-      return event.role === "assistant"
-        ? stripScrollHeadlines(text)
-        : text.trim();
+      return event.role === "assistant" ? text : text.trim();
     }
   }
   if (blockType === "tool_result") {

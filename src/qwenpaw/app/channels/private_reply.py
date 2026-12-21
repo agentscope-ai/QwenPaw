@@ -32,7 +32,7 @@ def _quote_question(question, received_at, language):
         label += received_at.astimezone(zone).strftime(" · %H:%M")
     except (ZoneInfoNotFoundError, ValueError):
         logger.warning("Private reply omitted time for invalid timezone")
-    return f"【{label}】\n{question.strip()}"
+    return f"({label})\n{question.strip()}"
 
 
 def console_operator(request):
@@ -167,4 +167,4 @@ class PrivateReply:
         if not self.question:
             return text
         quote = _quote_question(self.question, self.received_at, language)
-        return f"{quote}\n\n{text}"
+        return f"{quote}\n\n================\n\n{text}"

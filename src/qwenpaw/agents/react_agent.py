@@ -20,19 +20,21 @@ import re
 import secrets
 import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import aclosing
 from inspect import isasyncgen
 from pathlib import Path
-from typing import Any, Literal, Optional, TYPE_CHECKING
+from typing import Any, Literal, Optional, Protocol, TYPE_CHECKING
 
 from agentscope.agent import Agent, InjectionConfig, ReActConfig
 from agentscope.event import (
+    HintBlockEvent,
     ModelCallEndEvent,
     ReplyEndEvent,
     TextBlockDeltaEvent,
     TextBlockEndEvent,
     TextBlockStartEvent,
 )
-from agentscope.message import AssistantMsg, HintBlock, Msg, TextBlock
+from agentscope.message import HintBlock, Msg, TextBlock
 from agentscope.model import FinishedReason
 from agentscope.state import AgentState
 from agentscope.tool import Toolkit
@@ -320,6 +322,22 @@ def _effective_artifact_retention_days(light_context_config: Any) -> int:
     )
 
 
+class ReasoningInbox(Protocol):
+    """Run-owned input available to an executing agent."""
+
+    def has_follow_up(self) -> bool:
+        """Whether to yield to a pending user turn at a text exit."""
+
+    async def apply_context(self) -> bool:
+        """Append authorized passive data at a natural step."""
+
+    async def consume_steer(
+        self,
+        at_text_exit: bool = False,
+    ) -> list[HintBlockEvent]:
+        """Apply authored corrections and return their ordered events."""
+
+
 class QwenPawAgent(Agent):
     """QwenPaw Agent with integrated tools, skills, and memory management.
 
@@ -336,8 +354,7 @@ class QwenPawAgent(Agent):
     # middleware says it emits them. ``_reasoning`` then merges them live
     # into the events it forwards.
     _injected_events: asyncio.Queue[Any] | None = None
-    # Reply ID, sole completion call ID and text from that model call.
-    _goal_answer: tuple[str, str, str] | None = None
+    _inbox: ReasoningInbox | None = None
 
     def __init__(
         self,
@@ -356,7 +373,7 @@ class QwenPawAgent(Agent):
         context_manager: ContextManager | None = None,
         effective_skills: Optional[list[str]] = None,
         governor: Any = None,
-        has_follow_up: Callable[[], bool] | None = None,
+        inbox: ReasoningInbox | None = None,
     ):
         """Initialize QwenPawAgent.
 
@@ -365,7 +382,7 @@ class QwenPawAgent(Agent):
         not build any of these internally.
         """
         self._agent_config = agent_config
-        self._has_follow_up = has_follow_up
+        self._inbox = inbox
         self._request_context = dict(request_context or {})
         self._model_session_id = uuid.uuid4().hex
         self._workspace_dir = workspace_dir
@@ -539,14 +556,6 @@ class QwenPawAgent(Agent):
         block_list = drop_empty_text_blocks(list(blocks or []))
         tool_call_extras = collect_transient_tool_call_extras(block_list)
 
-        # AgentScope appends to the latest segment with this reply ID, even
-        # across intervening messages. Continue after any new context instead.
-        context = self.state.context
-        reply = self.state.get_reply_message(self.name) if block_list else None
-        if reply is not None and reply is not context[-1]:
-            context.append(
-                AssistantMsg(id=reply.id, name=self.name, content=[]),
-            )
         super()._save_to_context(block_list, usage)
         # Capture only the model call that requested completion. The
         # accumulated assistant message can include much earlier progress.
@@ -2324,7 +2333,7 @@ class QwenPawAgent(Agent):
 
         # At a text exit the agent can yield without splitting a tool exchange.
         if stop_result.action == StopAction.INTERRUPT_AND_CONTINUE and not (
-            self._has_follow_up and self._has_follow_up()
+            self._inbox and self._inbox.has_follow_up()
         ):
             logger.info(
                 "Stop handler BLOCKED exit: %s",
@@ -2636,14 +2645,39 @@ class QwenPawAgent(Agent):
     # Middleware-injected exchanges, surfaced to the UI as tool calls
     # ------------------------------------------------------------------
 
-    def _reasoning_events(self, tool_choice: Any) -> Any:
-        """The base reasoning stream, with injected exchanges merged in
-        when a middleware emits them."""
+    async def _reasoning_events(self, tool_choice: Any):
+        """Apply run inputs around one SDK reasoning stream, after loop gates."""
+        inbox = self._inbox
+        if inbox is not None:
+            added = await inbox.apply_context()
+            corrections = await inbox.consume_steer()
+            for event in corrections:
+                yield event
+            if added or corrections:
+                await self.compress_context()
+
         inner = super()._reasoning(tool_choice=tool_choice)
-        queue = self._injected_events
-        if queue is None:
-            return inner
-        return merge_injected_events(inner, queue)
+        if self._injected_events is not None:
+            inner = merge_injected_events(inner, self._injected_events)
+
+        final = None
+        async with aclosing(inner):
+            async for event in inner:
+                if isinstance(event, Msg):
+                    final = event
+                else:
+                    yield event
+
+        if final is not None:
+            # Only an applied correction may suppress the terminal candidate.
+            # Passive notices wait for another independently scheduled step.
+            if inbox is not None:
+                corrections = await inbox.consume_steer(at_text_exit=True)
+                if corrections:
+                    for event in corrections:
+                        yield event
+                    return
+            yield final
 
     def emit_injected_event(self, event: Any) -> bool:
         """Show ``event`` in the chat stream as soon as possible.
@@ -2669,7 +2703,7 @@ class QwenPawAgent(Agent):
     async def _inject_pending_hints(self) -> None:
         """Pop background-tool hints and append them to agent context."""
         mgr = self._get_tool_coordinator()
-        if mgr is None:
+        if mgr is None or self.state.has_awaiting_tool_calls(self.name):
             return
         request_context = self._request_context or {}
         session_id = request_context.get("session_id")

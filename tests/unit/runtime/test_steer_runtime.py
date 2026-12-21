@@ -12,21 +12,27 @@ from agentscope.agent import Agent, ReActConfig
 from agentscope.message import Msg, TextBlock, ToolCallBlock
 from agentscope.tool import FunctionTool, Toolkit, ToolResponse
 from agentscope.permission import PermissionDecision, PermissionBehavior
-from agentscope.middleware import SteeringMiddleware
 from agentscope.formatter import DashScopeChatFormatter
 from agentscope.model import ChatModelBase, ChatResponse
 
-from tests.unit.runtime.steering_support import read_at_sdk_boundary
+from tests.unit.runtime.steering_support import consume_steer_events
 
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.app.workspace import workspace as workspace_module
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
 from qwenpaw.runtime.envelope import Envelope
+from qwenpaw.agents.react_agent import QwenPawAgent
+from qwenpaw.config.config import AgentProfileConfig
 from qwenpaw.runtime.executor import AgentExecutor
-from qwenpaw.runtime.session_input import InputReceipt, SessionInput
+from qwenpaw.runtime.session_input import (
+    ExternalNotice,
+    InputReceipt,
+    InputSource,
+    SessionInput,
+)
 from qwenpaw.utils.io_utils import run_async_to_completion
-from qwenpaw.runtime.steer import RunInbox
+from qwenpaw.runtime.steer import RequestNoticeMiddleware, RunInbox
 from qwenpaw.schemas import AgentRequest, Message, RunStatus, TextContent
 
 
@@ -54,6 +60,19 @@ async def submit_steer(control, client_id, content):
         return await run_async_to_completion(
             control.persist_offer(receipt, content),
         )
+
+
+def steering_agent(model, control, toolkit=None, max_iters=3):
+    return QwenPawAgent(
+        name="test",
+        system_prompt="help",
+        model=model,
+        toolkit=toolkit or Toolkit(),
+        react_config=ReActConfig(max_iters=max_iters),
+        middlewares=[],
+        agent_config=AgentProfileConfig(id="test", name="test"),
+        inbox=control,
+    )
 
 
 class ControlledModel(ChatModelBase):
@@ -115,13 +134,7 @@ async def test_normal_exit_continues_same_run_with_steer_in_model_input(
             {"type": "file", "file_url": reference, "filename": "steer.txt"},
         )
     model = ControlledModel(control, content)
-    agent = Agent(
-        "test",
-        "help",
-        model,
-        middlewares=[SteeringMiddleware(control)],
-        react_config=ReActConfig(max_iters=max_iters),
-    )
+    agent = steering_agent(model, control, max_iters=max_iters)
     envelope = Envelope("s")
     envelope.bind_turn(recorder.turn_id, "u1", "scope")
     control.envelope = envelope
@@ -230,7 +243,99 @@ async def test_normal_exit_continues_same_run_with_steer_in_model_input(
 
 
 @pytest.mark.asyncio
-async def test_stop_during_commit_drains_context_before_snapshot(tmp_path):
+async def test_temporary_reference_rechecks_grant_on_provider_retry():
+    inbox = RunInbox(SimpleNamespace(ready=True))
+    inbox.envelope = Envelope("s")
+    notice = SessionInput(
+        session_id="s",
+        source=InputSource(
+            channel="ci",
+            actor="ci",
+            sender="ci",
+            conversation="build",
+        ),
+        payload=ExternalNotice(topic="build", data={"label": "red-build"}),
+    )
+    receipt = InputReceipt(
+        session_id="s",
+        input_id=notice.input_id,
+        disposition="accepted_pending",
+    )
+    inbox.offer_notice(
+        notice,
+        receipt,
+        "run",
+        AsyncMock(return_value=True),
+        False,
+    )
+    other = SessionInput.for_notice(
+        "s",
+        notice.source,
+        ExternalNotice(topic="build", data="green-build"),
+    )
+
+    grant = AsyncMock(side_effect=[True, False])
+
+    async def authorize_other():
+        # The first producer retires during the second policy lookup.
+        inbox.withdraw_offer(receipt)
+        receipt.status = "cancelled"
+        return await grant()
+
+    inbox.offer_notice(
+        other,
+        InputReceipt.for_input(other),
+        "run",
+        authorize_other,
+        save=False,
+    )
+
+    class RetryModel(ControlledModel):
+        async def __call__(self, messages, **kwargs):
+            self.inputs.append(
+                ("red-build" in str(messages), "green-build" in str(messages)),
+            )
+            if len(self.inputs) == 1:
+                raise RuntimeError("retry after revocation")
+            return ChatResponse(content=[TextBlock(text="done")], is_last=True)
+
+    model = RetryModel(inbox)
+    agent = inbox.agent = Agent(
+        "test",
+        "help",
+        model,
+        middlewares=[RequestNoticeMiddleware(inbox)],
+    )
+    agent.model_config.max_retries = 1
+    await agent._call_model(messages=[], tools=[])
+    assert model.inputs == [(False, True), (False, False)]
+    assert receipt.status == "cancelled"
+    assert not agent.state.context
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["asking", "submitted"])
+async def test_background_hints_wait_for_tool_interaction(state):
+    inbox = RunInbox(SimpleNamespace(ready=True))
+    inbox.envelope = Envelope("s")
+    agent = inbox.agent = steering_agent(ControlledModel(inbox), inbox)
+    coordinator = SimpleNamespace(pop_pending_hints=AsyncMock(return_value=[]))
+    agent._request_context.update(
+        session_id="s",
+        tool_coordinator=coordinator,
+    )
+    agent.state.append_context(
+        agent.name,
+        [ToolCallBlock(id="t", name="tool", input="{}", state=state)],
+    )
+    await agent._inject_pending_hints()
+    coordinator.pop_pending_hints.assert_not_awaited()
+    assert inbox.unavailable == "blocking_interaction"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write_fails", [False, True])
+async def test_steer_commit_precedes_snapshot(tmp_path, write_fails):
     store = TranscriptStore(tmp_path / "s.db")
     request = SimpleNamespace(
         session_id="s",
@@ -251,6 +356,16 @@ async def test_stop_during_commit_drains_context_before_snapshot(tmp_path):
     await submit_steer(control, "c", [{"type": "text", "text": "fix"}])
     entered, release = asyncio.Event(), asyncio.Event()
     original = recorder.apply_steers
+    if write_fails:
+        recorder.apply_steers = AsyncMock(side_effect=OSError("disk full"))
+        with pytest.raises(OSError, match="disk full"):
+            await control.consume_steer()
+        assert not agent.state.context
+        assert not control.envelope.response.output
+        await control.close("failed")
+        assert store.list_steers(session_id="s")[0]["status"] == "failed"
+        store.close()
+        return
 
     async def delayed(messages, step, **kwargs):
         await original(messages, step, **kwargs)
@@ -259,10 +374,7 @@ async def test_stop_during_commit_drains_context_before_snapshot(tmp_path):
 
     recorder.apply_steers = delayed
 
-    async def apply():
-        return [event async for event in read_at_sdk_boundary(control)]
-
-    task = asyncio.create_task(apply())
+    task = asyncio.create_task(consume_steer_events(control))
     try:
         await asyncio.wait_for(entered.wait(), 3)
     finally:
@@ -342,10 +454,9 @@ async def test_tool_round_finishes_before_steer_enters_context(tmp_path):
             return ChatResponse(content=[TextBlock(text="done")], is_last=True)
 
     model = ToolModel(control)
-    agent = Agent(
-        "test",
-        "help",
+    agent = steering_agent(
         model,
+        control,
         toolkit=Toolkit(
             tools=[
                 FunctionTool(
@@ -358,7 +469,6 @@ async def test_tool_round_finishes_before_steer_enters_context(tmp_path):
                 for fn in (tool_one, tool_two)
             ],
         ),
-        middlewares=[SteeringMiddleware(control)],
     )
     control.envelope = envelope = Envelope("s")
     envelope.bind_turn(recorder.turn_id, "u1", "scope")
@@ -400,13 +510,7 @@ async def test_workspace_stop_at_steer_output_settles_history(
         async def run(self, request):
             control = request._run_inbox
             model = ControlledModel(control)
-            agent = Agent(
-                "test",
-                "help",
-                model,
-                middlewares=[SteeringMiddleware(control)],
-                react_config=ReActConfig(max_iters=3),
-            )
+            agent = steering_agent(model, control, max_iters=3)
             envelope = Envelope("s")
             envelope.bind_turn(control.turn_id, "u1", "scope")
             control.envelope = envelope
@@ -548,10 +652,10 @@ async def test_new_attachment_during_boundary_stays_in_next_batch(
             "process_file_and_media_blocks_in_message",
             read_while_another_input_arrives,
         )
-        async for item in read_at_sdk_boundary(control):
+        for item in await consume_steer_events(control):
             await recorder.observe(item)
         assert list(control.pending) == ["last"]
-        async for item in read_at_sdk_boundary(control):
+        for item in await consume_steer_events(control):
             await recorder.observe(item)
         await recorder.finish("completed")
         page = store.get_page(session_id="s", user_id="u", channel="console")

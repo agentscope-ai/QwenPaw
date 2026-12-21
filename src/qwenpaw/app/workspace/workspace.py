@@ -50,6 +50,7 @@ from .service_factories import (
     create_mail_monitor_service,
 )
 from .local_workspace import QwenPawLocalWorkspace
+from ..visible_output import VisibleOutput
 from ..sessions import SessionRegistry
 from ..sessions.runtime import current_run, foreground_tool_cancellation
 from ..chats.session import DatabaseSession
@@ -749,6 +750,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
             if inbox is not None:
                 inbox.recorder = recorder
                 inbox.scope = f"{self.agent_id}:{identity_key}"
+            output = VisibleOutput()
             async for item in stream:
                 terminal = isinstance(item, AgentResponse) and item.status in (
                     RunStatus.Completed,
@@ -795,7 +797,9 @@ class Workspace:  # pylint: disable=too-many-public-methods
                             logger.exception(
                                 "Auto checkpoint scheduling failed",
                             )
-                yield item
+                # Record the original before exposing display text to any reader.
+                for visible in output.events(item):
+                    yield visible
         except BaseException as exc:
             failure = exc
         finally:

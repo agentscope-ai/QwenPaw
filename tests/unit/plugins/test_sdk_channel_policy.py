@@ -321,8 +321,8 @@ async def test_policy_controls_actual_runtime_delivery(
                 < facts.index(result)
                 < facts.index("tool-result")
             )
-            assert "Task Stopped" not in facts
-            assert sent[-1] == "Task Stopped"
+            assert "当前任务已停止。" not in facts
+            assert sent[-1] == "当前任务已停止。"
             assert all("part-" not in text for text in sent)
             assert provider.storage.read_json("calls.json") == 2
             events = json.loads((storage / "runs.json").read_text())

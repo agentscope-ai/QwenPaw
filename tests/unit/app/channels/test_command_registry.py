@@ -12,7 +12,69 @@ from qwenpaw.app.channels.command_registry import (
     session_command,
     session_command_request,
 )
+from qwenpaw.app.channels.session_feedback import admission_feedback
+from qwenpaw.runtime.session_input import InputReceipt, SessionInput
 from qwenpaw.schemas import AgentRequest, FileContent, Message, TextContent
+
+
+@pytest.mark.parametrize(
+    ("language", "view"),
+    [
+        ("zh-CN", "查看队列"),
+        ("en", "View queue"),
+        ("ja", "一覧"),
+        ("ru", "Показать очередь"),
+        ("pt_BR", "Ver fila"),
+        ("id", "Lihat antrean"),
+        ("vi", "Xem hàng đợi"),
+        ("unknown", "View queue"),
+    ],
+)
+def test_queue_confirmation_uses_agent_language_and_private_preview(
+    language,
+    view,
+):
+    request = AgentRequest(
+        channel="dingtalk",
+        input=[
+            Message(
+                content=[
+                    TextContent(text="Build\n" + "x" * 40 + "private tail"),
+                    FileContent(file_url="file:///report.csv"),
+                ],
+            ),
+        ],
+        channel_meta={"is_group": False},
+    )
+    private = SessionInput.from_request("chat", request)
+    receipt = InputReceipt(
+        input_id=private.input_id,
+        session_id=private.session_id,
+        disposition="followup_queued",
+        queue_number=17,
+    )
+    text = admission_feedback(private, receipt, language)
+    assert text
+    assert "Build " in text and "…" in text and "private tail" not in text
+    assert "× 1" in text and "report.csv" not in text
+    _, commands = text.split("\n\n")
+    assert "\n" not in commands
+    listing, send, cancel, stop, stop_all = commands.split(" | ")
+    assert listing == f"/queue {view}"
+    assert send.startswith("/sendnow #17 ") and cancel.startswith(
+        "/cancel #17 ",
+    )
+    assert stop.startswith("/stop ") and not stop.startswith("/stop all ")
+    assert stop_all.startswith("/stop all ")
+
+    request.channel_meta = {}
+    unknown = SessionInput.from_request("chat", request)
+    assert "Build" not in admission_feedback(unknown, receipt, language)
+    receipt.disposition = "steer_accepted"
+    assert admission_feedback(unknown, receipt, language) is None
+    unknown.intent = "steer"
+    ack = admission_feedback(unknown, receipt, language)
+    assert ack and "Build" not in ack and "/queue" not in ack
 
 
 @pytest.fixture

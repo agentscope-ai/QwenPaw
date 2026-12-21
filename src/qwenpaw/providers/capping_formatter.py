@@ -831,7 +831,6 @@ class _CappingOpenAIFormatter(OpenAIChatFormatter, CappingFormatterMixin):
     def _format_image_source(
         self,
         source: URLSource | Base64Source,
-        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         capped = self._cap_media(source, "image")
         if capped is not None:
@@ -839,12 +838,11 @@ class _CappingOpenAIFormatter(OpenAIChatFormatter, CappingFormatterMixin):
         unprepared = self._unprepared_local_placeholder(source, "image")
         if unprepared is not None:
             return unprepared
-        return super()._format_image_source(source, extra)
+        return super()._format_image_source(source)
 
     def _format_audio_source(
         self,
         source: URLSource | Base64Source,
-        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Cap audio media and refuse unprepared sources.
 
@@ -868,7 +866,7 @@ class _CappingOpenAIFormatter(OpenAIChatFormatter, CappingFormatterMixin):
         )
         if unprepared_remote is not None:
             return unprepared_remote
-        return super()._format_audio_source(source, extra)
+        return super()._format_audio_source(source)
 
 
 class _CappingAnthropicFormatter(
@@ -889,7 +887,6 @@ class _CappingAnthropicFormatter(
         self,
         source: URLSource | Base64Source,
         block_type: str,
-        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         capped = self._cap_media(source, block_type)
         if capped is not None:
@@ -897,7 +894,7 @@ class _CappingAnthropicFormatter(
         unprepared = self._unprepared_local_placeholder(source, block_type)
         if unprepared is not None:
             return unprepared
-        return super()._format_source(source, block_type, extra)
+        return super()._format_source(source, block_type)
 
 
 class _CappingGeminiFormatter(GeminiChatFormatter, CappingFormatterMixin):
@@ -937,7 +934,6 @@ class _CappingGeminiFormatter(GeminiChatFormatter, CappingFormatterMixin):
     def _format_media_source(
         self,
         source: URLSource | Base64Source,
-        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         capped = self._cap_media(source, "media")
         if capped is not None:
@@ -945,7 +941,7 @@ class _CappingGeminiFormatter(GeminiChatFormatter, CappingFormatterMixin):
         unprepared = self._unprepared_local_placeholder(source, "media")
         if unprepared is not None:
             return unprepared
-        return super()._format_media_source(source, extra)
+        return super()._format_media_source(source)
 
 
 class _CappingDashScopeFormatter(
@@ -967,7 +963,6 @@ class _CappingDashScopeFormatter(
     def _format_video_source(
         self,
         source: URLSource | Base64Source,
-        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         capped = self._cap_media(source, "video")
         if capped is not None:
@@ -975,12 +970,11 @@ class _CappingDashScopeFormatter(
         unprepared = self._unprepared_local_placeholder(source, "video")
         if unprepared is not None:
             return unprepared
-        return super()._format_video_source(source, extra)
+        return super()._format_video_source(source)
 
     def _format_image_source(
         self,
         source: URLSource | Base64Source,
-        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         capped = self._cap_media(source, "image")
         if capped is not None:
@@ -988,12 +982,11 @@ class _CappingDashScopeFormatter(
         unprepared = self._unprepared_local_placeholder(source, "image")
         if unprepared is not None:
             return unprepared
-        return super()._format_image_source(source, extra)
+        return super()._format_image_source(source)
 
     def _format_audio_source(
         self,
         source: URLSource | Base64Source,
-        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         capped = self._cap_media(source, "audio")
         if capped is not None:
@@ -1005,7 +998,7 @@ class _CappingDashScopeFormatter(
         if unprepared is not None:
             return unprepared
         # TODO: Remove this workaround after AgentScope formats DashScope
-        # Base64Source audio data with its media type and format aliases.
+        # Base64Source audio data as a data URL.
         if isinstance(source, Base64Source):
             media_type = source.media_type
             provider_format = _DASHSCOPE_AUDIO_FORMAT_BY_MIME.get(media_type)
@@ -1019,9 +1012,8 @@ class _CappingDashScopeFormatter(
                     "data": (f"data:{media_type};base64,{source.data}"),
                     "format": provider_format,
                 },
-                **(extra or {}),
             }
-        return super()._format_audio_source(source, extra)
+        return super()._format_audio_source(source)
 
 
 class _CappingOpenAIResponseFormatter(
@@ -1082,23 +1074,18 @@ class _CappingOpenAIResponseFormatter(
             ),
         }
 
-    def _format_image_source(
-        self,
-        source: URLSource | Base64Source,
-        extra: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
+    def _format_image_source(self, source: Any) -> dict[str, Any]:
         capped = self._cap_media(source, "image")
         if capped is not None:
             return capped
         unprepared = self._unprepared_local_placeholder(source, "image")
         if unprepared is not None:
             return unprepared
-        return super()._format_image_source(source, extra)
+        return super()._format_image_source(source)
 
     def _format_audio_source(
         self,
         source: URLSource | Base64Source,
-        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Refuse an unprepared audio source.
 
@@ -1116,7 +1103,7 @@ class _CappingOpenAIResponseFormatter(
         )
         if unprepared_remote is not None:
             return unprepared_remote
-        return super()._format_audio_source(source, extra)
+        return super()._format_audio_source(source)
 
     def _format_file_source(
         self,
