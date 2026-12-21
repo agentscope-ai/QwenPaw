@@ -5,6 +5,7 @@ import { removePluginRuntime } from "./pluginRuntimeCleanup";
 import { routeRegistry } from "./registry/store";
 import { subscribeToPluginChanges } from "../utils/pluginChangeEvents";
 import { harnessRegistry, refreshHarnessCatalog } from "./harnesses";
+import { ensureHostPluginApi } from "./hostPluginApi";
 import { loadHostUiDependencies } from "./hostUiDependencies";
 
 interface FrontendPluginInfo {
@@ -170,7 +171,7 @@ async function executePluginScript(plugin: FrontendPluginInfo): Promise<void> {
   const source = await response.text();
   // Every startup, PawApp install, and reload evaluates through here.
   // Keep availability checks after this await: preparation can be slow.
-  await loadHostUiDependencies();
+  await Promise.all([loadHostUiDependencies(), ensureHostPluginApi()]);
   if (started !== revision) {
     if (!harness) {
       const current = (await fetchFrontendPlugins()).find(
