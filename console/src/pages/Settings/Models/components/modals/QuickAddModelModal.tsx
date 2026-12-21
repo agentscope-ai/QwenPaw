@@ -76,6 +76,14 @@ export function QuickAddModelModal({
       onSaved();
       onClose();
     } catch (error) {
+      console.log(
+        "QAM_CATCH",
+        error && typeof error === "object" && "errorFields" in error
+          ? JSON.stringify(
+              (error as { errorFields?: unknown }).errorFields,
+            ).slice(0, 1000)
+          : String(error),
+      );
       if (error && typeof error === "object" && "errorFields" in error) return;
       message.error(t("models.quickAddFailed"));
     } finally {
