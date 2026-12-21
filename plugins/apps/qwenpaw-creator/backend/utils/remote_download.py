@@ -74,8 +74,10 @@ def download_remote_file(
     os.close(descriptor)
     temporary = Path(temporary_name)
     parsed = urlsplit(url)
+    # Drop any userinfo password too: netloc alone would keep it.
+    host = parsed.netloc.rpartition("@")[2]
     redacted_url = urlunsplit(
-        (parsed.scheme, parsed.netloc, parsed.path, "", ""),
+        (parsed.scheme, host, parsed.path, "", ""),
     )
     logger.info(
         "Downloading remote file | url=%s max_bytes=%d timeout=%ds",

@@ -28,8 +28,12 @@ _SECRET_QUERY_NAMES = frozenset(
         "access_token",
         "api_key",
         "apikey",
+        "client_secret",
+        "id_token",
         "key",
         "ossaccesskeyid",
+        "password",
+        "refresh_token",
         "security-token",
         "sig",
         "signature",
@@ -50,10 +54,48 @@ def _redact_query(query: str) -> str:
     """The query string with credential/grant parameters removed."""
     return "&".join(
         kv
-        for kv in query.split("&")
+        for kv in re.split(r"[&;]", query)
         if unquote(kv.partition("=")[0]).strip().casefold()
         not in _SECRET_QUERY_NAMES
     )
+
+
+def _strip_userinfo(base: str) -> str:
+    """Drop the whole userinfo (user and password) from a URL base.
+
+    Handles both ``scheme://user:password@host`` and scheme-relative
+    ``//user:password@host`` authorities.  The username goes too: a
+    token placed in the username position is a real credential form.
+    """
+    scheme, sep, rest = base.partition("://")
+    if sep:
+        prefix = f"{scheme}://"
+    elif base.startswith("//"):
+        prefix, rest = "//", base[2:]
+    else:
+        return base
+    authority, slash, path = rest.partition("/")
+    if "@" not in authority:
+        return base
+    host = authority.rpartition("@")[2]
+    return f"{prefix}{host}{slash}{path}"
+
+
+def _redact_fragment(fragment: str) -> str:
+    """Scrub a fragment, which may itself carry a query string.
+
+    Hash-routed callbacks look like ``#/cb?access_token=...&state=...``:
+    the route segment and the parameter segment after ``?`` are scrubbed
+    separately so non-secret parameters survive.
+    """
+    route, q_sep, query = fragment.partition("?")
+    route = _redact_query(route)
+    if not q_sep:
+        return route
+    kept = _redact_query(query)
+    if not kept:
+        return route
+    return f"{route}?{kept}" if route else kept
 
 
 def redact_url(url: str) -> str:
@@ -61,19 +103,21 @@ def redact_url(url: str) -> str:
 
     Signature parameters are matched case-insensitively and regardless of
     encoding, because both OSS and S3 accept mixed spellings.  A fragment
-    is scrubbed too: OAuth-style redirects carry the token after ``#``.
+    is scrubbed too: OAuth-style redirects carry the token after ``#``,
+    including when a query string precedes it.  The whole userinfo (user
+    and password) in the authority is dropped as well.
+
+    Splitting follows RFC 3986 order -- fragment first, then query -- so
+    a ``?`` inside the fragment is never mistaken for the query start.
     """
-    base, sep, rest = url.partition("?")
-    if not sep:
-        head, hash_sep, fragment = url.partition("#")
-        if not hash_sep:
-            return url
-        redacted = _redact_query(fragment)
-        return f"{head}#{redacted}" if redacted else head
-    query, hash_sep, fragment = rest.partition("#")
-    kept = _redact_query(query)
-    redacted = f"{base}?{kept}" if kept else base
-    return f"{redacted}#{fragment}" if hash_sep else redacted
+    head, hash_sep, fragment = url.partition("#")
+    base, q_sep, query = head.partition("?")
+    out = _strip_userinfo(base)
+    if q_sep and (kept := _redact_query(query)):
+        out = f"{out}?{kept}"
+    if hash_sep and (kept_fragment := _redact_fragment(fragment)):
+        out = f"{out}#{kept_fragment}"
+    return out
 
 
 def redact_urls(text: str) -> str:

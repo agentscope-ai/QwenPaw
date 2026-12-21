@@ -11,6 +11,7 @@ credentials redacted), upstream status and a remediation hint.
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import pytest
 
@@ -74,6 +75,50 @@ def test_redact_url_covers_object_storage_signatures() -> None:
     )
 
 
+def test_redact_url_scrubs_fragment_alongside_query() -> None:
+    """OAuth-style URLs carry state in the query and the token after #.
+
+    The fragment must be scrubbed even when a query string precedes it;
+    previously it was reattached verbatim and the token leaked.
+    """
+    assert (
+        redact_url("https://gw.example.com/v1?state=ok#access_token=SECRET")
+        == "https://gw.example.com/v1?state=ok"
+    )
+    assert (
+        redact_url(
+            "https://gw.example.com/v1?alt=sse"
+            "#access_token=SECRET&token_type=bearer",
+        )
+        == "https://gw.example.com/v1?alt=sse#token_type=bearer"
+    )
+    assert (
+        redact_url("https://gw.example.com/v1#access_token=SECRET")
+        == "https://gw.example.com/v1"
+    )
+    # Semicolon-separated parameters are scrubbed too.
+    assert (
+        redact_url("https://gw.example.com/v1?alt=sse;token=SECRET")
+        == "https://gw.example.com/v1?alt=sse"
+    )
+
+
+def test_redact_url_strips_userinfo_password() -> None:
+    assert (
+        redact_url("https://user:pw-secret@gw.example.com/v1?alt=sse")
+        == "https://gw.example.com/v1?alt=sse"
+    )
+    assert (
+        redact_url("https://user:pw-secret@gw.example.com/v1")
+        == "https://gw.example.com/v1"
+    )
+    # An @ in the path is not userinfo and must survive.
+    assert (
+        redact_url("https://gw.example.com/v1/@me?alt=sse")
+        == "https://gw.example.com/v1/@me?alt=sse"
+    )
+
+
 def test_redact_urls_scrubs_urls_embedded_in_provider_text() -> None:
     text = (
         "failed to download image: https://bucket.example.com/a.png"
@@ -86,6 +131,98 @@ def test_redact_urls_scrubs_urls_embedded_in_provider_text() -> None:
     assert "https://bucket.example.com/a.png" in scrubbed
     assert "(status 400)" in scrubbed
     assert redact_urls("") == ""
+
+
+def test_redact_url_fragment_question_mark_is_not_query_start() -> None:
+    """RFC 3986 order: ``#`` splits before ``?``.
+
+    A ``?`` inside the fragment must not hide the fragment token from
+    scrubbing, and hash-routed callbacks keep non-secret parameters.
+    """
+    assert (
+        redact_url("https://gw.example.com/v1#access_token=SECRET?x=1")
+        == "https://gw.example.com/v1#x=1"
+    )
+    assert (
+        redact_url(
+            "https://app.example.com/?x=1" "#/cb?access_token=SECRET&state=ok",
+        )
+        == "https://app.example.com/?x=1#/cb?state=ok"
+    )
+    # An @ inside the fragment is not userinfo; the host must survive.
+    assert redact_url("https://h#a@b?c") == "https://h#a@b?c"
+
+
+def test_redact_url_covers_oidc_fragment_tokens() -> None:
+    assert (
+        redact_url(
+            "https://gw.example.com/cb?state=ok"
+            "#id_token=SECRET&token_type=bearer",
+        )
+        == "https://gw.example.com/cb?state=ok#token_type=bearer"
+    )
+
+
+def test_redact_url_strips_scheme_relative_and_ipv6_userinfo() -> None:
+    assert (
+        redact_url("//user:pw-secret@gw.example.com/v1?alt=sse")
+        == "//gw.example.com/v1?alt=sse"
+    )
+    assert (
+        redact_url("https://user:pw-secret@[::1]:8443/v1?alt=sse")
+        == "https://[::1]:8443/v1?alt=sse"
+    )
+
+
+def test_redact_urls_scrubs_userinfo_query_and_fragment_in_text() -> None:
+    text = (
+        "failed: https://user:pw-secret@gw.example.com/a.png"
+        "?sig=SECRET#access_token=SECRET retrying"
+    )
+    scrubbed = redact_urls(text)
+    assert "pw-secret" not in scrubbed
+    assert "SECRET" not in scrubbed
+    assert "https://gw.example.com/a.png" in scrubbed
+
+
+def test_remote_download_log_redacts_but_transport_gets_raw_url(
+    monkeypatch,
+    caplog,
+    tmp_path,
+) -> None:
+    """The start log drops userinfo/query; the download uses the raw URL."""
+    from utils import remote_download
+
+    seen = {}
+
+    def fake_download(url, temporary, **kwargs):
+        seen["url"] = url
+        temporary.write_bytes(b"payload")
+        return 7, "image/png", url
+
+    monkeypatch.setattr(
+        remote_download,
+        "safe_download_to_file",
+        fake_download,
+    )
+    # The module logger does not propagate; attach caplog's handler.
+    remote_download.logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.INFO):
+            remote_download.download_remote_file(
+                "https://user:pw-secret@example.com/a.png?sig=SECRET#x",
+                str(tmp_path / "a.png"),
+            )
+    finally:
+        remote_download.logger.removeHandler(caplog.handler)
+
+    assert seen["url"] == (
+        "https://user:pw-secret@example.com/a.png?sig=SECRET#x"
+    )
+    assert "pw-secret" not in caplog.text
+    assert "SECRET" not in caplog.text
+    assert "https://example.com/a.png" in caplog.text
+    assert (tmp_path / "a.png").read_bytes() == b"payload"
 
 
 def test_upstream_status_hint_covers_common_failures() -> None:
