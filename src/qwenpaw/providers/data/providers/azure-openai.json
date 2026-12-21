@@ -133,7 +133,7 @@
           "source": "documentation",
           "reference": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning",
           "updated_at": "2026-12-21",
-          "note": "Azure OpenAI provider uses Chat Completions; GPT-6 function tool calling requires the Responses API."
+          "note": "Azure OpenAI provider uses Chat Completions; gpt-6-luna defaults to reasoning_effort=medium where tool calling fails and only allows non-reasoning tool calling when reasoning_effort=none is explicitly set. Kept false by default; use Responses API for reasoning with tools."
         }
       },
       "input_token_limit": 922000,

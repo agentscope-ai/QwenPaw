@@ -169,6 +169,8 @@ def test_unknown_model_returns_none():
     assert known_context_size(f"glm-4.5") is None
     assert known_context_size(f"glm-4.5-air") is None
     assert known_context_size(f"deepseek-v4.1-flash-1214") is None
+    assert known_context_size(f"deepseek-v4-pro-0813") is None
+    assert known_context_size(f"deepseek-flash-unknown") is None
 
 
 def test_short_patterns_require_a_word_boundary():

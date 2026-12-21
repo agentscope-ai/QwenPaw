@@ -60,10 +60,10 @@ from qwenpaw.providers.thinking import (
         ),
         (
             PROVIDER_GEMINI,
-            f"gemini-2.5-flash-lite",
-            f"off",
+            f"gemini-4-neon",
+            f"high",
             None,
-            {f"thinking_config": {f"thinking_budget": 0}},
+            {f"thinking_config": {f"thinking_level": f"high"}},
         ),
         (
             PROVIDER_GEMINI,
@@ -113,6 +113,29 @@ def test_unavailable_off_preserves_model_defaults():
     provider = PROVIDER_OPENAI.model_copy(deep=True)
     assert not provider.thinking_control(f"gpt-6.2-sol").supports_off
     assert provider.get_agent_thinking_kwargs(f"gpt-6.2-sol", f"off") == {}
+
+
+def test_gemini_budget_wire_supports_off():
+    """Gemini budget wire translates off to thinking_budget=0."""
+    provider = PROVIDER_GEMINI.model_copy(deep=True)
+    provider.extra_models.append(
+        ModelInfo(
+            id=f"gemini-budget-custom",
+            name=f"Gemini Budget Custom",
+            thinking_control=ThinkingControl(
+                kind=f"budget",
+                budget_min=512,
+                budget_max=24576,
+                supports_off=True,
+                wire=f"gemini_budget",
+            ),
+        ),
+    )
+    with agent_thinking_level(f"off"):
+        result = provider.get_effective_generate_kwargs(
+            f"gemini-budget-custom",
+        )
+    assert result[f"thinking_config"] == {f"thinking_budget": 0}
 
 
 def test_context_does_not_leak_between_constructions():

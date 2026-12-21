@@ -74,6 +74,10 @@ def model_metadata(
                             document.published_at,
                         ),
                     )
+    # Service-specific records must not silently inherit another vendor's
+    # template unless the caller explicitly selected a template_id.
+    if matches and not template_id:
+        return list(reversed(matches))
     # A name shared by multiple owners is ambiguous, never first-match wins.
     template_matches = (
         next(iter(templates.values())) if len(templates) == 1 else []

@@ -3778,7 +3778,6 @@ async def test_kimi_discovery_merges_api_and_catalog(
     async def fetch_models(_self, timeout=5):
         _ = timeout
         return [
-            ModelInfo(id=f"kimi-k3", name=f"Kimi K3"),
             ModelInfo(id=f"kimi-k3.1-pro", name=f"Kimi K3.1 Pro"),
             ModelInfo(id=f"kimi-api-only", name=f"Kimi API Only"),
         ]
@@ -3787,11 +3786,10 @@ async def test_kimi_discovery_merges_api_and_catalog(
     result = await manager.discover_provider_models("kimi-cn", save=False)
 
     by_id = {model.id: model for model in result.models}
-    assert by_id[f"kimi-k3"].discovery_origin == f"both"
     assert by_id[f"kimi-k3.1-pro"].discovery_origin == f"both"
     assert by_id[f"kimi-api-only"].discovery_origin == f"api"
     assert by_id[f"kimi-k3.1-pro-highspeed"].discovery_origin == f"catalog"
-    assert result.discovered_count == 3
+    assert result.discovered_count == 2
 
 
 async def test_rejects_unavailable_discovered_model(

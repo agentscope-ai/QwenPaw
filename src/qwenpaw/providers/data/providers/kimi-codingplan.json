@@ -39,6 +39,13 @@
           "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
           "updated_at": "2026-12-21",
           "note": "Maximum context is plan-dependent (up to 1,048,576). K3.1 Pro defaults to high effort on Coding Plan and cannot disable thinking. Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Kimi Coding Plan docs do not declare a separate max output length."
         }
       },
       "released_at": "2026-10-23"
@@ -71,6 +78,13 @@
           "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
           "updated_at": "2026-12-21",
           "note": "Maximum context is plan-dependent (up to 1,048,576). K3.1 Pro Highspeed defaults to high effort on Coding Plan and cannot disable thinking. Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Kimi Coding Plan docs do not declare a separate max output length."
         }
       },
       "released_at": "2026-10-23"
@@ -100,6 +114,13 @@
           "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
           "updated_at": "2026-12-21",
           "note": "Backed by K2.8 Preview (up to 1,048,576 context; defaults to max effort; disabling thinking routes to K2.8 Preview without thinking). Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Kimi Coding Plan docs do not declare a separate max output length."
         }
       },
       "supports_audio": false,
@@ -138,6 +159,13 @@
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Kimi Coding Plan docs do not declare a separate max output length."
         }
       }
     }

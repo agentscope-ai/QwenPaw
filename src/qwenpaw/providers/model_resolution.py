@@ -43,6 +43,8 @@ def resolve_model_info(
         f"max_input_length",
         f"input_token_limit",
         f"max_output_length",
+        f"non_thinking_input_token_limit",
+        f"non_thinking_max_output_length",
         f"supports_image",
         f"supports_video",
         f"supports_audio",
@@ -52,16 +54,40 @@ def resolve_model_info(
         f"thinking_control",
     ):
         for match in matches:
+            origin = match.model.capability_provenance.get(field, {})
+            if (
+                origin.get(f"source") == f"documentation"
+                and origin.get(f"status") == f"unknown"
+            ):
+                provenance[field] = {
+                    f"source": f"unknown",
+                    f"reference": origin.get(f"reference", match.reference),
+                    f"updated_at": origin.get(f"updated_at", match.updated_at),
+                }
+                break
             value = getattr(match.model, field)
             if field in match.model.model_fields_set and value is not None:
                 catalog_values[field] = value
-                origin = match.model.capability_provenance.get(field, {})
                 provenance[field] = {
                     f"source": match.source,
                     f"reference": origin.get(f"reference", match.reference),
                     f"updated_at": origin.get(f"updated_at", match.updated_at),
                 }
                 break
+    if result.thinking_enabled is False:
+        for base_field, alt_field in (
+            (f"input_token_limit", f"non_thinking_input_token_limit"),
+            (f"max_output_length", f"non_thinking_max_output_length"),
+        ):
+            alt_value = catalog_values.get(alt_field)
+            if alt_value is None:
+                alt_value = getattr(result, alt_field)
+            if alt_value is not None:
+                catalog_values[base_field] = alt_value
+                provenance[base_field] = provenance.get(
+                    alt_field,
+                    provenance.get(base_field, {f"source": f"catalog"}),
+                )
     automatic = catalog_values.get(f"max_input_length")
     context_source = provenance.get(f"max_input_length", {}).get(f"source")
     if automatic is None:
@@ -121,6 +147,11 @@ def resolve_model_info(
         elif field in catalog_values:
             setattr(result, field, catalog_values[field])
             setattr(result, f"{field}_source", provenance[field][f"source"])
+        elif provenance.get(field, {}).get(
+            f"source",
+        ) == f"unknown" and source in {f"catalog", f"template", f"unknown"}:
+            setattr(result, field, None)
+            setattr(result, f"{field}_source", f"unknown")
         elif existing is not None:
             provenance[field] = {f"source": source}
     for field in (

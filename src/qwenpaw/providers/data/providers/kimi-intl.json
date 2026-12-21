@@ -6,8 +6,7 @@
   "template_owner": false,
   "default_model_ids": [
     "kimi-k3.1-pro",
-    "kimi-k3.1-pro-highspeed",
-    "kimi-k3"
+    "kimi-k3.1-pro-highspeed"
   ],
   "models": [
     {
@@ -85,39 +84,6 @@
         ],
         "supports_off": false,
         "wire": "native"
-      }
-    },
-    {
-      "id": "kimi-k3",
-      "name": "Kimi K3",
-      "supports_image": true,
-      "supports_video": true,
-      "probe_source": "documentation",
-      "is_free": false,
-      "is_recommended": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_output_length": 1048576,
-      "max_input_length": 1048576,
-      "max_input_length_configured": false,
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "reasoning_effort_options": [
-        "low",
-        "high",
-        "max"
-      ],
-      "max_output_length_source": "catalog",
-      "billing": "paid",
-      "supports_tool_calling": true,
-      "supports_audio": false,
-      "released_at": "2026-07-16",
-      "capability_provenance": {
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
       }
     }
   ]

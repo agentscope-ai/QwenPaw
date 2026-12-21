@@ -484,22 +484,6 @@
       "note": ""
     },
     {
-      "provider_id": "kimi-cn",
-      "model_id": "kimi-k3",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.kimi.com/docs/models",
-      "note": "Kimi K3 supports image and video input"
-    },
-    {
-      "provider_id": "kimi-intl",
-      "model_id": "kimi-k3",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://platform.kimi.ai/docs/models",
-      "note": "Kimi K3 supports image and video input"
-    },
-    {
       "provider_id": "kimi-codingplan",
       "model_id": "kimi-for-coding",
       "expected_image": true,
@@ -526,14 +510,6 @@
     {
       "provider_id": "gemini",
       "model_id": "gemini-3-flash-preview",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://ai.google.dev/gemini-api/docs/models",
-      "note": ""
-    },
-    {
-      "provider_id": "gemini",
-      "model_id": "gemini-2.5-flash-lite",
       "expected_image": true,
       "expected_video": true,
       "doc_url": "https://ai.google.dev/gemini-api/docs/models",
@@ -958,14 +934,6 @@
     },
     {
       "provider_id": "dashscope",
-      "model_id": "kimi-k3.1-pro",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://help.aliyun.com/zh/model-studio/models",
-      "note": "Kimi K3.1 Pro supports image and video input"
-    },
-    {
-      "provider_id": "dashscope",
       "model_id": "MiniMax/MiniMax-M4",
       "expected_image": true,
       "expected_video": true,
@@ -1190,14 +1158,6 @@
     },
     {
       "provider_id": "zhipu-cn-codingplan",
-      "model_id": "glm-5.3-flashx",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://docs.bigmodel.cn/cn/coding-plan",
-      "note": "GLM-5.3-FlashX supports image and video input"
-    },
-    {
-      "provider_id": "zhipu-cn-codingplan",
       "model_id": "glm-5.2",
       "expected_image": false,
       "expected_video": false,
@@ -1227,14 +1187,6 @@
       "expected_video": true,
       "doc_url": "https://docs.z.ai/coding-plan",
       "note": "GLM-5.3-Flash supports image and video input"
-    },
-    {
-      "provider_id": "zhipu-intl-codingplan",
-      "model_id": "glm-5.3-flashx",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://docs.z.ai/coding-plan",
-      "note": "GLM-5.3-FlashX supports image and video input"
     },
     {
       "provider_id": "zhipu-intl-codingplan",
@@ -1659,6 +1611,14 @@
       "expected_video": false,
       "doc_url": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
       "note": "Volcengine Agent Plan declares text and image input only for minimax-m4."
+    },
+    {
+      "provider_id": "dashscope",
+      "model_id": "kimi-k3.1-pro",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+      "note": "DashScope official doc declares text and image input only (video unsupported)."
     }
   ]
 }

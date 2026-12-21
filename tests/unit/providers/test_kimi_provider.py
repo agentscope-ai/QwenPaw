@@ -93,10 +93,10 @@ async def test_kimi_activate_models(
     assert manager.active_model.provider_id == f"kimi-cn"
     assert manager.active_model.model == f"kimi-k3.1-pro"
 
-    await manager.activate_model("kimi-intl", "kimi-k3")
+    await manager.activate_model(f"kimi-intl", f"kimi-k3.1-pro-highspeed")
     assert manager.active_model is not None
-    assert manager.active_model.provider_id == "kimi-intl"
-    assert manager.active_model.model == "kimi-k3"
+    assert manager.active_model.provider_id == f"kimi-intl"
+    assert manager.active_model.model == f"kimi-k3.1-pro-highspeed"
 
 
 def test_kimi_codingplan_provider_config() -> None:

@@ -72,8 +72,39 @@
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+          "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+          "updated_at": "2026-12-21",
+          "note": "Thinking mode max input (983,616)."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+          "updated_at": "2026-12-21",
+          "note": "Thinking mode max output (262,144)."
+        },
+        "non_thinking_input_token_limit": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+          "updated_at": "2026-12-21",
+          "note": "Non-thinking mode max input (991,808)."
+        },
+        "non_thinking_max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+          "updated_at": "2026-12-21",
+          "note": "Non-thinking mode max output (131,072)."
         }
-      }
+      },
+      "non_thinking_input_token_limit": 991808,
+      "non_thinking_max_output_length": 131072
     },
     {
       "id": "auto",
@@ -101,6 +132,42 @@
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Dynamic router; depends on routed model at runtime."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Dynamic router; depends on routed model at runtime."
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Dynamic router; depends on routed model at runtime."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21"
         }
       }
     },
@@ -293,7 +360,8 @@
       "released_at": "2026-10-17",
       "probe_source": "documentation",
       "source": "builtin",
-      "relay_reasoning": true
+      "relay_reasoning": true,
+      "capability_provenance": {}
     },
     {
       "id": "deepseek-v4.1-flash",
@@ -343,7 +411,8 @@
       "source": "builtin",
       "billing": "paid",
       "is_free": false,
-      "relay_reasoning": true
+      "relay_reasoning": true,
+      "capability_provenance": {}
     },
     {
       "id": "deepseek-v4-pro",
@@ -387,7 +456,8 @@
       "source": "builtin",
       "billing": "paid",
       "is_free": false,
-      "relay_reasoning": true
+      "relay_reasoning": true,
+      "capability_provenance": {}
     },
     {
       "id": "glm-5.4",
@@ -630,6 +700,13 @@
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Aliyun Token Plan Team Edition docs do not declare a separate maximum output length for kimi-k3.1-pro."
         }
       }
     },

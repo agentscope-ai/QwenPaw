@@ -48,7 +48,7 @@ def test_packaged_catalog_snapshot() -> None:
     catalog = model_catalog.load_model_catalog()
 
     assert len(catalog) == 31
-    assert sum(len(models) for models in catalog.values()) == 271
+    assert sum(len(models) for models in catalog.values()) == 252
     assert catalog[f"dashscope"][0].id == f"qwen4-max"
     assert catalog[f"dashscope"][0].supports_image is True
     assert catalog[f"dashscope"][0].supports_video is True
@@ -683,7 +683,10 @@ def test_packaged_zhipu_shards_have_glm_windows_and_thinking() -> None:
         assert glm_54.thinking_control.efforts == [f"low", f"high", f"max"]
         assert glm_54.thinking_control.supports_off is False
         assert by_id[f"glm-5.3"].max_input_length == 1_000_000
-        assert by_id[f"glm-5.2"].max_input_length == 1_000_000
+        if pid.endswith(f"-codingplan"):
+            assert list(by_id) == [f"glm-5.4", f"glm-5.3", f"glm-5.3-flash"]
+        else:
+            assert by_id[f"glm-5.2"].max_input_length == 1_000_000
 
 
 def test_builtin_providers_resolve_glm_and_preserve_azure_bounds() -> None:
@@ -1059,22 +1062,46 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
     q4 = tokenplan.resolve_model_info(f"qwen4-max")
     assert q4.input_token_limit == 983_616
     assert q4.max_output_length == 262_144
+    tp_kimi = model_resolution.resolve_model_info(
+        tokenplan,
+        ModelInfo(id=f"kimi-k3.1-pro", name=f"Kimi K3.1 Pro (Team)"),
+    )
+    assert tp_kimi.max_output_length is None
     auto = tokenplan.resolve_model_info(f"auto")
     assert auto.supports_image is False
     assert auto.supports_video is False
     assert auto.max_output_length is None
     assert auto.context_length_source == f"default"
 
-    # DashScope: qwen4-max thinking limit; qwen4-35b-a3b keeps bounds unknown.
+    # DashScope: qwen4-max mode-aware limits; qwen4-35b-a3b unknown bounds;
+    # kimi-k3.1-pro official limits; deepseek-v4-pro-0813 official 1M window.
     dashscope = manager.get_provider(f"dashscope")
     assert dashscope is not None
-    assert dashscope.resolve_model_info(f"qwen4-max").input_token_limit == (
-        983_616
+    ds_q4_on = dashscope.resolve_model_info(f"qwen4-max")
+    assert ds_q4_on.input_token_limit == 983_616
+    assert ds_q4_on.max_output_length == 262_144
+    ds_q4_base = dashscope.get_model_info(f"qwen4-max")
+    assert ds_q4_base is not None
+    ds_q4_off = model_resolution.resolve_model_info(
+        dashscope,
+        ds_q4_base.model_copy(update={f"thinking_enabled": False}),
     )
+    assert ds_q4_off.input_token_limit == 991_808
+    assert ds_q4_off.effective_max_input_length == 991_808
+    assert ds_q4_off.max_output_length == 131_072
     q35 = dashscope.resolve_model_info(f"qwen4-35b-a3b")
     assert q35.effective_max_input_length == 1_000_000
     assert q35.input_token_limit is None
     assert q35.max_output_length is None
+    ds_kimi = dashscope.resolve_model_info(f"kimi-k3.1-pro")
+    assert ds_kimi.max_output_length == 1_048_576
+    assert ds_kimi.supports_video is False
+    ds_0813 = model_resolution.resolve_model_info(
+        dashscope,
+        ModelInfo(id=f"deepseek-v4-pro-0813", name=f"deepseek-v4-pro-0813"),
+    )
+    assert ds_0813.effective_max_input_length == 1_000_000
+    assert ds_0813.max_output_length == 393_216
 
     # Azure OpenAI: official limits and Chat Completions GPT-6 tool support.
     azure = manager.get_provider(f"azure-openai")
@@ -1108,6 +1135,32 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
         ),
     )
     assert muse.max_output_length == 943_718
+    for kilo_id, exp_out in (
+        (f"inclusionai/ling-3.0-flash-fin", 32_000),
+        (f"inclusionai/ling-3.0-flash-vl", 32_000),
+        (f"deepseek/deepseek-r1", 8_192),
+        (f"z-ai/glm-4.5", 96_000),
+        (f"z-ai/glm-4.5v", 16_000),
+        (f"openrouter/free", None),
+    ):
+        kilo_info = model_resolution.resolve_model_info(
+            kilo,
+            ModelInfo(id=kilo_id, name=kilo_id),
+        )
+        assert kilo_info.max_output_length == exp_out
+    or_free = model_resolution.resolve_model_info(
+        kilo,
+        ModelInfo(id=f"openrouter/free", name=f"openrouter/free"),
+    )
+    assert or_free.effective_max_input_length == 200_000
+
+    # Retired models must not remain in defaults.
+    kimi_cn = manager.get_provider(f"kimi-cn")
+    assert kimi_cn is not None
+    assert not kimi_cn.has_model(f"kimi-k3")
+    gemini = manager.get_provider(f"gemini")
+    assert gemini is not None
+    assert not gemini.has_model(f"gemini-2.5-flash-lite")
 
     # Kimi Coding Plan & Zhipu GLM-4.6V-Flash: undeclared outputs stay unknown.
     kimi_cp = manager.get_provider(f"kimi-codingplan")

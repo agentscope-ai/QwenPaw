@@ -67,8 +67,6 @@
       "supports_audio": false,
       "supports_tool_calling": true,
       "max_input_length": 200000,
-      "max_output_length": 32768,
-      "max_output_length_source": "catalog",
       "released_at": "2026-02-01",
       "probe_source": "documentation",
       "is_free": true,
@@ -91,6 +89,18 @@
           "reference": "https://api.kilo.ai/api/gateway/models",
           "updated_at": "2026-09-20",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway returns top_provider.max_completion_tokens=null."
         }
       }
     },
@@ -427,7 +437,16 @@
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "aion-labs/aion-2.0",
@@ -618,7 +637,16 @@
       "max_input_length": 300000,
       "released_at": "2024-12-03",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "amazon/nova-lite-v1",
@@ -649,7 +677,16 @@
       "max_input_length": 128000,
       "released_at": "2024-12-03",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "amazon/nova-micro-v1",
@@ -680,7 +717,16 @@
       "max_input_length": 300000,
       "released_at": "2024-12-03",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "amazon/nova-pro-v1",
@@ -1270,7 +1316,16 @@
       "max_input_length": 262144,
       "released_at": "2026-10-08",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "cognitivecomputations/dolphin-mistral-24b-venice-edition",
@@ -1449,7 +1504,7 @@
       "id": "deepseek/deepseek-r1",
       "name": "deepseek/deepseek-r1",
       "max_input_length": 64000,
-      "max_output_length": 16000,
+      "max_output_length": 8192,
       "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": false,
@@ -1470,6 +1525,12 @@
           "reference": "https://api.kilo.ai/api/gateway/models",
           "updated_at": "2026-09-20",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "note": "Aligned to Kilo Gateway live API max_completion_tokens."
         }
       }
     },
@@ -1561,7 +1622,16 @@
       "max_input_length": 128000,
       "released_at": "2025-12-01",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "deepseek/deepseek-v4-flash",
@@ -1714,7 +1784,16 @@
       "max_input_length": 1048576,
       "released_at": "2026-10-17",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "deepseek/deepseek-v4.1-flash-1017-ultrafast",
@@ -1726,7 +1805,16 @@
       "max_input_length": 1048576,
       "released_at": "2026-11-06",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "deepseek/deepseek-v4.1-flash-1017:tee",
@@ -1778,7 +1866,16 @@
       "max_input_length": 1048576,
       "released_at": "2026-12-14",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "deepseek/deepseek-v4.1-flash-1214:tee",
@@ -1810,7 +1907,16 @@
       "max_input_length": 1048576,
       "released_at": "2026-09-10",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "elorian/glimpse",
@@ -1916,7 +2022,16 @@
       "max_input_length": 1000000,
       "released_at": "2025-12-17",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "google/gemini-3-flash-preview",
@@ -2407,7 +2522,16 @@
       "max_input_length": 1000000,
       "released_at": "2026-11-18",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "google/gemini-helium",
@@ -2526,7 +2650,16 @@
       "max_input_length": 1000000,
       "released_at": "2026-06-30",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "google/gemma-2-27b-it",
@@ -2787,7 +2920,16 @@
       "max_input_length": 1000000,
       "released_at": "2026-11-06",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "ibm-granite/granite-4.2-8b",
@@ -2833,7 +2975,7 @@
       "id": "inclusionai/ling-3.0-flash-fin",
       "name": "inclusionai/ling-3.0-flash-fin",
       "max_input_length": 262144,
-      "max_output_length": 235929,
+      "max_output_length": 32000,
       "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": false,
@@ -2855,6 +2997,12 @@
           "reference": "https://api.kilo.ai/api/gateway/models",
           "updated_at": "2026-09-20",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "note": "Aligned to Kilo Gateway live API max_completion_tokens."
         }
       }
     },
@@ -2868,13 +3016,22 @@
       "max_input_length": 256000,
       "released_at": "2026-09-04",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "inclusionai/ling-3.0-flash-vl",
       "name": "inclusionai/ling-3.0-flash-vl",
       "max_input_length": 131072,
-      "max_output_length": 32768,
+      "max_output_length": 32000,
       "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": true,
@@ -2896,6 +3053,12 @@
           "reference": "https://api.kilo.ai/api/gateway/models",
           "updated_at": "2026-09-20",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "note": "Aligned to Kilo Gateway live API max_completion_tokens."
         }
       }
     },
@@ -2929,7 +3092,16 @@
       "max_input_length": 1000000,
       "released_at": "2026-10-30",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "inclusionai/ling-3.2-air",
@@ -3041,7 +3213,16 @@
       "max_input_length": 1000000,
       "released_at": "2025-10-07",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "kilo-auto/balanced",
@@ -3238,7 +3419,16 @@
       "max_input_length": 1048576,
       "released_at": "2026-11-02",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "meta-llama/llama-3.1-70b-instruct",
@@ -3716,7 +3906,16 @@
       "max_input_length": 128000,
       "released_at": "2024-05-29",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "mistralai/codestral-2508",
@@ -3748,7 +3947,16 @@
       "max_input_length": 262144,
       "released_at": "2025-12-02",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "mistralai/ministral-14b-2512",
@@ -3780,7 +3988,16 @@
       "max_input_length": 131072,
       "released_at": "2024-10-16",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "mistralai/ministral-3b-2512",
@@ -3812,7 +4029,16 @@
       "max_input_length": 262144,
       "released_at": "2024-10-16",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "mistralai/ministral-8b-2512",
@@ -3962,7 +4188,16 @@
       "max_input_length": 262144,
       "released_at": "2024-09-17",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "mistralai/mistral-small-24b-instruct-2501",
@@ -4091,7 +4326,16 @@
       "max_input_length": 131000,
       "released_at": "2026-08-13",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "moonshotai/kimi-k2.5",
@@ -4163,7 +4407,16 @@
       "max_input_length": 262144,
       "released_at": "2026-06-12",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "moonshotai/kimi-k3",
@@ -4195,7 +4448,16 @@
       "max_input_length": 1000000,
       "released_at": "2026-07-16",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "moonshotai/kimi-k3.1-pro",
@@ -4227,7 +4489,16 @@
       "max_input_length": 1048576,
       "released_at": "2026-10-23",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "moonshotai/kimi-k3:tee",
@@ -4456,7 +4727,16 @@
       "max_input_length": 131072,
       "released_at": "2025-10-28",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "nvidia/nemotron-nano-9b-v2",
@@ -4468,7 +4748,16 @@
       "max_input_length": 131072,
       "released_at": "2025-08-18",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-4.1",
@@ -4501,7 +4790,16 @@
       "max_input_length": 1047576,
       "released_at": "2025-04-14",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-4.1-mini",
@@ -4534,7 +4832,16 @@
       "max_input_length": 1047576,
       "released_at": "2025-04-14",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-4.1-nano",
@@ -4645,7 +4952,16 @@
       "max_input_length": 128000,
       "released_at": "2024-05-13",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-4o-mini",
@@ -4697,7 +5013,16 @@
       "max_input_length": 128000,
       "released_at": "2024-07-18",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-5",
@@ -4731,7 +5056,16 @@
       "input_token_limit": 272000,
       "released_at": "2025-09-15",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-5-mini",
@@ -4870,7 +5204,16 @@
       "max_input_length": 400000,
       "released_at": "2025-11-12",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-5.1-thinking-fast",
@@ -4882,7 +5225,16 @@
       "max_input_length": 400000,
       "released_at": "2025-11-12",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-5.2",
@@ -4938,7 +5290,16 @@
       "input_token_limit": 272000,
       "released_at": "2025-12-11",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-5.2-pro",
@@ -4994,7 +5355,16 @@
       "input_token_limit": 272000,
       "released_at": "2026-02-05",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-5.4",
@@ -5030,7 +5400,16 @@
       "input_token_limit": 922000,
       "released_at": "2026-03-05",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-5.4-image-2",
@@ -5087,7 +5466,16 @@
       "input_token_limit": 272000,
       "released_at": "2026-03-17",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-5.4-nano",
@@ -5166,7 +5554,16 @@
       "max_input_length": 1000000,
       "released_at": "2026-04-23",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-5.5-pro",
@@ -5225,7 +5622,16 @@
       "input_token_limit": 922000,
       "released_at": "2026-07-09",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-5.6-luna-pro",
@@ -5286,7 +5692,16 @@
       "input_token_limit": 922000,
       "released_at": "2026-07-09",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-5.6-sol-pro",
@@ -5347,7 +5762,16 @@
       "input_token_limit": 922000,
       "released_at": "2026-07-09",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-5.6-terra-pro",
@@ -5408,7 +5832,16 @@
       "input_token_limit": 922000,
       "released_at": "2026-09-04",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-6-astra-pro",
@@ -5469,7 +5902,16 @@
       "input_token_limit": 922000,
       "released_at": "2026-09-22",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-6-luna-pro",
@@ -5530,7 +5972,16 @@
       "input_token_limit": 922000,
       "released_at": "2026-09-22",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-6-sol-pro",
@@ -5591,7 +6042,16 @@
       "input_token_limit": 922000,
       "released_at": "2026-09-29",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-6.1-sol-pro",
@@ -5652,7 +6112,16 @@
       "input_token_limit": 922000,
       "released_at": "2026-10-26",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-6.1-terra-pro",
@@ -5713,7 +6182,16 @@
       "input_token_limit": 922000,
       "released_at": "2026-11-17",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-6.2-astra-pro",
@@ -5774,7 +6252,16 @@
       "input_token_limit": 922000,
       "released_at": "2026-11-17",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-6.2-sol-pro",
@@ -5835,7 +6322,16 @@
       "input_token_limit": 922000,
       "released_at": "2026-12-11",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-audio",
@@ -5950,7 +6446,16 @@
       "max_input_length": 128000,
       "released_at": "2025-10-29",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "openai/gpt-oss-safeguard-20b",
@@ -6050,7 +6555,16 @@
       "max_input_length": 1048576,
       "released_at": "2026-11-12",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "particle-ai/particle-1",
@@ -6082,7 +6596,16 @@
       "max_input_length": 1048576,
       "released_at": "2026-10-28",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "perceptron/perceptron-mk1",
@@ -6293,7 +6816,16 @@
       "max_input_length": 131072,
       "released_at": "2026-09-16",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "quiverai/arrow-2-telos",
@@ -6305,7 +6837,16 @@
       "max_input_length": 131072,
       "released_at": "2026-09-16",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "quiverai/arrow-2.5",
@@ -6317,7 +6858,16 @@
       "max_input_length": 131072,
       "released_at": "2026-12-15",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "quiverai/arrow-2.5-telos",
@@ -6329,7 +6879,16 @@
       "max_input_length": 131072,
       "released_at": "2026-12-15",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "qwen/qwen-2.5-72b-instruct",
@@ -6776,7 +7335,16 @@
       "max_input_length": 1000000,
       "released_at": "2026-02-23",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "qwen/qwen3.5-flash-02-23",
@@ -6807,7 +7375,16 @@
       "max_input_length": 1000000,
       "released_at": "2026-02-16",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "qwen/qwen3.5-plus-02-15",
@@ -7109,7 +7686,16 @@
       "max_input_length": 1000000,
       "released_at": "2026-08-03",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "qwen/qwen3.8-max-0902",
@@ -7266,6 +7852,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Kilo Gateway reports isFree=false; live provider pricing takes precedence."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
         }
       },
       "billing_source": "catalog"
@@ -7520,7 +8113,16 @@
       "max_input_length": 1000000,
       "released_at": "2026-10-20",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "scaledown/scaledown-summarize-1",
@@ -7532,7 +8134,16 @@
       "max_input_length": 1000000,
       "released_at": "2026-10-20",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "scaledown/summarize",
@@ -7567,6 +8178,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Kilo Gateway reports isFree=false; live provider pricing takes precedence."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
         }
       },
       "billing_source": "catalog"
@@ -7581,7 +8199,16 @@
       "max_input_length": 256000,
       "released_at": "2026-10-07",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "stepfun/step-3.7-flash",
@@ -7672,6 +8299,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Kilo Gateway reports isFree=false; live provider pricing takes precedence."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
         }
       },
       "billing_source": "catalog"
@@ -8144,7 +8778,16 @@
       "max_input_length": 2000000,
       "released_at": "2026-03-11",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "x-ai/grok-4.20-non-reasoning",
@@ -8156,7 +8799,16 @@
       "max_input_length": 2000000,
       "released_at": "2026-03-10",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "x-ai/grok-4.20-non-reasoning-beta",
@@ -8168,7 +8820,16 @@
       "max_input_length": 2000000,
       "released_at": "2026-03-11",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "x-ai/grok-4.20-reasoning",
@@ -8180,7 +8841,16 @@
       "max_input_length": 2000000,
       "released_at": "2026-03-10",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "x-ai/grok-4.20-reasoning-beta",
@@ -8192,7 +8862,16 @@
       "max_input_length": 2000000,
       "released_at": "2026-03-11",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "x-ai/grok-4.3",
@@ -8366,7 +9045,7 @@
       "id": "z-ai/glm-4.5",
       "name": "z-ai/glm-4.5",
       "max_input_length": 131072,
-      "max_output_length": 98304,
+      "max_output_length": 96000,
       "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": false,
@@ -8387,6 +9066,12 @@
           "reference": "https://api.kilo.ai/api/gateway/models",
           "updated_at": "2026-09-20",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "note": "Aligned to Kilo Gateway live API max_completion_tokens."
         }
       }
     },
@@ -8414,7 +9099,7 @@
       "id": "z-ai/glm-4.5v",
       "name": "z-ai/glm-4.5v",
       "max_input_length": 65536,
-      "max_output_length": 16384,
+      "max_output_length": 16000,
       "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": true,
@@ -8435,6 +9120,12 @@
           "reference": "https://api.kilo.ai/api/gateway/models",
           "updated_at": "2026-09-20",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "note": "Aligned to Kilo Gateway live API max_completion_tokens."
         }
       }
     },
@@ -8527,7 +9218,16 @@
       "max_input_length": 200000,
       "released_at": "2026-01-19",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "z-ai/glm-5",
@@ -8647,7 +9347,16 @@
       "max_input_length": 1000000,
       "released_at": "2026-06-16",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "z-ai/glm-5.3",
@@ -8679,7 +9388,16 @@
       "max_input_length": 1048576,
       "released_at": "2026-08-14",
       "is_free": false,
-      "billing": "unknown"
+      "billing": "unknown",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Gateway maximum output length not verified; kept unknown."
+        }
+      }
     },
     {
       "id": "z-ai/glm-5.3-flash",

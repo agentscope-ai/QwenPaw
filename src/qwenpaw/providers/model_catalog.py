@@ -570,7 +570,9 @@ def _apply_documented_provenance(
             and origin.get(f"source") == f"documentation"
         ):
             continue
-        if (
+        if origin.get(f"status") == f"unknown":
+            fields.pop(field, None)
+        elif (
             field in _COPYABLE_METADATA_FIELDS
             and field in baseline_model.model_fields_set
         ):
@@ -642,6 +644,7 @@ def update_model_metadata(timeout: float = 10) -> None:
             ):
                 for kind in (f"image", f"audio", f"video"):
                     fields[f"supports_{kind}"] = kind in modalities
+            baseline_model = documented.get(model_id)
             for source, target, minimum in (
                 (f"context", f"max_input_length", 1000),
                 (f"input", f"input_token_limit", 1),
@@ -649,13 +652,16 @@ def update_model_metadata(timeout: float = 10) -> None:
             ):
                 value = limits.get(source)
                 if type(value) is int and value >= minimum:
+                    if (
+                        target == f"max_output_length"
+                        and baseline_model is not None
+                        and baseline_model.max_output_length is not None
+                    ):
+                        value = min(value, baseline_model.max_output_length)
                     fields[target] = value
             if not fields:
                 continue
-            provenance = _apply_documented_provenance(
-                documented.get(model_id),
-                fields,
-            )
+            provenance = _apply_documented_provenance(baseline_model, fields)
             try:
                 model = ModelInfo(
                     id=model_id,

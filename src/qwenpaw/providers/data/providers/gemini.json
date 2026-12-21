@@ -15,8 +15,7 @@
     "gemini-3.5-flash-lite",
     "gemini-3.1-pro-preview",
     "gemini-3-flash-preview",
-    "gemini-3.1-flash-lite",
-    "gemini-2.5-flash-lite"
+    "gemini-3.1-flash-lite"
   ],
   "models": [
     {
@@ -344,45 +343,6 @@
       "supports_audio": true,
       "supports_video": true,
       "released_at": "2026-05-07"
-    },
-    {
-      "id": "gemini-2.5-flash-lite",
-      "name": "Gemini 2.5 Flash Lite",
-      "supports_image": true,
-      "supports_video": true,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_input_length": 1048576,
-      "max_input_length_configured": false,
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "max_output_length": 65536,
-      "max_output_length_source": "catalog",
-      "billing": "paid",
-      "supports_tool_calling": true,
-      "supports_audio": true,
-      "released_at": "2025-06-17",
-      "thinking_control": {
-        "kind": "budget",
-        "budget_min": 512,
-        "budget_max": 24576,
-        "supports_off": true,
-        "wire": "gemini_budget"
-      },
-      "capability_provenance": {
-        "thinking_control": {
-          "source": "catalog",
-          "reference": "https://ai.google.dev/gemini-api/docs/generate-content/thinking"
-        },
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      },
-      "thinking_enabled": false
     },
     {
       "id": "deep-research-max-preview-04-2026",

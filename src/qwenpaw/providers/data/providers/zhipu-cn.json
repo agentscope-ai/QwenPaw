@@ -494,6 +494,19 @@
           "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.6v-flash",
           "updated_at": "2026-12-21",
           "note": "Official documentation declares GLM-4.6V-Flash as free with 128K context and vision/video/tool support; maximum output length is not specified and left unknown."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.6v-flash",
+          "updated_at": "2026-12-21",
+          "note": "Official documentation declares 128K (128,000) context window."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.6v-flash",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Official documentation does not specify a maximum output length."
         }
       }
     }

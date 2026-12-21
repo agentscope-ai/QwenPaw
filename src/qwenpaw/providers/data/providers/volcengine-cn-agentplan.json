@@ -45,6 +45,48 @@
           "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21",
           "note": "Dynamic Auto router; context window, maximum output, and input modalities depend on the routed model at runtime."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Dynamic Auto router; depends on routed model at runtime."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Dynamic Auto router; depends on routed model at runtime."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Dynamic Auto router; depends on routed model at runtime."
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Dynamic Auto router; depends on routed model at runtime."
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Dynamic Auto router; depends on routed model at runtime."
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Dynamic Auto router; depends on routed model at runtime."
         }
       }
     },

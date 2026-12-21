@@ -9,9 +9,10 @@ from unittest.mock import Mock
 import pytest
 
 from qwenpaw.providers import model_catalog, model_metadata
+from qwenpaw.providers.model_resolution import resolve_model_info
 from qwenpaw.providers.openai_provider import OpenAIProvider
 from qwenpaw.providers.provider import ModelInfo
-from qwenpaw.providers.model_resolution import resolve_model_info
+from qwenpaw.providers.provider_manager import ProviderManager
 
 
 @pytest.fixture
@@ -365,3 +366,85 @@ def test_remote_update_ignores_non_field_provenance_keys(
     )
     assert matches
     assert f"model_card" in matches[0].model.capability_provenance
+
+
+def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
+    tmp_path,
+    monkeypatch,
+):
+    """Third-party refresh must not backfill unknowns or exceed gateway cap."""
+    cache_path = tmp_path / f"remote_cache.json"
+    sim_remote = {
+        f"alibaba-cn": {
+            f"models": {
+                f"qwen4-35b-a3b": {
+                    f"limit": {
+                        f"context": 1_000_000,
+                        f"input": 991_808,
+                        f"output": 262_144,
+                    },
+                },
+            },
+        },
+        f"zhipuai": {
+            f"models": {
+                f"glm-4.6v-flash": {
+                    f"limit": {f"context": 131_072, f"output": 32_768},
+                },
+            },
+        },
+        f"kilo": {
+            f"models": {
+                f"meta/muse-glimmer-1.5": {
+                    f"limit": {f"context": 1_048_576, f"output": 1_048_576},
+                },
+                f"qwen/qwen4-35b-a3b:tee": {
+                    f"limit": {f"context": 1_048_576, f"output": 262_144},
+                },
+                f"openrouter/free": {
+                    f"limit": {f"context": 200_000, f"output": 32_768},
+                },
+                f"inclusionai/ling-3.0-flash-fin": {
+                    f"limit": {f"context": 262_144, f"output": 235_929},
+                },
+            },
+        },
+    }
+    monkeypatch.setattr(model_catalog, f"METADATA_CACHE_PATH", cache_path)
+    monkeypatch.setattr(
+        model_catalog,
+        f"_download_bytes",
+        lambda *args: json.dumps(sim_remote).encode(),
+    )
+    model_catalog.update_model_metadata()
+
+    manager = ProviderManager()
+    dashscope = manager.get_provider(f"dashscope")
+    assert dashscope is not None
+    q35 = dashscope.resolve_model_info(f"qwen4-35b-a3b")
+    assert q35.effective_max_input_length == 1_000_000
+    assert q35.input_token_limit is None
+    assert q35.max_output_length is None
+
+    zhipu = manager.get_provider(f"zhipu-cn")
+    assert zhipu is not None
+    glm46v = resolve_model_info(
+        zhipu,
+        ModelInfo(id=f"glm-4.6v-flash", name=f"GLM-4.6V-Flash"),
+    )
+    assert glm46v.effective_max_input_length == 128_000
+    assert glm46v.max_output_length is None
+
+    kilo = manager.get_provider(f"kilo")
+    assert kilo is not None
+    for model_id, expected_out in (
+        (f"meta/muse-glimmer-1.5", 943_718),
+        (f"qwen/qwen4-35b-a3b:tee", 235_929),
+        (f"inclusionai/ling-3.0-flash-fin", 32_000),
+        (f"openrouter/free", None),
+    ):
+        resolved = resolve_model_info(
+            kilo,
+            ModelInfo(id=model_id, name=model_id),
+        )
+        assert resolved.max_output_length == expected_out

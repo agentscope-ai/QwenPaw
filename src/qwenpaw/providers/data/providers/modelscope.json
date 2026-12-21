@@ -33,6 +33,13 @@
       "capability_provenance": {
         "billing": {
           "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
         }
       }
     },
@@ -58,6 +65,13 @@
       "capability_provenance": {
         "billing": {
           "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
         }
       }
     },
@@ -83,6 +97,13 @@
       "capability_provenance": {
         "billing": {
           "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
         }
       }
     },
@@ -108,6 +129,13 @@
       "capability_provenance": {
         "billing": {
           "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
         }
       }
     },
@@ -130,6 +158,13 @@
       "capability_provenance": {
         "billing": {
           "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
         }
       },
       "supports_tool_calling": true,
@@ -150,6 +185,13 @@
       "capability_provenance": {
         "billing": {
           "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
         }
       }
     },
@@ -167,6 +209,13 @@
       "capability_provenance": {
         "billing": {
           "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
         }
       }
     },
@@ -184,6 +233,13 @@
       "capability_provenance": {
         "billing": {
           "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
         }
       }
     },
@@ -201,6 +257,13 @@
       "capability_provenance": {
         "billing": {
           "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
         }
       }
     },
@@ -218,6 +281,13 @@
       "capability_provenance": {
         "billing": {
           "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
         }
       }
     },
@@ -235,6 +305,13 @@
       "capability_provenance": {
         "billing": {
           "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
         }
       }
     }

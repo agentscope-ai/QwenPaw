@@ -43,6 +43,13 @@ from __future__ import annotations
 # when the user intentionally chooses exactly 128k.
 DEFAULT_CONTEXT_WINDOW = 128 * 1024
 
+# Exact full-ID matches (case-insensitive) for vendor APIs whose windows
+# differ from third-party gateways serving similarly prefixed snapshot IDs.
+_EXACT_CONTEXT_WINDOWS: dict[str, int] = {
+    f"deepseek-v4-pro": 1_048_576,
+    f"deepseek-flash": 1_048_576,
+}
+
 # (pattern, max input tokens) — longest pattern wins (see _PATTERNS below).
 _KNOWN_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     # --- Qwen / DashScope --------------------------------------------------
@@ -91,9 +98,6 @@ _KNOWN_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     (f"glm-4.6v", 128_000),
     (f"glm-4.6", 200_000),
     (f"glm-4.5v", 64_000),
-    # --- DeepSeek (official List Models API) -------------------------------
-    (f"deepseek-v4-pro", 1_048_576),
-    (f"deepseek-flash", 1_048_576),
     # --- Volcengine Doubao-Seed ---------------------------------------------
     (f"doubao-seed-evolving", 1_048_576),
     (f"doubao-seed-2-2", 1_048_576),
@@ -138,6 +142,8 @@ def known_context_size(model_id: str) -> int | None:
     normalized = (model_id or "").lower()
     if not normalized:
         return None
+    if normalized in _EXACT_CONTEXT_WINDOWS:
+        return _EXACT_CONTEXT_WINDOWS[normalized]
     for pattern, tokens in _PATTERNS:
         if _matches_at_boundary(normalized, pattern):
             return tokens
