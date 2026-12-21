@@ -419,12 +419,14 @@ async def test_workspace_without_channel_manager_is_skipped(claimed):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answered", [False, True])
+@pytest.mark.parametrize("subscribe", [True, False], ids=["chat", "task"])
 async def test_console_input_waits_for_notification_cleanup(
     claimed,
     pushed,
     answered,
+    subscribe,
 ):
-    """Only an unfinished notification is retried after a user turn."""
+    """Foreground and background submissions take priority over notifications."""
     claimed["task-a"] = _record("task-a")
     entered, release, cleaned = (
         asyncio.Event(),
@@ -491,7 +493,7 @@ async def test_console_input_waits_for_notification_cleanup(
             SessionInput.from_request(chat.id, request),
             request,
             start_only=True,
-            subscribe=True,
+            subscribe=subscribe,
         )
         return receipt.disposition
 

@@ -199,7 +199,6 @@ async def receive_channel(
         start_only=start_only,
         preempt_notification=(
             channel.channel == "console"
-            and (subscribe or not start_only)
             and envelope.intent in ("auto", "follow_up")
             and not envelope.expected_run_id
         ),
