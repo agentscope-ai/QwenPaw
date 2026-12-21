@@ -27,14 +27,14 @@ vi.mock("@agentscope-ai/design", async (importOriginal) => {
   return { ...original, Form: antd.Form, Input: antd.Input };
 });
 
+const messageMocks = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  warning: vi.fn(),
+}));
+
 vi.mock("../../../../../hooks/useAppMessage", () => ({
-  useAppMessage: () => ({
-    message: {
-      success: vi.fn(),
-      error: vi.fn(),
-      warning: vi.fn(),
-    },
-  }),
+  useAppMessage: () => ({ message: messageMocks }),
 }));
 
 vi.mock("../../../../../api", () => ({
@@ -178,6 +178,25 @@ describe("QuickAddModelModal", () => {
     await userEvent.type(idInput, "gpt-4o-mini");
 
     fireEvent.click(screen.getByText("models.quickAddAddModel"));
+
+    await new Promise((r) => setTimeout(r, 200));
+    console.log(
+      "QAM_DIAG_BTN",
+      JSON.stringify({
+        disabled: (
+          screen
+            .getByText("models.quickAddAddModel")
+            .closest("button") as HTMLButtonElement | null
+        )?.disabled,
+      }),
+    );
+    console.log("QAM_DIAG_ERR", JSON.stringify(messageMocks.error.mock.calls));
+    console.log(
+      "QAM_DIAG_WARN",
+      JSON.stringify(messageMocks.warning.mock.calls),
+    );
+    console.log("QAM_DIAG_OK", JSON.stringify(messageMocks.success.mock.calls));
+    console.log("QAM_DIAG_ADDMODEL", JSON.stringify(api.addModel.mock.calls));
 
     await waitFor(() => {
       expect(api.addModel).toHaveBeenCalledWith("openai", {
