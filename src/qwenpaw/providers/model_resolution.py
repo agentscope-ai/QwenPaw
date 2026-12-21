@@ -43,8 +43,6 @@ def resolve_model_info(
         f"max_input_length",
         f"input_token_limit",
         f"max_output_length",
-        f"non_thinking_input_token_limit",
-        f"non_thinking_max_output_length",
         f"supports_image",
         f"supports_video",
         f"supports_audio",
@@ -74,20 +72,6 @@ def resolve_model_info(
                     f"updated_at": origin.get(f"updated_at", match.updated_at),
                 }
                 break
-    if result.thinking_enabled is False:
-        for base_field, alt_field in (
-            (f"input_token_limit", f"non_thinking_input_token_limit"),
-            (f"max_output_length", f"non_thinking_max_output_length"),
-        ):
-            alt_value = catalog_values.get(alt_field)
-            if alt_value is None:
-                alt_value = getattr(result, alt_field)
-            if alt_value is not None:
-                catalog_values[base_field] = alt_value
-                provenance[base_field] = provenance.get(
-                    alt_field,
-                    provenance.get(base_field, {f"source": f"catalog"}),
-                )
     automatic = catalog_values.get(f"max_input_length")
     context_source = provenance.get(f"max_input_length", {}).get(f"source")
     if automatic is None:

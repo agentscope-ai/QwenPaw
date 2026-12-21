@@ -27,7 +27,6 @@ from qwenpaw.providers.provider import ModelInfo, Provider
     [
         # Qwen family, including the specific over the generic.
         (f"qwen4-max", 1_000_000),
-        (f"tokenplan/qwen4-max", 1_000_000),
         (f"qwen4-35b-a3b", 1_000_000),
         ("qwen-long", 10_000_000),
         ("qwen3.7-max", 1_000_000),
@@ -171,6 +170,8 @@ def test_unknown_model_returns_none():
     assert known_context_size(f"deepseek-v4.1-flash-1214") is None
     assert known_context_size(f"deepseek-v4-pro-0813") is None
     assert known_context_size(f"deepseek-flash-unknown") is None
+    assert known_context_size(f"qwen4-not-released") is None
+    assert known_context_size(f"gpt-6-unknown") is None
 
 
 def test_short_patterns_require_a_word_boundary():

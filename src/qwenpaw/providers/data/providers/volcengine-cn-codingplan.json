@@ -86,6 +86,13 @@
           "updated_at": "2026-12-21",
           "status": "unknown",
           "note": "Dynamic Auto router; depends on routed model at runtime."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Dynamic Auto router; depends on routed model at runtime."
         }
       }
     },
@@ -118,6 +125,13 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
         }
       }
     },
@@ -151,6 +165,13 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
         }
       }
     },
@@ -184,6 +205,13 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
         }
       }
     },
@@ -217,6 +245,13 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
         }
       }
     },
@@ -250,6 +285,13 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
         }
       }
     },
@@ -283,6 +325,13 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
         }
       }
     },
@@ -316,6 +365,13 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
         }
       }
     },
@@ -343,6 +399,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
         }
       }
     },
@@ -370,6 +433,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
         }
       }
     },
@@ -403,6 +473,13 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
         }
       }
     },
@@ -420,7 +497,16 @@
       "released_at": "2026-08-26",
       "billing": "paid",
       "is_free": false,
-      "probe_source": "documentation"
+      "probe_source": "documentation",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+        }
+      }
     },
     {
       "id": "glm-5.3",
@@ -446,6 +532,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
         }
       }
     },
@@ -479,6 +572,13 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
         }
       }
     },
@@ -512,6 +612,13 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
         }
       }
     }

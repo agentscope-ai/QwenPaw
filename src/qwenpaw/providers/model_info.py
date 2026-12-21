@@ -158,8 +158,6 @@ class ModelInfo(BaseModel):
     billing_checked_at: str | None = None
     input_token_limit: int | None = Field(default=None, ge=1)
     input_token_limit_source: str = f"unknown"
-    non_thinking_input_token_limit: int | None = Field(default=None, ge=1)
-    non_thinking_max_output_length: int | None = Field(default=None, ge=1)
     billing: Literal["free", "paid", "unknown"] = f"unknown"
     auto_enabled: bool = False
     requires_paid_confirmation: bool = False

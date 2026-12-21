@@ -37,6 +37,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/coding-plan",
+          "updated_at": "2026-12-21",
+          "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -64,6 +71,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/coding-plan",
+          "updated_at": "2026-12-21",
+          "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -91,6 +105,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/coding-plan",
+          "updated_at": "2026-12-21",
+          "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -118,6 +139,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/coding-plan",
+          "updated_at": "2026-12-21",
+          "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -145,6 +173,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/coding-plan",
+          "updated_at": "2026-12-21",
+          "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -172,6 +207,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/coding-plan",
+          "updated_at": "2026-12-21",
+          "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
         }
       }
     }

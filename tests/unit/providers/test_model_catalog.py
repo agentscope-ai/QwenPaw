@@ -1073,22 +1073,13 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
     assert auto.max_output_length is None
     assert auto.context_length_source == f"default"
 
-    # DashScope: qwen4-max mode-aware limits; qwen4-35b-a3b unknown bounds;
+    # DashScope: qwen4-max thinking defaults; qwen4-35b-a3b unknown bounds;
     # kimi-k3.1-pro official limits; deepseek-v4-pro-0813 official 1M window.
     dashscope = manager.get_provider(f"dashscope")
     assert dashscope is not None
-    ds_q4_on = dashscope.resolve_model_info(f"qwen4-max")
-    assert ds_q4_on.input_token_limit == 983_616
-    assert ds_q4_on.max_output_length == 262_144
-    ds_q4_base = dashscope.get_model_info(f"qwen4-max")
-    assert ds_q4_base is not None
-    ds_q4_off = model_resolution.resolve_model_info(
-        dashscope,
-        ds_q4_base.model_copy(update={f"thinking_enabled": False}),
-    )
-    assert ds_q4_off.input_token_limit == 991_808
-    assert ds_q4_off.effective_max_input_length == 991_808
-    assert ds_q4_off.max_output_length == 131_072
+    ds_q4 = dashscope.resolve_model_info(f"qwen4-max")
+    assert ds_q4.input_token_limit == 983_616
+    assert ds_q4.max_output_length == 262_144
     q35 = dashscope.resolve_model_info(f"qwen4-35b-a3b")
     assert q35.effective_max_input_length == 1_000_000
     assert q35.input_token_limit is None
@@ -1117,44 +1108,30 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
     assert mini.max_output_length == 128_000
     assert mini.supports_tool_calling is True
 
-    # Kilo: paid models never marked free; gateway output limits respected.
+    # Kilo: slimmed to the 11 verified free defaults; dynamic API discovers
+    # all other gateway models at runtime (matching openrouter.json).
     kilo = manager.get_provider(f"kilo")
     assert kilo is not None
     assert len(kilo.models) == 11
-    lyria = model_resolution.resolve_model_info(
-        kilo,
-        ModelInfo(id=f"google/lyria-4", name=f"google/lyria-4"),
-    )
-    assert lyria.billing == f"paid"
-    assert lyria.is_free is False
-    muse = model_resolution.resolve_model_info(
-        kilo,
-        ModelInfo(
-            id=f"meta/muse-glimmer-1.5",
-            name=f"meta/muse-glimmer-1.5",
-        ),
-    )
-    assert muse.max_output_length == 943_718
-    for kilo_id, exp_out in (
-        (f"inclusionai/ling-3.0-flash-fin", 32_000),
-        (f"inclusionai/ling-3.0-flash-vl", 32_000),
-        (f"deepseek/deepseek-r1", 8_192),
-        (f"z-ai/glm-4.5", 96_000),
-        (f"z-ai/glm-4.5v", 16_000),
-        (f"openrouter/free", None),
-    ):
-        kilo_info = model_resolution.resolve_model_info(
-            kilo,
-            ModelInfo(id=kilo_id, name=kilo_id),
-        )
-        assert kilo_info.max_output_length == exp_out
-    or_free = model_resolution.resolve_model_info(
-        kilo,
-        ModelInfo(id=f"openrouter/free", name=f"openrouter/free"),
-    )
+    kilo_pool = provider_catalog_models(f"kilo", kilo.base_url)
+    assert len(kilo_pool) == 11
+    assert all(m.is_free and m.billing == f"free" for m in kilo_pool)
+    assert not kilo.has_model(f"google/lyria-4")
+    or_free = kilo.resolve_model_info(f"openrouter/free")
     assert or_free.effective_max_input_length == 200_000
+    assert or_free.input_token_limit is None
+    assert or_free.max_output_length is None
 
-    # Retired models must not remain in defaults.
+    # OpenCode: qwen4-max does not inherit DashScope's 983,616 input limit.
+    opencode = manager.get_provider(f"opencode")
+    assert opencode is not None
+    oc_q4 = model_resolution.resolve_model_info(
+        opencode,
+        ModelInfo(id=f"qwen4-max", name=f"Qwen4 Max"),
+    )
+    assert oc_q4.input_token_limit is None
+
+    # Legacy/superseded models removed from defaults.
     kimi_cn = manager.get_provider(f"kimi-cn")
     assert kimi_cn is not None
     assert not kimi_cn.has_model(f"kimi-k3")

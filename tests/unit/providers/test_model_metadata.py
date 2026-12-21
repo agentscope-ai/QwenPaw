@@ -372,7 +372,7 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
     tmp_path,
     monkeypatch,
 ):
-    """Third-party refresh must not backfill unknowns or exceed gateway cap."""
+    """Third-party refresh must not backfill unknowns or exceed caps."""
     cache_path = tmp_path / f"remote_cache.json"
     sim_remote = {
         f"alibaba-cn": {
@@ -384,6 +384,9 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
                         f"output": 262_144,
                     },
                 },
+                f"qwen3.7-max": {
+                    f"limit": {f"context": 1_000_000, f"output": 131_072},
+                },
             },
         },
         f"zhipuai": {
@@ -393,19 +396,43 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
                 },
             },
         },
-        f"kilo": {
+        f"volcengine-coding-plan": {
             f"models": {
-                f"meta/muse-glimmer-1.5": {
-                    f"limit": {f"context": 1_048_576, f"output": 1_048_576},
+                f"doubao-seed-2.0-mini": {
+                    f"limit": {
+                        f"context": 262_144,
+                        f"input": 229_376,
+                        f"output": 131_072,
+                    },
                 },
-                f"qwen/qwen4-35b-a3b:tee": {
-                    f"limit": {f"context": 1_048_576, f"output": 262_144},
+                f"ark-code-latest": {
+                    f"limit": {
+                        f"context": 262_144,
+                        f"input": 77_777,
+                        f"output": 32_768,
+                    },
                 },
-                f"openrouter/free": {
-                    f"limit": {f"context": 200_000, f"output": 32_768},
+            },
+        },
+        f"alibaba-token-plan-cn": {
+            f"models": {
+                f"auto": {
+                    f"limit": {
+                        f"context": 1_000_000,
+                        f"input": 77_777,
+                        f"output": 65_536,
+                    },
                 },
-                f"inclusionai/ling-3.0-flash-fin": {
-                    f"limit": {f"context": 262_144, f"output": 235_929},
+            },
+        },
+        f"alibaba-coding-plan": {
+            f"models": {
+                f"MiniMax-M2.5": {
+                    f"limit": {
+                        f"context": 196_608,
+                        f"input": 196_601,
+                        f"output": 32_768,
+                    },
                 },
             },
         },
@@ -425,6 +452,9 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
     assert q35.effective_max_input_length == 1_000_000
     assert q35.input_token_limit is None
     assert q35.max_output_length is None
+    assert dashscope.resolve_model_info(f"qwen3.7-max").max_output_length == (
+        65_536
+    )
 
     zhipu = manager.get_provider(f"zhipu-cn")
     assert zhipu is not None
@@ -435,16 +465,25 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
     assert glm46v.effective_max_input_length == 128_000
     assert glm46v.max_output_length is None
 
-    kilo = manager.get_provider(f"kilo")
-    assert kilo is not None
-    for model_id, expected_out in (
-        (f"meta/muse-glimmer-1.5", 943_718),
-        (f"qwen/qwen4-35b-a3b:tee", 235_929),
-        (f"inclusionai/ling-3.0-flash-fin", 32_000),
-        (f"openrouter/free", None),
-    ):
-        resolved = resolve_model_info(
-            kilo,
-            ModelInfo(id=model_id, name=model_id),
-        )
-        assert resolved.max_output_length == expected_out
+    vcp = manager.get_provider(f"volcengine-cn-codingplan")
+    assert vcp is not None
+    assert vcp.resolve_model_info(
+        f"doubao-seed-2.0-mini",
+    ).input_token_limit is (None)
+    ark = vcp.resolve_model_info(f"ark-code-latest")
+    assert ark.input_token_limit is None
+    assert ark.max_output_length is None
+    assert ark.context_length_source == f"default"
+
+    tokenplan = manager.get_provider(f"aliyun-tokenplan")
+    assert tokenplan is not None
+    auto = tokenplan.resolve_model_info(f"auto")
+    assert auto.input_token_limit is None
+    assert auto.max_output_length is None
+    assert auto.context_length_source == f"default"
+
+    ac_intl = manager.get_provider(f"aliyun-codingplan-intl")
+    assert ac_intl is not None
+    assert ac_intl.resolve_model_info(f"MiniMax-M2.5").input_token_limit is (
+        None
+    )

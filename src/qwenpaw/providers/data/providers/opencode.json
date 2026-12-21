@@ -1867,7 +1867,16 @@
       "released_at": "2026-11-16",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://opencode.ai/docs/zen/",
+          "updated_at": "2026-12-21",
+          "note": "OpenCode Zen does not declare an independent input token limit for qwen4-max."
+        }
+      }
     },
     {
       "id": "step-5",

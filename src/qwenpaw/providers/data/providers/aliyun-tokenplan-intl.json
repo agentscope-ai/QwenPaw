@@ -82,29 +82,15 @@
           "source": "documentation",
           "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
           "updated_at": "2026-12-21",
-          "note": "Thinking mode max input (983,616)."
+          "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
         },
         "max_output_length": {
           "source": "documentation",
           "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
           "updated_at": "2026-12-21",
-          "note": "Thinking mode max output (262,144)."
-        },
-        "non_thinking_input_token_limit": {
-          "source": "documentation",
-          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
-          "updated_at": "2026-12-21",
-          "note": "Non-thinking mode max input (991,808)."
-        },
-        "non_thinking_max_output_length": {
-          "source": "documentation",
-          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
-          "updated_at": "2026-12-21",
-          "note": "Non-thinking mode max output (131,072)."
+          "note": "Default thinking-mode max output (262,144); non-thinking mode is 131,072."
         }
-      },
-      "non_thinking_input_token_limit": 991808,
-      "non_thinking_max_output_length": 131072
+      }
     },
     {
       "id": "auto",
@@ -168,6 +154,13 @@
           "source": "documentation",
           "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
           "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Dynamic router; depends on routed model at runtime."
         }
       }
     },
@@ -195,6 +188,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -228,6 +228,13 @@
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -255,6 +262,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -282,6 +296,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -309,6 +330,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -342,6 +370,13 @@
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -361,7 +396,15 @@
       "probe_source": "documentation",
       "source": "builtin",
       "relay_reasoning": true,
-      "capability_provenance": {}
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        }
+      }
     },
     {
       "id": "deepseek-v4.1-flash",
@@ -393,6 +436,13 @@
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -412,7 +462,15 @@
       "billing": "paid",
       "is_free": false,
       "relay_reasoning": true,
-      "capability_provenance": {}
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        }
+      }
     },
     {
       "id": "deepseek-v4-pro",
@@ -438,6 +496,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -457,7 +522,15 @@
       "billing": "paid",
       "is_free": false,
       "relay_reasoning": true,
-      "capability_provenance": {}
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        }
+      }
     },
     {
       "id": "glm-5.4",
@@ -499,6 +572,13 @@
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -532,6 +612,13 @@
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -559,6 +646,13 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -592,6 +686,13 @@
           "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
           "updated_at": "2026-12-21",
           "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -625,6 +726,13 @@
           "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
           "updated_at": "2026-12-21",
           "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -658,6 +766,13 @@
           "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
           "updated_at": "2026-12-21",
           "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -707,6 +822,13 @@
           "updated_at": "2026-12-21",
           "status": "unknown",
           "note": "Aliyun Token Plan Team Edition docs do not declare a separate maximum output length for kimi-k3.1-pro."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -740,6 +862,13 @@
           "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
           "updated_at": "2026-12-21",
           "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -773,6 +902,13 @@
           "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
           "updated_at": "2026-12-21",
           "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -806,6 +942,13 @@
           "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
           "updated_at": "2026-12-21",
           "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     },
@@ -839,6 +982,13 @@
           "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
           "updated_at": "2026-12-21",
           "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
         }
       }
     }

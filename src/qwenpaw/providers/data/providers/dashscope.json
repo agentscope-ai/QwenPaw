@@ -89,29 +89,15 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
           "updated_at": "2026-12-21",
-          "note": "Thinking mode max input (983,616)."
+          "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
         },
         "max_output_length": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
           "updated_at": "2026-12-21",
-          "note": "Thinking mode max output (262,144)."
-        },
-        "non_thinking_input_token_limit": {
-          "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
-          "updated_at": "2026-12-21",
-          "note": "Non-thinking mode max input (991,808)."
-        },
-        "non_thinking_max_output_length": {
-          "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
-          "updated_at": "2026-12-21",
-          "note": "Non-thinking mode max output (131,072)."
+          "note": "Default thinking-mode max output (262,144); non-thinking mode is 131,072."
         }
-      },
-      "non_thinking_input_token_limit": 991808,
-      "non_thinking_max_output_length": 131072
+      }
     },
     {
       "id": "qwen4-35b-a3b",

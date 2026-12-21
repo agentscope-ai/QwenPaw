@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "catalog_version": "2026.12.21.1",
+  "catalog_version": "2026.12.21.2",
   "published_at": "2026-12-21T00:00:00Z",
   "source_url": "https://models.dev/api.json",
   "providers": {
@@ -176,7 +176,7 @@
     },
     "dashscope": {
       "path": "providers/dashscope.json",
-      "sha256": "5d489ed771377b6ac33a694f730e0507f647211e20a12a2cadd85e56833fb868",
+      "sha256": "159775dc29dfe1f74ac96c81bbdf7203c65c134168abfcf8130c548dc9245d3c",
       "api_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
       ],
@@ -338,29 +338,15 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
                 "updated_at": "2026-12-21",
-                "note": "Thinking mode max input (983,616)."
+                "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
               },
               "max_output_length": {
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
                 "updated_at": "2026-12-21",
-                "note": "Thinking mode max output (262,144)."
-              },
-              "non_thinking_input_token_limit": {
-                "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
-                "updated_at": "2026-12-21",
-                "note": "Non-thinking mode max input (991,808)."
-              },
-              "non_thinking_max_output_length": {
-                "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
-                "updated_at": "2026-12-21",
-                "note": "Non-thinking mode max output (131,072)."
+                "note": "Default thinking-mode max output (262,144); non-thinking mode is 131,072."
               }
-            },
-            "non_thinking_input_token_limit": 991808,
-            "non_thinking_max_output_length": 131072
+            }
           },
           {
             "id": "qwen4-35b-a3b",
@@ -978,7 +964,7 @@
     },
     "aliyun-codingplan": {
       "path": "providers/aliyun-codingplan.json",
-      "sha256": "01dde5546510f24c416f7917894629cf4662c8f8e14a1945572ef667ca593fa3",
+      "sha256": "5b1264c6a73a8111978e3e430e6eae9fc83f6ba83ffa66ed9212731b135216cb",
       "api_urls": [
         "https://coding.dashscope.aliyuncs.com/v1"
       ],
@@ -1022,6 +1008,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/coding-plan",
+                "updated_at": "2026-12-21",
+                "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1049,6 +1042,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/coding-plan",
+                "updated_at": "2026-12-21",
+                "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1076,6 +1076,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/coding-plan",
+                "updated_at": "2026-12-21",
+                "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1103,6 +1110,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/coding-plan",
+                "updated_at": "2026-12-21",
+                "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1130,6 +1144,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/coding-plan",
+                "updated_at": "2026-12-21",
+                "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1157,6 +1178,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/coding-plan",
+                "updated_at": "2026-12-21",
+                "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
               }
             }
           }
@@ -1166,7 +1194,7 @@
     },
     "aliyun-codingplan-intl": {
       "path": "providers/aliyun-codingplan-intl.json",
-      "sha256": "773c1de1dffcf5dfa9ba94395553d6679be49a976a32a026e93ea8e3ccb215cf",
+      "sha256": "5ea0d5800d8679cd269d19e23d13bfdb2c43edbf8c8648a67c174fc1b36752a6",
       "api_urls": [
         "https://coding-intl.dashscope.aliyuncs.com/v1"
       ],
@@ -1210,6 +1238,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/coding-plan",
+                "updated_at": "2026-12-21",
+                "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1237,6 +1272,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/coding-plan",
+                "updated_at": "2026-12-21",
+                "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1264,6 +1306,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/coding-plan",
+                "updated_at": "2026-12-21",
+                "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1291,6 +1340,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/coding-plan",
+                "updated_at": "2026-12-21",
+                "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1318,6 +1374,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/coding-plan",
+                "updated_at": "2026-12-21",
+                "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1345,6 +1408,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/coding-plan",
+                "updated_at": "2026-12-21",
+                "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
               }
             }
           }
@@ -1354,7 +1424,7 @@
     },
     "aliyun-tokenplan": {
       "path": "providers/aliyun-tokenplan.json",
-      "sha256": "4af80d4706778debe4352e58685adae1aaec75c97ae69d6ffcb7c4ca57a852c2",
+      "sha256": "e1e384cff60719d2c4efc56115e97b619cfd4aab9697a5ce896db59b5922d032",
       "api_urls": [
         "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
       ],
@@ -1443,29 +1513,15 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
                 "updated_at": "2026-12-21",
-                "note": "Thinking mode max input (983,616)."
+                "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
               },
               "max_output_length": {
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
                 "updated_at": "2026-12-21",
-                "note": "Thinking mode max output (262,144)."
-              },
-              "non_thinking_input_token_limit": {
-                "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
-                "updated_at": "2026-12-21",
-                "note": "Non-thinking mode max input (991,808)."
-              },
-              "non_thinking_max_output_length": {
-                "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
-                "updated_at": "2026-12-21",
-                "note": "Non-thinking mode max output (131,072)."
+                "note": "Default thinking-mode max output (262,144); non-thinking mode is 131,072."
               }
-            },
-            "non_thinking_input_token_limit": 991808,
-            "non_thinking_max_output_length": 131072
+            }
           },
           {
             "id": "auto",
@@ -1529,6 +1585,13 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Dynamic router; depends on routed model at runtime."
               }
             }
           },
@@ -1556,6 +1619,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1589,6 +1659,13 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1616,6 +1693,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1643,6 +1727,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1670,6 +1761,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1703,6 +1801,13 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1722,7 +1827,15 @@
             "probe_source": "documentation",
             "source": "builtin",
             "relay_reasoning": true,
-            "capability_provenance": {}
+            "capability_provenance": {
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              }
+            }
           },
           {
             "id": "deepseek-v4.1-flash",
@@ -1754,6 +1867,13 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1773,7 +1893,15 @@
             "billing": "paid",
             "is_free": false,
             "relay_reasoning": true,
-            "capability_provenance": {}
+            "capability_provenance": {
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              }
+            }
           },
           {
             "id": "deepseek-v4-pro",
@@ -1799,6 +1927,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1818,7 +1953,15 @@
             "billing": "paid",
             "is_free": false,
             "relay_reasoning": true,
-            "capability_provenance": {}
+            "capability_provenance": {
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              }
+            }
           },
           {
             "id": "glm-5.4",
@@ -1860,6 +2003,13 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1893,6 +2043,13 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -1920,6 +2077,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           }
@@ -1929,7 +2093,7 @@
     },
     "aliyun-tokenplan-intl": {
       "path": "providers/aliyun-tokenplan-intl.json",
-      "sha256": "4f9e350fee120a7bef44fc8681fdbfc739e1a6c347fc0af00ea19d17ab88f3e6",
+      "sha256": "9a992f34fc0ff73279d865b8b9d73cbe2c74ec23148283e78e0533df06f5b6a9",
       "api_urls": [
         "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
       ],
@@ -2018,29 +2182,15 @@
                 "source": "documentation",
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
                 "updated_at": "2026-12-21",
-                "note": "Thinking mode max input (983,616)."
+                "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
               },
               "max_output_length": {
                 "source": "documentation",
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
                 "updated_at": "2026-12-21",
-                "note": "Thinking mode max output (262,144)."
-              },
-              "non_thinking_input_token_limit": {
-                "source": "documentation",
-                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
-                "updated_at": "2026-12-21",
-                "note": "Non-thinking mode max input (991,808)."
-              },
-              "non_thinking_max_output_length": {
-                "source": "documentation",
-                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
-                "updated_at": "2026-12-21",
-                "note": "Non-thinking mode max output (131,072)."
+                "note": "Default thinking-mode max output (262,144); non-thinking mode is 131,072."
               }
-            },
-            "non_thinking_input_token_limit": 991808,
-            "non_thinking_max_output_length": 131072
+            }
           },
           {
             "id": "auto",
@@ -2104,6 +2254,13 @@
                 "source": "documentation",
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Dynamic router; depends on routed model at runtime."
               }
             }
           },
@@ -2131,6 +2288,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -2164,6 +2328,13 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -2191,6 +2362,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -2218,6 +2396,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -2245,6 +2430,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -2278,6 +2470,13 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -2297,7 +2496,15 @@
             "probe_source": "documentation",
             "source": "builtin",
             "relay_reasoning": true,
-            "capability_provenance": {}
+            "capability_provenance": {
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              }
+            }
           },
           {
             "id": "deepseek-v4.1-flash",
@@ -2329,6 +2536,13 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -2348,7 +2562,15 @@
             "billing": "paid",
             "is_free": false,
             "relay_reasoning": true,
-            "capability_provenance": {}
+            "capability_provenance": {
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              }
+            }
           },
           {
             "id": "deepseek-v4-pro",
@@ -2374,6 +2596,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -2393,7 +2622,15 @@
             "billing": "paid",
             "is_free": false,
             "relay_reasoning": true,
-            "capability_provenance": {}
+            "capability_provenance": {
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              }
+            }
           },
           {
             "id": "glm-5.4",
@@ -2435,6 +2672,13 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -2468,6 +2712,13 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           },
@@ -2495,6 +2746,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-21",
+                "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
               }
             }
           }
@@ -2504,7 +2762,7 @@
     },
     "opencode": {
       "path": "providers/opencode.json",
-      "sha256": "449839d32b772beb7501c71a7d8445e070512a710236946dfc36850a138ac5e6",
+      "sha256": "3a2a682cafd0257445a65b1690e7e708cb77f2ad48e6b1cd5d42d69cb658b623",
       "api_urls": [
         "https://opencode.ai/zen/v1"
       ],
@@ -2967,7 +3225,7 @@
     },
     "kilo": {
       "path": "providers/kilo.json",
-      "sha256": "958e64c00979a1ef26f177af53508576e600e19b269534fb3eeeffdb5dfc8bab",
+      "sha256": "ebd64735edcdb80988b60edf4f52f81f71ea908476d55f2901d5c8ed4b2f8e9c",
       "api_urls": [
         "https://api.kilo.ai/api/gateway"
       ],
@@ -2976,7 +3234,7 @@
         "api_urls": [
           "https://api.kilo.ai/api/gateway"
         ],
-        "remote_id": "kilo",
+        "remote_id": null,
         "template_owner": false,
         "default_model_ids": [
           "kilo-auto/free",
@@ -3075,6 +3333,13 @@
                 "updated_at": "2026-12-21",
                 "status": "unknown",
                 "note": "Gateway returns top_provider.max_completion_tokens=null."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-21",
+                "note": "Gateway does not declare an independent input token limit for openrouter/free."
               }
             }
           },
@@ -3406,8 +3671,7 @@
         "recursive/flint-v1.1:free",
         "scaledown/toolcall:free",
         "scaledown/toolcall-fast:free",
-        "liquid/lfm-3-1.7b:free",
-        "~recursive/flint-latest:free"
+        "liquid/lfm-3-1.7b:free"
       ]
     },
     "openai": {
@@ -10607,7 +10871,7 @@
     },
     "volcengine-cn-codingplan": {
       "path": "providers/volcengine-cn-codingplan.json",
-      "sha256": "765a598e726d0244bdeba2e0dcc8845efe1e751c90ee55c187544a0f15332476",
+      "sha256": "33d03753fb3d9ad80d0cd2695b6d6cc823f14c7ef31ffc0fb8351533b8df567f",
       "api_urls": [
         "https://ark.cn-beijing.volces.com/api/coding/v3"
       ],
@@ -10700,6 +10964,13 @@
                 "updated_at": "2026-12-21",
                 "status": "unknown",
                 "note": "Dynamic Auto router; depends on routed model at runtime."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Dynamic Auto router; depends on routed model at runtime."
               }
             }
           },
@@ -10732,6 +11003,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -10765,6 +11043,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -10798,6 +11083,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -10831,6 +11123,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -10864,6 +11163,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -10897,6 +11203,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -10930,6 +11243,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -10957,6 +11277,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -10984,6 +11311,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -11017,6 +11351,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -11034,7 +11375,16 @@
             "released_at": "2026-08-26",
             "billing": "paid",
             "is_free": false,
-            "probe_source": "documentation"
+            "probe_source": "documentation",
+            "capability_provenance": {
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              }
+            }
           },
           {
             "id": "glm-5.3",
@@ -11060,6 +11410,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -11093,6 +11450,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -11126,6 +11490,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           }
@@ -11135,7 +11506,7 @@
     },
     "volcengine-cn-agentplan": {
       "path": "providers/volcengine-cn-agentplan.json",
-      "sha256": "2b6a427320991ac523f0739001dd2958514a629e0d020774bd3d0e80cc74037f",
+      "sha256": "d17d8453652034edac2c9ff0ff79d43c606e2f45c4ab608faa8f5b4e177f2ecb",
       "api_urls": [
         "https://ark.cn-beijing.volces.com/api/plan/v3"
       ],
@@ -11229,6 +11600,13 @@
                 "updated_at": "2026-12-21",
                 "status": "unknown",
                 "note": "Dynamic Auto router; depends on routed model at runtime."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Dynamic Auto router; depends on routed model at runtime."
               }
             }
           },
@@ -11257,6 +11635,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             },
             "supports_tool_calling": true,
@@ -11294,6 +11679,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -11327,6 +11719,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -11350,6 +11749,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             },
             "supports_tool_calling": true,
@@ -11387,6 +11793,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -11420,6 +11833,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -11453,6 +11873,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -11476,6 +11903,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             },
             "supports_tool_calling": true,
@@ -11503,6 +11937,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             },
             "supports_tool_calling": true,
@@ -11540,6 +11981,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -11573,6 +12021,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             },
             "ranking_id": "z-ai/glm-5.3-flash"
@@ -11597,6 +12052,13 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             },
             "supports_tool_calling": true,
@@ -11634,6 +12096,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -11667,6 +12136,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           },
@@ -11701,6 +12177,13 @@
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine Agent Plan declares text and image input only."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "status": "unknown",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
               }
             }
           }
