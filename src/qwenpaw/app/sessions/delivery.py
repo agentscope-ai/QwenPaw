@@ -197,6 +197,12 @@ async def receive_channel(
         work,
         subscribe=subscribe,
         start_only=start_only,
+        preempt_notification=(
+            channel.channel == "console"
+            and (subscribe or not start_only)
+            and envelope.intent in ("auto", "follow_up")
+            and not envelope.expected_run_id
+        ),
         resolve_chat=workspace.chat_manager.get_chat,
         authorize=authorize if channel.channel != "console" else None,
         numbered=(

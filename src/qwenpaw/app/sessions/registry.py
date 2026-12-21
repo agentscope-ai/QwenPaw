@@ -557,6 +557,7 @@ class SessionRegistry:
         resolve_chat=None,
         authorize=None,
         numbered=False,
+        preempt_notification=False,
     ):
         """Admit once. Producers can request short numbers for waiting inputs."""
         envelope = work.envelope
@@ -570,6 +571,20 @@ class SessionRegistry:
             )
             if reason:
                 return InputReceipt.for_input(envelope, reason), None
+            active = self.active_run(envelope.session_id)
+            if (
+                preempt_notification
+                and active is not None
+                and active.request.preemptible
+                and active.request.owner is work.owner
+                and not self.input_receipt(envelope)
+            ):
+                # Once a reply is visible, wait for cleanup without replaying it.
+                if not (active.stopping or active.settling or active.outcome):
+                    active.preempted = True
+                    active.stop_work(CancelReason.USER)
+                await active.wait()
+                continue
             if (
                 number is not None
                 or not numbered

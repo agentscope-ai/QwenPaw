@@ -25,6 +25,7 @@ from uuid import uuid4
 
 from ...runtime.turn_context import turn_usage_for
 from ...exceptions import ReplyDeliveryError
+from ...schemas import AgentResponse, Message
 from ...security.tool_guard.execution_level import ToolExecutionLevel
 from ...tool_calls._hint import BackgroundToolResults
 from ...runtime.session_input import (
@@ -142,6 +143,8 @@ class RunRequest:
     notices_only: bool = False
     # Saving a notice requires a stronger grant than request-only access.
     save_notice: bool = False
+    # A background notification yields the chat to an incoming user turn.
+    preemptible: bool = False
 
     @property
     def passive(self) -> bool:
@@ -266,6 +269,8 @@ class AgentRun:
     started_at: int = field(default_factory=monotonic_ns, init=False)
     tool_cleanup: asyncio.Task | None = None
     settling: bool = False
+    preempted: bool = False
+    final_answer: Message | None = None
     background_results: BackgroundToolResults = field(
         default_factory=BackgroundToolResults,
     )
@@ -286,6 +291,8 @@ class AgentRun:
         )
         if outcome is not None:
             self.outcome = outcome
+            if isinstance(event, AgentResponse):
+                self.final_answer = event.final_answer
 
     def record_delivery_error(self, error):
         """Report this run's first native send failure independently of execution."""
@@ -328,12 +335,12 @@ class AgentRun:
 
     def stop(self, reason, cancel_tools=None):
         """Close output immediately and supervise one foreground cleanup for this run."""
-        self.cancel(reason.value)
         cancel_tools = self.request.cancel_tools or cancel_tools
         if self.tool_cleanup is None and cancel_tools is not None:
             self.tool_cleanup = asyncio.create_task(
                 cancel_tools(reason=reason, run_id=self.run_id),
             )
+        self.cancel(reason.value)
         return self.tool_cleanup
 
     def offer_input(self, work):

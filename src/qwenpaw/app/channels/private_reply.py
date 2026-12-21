@@ -149,11 +149,7 @@ class PrivateReply:
         message = response.final_answer
         if message is None:
             return "skipped"
-        text = "\n".join(
-            part.text
-            for part in message.content
-            if isinstance(part, TextContent) and part.text
-        )
+        text = message.text_content
         if not text.strip():
             return "skipped"
         channel = await workspace.channel_manager.get_channel(
