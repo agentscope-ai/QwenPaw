@@ -25,10 +25,7 @@ router = APIRouter(prefix="/market", tags=["market"])
 
 async def wait_for_market_ready(request: Request) -> None:
     ready = getattr(request.app.state, "market_ready", None)
-    if ready is not None and not ready.is_set():
-        requested = getattr(request.app.state, "market_requested", None)
-        if requested is not None:
-            requested.set()
+    if ready is not None:
         await ready.wait()
     if getattr(request.app.state, "market_startup_failed", False):
         raise HTTPException(

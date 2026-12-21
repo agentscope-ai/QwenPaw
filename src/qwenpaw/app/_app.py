@@ -514,7 +514,6 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     app.state.get_agent_by_id = _get_agent_by_id
 
     app.state.startup_ready = asyncio.Event()
-    app.state.market_requested = asyncio.Event()
     app.state.market_ready = asyncio.Event()
     app.state.market_startup_failed = False
     app.state.startup_time = startup_start_time
@@ -682,22 +681,6 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 "Phase 1: workspace plugins registered and providers activated",
             )
 
-            async def _register_requested_markets() -> None:
-                await app.state.market_requested.wait()
-                await app.state.startup_ready.wait()
-                # SDK plugins can provide markets without being Hub plugins.
-                try:
-                    await plugin_loader.load_all_plugins(
-                        configs=plugin_configs,
-                        types=["hub"],
-                        capabilities=["markets"],
-                        exclude=deferred_providers,
-                    )
-                except Exception:
-                    logger.exception("Could not register skill markets")
-                    app.state.market_startup_failed = True
-                app.state.market_ready.set()
-
             def _mark_core_agents_ready(_results: dict[str, bool]) -> None:
                 """Publish readiness after the core agent phase."""
                 core_elapsed = time.time() - startup_start_time
@@ -705,23 +688,12 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 startup_display.mark_core_ready(core_elapsed)
                 app.state.startup_ready.set()
 
-            # Only an early market request should compete with the first chat.
-            async with asyncio.TaskGroup() as startup_tasks:
-                early_markets = startup_tasks.create_task(
-                    _register_requested_markets(),
+            startup_results = (
+                await workspace_registry.start_all_configured_agents(
+                    on_core_ready=_mark_core_agents_ready,
+                    startup_display=startup_display,
                 )
-                startup_results = (
-                    await workspace_registry.start_all_configured_agents(
-                        on_core_ready=_mark_core_agents_ready,
-                        startup_display=startup_display,
-                    )
-                )
-                if not (
-                    app.state.market_requested.is_set()
-                    and app.state.startup_ready.is_set()
-                ):
-                    # No demand or no core-ready callback. Use phase 2.
-                    early_markets.cancel()
+            )
             if startup_results.get("default") is False:
                 startup_display.mark_failed(
                     "Default agent failed to start",
@@ -741,7 +713,8 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 name="qwenpaw-provider-catalog-sync",
             )
 
-            # The normal pass skips any markets registered on demand.
+            # Phase 2 registers Hub providers alongside the remaining plugins.
+            # Only market consumers need to wait for the full provider list.
             plugin_configs = load_config(get_config_path()).plugins
             loaded_plugins = await plugin_loader.load_all_plugins(
                 configs=plugin_configs,

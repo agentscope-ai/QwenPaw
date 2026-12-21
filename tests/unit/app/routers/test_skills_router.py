@@ -178,13 +178,12 @@ async def test_market_install_stops_before_writes(
     key,
 ):
     app.state.market_ready = asyncio.Event()
-    app.state.market_requested = asyncio.Event()
     messages = asyncio.Queue()
     request = Request({"type": "http", "app": app}, receive=messages.get)
     body = skills_module.HubInstallRequest(bundle_url=url, provider_key=key)
     with patch.object(skills_module, "import_pool_skill_from_hub") as fetch:
         task = asyncio.create_task(handler(body, request))
-        await asyncio.wait_for(app.state.market_requested.wait(), timeout=5)
+        await asyncio.sleep(0)
         assert not task.done()
         if disconnect:
             messages.put_nowait({"type": "http.disconnect"})
@@ -201,7 +200,6 @@ async def test_market_install_stops_before_writes(
 @pytest.mark.parametrize("failed", [False, True])
 def test_direct_links_skip_market(app, client, patch_get_agent, failed):
     app.state.market_ready = asyncio.Event()
-    app.state.market_requested = asyncio.Event()
     if failed:
         app.state.market_ready.set()
         app.state.market_startup_failed = True
@@ -221,7 +219,6 @@ def test_direct_links_skip_market(app, client, patch_get_agent, failed):
         pool = client.post("/api/skills/pool/import", json=payload)
         assert pool.status_code == 200 and pool.json()["installed"]
         fetch.assert_awaited_once()
-        assert not app.state.market_requested.is_set()
 
 
 def test_start_install_registers_task_and_returns_id(
