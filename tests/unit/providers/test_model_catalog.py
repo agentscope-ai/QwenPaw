@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from qwenpaw.providers import model_catalog
+from qwenpaw.providers import model_catalog, model_resolution
 from qwenpaw.providers.model_metadata import (
     list_model_templates,
     model_metadata,
@@ -48,7 +48,7 @@ def test_packaged_catalog_snapshot() -> None:
     catalog = model_catalog.load_model_catalog()
 
     assert len(catalog) == 31
-    assert sum(len(models) for models in catalog.values()) == 295
+    assert sum(len(models) for models in catalog.values()) == 271
     assert catalog[f"dashscope"][0].id == f"qwen4-max"
     assert catalog[f"dashscope"][0].supports_image is True
     assert catalog[f"dashscope"][0].supports_video is True
@@ -75,14 +75,16 @@ def test_packaged_catalog_snapshot() -> None:
     assert catalog[f"minimax-cn"][0].supports_image is True
     assert catalog[f"minimax-cn"][0].supports_video is True
     tokenplan_ids = [model.id for model in catalog[f"aliyun-tokenplan"]]
+    assert len(tokenplan_ids) == 16
     assert tokenplan_ids[0] == f"qwen4-max"
     assert {
         f"qwen4-max",
-        f"qwen4-35b-a3b",
+        f"auto",
         f"glm-5.4",
-        f"kimi-k3.1-pro",
         f"deepseek-v4.1-flash-1214",
     } <= set(tokenplan_ids)
+    assert f"qwen4-35b-a3b" not in tokenplan_ids
+    assert f"kimi-k3.1-pro" not in tokenplan_ids
     assert f"qwen-image-2.0" not in tokenplan_ids
     assert f"qwen3.8-max-preview" not in tokenplan_ids
     recommended = {
@@ -172,25 +174,26 @@ def test_packaged_catalog_snapshot() -> None:
     assert {
         model.id: model.max_input_length
         for model in catalog[f"volcengine-cn-codingplan"]
-        if model.id in {f"deepseek-v4.1-flash-1214", f"glm-5.4", f"minimax-m4"}
+        if model.id
+        in {f"deepseek-v4.1-flash-1214", f"glm-5.4", f"kimi-k3.1-pro"}
     } == {
         f"deepseek-v4.1-flash-1214": 1_048_576,
         f"glm-5.4": 1_048_576,
-        f"minimax-m4": 1_048_576,
+        f"kimi-k3.1-pro": 1_048_576,
     }
     assert {
         model.id: model.max_input_length
         for model in catalog[f"volcengine-cn-agentplan"]
         if model.id
         in {
-            f"doubao-seed-2-2-turbo-261215",
+            f"doubao-seed-evolving",
             f"kimi-k3.1-pro",
-            f"ark-code-latest",
+            f"minimax-m4",
         }
     } == {
-        f"doubao-seed-2-2-turbo-261215": 1_048_576,
+        f"doubao-seed-evolving": 1_048_576,
         f"kimi-k3.1-pro": 1_048_576,
-        f"ark-code-latest": 262_144,
+        f"minimax-m4": 1_048_576,
     }
     assert {
         model.id: model.max_input_length for model in catalog[f"mimo"]
@@ -1033,3 +1036,98 @@ def test_update_model_metadata_skips_blank_and_surrogate_model_ids(
         model_catalog.update_model_metadata()
 
     assert cache_path.read_bytes() == before_bytes
+
+
+def test_official_plan_specs_and_unknown_defaults() -> None:
+    """Catalog specs must match official declarations and keep unknown."""
+    manager = ProviderManager()
+
+    # Aliyun Token Plan: 16 Personal+Team defaults, 8 Team-only in shard pool.
+    tokenplan = manager.get_provider(f"aliyun-tokenplan")
+    assert tokenplan is not None
+    tp_pool = {
+        m.id: m
+        for m in provider_catalog_models(
+            f"aliyun-tokenplan",
+            tokenplan.base_url,
+        )
+    }
+    assert len(tp_pool) == 24
+    assert f"kimi-k3.1-pro" in tp_pool
+    assert f"qwen4-35b-a3b" not in tp_pool
+    assert f"deepseek-v4-flash" not in tp_pool
+    q4 = tokenplan.resolve_model_info(f"qwen4-max")
+    assert q4.input_token_limit == 983_616
+    assert q4.max_output_length == 262_144
+    auto = tokenplan.resolve_model_info(f"auto")
+    assert auto.supports_image is False
+    assert auto.supports_video is False
+    assert auto.max_output_length is None
+    assert auto.context_length_source == f"default"
+
+    # DashScope: qwen4-max thinking limit; qwen4-35b-a3b keeps bounds unknown.
+    dashscope = manager.get_provider(f"dashscope")
+    assert dashscope is not None
+    assert dashscope.resolve_model_info(f"qwen4-max").input_token_limit == (
+        983_616
+    )
+    q35 = dashscope.resolve_model_info(f"qwen4-35b-a3b")
+    assert q35.effective_max_input_length == 1_000_000
+    assert q35.input_token_limit is None
+    assert q35.max_output_length is None
+
+    # Azure OpenAI: official limits and Chat Completions GPT-6 tool support.
+    azure = manager.get_provider(f"azure-openai")
+    assert azure is not None
+    sol = azure.resolve_model_info(f"gpt-6.2-sol")
+    assert sol.max_input_length == 1_050_000
+    assert sol.input_token_limit == 922_000
+    assert sol.max_output_length == 128_000
+    assert sol.supports_tool_calling is False
+    mini = azure.resolve_model_info(f"gpt-5.4-mini")
+    assert mini.max_input_length == 400_000
+    assert mini.input_token_limit == 272_000
+    assert mini.max_output_length == 128_000
+    assert mini.supports_tool_calling is True
+
+    # Kilo: paid models never marked free; gateway output limits respected.
+    kilo = manager.get_provider(f"kilo")
+    assert kilo is not None
+    assert len(kilo.models) == 11
+    lyria = model_resolution.resolve_model_info(
+        kilo,
+        ModelInfo(id=f"google/lyria-4", name=f"google/lyria-4"),
+    )
+    assert lyria.billing == f"paid"
+    assert lyria.is_free is False
+    muse = model_resolution.resolve_model_info(
+        kilo,
+        ModelInfo(
+            id=f"meta/muse-glimmer-1.5",
+            name=f"meta/muse-glimmer-1.5",
+        ),
+    )
+    assert muse.max_output_length == 943_718
+
+    # Kimi Coding Plan & Zhipu GLM-4.6V-Flash: undeclared outputs stay unknown.
+    kimi_cp = manager.get_provider(f"kimi-codingplan")
+    assert kimi_cp is not None
+    for model in kimi_cp.models:
+        assert kimi_cp.resolve_model_info(model.id).max_output_length is None
+
+    zhipu = manager.get_provider(f"zhipu-cn")
+    assert zhipu is not None
+    glm46v = model_resolution.resolve_model_info(
+        zhipu,
+        ModelInfo(id=f"glm-4.6v-flash", name=f"GLM-4.6V-Flash"),
+    )
+    assert glm46v.max_output_length is None
+    assert glm46v.is_free is True
+
+    # ModelScope: daily free quota keeps billing unknown.
+    modelscope = manager.get_provider(f"modelscope")
+    assert modelscope is not None
+    for model in modelscope.models:
+        resolved = modelscope.resolve_model_info(model.id)
+        assert resolved.billing == f"unknown"
+        assert resolved.is_free is False

@@ -78,11 +78,11 @@ from qwenpaw.providers.provider import ModelInfo, Provider
         ("MiniMax-M3", 1_000_000),
         ("MiniMax-M2.7", 204_800),
         ("MiniMax-M2.7-highspeed", 204_800),
-        # New 1M families: GPT-6, DeepSeek V4/Flash, Doubao-Seed, MiMo V2.6.
+        # New 1M families: GPT-6, DeepSeek exact API models, Doubao-Seed, MiMo.
         (f"gpt-6.3-astra", 1_050_000),
         (f"gpt-6.2-sol", 1_050_000),
-        (f"deepseek-v4.1-flash-1214", 1_000_000),
-        (f"deepseek-flash", 1_000_000),
+        (f"deepseek-v4-pro", 1_048_576),
+        (f"deepseek-flash", 1_048_576),
         (f"doubao-seed-2-2-turbo-261215", 1_048_576),
         (f"doubao-seed-evolving", 1_048_576),
         (f"mimo-v2.6-pro", 1_048_576),
@@ -168,6 +168,7 @@ def test_unknown_model_returns_none():
     assert known_context_size("") is None
     assert known_context_size(f"glm-4.5") is None
     assert known_context_size(f"glm-4.5-air") is None
+    assert known_context_size(f"deepseek-v4.1-flash-1214") is None
 
 
 def test_short_patterns_require_a_word_boundary():

@@ -19,36 +19,21 @@
       "supports_audio": false,
       "supports_tool_calling": true,
       "probe_source": "documentation",
-      "is_free": true,
+      "is_free": false,
       "source": "builtin",
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 1048576,
+      "max_input_length": 1000000,
       "max_input_length_configured": false,
-      "max_output_length": 262144,
-      "max_output_length_source": "catalog",
       "generate_kwargs": {},
       "relay_reasoning": true,
-      "billing": "free",
-      "billing_source": "catalog",
+      "billing": "unknown",
       "released_at": "2026-12-04",
       "capability_provenance": {
         "billing": {
-          "source": "documentation",
-          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        },
-        "model_card": {
-          "source": "documentation",
-          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-          "updated_at": "2026-12-21"
+          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
         }
-      },
-      "pricing": {
-        "prompt": "0",
-        "completion": "0"
       }
     },
     {
@@ -59,36 +44,21 @@
       "supports_audio": false,
       "supports_tool_calling": true,
       "probe_source": "documentation",
-      "is_free": true,
+      "is_free": false,
       "source": "builtin",
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
       "max_input_length": 1000000,
       "max_input_length_configured": false,
-      "max_output_length": 384000,
-      "max_output_length_source": "catalog",
       "generate_kwargs": {},
       "relay_reasoning": true,
-      "billing": "free",
-      "billing_source": "catalog",
+      "billing": "unknown",
       "released_at": "2026-12-14",
       "capability_provenance": {
         "billing": {
-          "source": "documentation",
-          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        },
-        "model_card": {
-          "source": "documentation",
-          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-          "updated_at": "2026-12-21"
+          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
         }
-      },
-      "pricing": {
-        "prompt": "0",
-        "completion": "0"
       }
     },
     {
@@ -99,36 +69,21 @@
       "supports_audio": false,
       "supports_tool_calling": true,
       "probe_source": "documentation",
-      "is_free": true,
+      "is_free": false,
       "source": "builtin",
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
       "max_input_length": 262144,
       "max_input_length_configured": false,
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
       "generate_kwargs": {},
       "relay_reasoning": true,
-      "billing": "free",
-      "billing_source": "catalog",
+      "billing": "unknown",
       "released_at": "2026-08-27",
       "capability_provenance": {
         "billing": {
-          "source": "documentation",
-          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        },
-        "model_card": {
-          "source": "documentation",
-          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-          "updated_at": "2026-12-21"
+          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
         }
-      },
-      "pricing": {
-        "prompt": "0",
-        "completion": "0"
       }
     },
     {
@@ -139,36 +94,21 @@
       "supports_audio": false,
       "supports_tool_calling": true,
       "probe_source": "documentation",
-      "is_free": true,
+      "is_free": false,
       "source": "builtin",
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
       "max_input_length": 1000000,
       "max_input_length_configured": false,
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
       "generate_kwargs": {},
       "relay_reasoning": true,
-      "billing": "free",
-      "billing_source": "catalog",
+      "billing": "unknown",
       "released_at": "2026-06-16",
       "capability_provenance": {
         "billing": {
-          "source": "documentation",
-          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        },
-        "model_card": {
-          "source": "documentation",
-          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-          "updated_at": "2026-12-21"
+          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
         }
-      },
-      "pricing": {
-        "prompt": "0",
-        "completion": "0"
       }
     },
     {
@@ -177,7 +117,7 @@
       "supports_image": true,
       "supports_video": true,
       "probe_source": "documentation",
-      "is_free": true,
+      "is_free": false,
       "source": "builtin",
       "availability_status": "unverified",
       "availability_retryable": true,
@@ -186,50 +126,30 @@
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
-      "billing": "free",
+      "billing": "unknown",
       "capability_provenance": {
         "billing": {
-          "source": "documentation",
-          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
         }
       },
-      "max_output_length": 65536,
-      "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_audio": false,
-      "released_at": "2026-02-23",
-      "billing_source": "catalog",
-      "pricing": {
-        "prompt": "0",
-        "completion": "0"
-      }
+      "released_at": "2026-02-23"
     },
     {
       "id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
       "name": "DeepSeek V4.1 Flash 1017",
       "max_input_length": 1000000,
-      "max_output_length": 384000,
-      "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": true,
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-10-17",
-      "is_free": true,
-      "billing": "free",
-      "billing_source": "catalog",
-      "pricing": {
-        "prompt": "0",
-        "completion": "0"
-      },
+      "is_free": false,
+      "billing": "unknown",
       "capability_provenance": {
         "billing": {
-          "source": "documentation",
-          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
         }
       }
     },
@@ -237,26 +157,16 @@
       "id": "deepseek-ai/DeepSeek-V4-Pro-0813",
       "name": "DeepSeek V4 Pro 0813",
       "max_input_length": 1000000,
-      "max_output_length": 384000,
-      "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": false,
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-08-13",
-      "is_free": true,
-      "billing": "free",
-      "billing_source": "catalog",
-      "pricing": {
-        "prompt": "0",
-        "completion": "0"
-      },
+      "is_free": false,
+      "billing": "unknown",
       "capability_provenance": {
         "billing": {
-          "source": "documentation",
-          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
         }
       }
     },
@@ -264,26 +174,16 @@
       "id": "Qwen/Qwen3.5-35B-A3B",
       "name": "Qwen3.5 35B-A3B",
       "max_input_length": 262144,
-      "max_output_length": 65536,
-      "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": true,
       "supports_audio": false,
       "supports_video": true,
       "released_at": "2026-02-23",
-      "is_free": true,
-      "billing": "free",
-      "billing_source": "catalog",
-      "pricing": {
-        "prompt": "0",
-        "completion": "0"
-      },
+      "is_free": false,
+      "billing": "unknown",
       "capability_provenance": {
         "billing": {
-          "source": "documentation",
-          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
         }
       }
     },
@@ -291,26 +191,16 @@
       "id": "Qwen/Qwen3.5-397B-A17B",
       "name": "Qwen3.5 397B-A17B",
       "max_input_length": 262144,
-      "max_output_length": 65536,
-      "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": true,
       "supports_audio": false,
       "supports_video": true,
       "released_at": "2026-02-15",
-      "is_free": true,
-      "billing": "free",
-      "billing_source": "catalog",
-      "pricing": {
-        "prompt": "0",
-        "completion": "0"
-      },
+      "is_free": false,
+      "billing": "unknown",
       "capability_provenance": {
         "billing": {
-          "source": "documentation",
-          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
         }
       }
     },
@@ -318,26 +208,16 @@
       "id": "Qwen/Qwen3.5-27B",
       "name": "Qwen3.5 27B",
       "max_input_length": 262144,
-      "max_output_length": 65536,
-      "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": true,
       "supports_audio": false,
       "supports_video": true,
       "released_at": "2026-02-23",
-      "is_free": true,
-      "billing": "free",
-      "billing_source": "catalog",
-      "pricing": {
-        "prompt": "0",
-        "completion": "0"
-      },
+      "is_free": false,
+      "billing": "unknown",
       "capability_provenance": {
         "billing": {
-          "source": "documentation",
-          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
         }
       }
     },
@@ -345,26 +225,16 @@
       "id": "Qwen/Qwen3.8-27B",
       "name": "Qwen3.8 27B",
       "max_input_length": 262144,
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": true,
       "supports_audio": false,
       "supports_video": true,
       "released_at": "2026-08-14",
-      "is_free": true,
-      "billing": "free",
-      "billing_source": "catalog",
-      "pricing": {
-        "prompt": "0",
-        "completion": "0"
-      },
+      "is_free": false,
+      "billing": "unknown",
       "capability_provenance": {
         "billing": {
-          "source": "documentation",
-          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
         }
       }
     }

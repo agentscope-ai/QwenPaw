@@ -12,8 +12,11 @@
     "gpt-5.4-nano",
     "gpt-5.2",
     "gpt-5-chat",
+    "gpt-5-mini",
+    "gpt-5-nano",
     "gpt-4.1",
     "gpt-4.1-mini",
+    "gpt-4.1-nano",
     "gpt-4o",
     "gpt-4o-mini"
   ],
@@ -24,14 +27,14 @@
       "supports_image": true,
       "supports_video": false,
       "supports_audio": false,
-      "supports_tool_calling": true,
+      "supports_tool_calling": false,
       "probe_source": "documentation",
       "is_free": false,
       "source": "builtin",
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 131072,
+      "max_input_length": 1050000,
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
@@ -40,8 +43,23 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-21"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning",
+          "updated_at": "2026-12-21",
+          "note": "Azure OpenAI provider uses Chat Completions; GPT-6 function tool calling requires the Responses API."
         }
-      }
+      },
+      "input_token_limit": 922000,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog"
     },
     {
       "id": "gpt-6-astra",
@@ -49,14 +67,14 @@
       "supports_image": true,
       "supports_video": false,
       "supports_audio": false,
-      "supports_tool_calling": true,
+      "supports_tool_calling": false,
       "probe_source": "documentation",
       "is_free": false,
       "source": "builtin",
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 131072,
+      "max_input_length": 1050000,
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
@@ -65,8 +83,23 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-21"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning",
+          "updated_at": "2026-12-21",
+          "note": "Azure OpenAI provider uses Chat Completions; GPT-6 function tool calling requires the Responses API."
         }
-      }
+      },
+      "input_token_limit": 922000,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog"
     },
     {
       "id": "gpt-6-luna",
@@ -74,14 +107,14 @@
       "supports_image": true,
       "supports_video": false,
       "supports_audio": false,
-      "supports_tool_calling": true,
+      "supports_tool_calling": false,
       "probe_source": "documentation",
       "is_free": false,
       "source": "builtin",
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 131072,
+      "max_input_length": 1050000,
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
@@ -90,8 +123,23 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-21"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning",
+          "updated_at": "2026-12-21",
+          "note": "Azure OpenAI provider uses Chat Completions; GPT-6 function tool calling requires the Responses API."
         }
-      }
+      },
+      "input_token_limit": 922000,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog"
     },
     {
       "id": "gpt-5.6-sol",
@@ -106,7 +154,7 @@
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 131072,
+      "max_input_length": 1050000,
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
@@ -115,8 +163,17 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-21"
         }
-      }
+      },
+      "input_token_limit": 922000,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog"
     },
     {
       "id": "gpt-5.4",
@@ -131,7 +188,7 @@
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 131072,
+      "max_input_length": 1050000,
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
@@ -140,8 +197,17 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-21"
         }
-      }
+      },
+      "input_token_limit": 922000,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog"
     },
     {
       "id": "gpt-5.4-mini",
@@ -156,7 +222,7 @@
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 131072,
+      "max_input_length": 400000,
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
@@ -165,8 +231,17 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-21"
         }
-      }
+      },
+      "input_token_limit": 272000,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog"
     },
     {
       "id": "gpt-5.4-nano",
@@ -181,7 +256,7 @@
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 131072,
+      "max_input_length": 400000,
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
@@ -190,8 +265,17 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-21"
         }
-      }
+      },
+      "input_token_limit": 272000,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog"
     },
     {
       "id": "gpt-5.2",
@@ -206,7 +290,7 @@
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 131072,
+      "max_input_length": 400000,
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
@@ -215,12 +299,65 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-21"
         }
-      }
+      },
+      "input_token_limit": 272000,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog"
     },
     {
       "id": "gpt-5-chat",
       "name": "GPT-5 Chat",
+      "supports_image": true,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 131072,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        }
+      }
+    },
+    {
+      "id": "gpt-5-mini",
+      "name": "GPT-5 Mini",
+      "supports_image": true,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 131072,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        }
+      }
+    },
+    {
+      "id": "gpt-5-nano",
+      "name": "GPT-5 Nano",
       "supports_image": true,
       "supports_video": true,
       "probe_source": "documentation",
@@ -265,6 +402,28 @@
     {
       "id": "gpt-4.1-mini",
       "name": "GPT-4.1 Mini",
+      "supports_image": true,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 131072,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        }
+      }
+    },
+    {
+      "id": "gpt-4.1-nano",
+      "name": "GPT-4.1 Nano",
       "supports_image": true,
       "supports_video": true,
       "probe_source": "documentation",

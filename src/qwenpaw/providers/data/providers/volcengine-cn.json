@@ -289,7 +289,7 @@
       "max_output_length_source": "catalog",
       "billing": "paid",
       "supports_tool_calling": true,
-      "supports_audio": true,
+      "supports_audio": false,
       "released_at": "2026-06-23",
       "capability_provenance": {
         "billing": {

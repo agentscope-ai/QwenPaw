@@ -276,14 +276,6 @@
       "note": "Kimi K2.5 supports image and video input"
     },
     {
-      "provider_id": "aliyun-tokenplan",
-      "model_id": "deepseek-v3.2",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-quickstart",
-      "note": "DeepSeek V3 series is text-only"
-    },
-    {
       "provider_id": "zhipu-cn",
       "model_id": "glm-5",
       "expected_image": false,
@@ -990,27 +982,11 @@
     },
     {
       "provider_id": "aliyun-tokenplan",
-      "model_id": "qwen4-35b-a3b",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-quickstart",
-      "note": "Qwen4-35B-A3B supports image and video input"
-    },
-    {
-      "provider_id": "aliyun-tokenplan",
       "model_id": "qwen3.8-flash",
       "expected_image": true,
       "expected_video": true,
       "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-quickstart",
       "note": "Qwen3.8-Flash supports image and video input"
-    },
-    {
-      "provider_id": "aliyun-tokenplan",
-      "model_id": "qwen3.8-omni-flash",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-quickstart",
-      "note": "Qwen3.8-Omni-Flash supports image, video, and audio input"
     },
     {
       "provider_id": "aliyun-tokenplan",
@@ -1054,27 +1030,11 @@
     },
     {
       "provider_id": "aliyun-tokenplan-intl",
-      "model_id": "qwen4-35b-a3b",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://help.aliyun.com/en/model-studio/token-plan-quickstart",
-      "note": "Qwen4-35B-A3B supports image and video input"
-    },
-    {
-      "provider_id": "aliyun-tokenplan-intl",
       "model_id": "qwen3.8-flash",
       "expected_image": true,
       "expected_video": true,
       "doc_url": "https://help.aliyun.com/en/model-studio/token-plan-quickstart",
       "note": "Qwen3.8-Flash supports image and video input"
-    },
-    {
-      "provider_id": "aliyun-tokenplan-intl",
-      "model_id": "qwen3.8-omni-flash",
-      "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://help.aliyun.com/en/model-studio/token-plan-quickstart",
-      "note": "Qwen3.8-Omni-Flash supports image, video, and audio input"
     },
     {
       "provider_id": "aliyun-tokenplan-intl",
@@ -1675,6 +1635,30 @@
       "expected_video": false,
       "doc_url": "https://opencode.ai/docs/zen",
       "note": "OpenCode Zen live free model checked 2026-12-21."
+    },
+    {
+      "provider_id": "aliyun-tokenplan",
+      "model_id": "auto",
+      "expected_image": false,
+      "expected_video": false,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/qwenpaw",
+      "note": "Official Token Plan table and QwenPaw guide declare text/reasoning only (supports_image=false)."
+    },
+    {
+      "provider_id": "aliyun-tokenplan-intl",
+      "model_id": "auto",
+      "expected_image": false,
+      "expected_video": false,
+      "doc_url": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+      "note": "Official Token Plan table and QwenPaw guide declare text/reasoning only (supports_image=false)."
+    },
+    {
+      "provider_id": "volcengine-cn-agentplan",
+      "model_id": "minimax-m4",
+      "expected_image": true,
+      "expected_video": false,
+      "doc_url": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+      "note": "Volcengine Agent Plan declares text and image input only for minimax-m4."
     }
   ]
 }

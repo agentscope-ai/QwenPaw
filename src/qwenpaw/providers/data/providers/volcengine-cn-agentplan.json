@@ -6,7 +6,6 @@
   "template_owner": false,
   "default_model_ids": [
     "ark-code-latest",
-    "doubao-seed-2-2-turbo-261215",
     "doubao-seed-evolving",
     "doubao-seed-2.1-pro",
     "doubao-seed-2.1-lite",
@@ -27,59 +26,25 @@
     {
       "id": "ark-code-latest",
       "name": "Ark Code Latest",
-      "supports_image": true,
-      "supports_video": false,
       "probe_source": "documentation",
       "is_free": false,
       "source": "builtin",
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_output_length": 32768,
-      "max_input_length": 262144,
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
       "billing": "paid",
-      "capability_provenance": {
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      },
-      "supports_tool_calling": true,
-      "supports_audio": false,
-      "max_output_length_source": "catalog"
-    },
-    {
-      "id": "doubao-seed-2-2-turbo-261215",
-      "name": "Doubao-Seed-2.2-Turbo",
-      "supports_image": true,
-      "supports_video": true,
-      "supports_audio": true,
-      "supports_tool_calling": true,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_input_length": 1048576,
-      "max_input_length_configured": false,
-      "max_output_length": 262144,
-      "max_output_length_source": "catalog",
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "billing": "paid",
-      "billing_source": "catalog",
-      "released_at": "2026-12-16",
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379",
-          "updated_at": "2026-12-21"
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Dynamic Auto router; context window, maximum output, and input modalities depend on the routed model at runtime."
         }
       }
     },
@@ -103,10 +68,15 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21"
         }
       },
       "supports_tool_calling": true,
-      "supports_audio": true,
+      "supports_audio": false,
       "max_output_length_source": "catalog",
       "released_at": "2026-06-23"
     },
@@ -138,7 +108,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
@@ -171,7 +141,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
@@ -231,7 +201,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
@@ -264,7 +234,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
@@ -297,7 +267,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
@@ -384,7 +354,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
@@ -417,7 +387,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       },
@@ -478,7 +448,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
@@ -511,7 +481,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
@@ -520,7 +490,7 @@
       "id": "minimax-m4",
       "name": "MiniMax-M4",
       "supports_image": true,
-      "supports_video": true,
+      "supports_video": false,
       "supports_audio": false,
       "supports_tool_calling": true,
       "probe_source": "documentation",
@@ -544,8 +514,9 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379",
-          "updated_at": "2026-12-21"
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Volcengine Agent Plan declares text and image input only."
         }
       }
     }

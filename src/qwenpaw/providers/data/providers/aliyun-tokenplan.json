@@ -6,14 +6,11 @@
   "template_owner": false,
   "default_model_ids": [
     "qwen4-max",
-    "qwen4-35b-a3b",
     "auto",
     "qwen3.8-max",
     "qwen3.8-flash",
-    "qwen3.8-omni-flash",
     "qwen3.7-plus",
     "qwen3.7-max",
-    "qwen3.6-plus",
     "qwen3.6-flash",
     "deepseek-v4.1-flash-1214",
     "deepseek-v4.1-flash-1017",
@@ -21,18 +18,9 @@
     "deepseek-v4-pro-0813",
     "deepseek-v4-pro",
     "deepseek-v4-flash-0731",
-    "deepseek-v4-flash",
-    "deepseek-v3.2",
     "glm-5.4",
     "glm-5.3",
-    "glm-5.2",
-    "glm-5.1",
-    "glm-5",
-    "kimi-k3.1-pro",
-    "kimi-k2.7-code",
-    "kimi-k2.6",
-    "kimi-k2.5",
-    "MiniMax-M2.5"
+    "glm-5.2"
   ],
   "models": [
     {
@@ -49,7 +37,7 @@
       "config_overrides": [],
       "max_input_length": 1000000,
       "max_input_length_configured": false,
-      "input_token_limit": 991808,
+      "input_token_limit": 983616,
       "input_token_limit_source": "catalog",
       "generate_kwargs": {},
       "relay_reasoning": true,
@@ -73,8 +61,9 @@
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
-          "updated_at": "2026-12-21"
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+          "updated_at": "2026-12-21",
+          "note": "Thinking mode limits (983,616 max input / 262,144 max output within 1,000,000 context window); non-thinking mode is 991,808 / 131,072."
         },
         "thinking_control": {
           "source": "documentation",
@@ -87,57 +76,18 @@
       }
     },
     {
-      "id": "qwen4-35b-a3b",
-      "name": "Qwen4 35B-A3B",
-      "supports_image": true,
-      "supports_video": true,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_input_length": 1000000,
-      "max_input_length_configured": false,
-      "input_token_limit": 991808,
-      "input_token_limit_source": "catalog",
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "max_output_length": 262144,
-      "max_output_length_source": "catalog",
-      "billing": "paid",
-      "billing_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_audio": false,
-      "released_at": "2026-12-04",
-      "capability_provenance": {
-        "model_card": {
-          "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
-          "updated_at": "2026-12-21"
-        },
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
-    },
-    {
       "id": "auto",
       "name": "Auto (Smart Router)",
-      "supports_image": true,
-      "supports_video": true,
+      "supports_image": false,
+      "supports_video": false,
       "supports_audio": false,
-      "supports_tool_calling": true,
       "probe_source": "documentation",
       "is_free": false,
       "source": "builtin",
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 1000000,
       "max_input_length_configured": false,
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
       "generate_kwargs": {},
       "relay_reasoning": true,
       "billing": "paid",
@@ -145,9 +95,9 @@
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
           "updated_at": "2026-12-21",
-          "note": "Token Plan smart model router that dynamically selects the underlying model per request."
+          "note": "Dynamic Token Plan router. Context window, output cap, and tool calling depend on the routed model; official Token Plan table and QwenPaw guide declare text/reasoning only (supports_image=false), and auto does not support tool_choice or thinking_budget."
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -206,40 +156,7 @@
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
-          "updated_at": "2026-12-21"
-        },
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
-    },
-    {
-      "id": "qwen3.8-omni-flash",
-      "name": "Qwen3.8 Omni Flash",
-      "supports_image": true,
-      "supports_video": true,
-      "supports_audio": true,
-      "supports_tool_calling": true,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_input_length": 1000000,
-      "max_input_length_configured": false,
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "billing": "paid",
-      "billing_source": "catalog",
-      "released_at": "2026-09-17",
-      "capability_provenance": {
-        "model_card": {
-          "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
           "updated_at": "2026-12-21"
         },
         "billing": {
@@ -302,33 +219,6 @@
       }
     },
     {
-      "id": "qwen3.6-plus",
-      "name": "Qwen3.6 Plus",
-      "supports_image": true,
-      "supports_video": true,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_input_length": 1000000,
-      "max_input_length_configured": false,
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "max_output_length": 65536,
-      "max_output_length_source": "catalog",
-      "billing": "paid",
-      "supports_tool_calling": true,
-      "supports_audio": false,
-      "released_at": "2026-04-02",
-      "capability_provenance": {
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
-    },
-    {
       "id": "qwen3.6-flash",
       "name": "Qwen3.6 Flash",
       "supports_image": true,
@@ -370,7 +260,7 @@
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
-      "max_output_length": 384000,
+      "max_output_length": 393216,
       "max_output_length_source": "catalog",
       "billing": "paid",
       "billing_source": "catalog",
@@ -380,7 +270,7 @@
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
           "updated_at": "2026-12-21"
         },
         "billing": {
@@ -392,7 +282,7 @@
       "id": "deepseek-v4.1-flash-1017",
       "name": "DeepSeek-V4.1 Flash 1017",
       "max_input_length": 1000000,
-      "max_output_length": 384000,
+      "max_output_length": 393216,
       "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": true,
@@ -420,7 +310,7 @@
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
-      "max_output_length": 384000,
+      "max_output_length": 393216,
       "max_output_length_source": "catalog",
       "billing": "paid",
       "billing_source": "catalog",
@@ -430,7 +320,7 @@
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
           "updated_at": "2026-12-21"
         },
         "billing": {
@@ -442,7 +332,7 @@
       "id": "deepseek-v4-pro-0813",
       "name": "DeepSeek-V4 Pro 0813",
       "max_input_length": 1000000,
-      "max_output_length": 384000,
+      "max_output_length": 393216,
       "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": false,
@@ -470,7 +360,7 @@
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
-      "max_output_length": 384000,
+      "max_output_length": 393216,
       "max_output_length_source": "catalog",
       "billing": "paid",
       "supports_tool_calling": true,
@@ -486,7 +376,7 @@
       "id": "deepseek-v4-flash-0731",
       "name": "DeepSeek-V4 Flash 0731",
       "max_input_length": 1000000,
-      "max_output_length": 384000,
+      "max_output_length": 393216,
       "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": false,
@@ -498,60 +388,6 @@
       "billing": "paid",
       "is_free": false,
       "relay_reasoning": true
-    },
-    {
-      "id": "deepseek-v4-flash",
-      "name": "DeepSeek-V4 Flash",
-      "supports_image": false,
-      "supports_video": false,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_input_length": 1000000,
-      "max_input_length_configured": false,
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "max_output_length": 384000,
-      "max_output_length_source": "catalog",
-      "billing": "paid",
-      "supports_tool_calling": true,
-      "supports_audio": false,
-      "released_at": "2026-04-24",
-      "capability_provenance": {
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
-    },
-    {
-      "id": "deepseek-v3.2",
-      "name": "DeepSeek-V3.2",
-      "supports_image": false,
-      "supports_video": false,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_input_length": 131072,
-      "max_input_length_configured": false,
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "max_output_length": 65536,
-      "max_output_length_source": "catalog",
-      "billing": "paid",
-      "supports_tool_calling": true,
-      "supports_audio": false,
-      "released_at": "2025-12-03",
-      "capability_provenance": {
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
     },
     {
       "id": "glm-5.4",
@@ -588,7 +424,7 @@
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
           "updated_at": "2026-12-21"
         },
         "billing": {
@@ -621,7 +457,7 @@
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
           "updated_at": "2026-12-21"
         },
         "billing": {
@@ -657,8 +493,41 @@
       }
     },
     {
+      "id": "qwen3.6-plus",
+      "name": "Qwen3.6 Plus (Team)",
+      "supports_image": true,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1000000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "max_output_length": 65536,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-04-02",
+      "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
+        }
+      }
+    },
+    {
       "id": "glm-5.1",
-      "name": "GLM-5.1",
+      "name": "GLM-5.1 (Team)",
       "supports_image": false,
       "supports_video": false,
       "probe_source": "documentation",
@@ -680,12 +549,18 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
         }
       }
     },
     {
       "id": "glm-5",
-      "name": "GLM-5",
+      "name": "GLM-5 (Team)",
       "supports_image": false,
       "supports_video": false,
       "probe_source": "documentation",
@@ -707,12 +582,18 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
         }
       }
     },
     {
       "id": "kimi-k3.1-pro",
-      "name": "Kimi K3.1 Pro",
+      "name": "Kimi K3.1 Pro (Team)",
       "supports_image": true,
       "supports_video": true,
       "probe_source": "documentation",
@@ -725,8 +606,6 @@
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
-      "max_output_length": 1048576,
-      "max_output_length_source": "catalog",
       "billing": "paid",
       "billing_source": "catalog",
       "supports_tool_calling": true,
@@ -745,8 +624,9 @@
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
-          "updated_at": "2026-12-21"
+          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -755,7 +635,7 @@
     },
     {
       "id": "kimi-k2.7-code",
-      "name": "Kimi K2.7 Code",
+      "name": "Kimi K2.7 Code (Team)",
       "supports_image": true,
       "supports_video": true,
       "probe_source": "documentation",
@@ -777,12 +657,18 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
         }
       }
     },
     {
       "id": "kimi-k2.6",
-      "name": "Kimi K2.6",
+      "name": "Kimi K2.6 (Team)",
       "supports_image": true,
       "supports_video": true,
       "probe_source": "documentation",
@@ -804,12 +690,18 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
         }
       }
     },
     {
       "id": "kimi-k2.5",
-      "name": "Kimi K2.5",
+      "name": "Kimi K2.5 (Team)",
       "supports_image": true,
       "supports_video": true,
       "probe_source": "documentation",
@@ -831,12 +723,18 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
         }
       }
     },
     {
       "id": "MiniMax-M2.5",
-      "name": "MiniMax M2.5",
+      "name": "MiniMax M2.5 (Team)",
       "supports_image": false,
       "supports_video": false,
       "probe_source": "documentation",
@@ -858,6 +756,12 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
         }
       }
     }

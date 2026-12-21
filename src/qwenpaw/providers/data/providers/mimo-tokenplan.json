@@ -2,7 +2,7 @@
   "api_urls": [
     "https://token-plan-cn.xiaomimimo.com/v1"
   ],
-  "remote_id": "xiaomi-token-plan-cn",
+  "remote_id": null,
   "template_owner": false,
   "default_model_ids": [
     "mimo-v2.6-pro",

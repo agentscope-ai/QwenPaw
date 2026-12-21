@@ -2,7 +2,7 @@
   "api_urls": [
     "https://api.kimi.com/coding/v1"
   ],
-  "remote_id": "kimi-code-plan-cn",
+  "remote_id": null,
   "template_owner": false,
   "default_model_ids": [
     "k3.1-pro",
@@ -36,14 +36,12 @@
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.kimi.com/code/docs/kimi-code/models.html",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
           "updated_at": "2026-12-21",
-          "note": "Maximum context is plan-dependent. K3.1 Pro defaults to high effort on Coding Plan."
+          "note": "Maximum context is plan-dependent (up to 1,048,576). K3.1 Pro defaults to high effort on Coding Plan and cannot disable thinking. Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
         }
       },
-      "released_at": "2026-10-23",
-      "max_output_length": 1048576,
-      "max_output_length_source": "catalog"
+      "released_at": "2026-10-23"
     },
     {
       "id": "k3.1-pro-highspeed",
@@ -70,14 +68,12 @@
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.kimi.com/code/docs/kimi-code/models.html",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
           "updated_at": "2026-12-21",
-          "note": "Maximum context is plan-dependent. K3.1 Pro defaults to high effort on Coding Plan."
+          "note": "Maximum context is plan-dependent (up to 1,048,576). K3.1 Pro Highspeed defaults to high effort on Coding Plan and cannot disable thinking. Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
         }
       },
-      "released_at": "2026-10-23",
-      "max_output_length": 1048576,
-      "max_output_length_source": "catalog"
+      "released_at": "2026-10-23"
     },
     {
       "id": "kimi-for-coding",
@@ -102,21 +98,28 @@
         "model_card": {
           "source": "documentation",
           "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
-          "updated_at": "2026-12-21"
+          "updated_at": "2026-12-21",
+          "note": "Backed by K2.8 Preview (up to 1,048,576 context; defaults to max effort; disabling thinking routes to K2.8 Preview without thinking). Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
         }
       },
-      "max_output_length": 32768,
-      "max_output_length_source": "catalog",
       "supports_audio": false,
       "supports_tool_calling": true,
-      "released_at": "2026-09-11"
+      "released_at": "2026-09-11",
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "low",
+          "high",
+          "max"
+        ],
+        "supports_off": true,
+        "wire": "native"
+      }
     },
     {
       "id": "kimi-for-coding-highspeed",
       "name": "Kimi for Coding Highspeed",
       "max_input_length": 262144,
-      "max_output_length": 32768,
-      "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": true,
       "supports_audio": false,
@@ -130,7 +133,8 @@
         "model_card": {
           "source": "documentation",
           "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
-          "updated_at": "2026-12-21"
+          "updated_at": "2026-12-21",
+          "note": "Backed by K2.7 Code Highspeed (up to 262,144 context; adjustable thinking effort not supported). Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."

@@ -91,9 +91,9 @@ _KNOWN_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     (f"glm-4.6v", 128_000),
     (f"glm-4.6", 200_000),
     (f"glm-4.5v", 64_000),
-    # --- DeepSeek -----------------------------------------------------------
-    (f"deepseek-v4", 1_000_000),
-    (f"deepseek-flash", 1_000_000),
+    # --- DeepSeek (official List Models API) -------------------------------
+    (f"deepseek-v4-pro", 1_048_576),
+    (f"deepseek-flash", 1_048_576),
     # --- Volcengine Doubao-Seed ---------------------------------------------
     (f"doubao-seed-evolving", 1_048_576),
     (f"doubao-seed-2-2", 1_048_576),

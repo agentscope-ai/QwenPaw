@@ -2,7 +2,7 @@
   "api_urls": [
     "https://api.xiaomimimo.com/v1"
   ],
-  "remote_id": "xiaomi",
+  "remote_id": null,
   "template_owner": true,
   "default_model_ids": [
     "mimo-v2.6-pro",

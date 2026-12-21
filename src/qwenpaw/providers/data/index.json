@@ -24,7 +24,7 @@
     },
     "modelscope": {
       "path": "providers/modelscope.json",
-      "sha256": "6983b71bbeacd4f04c95f021e27463ff305ddd9d165cf437990bc1fffc86bf32",
+      "sha256": "af775b9cb67dfa0df71131786cc1fccb828d07bdd6dba3a9913ec7793eaeaec9",
       "api_urls": [
         "https://api-inference.modelscope.cn/v1"
       ],
@@ -50,36 +50,21 @@
             "supports_audio": false,
             "supports_tool_calling": true,
             "probe_source": "documentation",
-            "is_free": true,
+            "is_free": false,
             "source": "builtin",
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 1048576,
+            "max_input_length": 1000000,
             "max_input_length_configured": false,
-            "max_output_length": 262144,
-            "max_output_length_source": "catalog",
             "generate_kwargs": {},
             "relay_reasoning": true,
-            "billing": "free",
-            "billing_source": "catalog",
+            "billing": "unknown",
             "released_at": "2026-12-04",
             "capability_provenance": {
               "billing": {
-                "source": "documentation",
-                "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-                "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              },
-              "model_card": {
-                "source": "documentation",
-                "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-                "updated_at": "2026-12-21"
+                "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
               }
-            },
-            "pricing": {
-              "prompt": "0",
-              "completion": "0"
             }
           },
           {
@@ -90,36 +75,21 @@
             "supports_audio": false,
             "supports_tool_calling": true,
             "probe_source": "documentation",
-            "is_free": true,
+            "is_free": false,
             "source": "builtin",
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
             "max_input_length": 1000000,
             "max_input_length_configured": false,
-            "max_output_length": 384000,
-            "max_output_length_source": "catalog",
             "generate_kwargs": {},
             "relay_reasoning": true,
-            "billing": "free",
-            "billing_source": "catalog",
+            "billing": "unknown",
             "released_at": "2026-12-14",
             "capability_provenance": {
               "billing": {
-                "source": "documentation",
-                "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-                "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              },
-              "model_card": {
-                "source": "documentation",
-                "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-                "updated_at": "2026-12-21"
+                "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
               }
-            },
-            "pricing": {
-              "prompt": "0",
-              "completion": "0"
             }
           },
           {
@@ -130,36 +100,21 @@
             "supports_audio": false,
             "supports_tool_calling": true,
             "probe_source": "documentation",
-            "is_free": true,
+            "is_free": false,
             "source": "builtin",
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
             "max_input_length": 262144,
             "max_input_length_configured": false,
-            "max_output_length": 131072,
-            "max_output_length_source": "catalog",
             "generate_kwargs": {},
             "relay_reasoning": true,
-            "billing": "free",
-            "billing_source": "catalog",
+            "billing": "unknown",
             "released_at": "2026-08-27",
             "capability_provenance": {
               "billing": {
-                "source": "documentation",
-                "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-                "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              },
-              "model_card": {
-                "source": "documentation",
-                "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-                "updated_at": "2026-12-21"
+                "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
               }
-            },
-            "pricing": {
-              "prompt": "0",
-              "completion": "0"
             }
           },
           {
@@ -170,57 +125,30 @@
             "supports_audio": false,
             "supports_tool_calling": true,
             "probe_source": "documentation",
-            "is_free": true,
+            "is_free": false,
             "source": "builtin",
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
             "max_input_length": 1000000,
             "max_input_length_configured": false,
-            "max_output_length": 131072,
-            "max_output_length_source": "catalog",
             "generate_kwargs": {},
             "relay_reasoning": true,
-            "billing": "free",
-            "billing_source": "catalog",
+            "billing": "unknown",
             "released_at": "2026-06-16",
             "capability_provenance": {
               "billing": {
-                "source": "documentation",
-                "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-                "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              },
-              "model_card": {
-                "source": "documentation",
-                "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
-                "updated_at": "2026-12-21"
+                "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
               }
-            },
-            "pricing": {
-              "prompt": "0",
-              "completion": "0"
             }
           }
         ]
       },
-      "free_model_ids": [
-        "Qwen/Qwen4-35B-A3B",
-        "deepseek-ai/DeepSeek-V4.1-Flash-1214",
-        "Qwen/Qwen3.8-Flash-Next",
-        "ZhipuAI/GLM-5.2",
-        "Qwen/Qwen3.5-122B-A10B",
-        "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-        "deepseek-ai/DeepSeek-V4-Pro-0813",
-        "Qwen/Qwen3.5-35B-A3B",
-        "Qwen/Qwen3.5-397B-A17B",
-        "Qwen/Qwen3.5-27B",
-        "Qwen/Qwen3.8-27B"
-      ]
+      "free_model_ids": []
     },
     "dashscope": {
       "path": "providers/dashscope.json",
-      "sha256": "110b756d1f7eed3f4d2be82c78a61a55cc7f8cadd671143e953371016e0be743",
+      "sha256": "3e0186bd77528bba4cbd40d5a734d79bb16f6ae52dadfeea1b6496caaad83aa6",
       "api_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
       ],
@@ -330,7 +258,7 @@
             "config_overrides": [],
             "max_input_length": 1000000,
             "max_input_length_configured": false,
-            "input_token_limit": 991808,
+            "input_token_limit": 983616,
             "input_token_limit_source": "catalog",
             "generate_kwargs": {},
             "relay_reasoning": false,
@@ -361,8 +289,9 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/models",
-                "updated_at": "2026-12-21"
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+                "updated_at": "2026-12-21",
+                "note": "Thinking mode limits (983,616 max input / 262,144 max output within 1,000,000 context window); non-thinking mode is 991,808 / 131,072."
               },
               "thinking_control": {
                 "source": "documentation",
@@ -387,13 +316,9 @@
             "config_overrides": [],
             "max_input_length": 1000000,
             "max_input_length_configured": false,
-            "input_token_limit": 991808,
-            "input_token_limit_source": "catalog",
             "generate_kwargs": {},
             "relay_reasoning": false,
             "thinking_enabled": true,
-            "max_output_length": 262144,
-            "max_output_length_source": "catalog",
             "billing": "paid",
             "billing_source": "catalog",
             "supports_tool_calling": true,
@@ -402,8 +327,9 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/models",
-                "updated_at": "2026-12-21"
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+                "updated_at": "2026-12-21",
+                "note": "Official doc declares 1,000,000 context window and approximate mode-dependent bounds (991K/128K non-thinking, 983K/256K thinking) without exact integer limits; input_token_limit and max_output_length are left unknown."
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -670,7 +596,7 @@
               "high",
               "max"
             ],
-            "max_output_length": 384000,
+            "max_output_length": 393216,
             "max_output_length_source": "catalog",
             "billing": "paid",
             "supports_tool_calling": true,
@@ -767,8 +693,6 @@
               "high",
               "max"
             ],
-            "max_output_length": 1048576,
-            "max_output_length_source": "catalog",
             "billing": "paid",
             "billing_source": "catalog",
             "supports_tool_calling": true,
@@ -799,8 +723,6 @@
             "id": "kimi/kimi-k3.1-pro-highspeed",
             "name": "Kimi K3.1 Pro Highspeed",
             "max_input_length": 1048576,
-            "max_output_length": 1048576,
-            "max_output_length_source": "catalog",
             "supports_tool_calling": true,
             "supports_image": true,
             "supports_audio": false,
@@ -859,8 +781,6 @@
             "billing": "paid",
             "is_free": false,
             "released_at": "2026-12-01",
-            "input_token_limit": 1048576,
-            "input_token_limit_source": "catalog",
             "probe_source": "documentation",
             "source": "builtin",
             "relay_reasoning": false
@@ -1338,7 +1258,7 @@
     },
     "aliyun-tokenplan": {
       "path": "providers/aliyun-tokenplan.json",
-      "sha256": "39135035f9ad78b8d3d67ea707b04c37ff8821e881175ba3fd1b683bea1d3f2e",
+      "sha256": "618b3956f6b5f8b7b636beb2201939e4a07fd14936f8a1105c06f9e4ff052171",
       "api_urls": [
         "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
       ],
@@ -1351,14 +1271,11 @@
         "template_owner": false,
         "default_model_ids": [
           "qwen4-max",
-          "qwen4-35b-a3b",
           "auto",
           "qwen3.8-max",
           "qwen3.8-flash",
-          "qwen3.8-omni-flash",
           "qwen3.7-plus",
           "qwen3.7-max",
-          "qwen3.6-plus",
           "qwen3.6-flash",
           "deepseek-v4.1-flash-1214",
           "deepseek-v4.1-flash-1017",
@@ -1366,18 +1283,9 @@
           "deepseek-v4-pro-0813",
           "deepseek-v4-pro",
           "deepseek-v4-flash-0731",
-          "deepseek-v4-flash",
-          "deepseek-v3.2",
           "glm-5.4",
           "glm-5.3",
-          "glm-5.2",
-          "glm-5.1",
-          "glm-5",
-          "kimi-k3.1-pro",
-          "kimi-k2.7-code",
-          "kimi-k2.6",
-          "kimi-k2.5",
-          "MiniMax-M2.5"
+          "glm-5.2"
         ],
         "models": [
           {
@@ -1394,7 +1302,7 @@
             "config_overrides": [],
             "max_input_length": 1000000,
             "max_input_length_configured": false,
-            "input_token_limit": 991808,
+            "input_token_limit": 983616,
             "input_token_limit_source": "catalog",
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -1418,8 +1326,9 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
-                "updated_at": "2026-12-21"
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+                "updated_at": "2026-12-21",
+                "note": "Thinking mode limits (983,616 max input / 262,144 max output within 1,000,000 context window); non-thinking mode is 991,808 / 131,072."
               },
               "thinking_control": {
                 "source": "documentation",
@@ -1432,57 +1341,18 @@
             }
           },
           {
-            "id": "qwen4-35b-a3b",
-            "name": "Qwen4 35B-A3B",
-            "supports_image": true,
-            "supports_video": true,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 1000000,
-            "max_input_length_configured": false,
-            "input_token_limit": 991808,
-            "input_token_limit_source": "catalog",
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length": 262144,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "billing_source": "catalog",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-12-04",
-            "capability_provenance": {
-              "model_card": {
-                "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
-                "updated_at": "2026-12-21"
-              },
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
             "id": "auto",
             "name": "Auto (Smart Router)",
-            "supports_image": true,
-            "supports_video": true,
+            "supports_image": false,
+            "supports_video": false,
             "supports_audio": false,
-            "supports_tool_calling": true,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 1000000,
             "max_input_length_configured": false,
-            "max_output_length": 131072,
-            "max_output_length_source": "catalog",
             "generate_kwargs": {},
             "relay_reasoning": true,
             "billing": "paid",
@@ -1490,9 +1360,9 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
-                "note": "Token Plan smart model router that dynamically selects the underlying model per request."
+                "note": "Dynamic Token Plan router. Context window, output cap, and tool calling depend on the routed model; official Token Plan table and QwenPaw guide declare text/reasoning only (supports_image=false), and auto does not support tool_choice or thinking_budget."
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -1551,40 +1421,7 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
-                "updated_at": "2026-12-21"
-              },
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "qwen3.8-omni-flash",
-            "name": "Qwen3.8 Omni Flash",
-            "supports_image": true,
-            "supports_video": true,
-            "supports_audio": true,
-            "supports_tool_calling": true,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 1000000,
-            "max_input_length_configured": false,
-            "max_output_length": 131072,
-            "max_output_length_source": "catalog",
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "billing": "paid",
-            "billing_source": "catalog",
-            "released_at": "2026-09-17",
-            "capability_provenance": {
-              "model_card": {
-                "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21"
               },
               "billing": {
@@ -1647,33 +1484,6 @@
             }
           },
           {
-            "id": "qwen3.6-plus",
-            "name": "Qwen3.6 Plus",
-            "supports_image": true,
-            "supports_video": true,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 1000000,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length": 65536,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-04-02",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
             "id": "qwen3.6-flash",
             "name": "Qwen3.6 Flash",
             "supports_image": true,
@@ -1715,7 +1525,7 @@
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
-            "max_output_length": 384000,
+            "max_output_length": 393216,
             "max_output_length_source": "catalog",
             "billing": "paid",
             "billing_source": "catalog",
@@ -1725,7 +1535,7 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21"
               },
               "billing": {
@@ -1737,7 +1547,7 @@
             "id": "deepseek-v4.1-flash-1017",
             "name": "DeepSeek-V4.1 Flash 1017",
             "max_input_length": 1000000,
-            "max_output_length": 384000,
+            "max_output_length": 393216,
             "max_output_length_source": "catalog",
             "supports_tool_calling": true,
             "supports_image": true,
@@ -1765,7 +1575,7 @@
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
-            "max_output_length": 384000,
+            "max_output_length": 393216,
             "max_output_length_source": "catalog",
             "billing": "paid",
             "billing_source": "catalog",
@@ -1775,7 +1585,7 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21"
               },
               "billing": {
@@ -1787,7 +1597,7 @@
             "id": "deepseek-v4-pro-0813",
             "name": "DeepSeek-V4 Pro 0813",
             "max_input_length": 1000000,
-            "max_output_length": 384000,
+            "max_output_length": 393216,
             "max_output_length_source": "catalog",
             "supports_tool_calling": true,
             "supports_image": false,
@@ -1815,7 +1625,7 @@
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
-            "max_output_length": 384000,
+            "max_output_length": 393216,
             "max_output_length_source": "catalog",
             "billing": "paid",
             "supports_tool_calling": true,
@@ -1831,7 +1641,7 @@
             "id": "deepseek-v4-flash-0731",
             "name": "DeepSeek-V4 Flash 0731",
             "max_input_length": 1000000,
-            "max_output_length": 384000,
+            "max_output_length": 393216,
             "max_output_length_source": "catalog",
             "supports_tool_calling": true,
             "supports_image": false,
@@ -1843,60 +1653,6 @@
             "billing": "paid",
             "is_free": false,
             "relay_reasoning": true
-          },
-          {
-            "id": "deepseek-v4-flash",
-            "name": "DeepSeek-V4 Flash",
-            "supports_image": false,
-            "supports_video": false,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 1000000,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length": 384000,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-04-24",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "deepseek-v3.2",
-            "name": "DeepSeek-V3.2",
-            "supports_image": false,
-            "supports_video": false,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 131072,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length": 65536,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2025-12-03",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
           },
           {
             "id": "glm-5.4",
@@ -1933,7 +1689,7 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21"
               },
               "billing": {
@@ -1966,7 +1722,7 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21"
               },
               "billing": {
@@ -1995,211 +1751,6 @@
             "supports_tool_calling": true,
             "supports_audio": false,
             "released_at": "2026-06-13",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "glm-5.1",
-            "name": "GLM-5.1",
-            "supports_image": false,
-            "supports_video": false,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 202752,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length": 128000,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-04-07",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "glm-5",
-            "name": "GLM-5",
-            "supports_image": false,
-            "supports_video": false,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 202752,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length": 16384,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-02-12",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "kimi-k3.1-pro",
-            "name": "Kimi K3.1 Pro",
-            "supports_image": true,
-            "supports_video": true,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 1048576,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length": 1048576,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "billing_source": "catalog",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-10-23",
-            "thinking_control": {
-              "kind": "effort",
-              "efforts": [
-                "low",
-                "high",
-                "max"
-              ],
-              "supports_off": false,
-              "wire": "native"
-            },
-            "capability_provenance": {
-              "model_card": {
-                "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
-                "updated_at": "2026-12-21"
-              },
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "kimi-k2.7-code",
-            "name": "Kimi K2.7 Code",
-            "supports_image": true,
-            "supports_video": true,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_output_length": 32768,
-            "max_input_length": 262144,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-06-12",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "kimi-k2.6",
-            "name": "Kimi K2.6",
-            "supports_image": true,
-            "supports_video": true,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_output_length": 32768,
-            "max_input_length": 262144,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-04-21",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "kimi-k2.5",
-            "name": "Kimi K2.5",
-            "supports_image": true,
-            "supports_video": true,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_output_length": 32768,
-            "max_input_length": 262144,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-01",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "MiniMax-M2.5",
-            "name": "MiniMax M2.5",
-            "supports_image": false,
-            "supports_video": false,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 196608,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length": 32768,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-02-12",
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -2212,7 +1763,7 @@
     },
     "aliyun-tokenplan-intl": {
       "path": "providers/aliyun-tokenplan-intl.json",
-      "sha256": "13453cf3f7e10c6a8d71fa9ca848758fec30dd7fd98059d6fd55657caa78232c",
+      "sha256": "48324757aa6b2c2aa977f401100f672b578a8c48fd4674df6a5ddb70f8d11c45",
       "api_urls": [
         "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
       ],
@@ -2225,14 +1776,11 @@
         "template_owner": false,
         "default_model_ids": [
           "qwen4-max",
-          "qwen4-35b-a3b",
           "auto",
           "qwen3.8-max",
           "qwen3.8-flash",
-          "qwen3.8-omni-flash",
           "qwen3.7-plus",
           "qwen3.7-max",
-          "qwen3.6-plus",
           "qwen3.6-flash",
           "deepseek-v4.1-flash-1214",
           "deepseek-v4.1-flash-1017",
@@ -2240,18 +1788,9 @@
           "deepseek-v4-pro-0813",
           "deepseek-v4-pro",
           "deepseek-v4-flash-0731",
-          "deepseek-v4-flash",
-          "deepseek-v3.2",
           "glm-5.4",
           "glm-5.3",
-          "glm-5.2",
-          "glm-5.1",
-          "glm-5",
-          "kimi-k3.1-pro",
-          "kimi-k2.7-code",
-          "kimi-k2.6",
-          "kimi-k2.5",
-          "MiniMax-M2.5"
+          "glm-5.2"
         ],
         "models": [
           {
@@ -2268,7 +1807,7 @@
             "config_overrides": [],
             "max_input_length": 1000000,
             "max_input_length_configured": false,
-            "input_token_limit": 991808,
+            "input_token_limit": 983616,
             "input_token_limit_source": "catalog",
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -2292,8 +1831,9 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
-                "updated_at": "2026-12-21"
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+                "updated_at": "2026-12-21",
+                "note": "Thinking mode limits (983,616 max input / 262,144 max output within 1,000,000 context window); non-thinking mode is 991,808 / 131,072."
               },
               "thinking_control": {
                 "source": "documentation",
@@ -2306,57 +1846,18 @@
             }
           },
           {
-            "id": "qwen4-35b-a3b",
-            "name": "Qwen4 35B-A3B",
-            "supports_image": true,
-            "supports_video": true,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 1000000,
-            "max_input_length_configured": false,
-            "input_token_limit": 991808,
-            "input_token_limit_source": "catalog",
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length": 262144,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "billing_source": "catalog",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-12-04",
-            "capability_provenance": {
-              "model_card": {
-                "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
-                "updated_at": "2026-12-21"
-              },
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
             "id": "auto",
             "name": "Auto (Smart Router)",
-            "supports_image": true,
-            "supports_video": true,
+            "supports_image": false,
+            "supports_video": false,
             "supports_audio": false,
-            "supports_tool_calling": true,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 1000000,
             "max_input_length_configured": false,
-            "max_output_length": 131072,
-            "max_output_length_source": "catalog",
             "generate_kwargs": {},
             "relay_reasoning": true,
             "billing": "paid",
@@ -2364,9 +1865,9 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
-                "note": "Token Plan smart model router that dynamically selects the underlying model per request."
+                "note": "Dynamic Token Plan router. Context window, output cap, and tool calling depend on the routed model; official Token Plan table and QwenPaw guide declare text/reasoning only (supports_image=false), and auto does not support tool_choice or thinking_budget."
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -2425,40 +1926,7 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
-                "updated_at": "2026-12-21"
-              },
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "qwen3.8-omni-flash",
-            "name": "Qwen3.8 Omni Flash",
-            "supports_image": true,
-            "supports_video": true,
-            "supports_audio": true,
-            "supports_tool_calling": true,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 1000000,
-            "max_input_length_configured": false,
-            "max_output_length": 131072,
-            "max_output_length_source": "catalog",
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "billing": "paid",
-            "billing_source": "catalog",
-            "released_at": "2026-09-17",
-            "capability_provenance": {
-              "model_card": {
-                "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21"
               },
               "billing": {
@@ -2521,33 +1989,6 @@
             }
           },
           {
-            "id": "qwen3.6-plus",
-            "name": "Qwen3.6 Plus",
-            "supports_image": true,
-            "supports_video": true,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 1000000,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length": 65536,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-04-02",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
             "id": "qwen3.6-flash",
             "name": "Qwen3.6 Flash",
             "supports_image": true,
@@ -2589,7 +2030,7 @@
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
-            "max_output_length": 384000,
+            "max_output_length": 393216,
             "max_output_length_source": "catalog",
             "billing": "paid",
             "billing_source": "catalog",
@@ -2599,7 +2040,7 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21"
               },
               "billing": {
@@ -2611,7 +2052,7 @@
             "id": "deepseek-v4.1-flash-1017",
             "name": "DeepSeek-V4.1 Flash 1017",
             "max_input_length": 1000000,
-            "max_output_length": 384000,
+            "max_output_length": 393216,
             "max_output_length_source": "catalog",
             "supports_tool_calling": true,
             "supports_image": true,
@@ -2639,7 +2080,7 @@
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
-            "max_output_length": 384000,
+            "max_output_length": 393216,
             "max_output_length_source": "catalog",
             "billing": "paid",
             "billing_source": "catalog",
@@ -2649,7 +2090,7 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21"
               },
               "billing": {
@@ -2661,7 +2102,7 @@
             "id": "deepseek-v4-pro-0813",
             "name": "DeepSeek-V4 Pro 0813",
             "max_input_length": 1000000,
-            "max_output_length": 384000,
+            "max_output_length": 393216,
             "max_output_length_source": "catalog",
             "supports_tool_calling": true,
             "supports_image": false,
@@ -2689,7 +2130,7 @@
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
-            "max_output_length": 384000,
+            "max_output_length": 393216,
             "max_output_length_source": "catalog",
             "billing": "paid",
             "supports_tool_calling": true,
@@ -2705,7 +2146,7 @@
             "id": "deepseek-v4-flash-0731",
             "name": "DeepSeek-V4 Flash 0731",
             "max_input_length": 1000000,
-            "max_output_length": 384000,
+            "max_output_length": 393216,
             "max_output_length_source": "catalog",
             "supports_tool_calling": true,
             "supports_image": false,
@@ -2717,60 +2158,6 @@
             "billing": "paid",
             "is_free": false,
             "relay_reasoning": true
-          },
-          {
-            "id": "deepseek-v4-flash",
-            "name": "DeepSeek-V4 Flash",
-            "supports_image": false,
-            "supports_video": false,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 1000000,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length": 384000,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-04-24",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "deepseek-v3.2",
-            "name": "DeepSeek-V3.2",
-            "supports_image": false,
-            "supports_video": false,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 131072,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length": 65536,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2025-12-03",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
           },
           {
             "id": "glm-5.4",
@@ -2807,7 +2194,7 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21"
               },
               "billing": {
@@ -2840,7 +2227,7 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21"
               },
               "billing": {
@@ -2869,211 +2256,6 @@
             "supports_tool_calling": true,
             "supports_audio": false,
             "released_at": "2026-06-13",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "glm-5.1",
-            "name": "GLM-5.1",
-            "supports_image": false,
-            "supports_video": false,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 202752,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length": 128000,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-04-07",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "glm-5",
-            "name": "GLM-5",
-            "supports_image": false,
-            "supports_video": false,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 202752,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length": 16384,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-02-12",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "kimi-k3.1-pro",
-            "name": "Kimi K3.1 Pro",
-            "supports_image": true,
-            "supports_video": true,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 1048576,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length": 1048576,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "billing_source": "catalog",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-10-23",
-            "thinking_control": {
-              "kind": "effort",
-              "efforts": [
-                "low",
-                "high",
-                "max"
-              ],
-              "supports_off": false,
-              "wire": "native"
-            },
-            "capability_provenance": {
-              "model_card": {
-                "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-overview",
-                "updated_at": "2026-12-21"
-              },
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "kimi-k2.7-code",
-            "name": "Kimi K2.7 Code",
-            "supports_image": true,
-            "supports_video": true,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_output_length": 32768,
-            "max_input_length": 262144,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-06-12",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "kimi-k2.6",
-            "name": "Kimi K2.6",
-            "supports_image": true,
-            "supports_video": true,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_output_length": 32768,
-            "max_input_length": 262144,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-04-21",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "kimi-k2.5",
-            "name": "Kimi K2.5",
-            "supports_image": true,
-            "supports_video": true,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_output_length": 32768,
-            "max_input_length": 262144,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-01",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "MiniMax-M2.5",
-            "name": "MiniMax M2.5",
-            "supports_image": false,
-            "supports_video": false,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 196608,
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "max_output_length": 32768,
-            "max_output_length_source": "catalog",
-            "billing": "paid",
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "released_at": "2026-02-12",
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -3549,7 +2731,7 @@
     },
     "kilo": {
       "path": "providers/kilo.json",
-      "sha256": "c463d8a1a8062104332827a2a7cffbc0871b44a4a3684ce2386c9a8de714cc64",
+      "sha256": "9350eb276e57924fac0f1b238548626659a68ae648c4e0302567fe5c11bdcb71",
       "api_urls": [
         "https://api.kilo.ai/api/gateway"
       ],
@@ -3571,8 +2753,7 @@
           "recursive/flint-v1.1:free",
           "scaledown/toolcall:free",
           "scaledown/toolcall-fast:free",
-          "liquid/lfm-3-1.7b:free",
-          "upstage/solar-mini-4-5-free"
+          "liquid/lfm-3-1.7b:free"
         ],
         "models": [
           {
@@ -3580,32 +2761,38 @@
             "name": "Kilo Auto (Free Router)",
             "supports_image": false,
             "supports_video": false,
-            "supports_audio": false,
-            "supports_tool_calling": true,
-            "max_input_length": 256000,
-            "max_output_length": 32768,
-            "max_output_length_source": "catalog",
-            "released_at": "1970-01-01",
             "probe_source": "documentation",
             "is_free": true,
             "source": "builtin",
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
+            "max_input_length": 256000,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
+            "max_output_length": 10000,
+            "max_output_length_source": "catalog",
             "billing": "free",
+            "supports_tool_calling": true,
+            "supports_audio": false,
+            "released_at": "1970-01-01",
             "billing_source": "catalog",
             "pricing": {
               "prompt": "0",
-              "completion": "0"
+              "completion": "0",
+              "input_cache_read": "0",
+              "input_cache_write": "0",
+              "request": "0",
+              "image": "0",
+              "web_search": "0",
+              "internal_reasoning": "0"
             },
             "capability_provenance": {
               "billing": {
                 "source": "documentation",
                 "reference": "https://api.kilo.ai/api/gateway/models",
-                "updated_at": "2026-12-21",
+                "updated_at": "2026-09-20",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
             }
@@ -3640,7 +2827,7 @@
               "billing": {
                 "source": "documentation",
                 "reference": "https://api.kilo.ai/api/gateway/models",
-                "updated_at": "2026-12-21",
+                "updated_at": "2026-09-20",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
             }
@@ -3675,7 +2862,7 @@
               "billing": {
                 "source": "documentation",
                 "reference": "https://api.kilo.ai/api/gateway/models",
-                "updated_at": "2026-12-21",
+                "updated_at": "2026-09-20",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
             }
@@ -3710,8 +2897,8 @@
               "billing": {
                 "source": "documentation",
                 "reference": "https://api.kilo.ai/api/gateway/models",
-                "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "updated_at": "2026-10-26",
+                "note": "Manual inventory snapshot; live provider pricing takes precedence."
               }
             }
           },
@@ -3745,7 +2932,7 @@
               "billing": {
                 "source": "documentation",
                 "reference": "https://api.kilo.ai/api/gateway/models",
-                "updated_at": "2026-12-21",
+                "updated_at": "2026-09-20",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
             }
@@ -3780,7 +2967,7 @@
               "billing": {
                 "source": "documentation",
                 "reference": "https://api.kilo.ai/api/gateway/models",
-                "updated_at": "2026-12-21",
+                "updated_at": "2026-09-20",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
             }
@@ -3813,10 +3000,10 @@
             },
             "capability_provenance": {
               "billing": {
-                "source": "documentation",
-                "reference": "https://api.kilo.ai/api/gateway/models",
+                "source": "catalog",
+                "reference": "https://openrouter.ai/api/v1/models",
                 "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "note": "Verified zero pricing via upstream OpenRouter catalog; live Kilo Gateway pricing takes precedence."
               }
             }
           },
@@ -3848,10 +3035,10 @@
             },
             "capability_provenance": {
               "billing": {
-                "source": "documentation",
-                "reference": "https://api.kilo.ai/api/gateway/models",
+                "source": "catalog",
+                "reference": "https://openrouter.ai/api/v1/models",
                 "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "note": "Verified zero pricing via upstream OpenRouter catalog; live Kilo Gateway pricing takes precedence."
               }
             }
           },
@@ -3883,10 +3070,10 @@
             },
             "capability_provenance": {
               "billing": {
-                "source": "documentation",
-                "reference": "https://api.kilo.ai/api/gateway/models",
+                "source": "catalog",
+                "reference": "https://openrouter.ai/api/v1/models",
                 "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "note": "Verified zero pricing via upstream OpenRouter catalog; live Kilo Gateway pricing takes precedence."
               }
             }
           },
@@ -3918,10 +3105,10 @@
             },
             "capability_provenance": {
               "billing": {
-                "source": "documentation",
-                "reference": "https://api.kilo.ai/api/gateway/models",
+                "source": "catalog",
+                "reference": "https://openrouter.ai/api/v1/models",
                 "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "note": "Verified zero pricing via upstream OpenRouter catalog; live Kilo Gateway pricing takes precedence."
               }
             }
           },
@@ -3953,45 +3140,10 @@
             },
             "capability_provenance": {
               "billing": {
-                "source": "documentation",
-                "reference": "https://api.kilo.ai/api/gateway/models",
+                "source": "catalog",
+                "reference": "https://openrouter.ai/api/v1/models",
                 "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "upstage/solar-mini-4-5-free",
-            "name": "Solar Mini 4.5 (Free)",
-            "supports_image": false,
-            "supports_video": false,
-            "supports_audio": false,
-            "supports_tool_calling": true,
-            "max_input_length": 524288,
-            "max_output_length": 131072,
-            "max_output_length_source": "catalog",
-            "released_at": "2026-12-03",
-            "probe_source": "documentation",
-            "is_free": true,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "billing": "free",
-            "billing_source": "catalog",
-            "pricing": {
-              "prompt": "0",
-              "completion": "0"
-            },
-            "capability_provenance": {
-              "billing": {
-                "source": "documentation",
-                "reference": "https://api.kilo.ai/api/gateway/models",
-                "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "note": "Verified zero pricing via upstream OpenRouter catalog; live Kilo Gateway pricing takes precedence."
               }
             }
           }
@@ -4009,14 +3161,6 @@
         "scaledown/toolcall:free",
         "scaledown/toolcall-fast:free",
         "liquid/lfm-3-1.7b:free",
-        "upstage/solar-mini-4-5-free",
-        "google/lyria-3-clip-preview",
-        "google/lyria-3-pro-preview",
-        "google/lyria-4",
-        "recursive/flint-v1.1",
-        "scaledown/toolcall",
-        "stealth/glyph-cluster",
-        "subquadratic/subq-savant-1.4",
         "~recursive/flint-latest:free"
       ]
     },
@@ -7685,7 +6829,7 @@
     },
     "azure-openai": {
       "path": "providers/azure-openai.json",
-      "sha256": "da9b18dd22f8c3452b8aff29d475ff3812e57f8c30bd65f5b655ba0c9b52b322",
+      "sha256": "c488bfac96f9649ef90c17a8a4e315621cfd4528c36b1456e4d61509fd1fafb4",
       "api_urls": [],
       "templates": [],
       "defaults": {
@@ -7702,8 +6846,11 @@
           "gpt-5.4-nano",
           "gpt-5.2",
           "gpt-5-chat",
+          "gpt-5-mini",
+          "gpt-5-nano",
           "gpt-4.1",
           "gpt-4.1-mini",
+          "gpt-4.1-nano",
           "gpt-4o",
           "gpt-4o-mini"
         ],
@@ -7714,14 +6861,14 @@
             "supports_image": true,
             "supports_video": false,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": false,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
+            "max_input_length": 1050000,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -7730,8 +6877,23 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "model_card": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-21"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning",
+                "updated_at": "2026-12-21",
+                "note": "Azure OpenAI provider uses Chat Completions; GPT-6 function tool calling requires the Responses API."
               }
-            }
+            },
+            "input_token_limit": 922000,
+            "input_token_limit_source": "catalog",
+            "max_output_length": 128000,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "gpt-6-astra",
@@ -7739,14 +6901,14 @@
             "supports_image": true,
             "supports_video": false,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": false,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
+            "max_input_length": 1050000,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -7755,8 +6917,23 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "model_card": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-21"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning",
+                "updated_at": "2026-12-21",
+                "note": "Azure OpenAI provider uses Chat Completions; GPT-6 function tool calling requires the Responses API."
               }
-            }
+            },
+            "input_token_limit": 922000,
+            "input_token_limit_source": "catalog",
+            "max_output_length": 128000,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "gpt-6-luna",
@@ -7764,14 +6941,14 @@
             "supports_image": true,
             "supports_video": false,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": false,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
+            "max_input_length": 1050000,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -7780,8 +6957,23 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "model_card": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-21"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning",
+                "updated_at": "2026-12-21",
+                "note": "Azure OpenAI provider uses Chat Completions; GPT-6 function tool calling requires the Responses API."
               }
-            }
+            },
+            "input_token_limit": 922000,
+            "input_token_limit_source": "catalog",
+            "max_output_length": 128000,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "gpt-5.6-sol",
@@ -7796,7 +6988,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
+            "max_input_length": 1050000,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -7805,8 +6997,17 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "model_card": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-21"
               }
-            }
+            },
+            "input_token_limit": 922000,
+            "input_token_limit_source": "catalog",
+            "max_output_length": 128000,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "gpt-5.4",
@@ -7821,7 +7022,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
+            "max_input_length": 1050000,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -7830,8 +7031,17 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "model_card": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-21"
               }
-            }
+            },
+            "input_token_limit": 922000,
+            "input_token_limit_source": "catalog",
+            "max_output_length": 128000,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "gpt-5.4-mini",
@@ -7846,7 +7056,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
+            "max_input_length": 400000,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -7855,8 +7065,17 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "model_card": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-21"
               }
-            }
+            },
+            "input_token_limit": 272000,
+            "input_token_limit_source": "catalog",
+            "max_output_length": 128000,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "gpt-5.4-nano",
@@ -7871,7 +7090,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
+            "max_input_length": 400000,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -7880,8 +7099,17 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "model_card": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-21"
               }
-            }
+            },
+            "input_token_limit": 272000,
+            "input_token_limit_source": "catalog",
+            "max_output_length": 128000,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "gpt-5.2",
@@ -7896,7 +7124,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 131072,
+            "max_input_length": 400000,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -7905,12 +7133,65 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "model_card": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-21"
               }
-            }
+            },
+            "input_token_limit": 272000,
+            "input_token_limit_source": "catalog",
+            "max_output_length": 128000,
+            "max_output_length_source": "catalog"
           },
           {
             "id": "gpt-5-chat",
             "name": "GPT-5 Chat",
+            "supports_image": true,
+            "supports_video": true,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 131072,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": true,
+            "billing": "paid",
+            "capability_provenance": {
+              "billing": {
+                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              }
+            }
+          },
+          {
+            "id": "gpt-5-mini",
+            "name": "GPT-5 Mini",
+            "supports_image": true,
+            "supports_video": true,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 131072,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": true,
+            "billing": "paid",
+            "capability_provenance": {
+              "billing": {
+                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              }
+            }
+          },
+          {
+            "id": "gpt-5-nano",
+            "name": "GPT-5 Nano",
             "supports_image": true,
             "supports_video": true,
             "probe_source": "documentation",
@@ -7955,6 +7236,28 @@
           {
             "id": "gpt-4.1-mini",
             "name": "GPT-4.1 Mini",
+            "supports_image": true,
+            "supports_video": true,
+            "probe_source": "documentation",
+            "is_free": false,
+            "source": "builtin",
+            "availability_status": "unverified",
+            "availability_retryable": true,
+            "config_overrides": [],
+            "max_input_length": 131072,
+            "max_input_length_configured": false,
+            "generate_kwargs": {},
+            "relay_reasoning": true,
+            "billing": "paid",
+            "capability_provenance": {
+              "billing": {
+                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              }
+            }
+          },
+          {
+            "id": "gpt-4.1-nano",
+            "name": "GPT-4.1 Nano",
             "supports_image": true,
             "supports_video": true,
             "probe_source": "documentation",
@@ -8905,7 +8208,7 @@
     },
     "kimi-codingplan": {
       "path": "providers/kimi-codingplan.json",
-      "sha256": "17dfd5565f36c95d2ea11b3a72dfa1d9b5e08c7a01a657a6370e7626c632d271",
+      "sha256": "b81fc816f135e5236eaae592389f5a5cd0c9b8146256d288d5899667c289ec83",
       "api_urls": [
         "https://api.kimi.com/coding/v1"
       ],
@@ -8914,7 +8217,7 @@
         "api_urls": [
           "https://api.kimi.com/coding/v1"
         ],
-        "remote_id": "kimi-code-plan-cn",
+        "remote_id": null,
         "template_owner": false,
         "default_model_ids": [
           "k3.1-pro",
@@ -8948,14 +8251,12 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.kimi.com/code/docs/kimi-code/models.html",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
                 "updated_at": "2026-12-21",
-                "note": "Maximum context is plan-dependent. K3.1 Pro defaults to high effort on Coding Plan."
+                "note": "Maximum context is plan-dependent (up to 1,048,576). K3.1 Pro defaults to high effort on Coding Plan and cannot disable thinking. Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
               }
             },
-            "released_at": "2026-10-23",
-            "max_output_length": 1048576,
-            "max_output_length_source": "catalog"
+            "released_at": "2026-10-23"
           },
           {
             "id": "k3.1-pro-highspeed",
@@ -8982,14 +8283,12 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.kimi.com/code/docs/kimi-code/models.html",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
                 "updated_at": "2026-12-21",
-                "note": "Maximum context is plan-dependent. K3.1 Pro defaults to high effort on Coding Plan."
+                "note": "Maximum context is plan-dependent (up to 1,048,576). K3.1 Pro Highspeed defaults to high effort on Coding Plan and cannot disable thinking. Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
               }
             },
-            "released_at": "2026-10-23",
-            "max_output_length": 1048576,
-            "max_output_length_source": "catalog"
+            "released_at": "2026-10-23"
           },
           {
             "id": "kimi-for-coding",
@@ -9014,21 +8313,28 @@
               "model_card": {
                 "source": "documentation",
                 "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
-                "updated_at": "2026-12-21"
+                "updated_at": "2026-12-21",
+                "note": "Backed by K2.8 Preview (up to 1,048,576 context; defaults to max effort; disabling thinking routes to K2.8 Preview without thinking). Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
               }
             },
-            "max_output_length": 32768,
-            "max_output_length_source": "catalog",
             "supports_audio": false,
             "supports_tool_calling": true,
-            "released_at": "2026-09-11"
+            "released_at": "2026-09-11",
+            "thinking_control": {
+              "kind": "effort",
+              "efforts": [
+                "low",
+                "high",
+                "max"
+              ],
+              "supports_off": true,
+              "wire": "native"
+            }
           },
           {
             "id": "kimi-for-coding-highspeed",
             "name": "Kimi for Coding Highspeed",
             "max_input_length": 262144,
-            "max_output_length": 32768,
-            "max_output_length_source": "catalog",
             "supports_tool_calling": true,
             "supports_image": true,
             "supports_audio": false,
@@ -9042,7 +8348,8 @@
               "model_card": {
                 "source": "documentation",
                 "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
-                "updated_at": "2026-12-21"
+                "updated_at": "2026-12-21",
+                "note": "Backed by K2.7 Code Highspeed (up to 262,144 context; adjustable thinking effort not supported). Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -9493,7 +8800,7 @@
     },
     "zhipu-cn": {
       "path": "providers/zhipu-cn.json",
-      "sha256": "04b68c7b2c1599a80387b706a0f70615c66dd1e0d0726cc69d33b0987b33b59c",
+      "sha256": "27a3aef7f0f072157f5888f01496328d73740b05d63627e0bbd42f57c465692e",
       "api_urls": [
         "https://open.bigmodel.cn/api/paas/v4"
       ],
@@ -9847,8 +9154,6 @@
             "id": "glm-4.6v-flash",
             "name": "GLM-4.6V-Flash",
             "max_input_length": 128000,
-            "max_output_length": 32768,
-            "max_output_length_source": "catalog",
             "supports_tool_calling": true,
             "supports_image": true,
             "supports_audio": false,
@@ -9864,9 +9169,9 @@
             "capability_provenance": {
               "billing": {
                 "source": "documentation",
-                "reference": "https://docs.bigmodel.cn/",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.6v-flash",
                 "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "note": "Official documentation declares GLM-4.6V-Flash as free with 128K context and vision/video/tool support; maximum output length is not specified and left unknown."
               }
             }
           }
@@ -10263,7 +9568,7 @@
     },
     "zhipu-intl": {
       "path": "providers/zhipu-intl.json",
-      "sha256": "ada9dd5ad70a6f9af0c08920cecc614c57aa3b87941cdbc6b807b0d532f28cce",
+      "sha256": "5bde7b98f4af8899234271d198686ce1b481ff03492bc76f2f83385e590059b0",
       "api_urls": [
         "https://api.z.ai/api/paas/v4"
       ],
@@ -10597,8 +9902,6 @@
             "id": "glm-4.6v-flash",
             "name": "GLM-4.6V-Flash",
             "max_input_length": 128000,
-            "max_output_length": 32768,
-            "max_output_length_source": "catalog",
             "supports_tool_calling": true,
             "supports_image": true,
             "supports_audio": false,
@@ -10614,9 +9917,9 @@
             "capability_provenance": {
               "billing": {
                 "source": "documentation",
-                "reference": "https://docs.z.ai/",
+                "reference": "https://docs.z.ai/guides/vlm/glm-4.6v",
                 "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "note": "Official documentation declares GLM-4.6V-Flash as free with 128K context and vision/video/tool support; maximum output length is not specified and left unknown."
               }
             }
           }
@@ -11057,7 +10360,7 @@
     },
     "volcengine-cn": {
       "path": "providers/volcengine-cn.json",
-      "sha256": "f4b3b3e7af9fdfc13219358cf54d6bc1614bb97378522abd4bff13dcb725cc57",
+      "sha256": "f1897e1eacd7c22da9c7160b30fbb02df762ea6f81b2c4f2061afa16ed1cdc0a",
       "api_urls": [
         "https://ark.cn-beijing.volces.com/api/v3"
       ],
@@ -11353,7 +10656,7 @@
             "max_output_length_source": "catalog",
             "billing": "paid",
             "supports_tool_calling": true,
-            "supports_audio": true,
+            "supports_audio": false,
             "released_at": "2026-06-23",
             "capability_provenance": {
               "billing": {
@@ -11606,7 +10909,7 @@
     },
     "volcengine-cn-codingplan": {
       "path": "providers/volcengine-cn-codingplan.json",
-      "sha256": "a94a51c6b5d2b29d7e780bd559cb282df8c9419fb1d0c5f61fee00b984938511",
+      "sha256": "498cb8a0c851060143047c586857080d4c137264c8be1449a7399ecbe319c2d3",
       "api_urls": [
         "https://ark.cn-beijing.volces.com/api/coding/v3"
       ],
@@ -11632,23 +10935,18 @@
           "glm-5.3-flash",
           "glm-5.3",
           "kimi-k3.1-pro",
-          "kimi-k2.8-preview",
-          "minimax-m4"
+          "kimi-k2.8-preview"
         ],
         "models": [
           {
             "id": "ark-code-latest",
             "name": "Ark Code Latest",
-            "supports_image": true,
-            "supports_video": false,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_output_length": 32768,
-            "max_input_length": 262144,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -11656,6 +10954,12 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "model_card": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Dynamic Auto router; context window, maximum output, and input modalities depend on the routed model at runtime."
               }
             }
           },
@@ -11678,11 +10982,16 @@
             "max_output_length_source": "catalog",
             "billing": "paid",
             "supports_tool_calling": true,
-            "supports_audio": true,
+            "supports_audio": false,
             "released_at": "2026-06-23",
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "model_card": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21"
               }
             }
           },
@@ -11714,7 +11023,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379/1928261",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -11747,7 +11056,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379/1928261",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -11780,7 +11089,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379/1928261",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -11813,7 +11122,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379/1928261",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -11846,7 +11155,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379/1928261",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -11879,7 +11188,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379/1928261",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -11966,7 +11275,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379/1928261",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -12042,7 +11351,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379/1928261",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -12075,40 +11384,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379/1928261",
-                "updated_at": "2026-12-21"
-              }
-            }
-          },
-          {
-            "id": "minimax-m4",
-            "name": "MiniMax-M4",
-            "supports_image": true,
-            "supports_video": true,
-            "supports_audio": false,
-            "supports_tool_calling": true,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 1048576,
-            "max_input_length_configured": false,
-            "max_output_length": 262144,
-            "max_output_length_source": "catalog",
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "billing": "paid",
-            "billing_source": "catalog",
-            "released_at": "2026-12-03",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              },
-              "model_card": {
-                "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379/1928261",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -12119,7 +11395,7 @@
     },
     "volcengine-cn-agentplan": {
       "path": "providers/volcengine-cn-agentplan.json",
-      "sha256": "3272002ee147697d35f544995702d3683387d57d7d57d6a1eddfae0716828f68",
+      "sha256": "a00cdd3b6326e51deff96182680f783020dffc5f3cbc2b395f79e598de15d1a2",
       "api_urls": [
         "https://ark.cn-beijing.volces.com/api/plan/v3"
       ],
@@ -12132,7 +11408,6 @@
         "template_owner": false,
         "default_model_ids": [
           "ark-code-latest",
-          "doubao-seed-2-2-turbo-261215",
           "doubao-seed-evolving",
           "doubao-seed-2.1-pro",
           "doubao-seed-2.1-lite",
@@ -12153,59 +11428,25 @@
           {
             "id": "ark-code-latest",
             "name": "Ark Code Latest",
-            "supports_image": true,
-            "supports_video": false,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_output_length": 32768,
-            "max_input_length": 262144,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
             "billing": "paid",
-            "capability_provenance": {
-              "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            },
-            "supports_tool_calling": true,
-            "supports_audio": false,
-            "max_output_length_source": "catalog"
-          },
-          {
-            "id": "doubao-seed-2-2-turbo-261215",
-            "name": "Doubao-Seed-2.2-Turbo",
-            "supports_image": true,
-            "supports_video": true,
-            "supports_audio": true,
-            "supports_tool_calling": true,
-            "probe_source": "documentation",
-            "is_free": false,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length": 1048576,
-            "max_input_length_configured": false,
-            "max_output_length": 262144,
-            "max_output_length_source": "catalog",
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "billing": "paid",
-            "billing_source": "catalog",
-            "released_at": "2026-12-16",
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379",
-                "updated_at": "2026-12-21"
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Dynamic Auto router; context window, maximum output, and input modalities depend on the routed model at runtime."
               }
             }
           },
@@ -12229,10 +11470,15 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "model_card": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21"
               }
             },
             "supports_tool_calling": true,
-            "supports_audio": true,
+            "supports_audio": false,
             "max_output_length_source": "catalog",
             "released_at": "2026-06-23"
           },
@@ -12264,7 +11510,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -12297,7 +11543,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -12357,7 +11603,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -12390,7 +11636,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -12423,7 +11669,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -12510,7 +11756,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -12543,7 +11789,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             },
@@ -12604,7 +11850,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -12637,7 +11883,7 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21"
               }
             }
@@ -12646,7 +11892,7 @@
             "id": "minimax-m4",
             "name": "MiniMax-M4",
             "supports_image": true,
-            "supports_video": true,
+            "supports_video": false,
             "supports_audio": false,
             "supports_tool_calling": true,
             "probe_source": "documentation",
@@ -12670,8 +11916,9 @@
               },
               "model_card": {
                 "source": "documentation",
-                "reference": "https://www.volcengine.com/docs/82379",
-                "updated_at": "2026-12-21"
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-21",
+                "note": "Volcengine Agent Plan declares text and image input only."
               }
             }
           }
@@ -12681,7 +11928,7 @@
     },
     "mimo-tokenplan": {
       "path": "providers/mimo-tokenplan.json",
-      "sha256": "1e600b4b82a849c84decf6dc831ec388f82740484f32f88a2a4d23d30980ee7a",
+      "sha256": "fe53140449c08c07c7635478e86108ecc632aad83dd4085d9b5ea9a1edaa4a37",
       "api_urls": [
         "https://token-plan-cn.xiaomimimo.com/v1"
       ],
@@ -12690,7 +11937,7 @@
         "api_urls": [
           "https://token-plan-cn.xiaomimimo.com/v1"
         ],
-        "remote_id": "xiaomi-token-plan-cn",
+        "remote_id": null,
         "template_owner": false,
         "default_model_ids": [
           "mimo-v2.6-pro",
@@ -12773,7 +12020,7 @@
     },
     "mimo": {
       "path": "providers/mimo.json",
-      "sha256": "df2b37a6a6e1ef060bf745c85f9fafc8d61b1941022c08caae0257e8491f0b1f",
+      "sha256": "3d3f3c177cca485b1033a29daf0e183843927ef9a5014a850d1e1b6344382bcf",
       "api_urls": [
         "https://api.xiaomimimo.com/v1"
       ],
@@ -12786,7 +12033,7 @@
         "api_urls": [
           "https://api.xiaomimimo.com/v1"
         ],
-        "remote_id": "xiaomi",
+        "remote_id": null,
         "template_owner": true,
         "default_model_ids": [
           "mimo-v2.6-pro",

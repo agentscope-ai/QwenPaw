@@ -328,3 +328,40 @@ def test_remote_update_keeps_documented_provider_limits(metadata, monkeypatch):
     assert provider.get_context_size(f"qwen3.8-max") == 200_000
     provider.extra_models[0].max_input_length_auto_detected = 64_000
     assert provider.get_context_size(f"qwen3.8-max") == 64_000
+
+
+def test_remote_update_ignores_non_field_provenance_keys(
+    metadata,
+    monkeypatch,
+):
+    """Non-ModelInfo provenance keys like model_card must not crash refresh."""
+    path = model_catalog.PACKAGED_CATALOG_PATH
+    document = json.loads(path.read_text(encoding=f"utf-8"))
+    model = document[f"providers"][f"alibaba-cn"][f"models"][0]
+    model[f"max_input_length"] = 200_000
+    model[f"capability_provenance"] = {
+        f"model_card": {
+            f"source": f"documentation",
+            f"reference": f"https://docs.example/card",
+        },
+        f"max_input_length": {
+            f"source": f"documentation",
+            f"reference": f"https://docs.example/limits",
+        },
+    }
+    path.write_text(json.dumps(document), encoding=f"utf-8")
+    monkeypatch.setattr(
+        model_catalog,
+        f"_download_bytes",
+        lambda *args: json.dumps(metadata).encode(),
+    )
+    model_catalog.update_model_metadata()
+    provider = custom_provider()
+    assert provider.get_context_size(f"qwen3.8-max") == 200_000
+    matches = model_metadata.model_metadata(
+        f"alibaba-cn",
+        f"https://dashscope.aliyuncs.com/compatible-mode/v1",
+        f"qwen3.8-max",
+    )
+    assert matches
+    assert f"model_card" in matches[0].model.capability_provenance

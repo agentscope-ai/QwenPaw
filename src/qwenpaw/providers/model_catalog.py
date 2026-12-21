@@ -570,8 +570,13 @@ def _apply_documented_provenance(
             and origin.get(f"source") == f"documentation"
         ):
             continue
-        if field in _COPYABLE_METADATA_FIELDS:
-            fields[field] = getattr(baseline_model, field)
+        if (
+            field in _COPYABLE_METADATA_FIELDS
+            and field in baseline_model.model_fields_set
+        ):
+            value = getattr(baseline_model, field)
+            if value is not None:
+                fields[field] = value
         provenance[field] = origin
     return provenance
 

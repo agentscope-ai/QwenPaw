@@ -19,23 +19,18 @@
     "glm-5.3-flash",
     "glm-5.3",
     "kimi-k3.1-pro",
-    "kimi-k2.8-preview",
-    "minimax-m4"
+    "kimi-k2.8-preview"
   ],
   "models": [
     {
       "id": "ark-code-latest",
       "name": "Ark Code Latest",
-      "supports_image": true,
-      "supports_video": false,
       "probe_source": "documentation",
       "is_free": false,
       "source": "builtin",
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_output_length": 32768,
-      "max_input_length": 262144,
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
@@ -43,6 +38,12 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21",
+          "note": "Dynamic Auto router; context window, maximum output, and input modalities depend on the routed model at runtime."
         }
       }
     },
@@ -65,11 +66,16 @@
       "max_output_length_source": "catalog",
       "billing": "paid",
       "supports_tool_calling": true,
-      "supports_audio": true,
+      "supports_audio": false,
       "released_at": "2026-06-23",
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-21"
         }
       }
     },
@@ -101,7 +107,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379/1928261",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
@@ -134,7 +140,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379/1928261",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
@@ -167,7 +173,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379/1928261",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
@@ -200,7 +206,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379/1928261",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
@@ -233,7 +239,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379/1928261",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
@@ -266,7 +272,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379/1928261",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
@@ -353,7 +359,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379/1928261",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
@@ -429,7 +435,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379/1928261",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
@@ -462,40 +468,7 @@
         },
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379/1928261",
-          "updated_at": "2026-12-21"
-        }
-      }
-    },
-    {
-      "id": "minimax-m4",
-      "name": "MiniMax-M4",
-      "supports_image": true,
-      "supports_video": true,
-      "supports_audio": false,
-      "supports_tool_calling": true,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_input_length": 1048576,
-      "max_input_length_configured": false,
-      "max_output_length": 262144,
-      "max_output_length_source": "catalog",
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "billing": "paid",
-      "billing_source": "catalog",
-      "released_at": "2026-12-03",
-      "capability_provenance": {
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        },
-        "model_card": {
-          "source": "documentation",
-          "reference": "https://www.volcengine.com/docs/82379/1928261",
+          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-21"
         }
       }
