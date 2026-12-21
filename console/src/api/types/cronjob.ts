@@ -129,6 +129,11 @@ export interface CronDispatchTargetItem {
   channel: string;
   user_id: string;
   session_id: string;
+  /** Conversation name, for display only; the submitted value stays session_id. */
+  name?: string | null;
+  /** Chat entry id (what "Copy conversation ID" copies); differs from session_id. */
+  chat_id?: string | null;
+  updated_at?: string | null;
 }
 
 export interface CronDispatchTargetsResponse {

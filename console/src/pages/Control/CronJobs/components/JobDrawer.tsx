@@ -13,8 +13,11 @@ import { SettingsDrawer as Drawer } from "@/components/interaction/SettingsDrawe
 import InlineHelp from "@/components/InlineHelp";
 import { NumberSlider } from "@/components/interaction/NumberSlider";
 import { DurationWheel } from "@/components/interaction/DurationWheel";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Copy } from "lucide-react";
+import { copyText } from "@/utils/clipboard";
+import { useAppMessage } from "@/hooks/useAppMessage";
 import type { FormInstance } from "antd";
 import {
   requiresCronLocalProjectMapping,
@@ -54,6 +57,14 @@ function ScheduleTime({
 type CronJob = CronJobSpecOutput;
 type SelectOption = { value: string; label: string };
 
+const shortenId = (id: string): string =>
+  id.length > 18 ? `${id.slice(0, 8)}…${id.slice(-6)}` : id;
+
+// Convention sessions (e.g. "console:<user>", "default") are valid
+// targets without a backing conversation.
+const isConventionSessionId = (id: string): boolean =>
+  id === "default" || id.includes(":");
+
 interface JobDrawerProps {
   open: boolean;
   editingJob: CronJob | null;
@@ -62,6 +73,10 @@ interface JobDrawerProps {
   targetItems: CronDispatchTargetItem[];
   targetChannels: string[];
   targetsLoading: boolean;
+  /** True when the last dispatch-targets request failed. */
+  targetsError?: boolean;
+  /** True once a dispatch-targets request has succeeded at least once. */
+  targetsLoaded?: boolean;
   onReloadTargets: () => Promise<void>;
   onClose: () => void;
   onSubmit: (values: CronJob) => void | boolean | Promise<void | boolean>;
@@ -75,11 +90,14 @@ export function JobDrawer({
   targetItems,
   targetChannels,
   targetsLoading,
+  targetsError = false,
+  targetsLoaded = false,
   onReloadTargets,
   onClose,
   onSubmit,
 }: JobDrawerProps) {
   const { t } = useTranslation();
+  const { message } = useAppMessage();
   const searchRequest = useSettingsSearchSurface("cron-jobs", open);
   const timezoneOptions = useTimezoneOptions();
   const [saveInboxTouched, setSaveInboxTouched] = useState(false);
@@ -102,6 +120,10 @@ export function JobDrawer({
     ["dispatch", "target", "user_id"],
     form,
   );
+  const selectedSessionId = Form.useWatch(
+    ["dispatch", "target", "session_id"],
+    form,
+  ) as string | undefined;
 
   const isEdit = !!editingJob;
   const importReviewRequired =
@@ -162,23 +184,130 @@ export function JobDrawer({
     return mergeOptions(options, selectedTargetUserId);
   }, [targetItems, selectedChannel, selectedTargetUserId]);
 
-  const sessionOptions = useMemo(() => {
-    const options = new Set<string>();
+  // The submitted value stays the bare session_id; only the label gains
+  // the conversation name (plus channel/user and a shortened session_id
+  // for disambiguation). Backend order is most-recently-active first and
+  // is preserved here instead of sorting by ID.
+  const sessionOptions = useMemo<SelectOption[]>(() => {
+    const bySessionId = new Map<string, SelectOption>();
     targetItems.forEach((item) => {
       if (
         (!selectedChannel || item.channel === selectedChannel) &&
-        (!selectedTargetUserId || item.user_id === selectedTargetUserId)
+        (!selectedTargetUserId || item.user_id === selectedTargetUserId) &&
+        !bySessionId.has(item.session_id)
       ) {
-        options.add(item.session_id);
+        const label = [
+          item.name?.trim() || shortenId(item.session_id),
+          `${item.channel}/${item.user_id}`,
+          item.name?.trim() ? shortenId(item.session_id) : null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        bySessionId.set(item.session_id, {
+          value: item.session_id,
+          label,
+        });
       }
     });
-    const selectedSessionId: string | undefined = form.getFieldValue([
-      "dispatch",
-      "target",
-      "session_id",
-    ]);
-    return mergeOptions(options, selectedSessionId);
-  }, [form, selectedChannel, selectedTargetUserId, targetItems]);
+    const options = [...bySessionId.values()];
+    // Only the value saved on the job being edited can be "not in the
+    // list". The live form value changes with every keystroke while the
+    // user searches by conversation name; flagging it would inject a
+    // bogus option labelled with their search text.
+    const saved = editingJob?.dispatch?.target?.session_id?.trim();
+    if (
+      saved &&
+      targetsLoaded &&
+      !targetsLoading &&
+      !targetsError &&
+      !bySessionId.has(saved) &&
+      !isConventionSessionId(saved)
+    ) {
+      // The saved target is absent from the current list (deleted,
+      // cron-sourced, beyond the fetch limit, or under another
+      // channel/user). Keep it selectable and say exactly that instead
+      // of asserting the conversation does not exist.
+      options.unshift({
+        value: saved,
+        label: t("cronJobs.unknownSession", {
+          id: shortenId(saved),
+          defaultValue: "Not in the current target list: {{id}}",
+        }),
+      });
+    }
+    return options;
+  }, [
+    editingJob,
+    selectedChannel,
+    selectedTargetUserId,
+    t,
+    targetItems,
+    targetsError,
+    targetsLoaded,
+    targetsLoading,
+  ]);
+
+  const selectedTargetItem = useMemo(() => {
+    const selected = selectedSessionId?.trim();
+    if (!selected) return undefined;
+    // Exact channel+user match only: falling back to any entry with the
+    // same session_id could display another user's chat_id.
+    return targetItems.find(
+      (item) =>
+        item.session_id === selected &&
+        (!selectedChannel || item.channel === selectedChannel) &&
+        (!selectedTargetUserId || item.user_id === selectedTargetUserId),
+    );
+  }, [selectedChannel, selectedSessionId, selectedTargetUserId, targetItems]);
+
+  // Free-typed text that matches a conversation name (or a chat_id) but
+  // is not a known session_id would be saved verbatim as the target and
+  // silently deliver to a new session — the failure #9085 is about.
+  // Warn instead of letting the name pose as an ID.
+  const nameMatch = useMemo(() => {
+    const typed = selectedSessionId?.trim();
+    if (!typed || selectedTargetItem || isConventionSessionId(typed)) {
+      return undefined;
+    }
+    const needle = typed.toLowerCase();
+    for (const item of targetItems) {
+      if (
+        (selectedChannel && item.channel !== selectedChannel) ||
+        (selectedTargetUserId && item.user_id !== selectedTargetUserId)
+      ) {
+        continue;
+      }
+      // A pasted chat_id (the "copy conversation ID" value) is the
+      // original #9085 mix-up; it needs its own wording, not the
+      // "looks like a name" one.
+      if (item.chat_id && item.chat_id === typed) {
+        return { item, kind: "chatId" as const };
+      }
+      const name = item.name?.trim().toLowerCase();
+      if (name && needle.length >= 2 && name.includes(needle)) {
+        return { item, kind: "name" as const };
+      }
+    }
+    return undefined;
+  }, [
+    selectedChannel,
+    selectedSessionId,
+    selectedTargetItem,
+    selectedTargetUserId,
+    targetItems,
+  ]);
+
+  const handleCopyId = useCallback(
+    async (value: string) => {
+      try {
+        await copyText(value);
+        message.success(t("common.copied", "Copied to clipboard"));
+      } catch {
+        message.error(t("common.copyFailed", "Failed to copy to clipboard"));
+      }
+    },
+    [message, t],
+  );
 
   return (
     <Drawer
@@ -202,7 +331,26 @@ export function JobDrawer({
         layout="vertical"
         requiredMark={false}
         className={styles.jobEditor}
-        onFinish={() => onSubmit(form.getFieldsValue(true))}
+        onFinish={() => {
+          // Canonicalize the target session_id so the submitted value is
+          // exactly what the picker displayed/copied (trimmed), never a
+          // padded variant that would route to a different session.
+          // Go through setFieldValue: getFieldsValue(true) returns the
+          // form store itself, so mutating it directly would leave the
+          // displayed value out of sync if onSubmit keeps the drawer open.
+          const sessionId = form.getFieldValue([
+            "dispatch",
+            "target",
+            "session_id",
+          ]);
+          if (typeof sessionId === "string") {
+            form.setFieldValue(
+              ["dispatch", "target", "session_id"],
+              sessionId.trim(),
+            );
+          }
+          onSubmit(form.getFieldsValue(true));
+        }}
         onFinishFailed={({ errorFields }) => {
           const field = errorFields[0]?.name;
           if (!field) return;
@@ -906,15 +1054,116 @@ export function JobDrawer({
                       },
                     ]}
                     tooltip={t("cronJobs.dispatchTargetSessionIdTooltip")}
+                    extra={
+                      selectedSessionId?.trim() ? (
+                        <span>
+                          {selectedTargetItem?.name?.trim() ? (
+                            <>
+                              {selectedTargetItem.name.trim()}
+                              {selectedTargetItem.updated_at &&
+                              dayjs(selectedTargetItem.updated_at).isValid()
+                                ? ` · ${t(
+                                    "cronJobs.lastActive",
+                                    "Last active",
+                                  )} ${dayjs(
+                                    selectedTargetItem.updated_at,
+                                  ).format("YYYY-MM-DD HH:mm")}`
+                                : null}
+                              <br />
+                            </>
+                          ) : null}
+                          session_id: <code>{selectedSessionId.trim()}</code>{" "}
+                          <Button
+                            type="text"
+                            size="small"
+                            aria-label={t(
+                              "cronJobs.copySessionId",
+                              "Copy session ID",
+                            )}
+                            onClick={() =>
+                              handleCopyId(selectedSessionId.trim())
+                            }
+                          >
+                            <Copy size={12} />
+                          </Button>
+                          {selectedTargetItem?.chat_id &&
+                          selectedTargetItem.chat_id !==
+                            selectedSessionId.trim() ? (
+                            <>
+                              {" · "}
+                              {t("cronJobs.chatId", "Conversation ID")}:{" "}
+                              <code>{selectedTargetItem.chat_id}</code>{" "}
+                              <Button
+                                type="text"
+                                size="small"
+                                aria-label={t(
+                                  "cronJobs.copyChatId",
+                                  "Copy conversation ID",
+                                )}
+                                onClick={() =>
+                                  handleCopyId(
+                                    selectedTargetItem.chat_id as string,
+                                  )
+                                }
+                              >
+                                <Copy size={12} />
+                              </Button>
+                            </>
+                          ) : null}
+                          {nameMatch ? (
+                            <>
+                              <br />
+                              <span role="alert">
+                                {nameMatch.kind === "chatId"
+                                  ? t("cronJobs.sessionIdLooksLikeChatId", {
+                                      name:
+                                        nameMatch.item.name?.trim() ||
+                                        nameMatch.item.chat_id ||
+                                        "",
+                                      defaultValue:
+                                        "This is the conversation ID of \u201c{{name}}\u201d, not a session_id. Pick it from the list so its session_id is saved.",
+                                    })
+                                  : t("cronJobs.sessionIdLooksLikeName", {
+                                      name:
+                                        nameMatch.item.name?.trim() ||
+                                        nameMatch.item.chat_id ||
+                                        "",
+                                      defaultValue:
+                                        "This looks like the conversation \u201c{{name}}\u201d, not a session_id. Pick it from the list so its session_id is saved.",
+                                    })}
+                              </span>
+                            </>
+                          ) : null}
+                        </span>
+                      ) : undefined
+                    }
                   >
                     <AutoComplete
                       notFoundContent={
                         targetsLoading ? t("common.loading") : null
                       }
                       placeholder="default"
+                      onBlur={() => {
+                        const value = form.getFieldValue([
+                          "dispatch",
+                          "target",
+                          "session_id",
+                        ]);
+                        if (
+                          typeof value === "string" &&
+                          value !== value.trim()
+                        ) {
+                          form.setFieldValue(
+                            ["dispatch", "target", "session_id"],
+                            value.trim(),
+                          );
+                        }
+                      }}
                       options={sessionOptions}
                       filterOption={(input, option) =>
-                        (option?.label?.toString() || "")
+                        `${option?.label?.toString() || ""} ${
+                          option?.value?.toString() || ""
+                        }`
                           .toLowerCase()
                           .includes(input.toLowerCase())
                       }
