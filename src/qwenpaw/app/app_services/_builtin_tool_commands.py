@@ -15,7 +15,30 @@ from ...runtime.slash_command_registry import CommandSpec
 if TYPE_CHECKING:
     from agentscope.message import Msg
 
-    from ...tool_calls import ToolCoordinator
+    from ...tool_calls import ToolCallEntry, ToolCoordinator
+
+
+def _owned_entries(
+    coordinator: "ToolCoordinator",
+    ctx: Any,
+    call_id: str | None = None,
+) -> list["ToolCallEntry"]:
+    """Keep slash commands inside the request's own tool scope."""
+    if not ctx.session_id or not ctx.agent_id:
+        return []
+    chat_id = getattr(ctx.request, "tool_chat_id", "") or ""
+    if call_id is not None:
+        return coordinator.matching_entries(
+            call_id,
+            session_id=ctx.session_id,
+            agent_id=ctx.agent_id,
+            chat_id=chat_id,
+        )
+    return [
+        entry
+        for entry in coordinator.list_entries(session_id=ctx.session_id)
+        if entry.ctx.agent_id == ctx.agent_id and entry.ctx.chat_id == chat_id
+    ]
 
 
 async def _handle_tools(
@@ -27,8 +50,7 @@ async def _handle_tools(
     from agentscope.message import Msg
     from agentscope.message._block import TextBlock
 
-    root_sid = getattr(ctx, "root_session_id", None)
-    active = coordinator.list_entries(session_id=root_sid)
+    active = _owned_entries(coordinator, ctx)
     if not active:
         text = "No active tool calls."
     else:
@@ -58,7 +80,7 @@ async def _handle_tools(
 
 async def _handle_tool_bg(
     coordinator: "ToolCoordinator",
-    _ctx: Any,
+    ctx: Any,
     args: str,
 ) -> "Msg":
     """Move a running tool call to background."""
@@ -76,8 +98,9 @@ async def _handle_tool_bg(
         )
     from ...tool_calls import OffloadReason
 
-    ok = await coordinator.request_offload(
-        call_id,
+    matches = _owned_entries(coordinator, ctx, call_id)
+    ok = len(matches) == 1 and await coordinator.request_offload(
+        matches[0],
         reason=OffloadReason.USER,
     )
     text = (
@@ -94,7 +117,7 @@ async def _handle_tool_bg(
 
 async def _handle_tool_cancel(
     coordinator: "ToolCoordinator",
-    _ctx: Any,
+    ctx: Any,
     args: str,
 ) -> "Msg":
     """Cancel a running tool call."""
@@ -115,7 +138,11 @@ async def _handle_tool_cancel(
         )
     from ...tool_calls import CancelReason
 
-    ok = await coordinator.cancel(call_id, reason=CancelReason.USER)
+    matches = _owned_entries(coordinator, ctx, call_id)
+    ok = len(matches) == 1 and await coordinator.cancel(
+        matches[0],
+        reason=CancelReason.USER,
+    )
     text = (
         f"Tool call `{call_id[:8]}` cancelled."
         if ok

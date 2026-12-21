@@ -59,12 +59,15 @@ it("filters a shared runtime list by explicit Agent and chat-owned tool identiti
     items: [info],
     unassignedCount: 4,
   });
-  expect(request).toHaveBeenCalledWith("/tool-calls/shared%2Fruntime", {
-    headers: { "X-Agent-Id": "A" },
-    signal,
-    cache: "no-store",
-    retries: 0,
-  });
+  expect(request).toHaveBeenCalledWith(
+    "/tool-calls/shared%2Fruntime?chat_id=chat-A",
+    {
+      headers: { "X-Agent-Id": "A" },
+      signal,
+      cache: "no-store",
+      retries: 0,
+    },
+  );
 });
 
 const tracked = { ...info, started_at: 42 };
@@ -98,7 +101,7 @@ it("confirms a finalized task from the detail cache after it leaves the active l
   });
   expect(request).toHaveBeenCalledTimes(4);
   expect(vi.mocked(request).mock.calls[2][0]).toBe(
-    "/tool-calls/shared%2Fruntime/tool%2FA",
+    "/tool-calls/shared%2Fruntime/tool%2FA?chat_id=chat-A",
   );
   tasks.dispose();
 });
@@ -313,7 +316,7 @@ it("posts one explicitly scoped cancel after checking ownership and preserves ac
   );
   expect(request).toHaveBeenNthCalledWith(
     2,
-    "/tool-calls/shared%2Fruntime/tool%2FA/cancel",
+    "/tool-calls/shared%2Fruntime/tool%2FA/cancel?chat_id=chat-A",
     {
       headers: { "X-Agent-Id": "A" },
       signal,
@@ -363,7 +366,7 @@ it("distinguishes explicit output closure from EOF and never uses the ambient Ag
     expect(onChunk).toHaveBeenCalledExactlyOnceWith({ text: "output" });
   }
   expect(fetchMock).toHaveBeenCalledWith(
-    "/api/tool-calls/shared%2Fruntime/tool%2FA/stream",
+    "/api/tool-calls/shared%2Fruntime/tool%2FA/stream?chat_id=chat-A",
     expect.objectContaining({
       signal,
       headers: expect.objectContaining({ "X-Agent-Id": "A" }),
@@ -443,12 +446,14 @@ it.each([
     vi.mocked(request).mockImplementation(async (_path, options) => {
       expect(gate.tryFreeze(session)).toBeNull();
       expect(gate.getOperations(session)).toContain("tool-control");
-      return options?.method === "POST" ? pending : info;
+      return options?.method === "POST"
+        ? pending
+        : { ...info, chat_id: session.chatId, instance_id: "run" };
     });
     const result = controls[method](info.tool_call_id, signal);
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
     expect(request).toHaveBeenLastCalledWith(
-      `/tool-calls/shared%2Fruntime/tool%2FA/${action}`,
+      `/tool-calls/shared%2Fruntime/tool%2FA/${action}?chat_id=chat-A&instance_id=run`,
       {
         headers: { "X-Agent-Id": "A" },
         signal,
@@ -551,4 +556,47 @@ it("reports the output HTTP status even when cleanup rejects", async () => {
     transport.readStream(info.tool_call_id, signal, vi.fn()),
   ).rejects.toThrow("502");
   expect(cancel).toHaveBeenCalledOnce();
+});
+
+it("pins detail and cancellation to the listed instance", async () => {
+  const { transport, signal } = setup();
+  const item = { ...tracked, chat_id: session.chatId, instance_id: "first" };
+  vi.mocked(request)
+    .mockResolvedValueOnce({ items: [item, { ...item, chat_id: "B" }] })
+    .mockResolvedValueOnce(item)
+    .mockResolvedValueOnce({ status: "accepted" });
+  expect((await transport.list(signal)).items).toEqual([item]);
+  await transport.cancel(item.tool_call_id, signal);
+  const base = "/tool-calls/shared%2Fruntime/tool%2FA";
+  const query = "?chat_id=chat-A&instance_id=first";
+  expect(
+    vi
+      .mocked(request)
+      .mock.calls.slice(1)
+      .map(([url]) => url),
+  ).toEqual([base + query, base + "/cancel" + query]);
+  vi.mocked(request).mockResolvedValueOnce({ ...item, instance_id: "new" });
+  await expect(transport.cancel(item.tool_call_id, signal)).rejects.toThrow();
+  expect(request).toHaveBeenCalledTimes(4);
+});
+
+it("pins output and stream to the same verified instance", async () => {
+  const { transport, signal } = setup();
+  const item = { ...tracked, chat_id: session.chatId, instance_id: "run" };
+  const id = item.tool_call_id;
+  vi.mocked(request)
+    .mockResolvedValueOnce(item)
+    .mockResolvedValueOnce({ tool_call_id: id })
+    .mockResolvedValueOnce(item);
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValue(new Response("", { status: 409 }));
+  vi.stubGlobal("fetch", fetchMock);
+  await transport.getOutput(id, signal);
+  await expect(transport.readStream(id, signal, vi.fn())).rejects.toThrow(
+    "409",
+  );
+  const query = "?chat_id=chat-A&instance_id=run";
+  expect(vi.mocked(request).mock.calls[1][0]).toContain("/output" + query);
+  expect(fetchMock.mock.calls[0][0]).toContain("/stream" + query);
 });

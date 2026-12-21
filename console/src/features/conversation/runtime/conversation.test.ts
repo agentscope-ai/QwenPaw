@@ -300,6 +300,8 @@ describe("unified conversation runtime", () => {
     );
     const task = {
       tool_call_id: "owned",
+      chat_id: "chat",
+      instance_id: "run",
       started_at: 20,
       tool_name: "shell",
       agent_id: "agent",
@@ -367,7 +369,7 @@ describe("unified conversation runtime", () => {
         task,
       );
       expect(request).toHaveBeenLastCalledWith(
-        "/tool-calls/runtime/owned",
+        "/tool-calls/runtime/owned?chat_id=chat&instance_id=run",
         expect.objectContaining({
           headers: { "X-Agent-Id": "agent" },
           signal: runtime.toolControl.signal,

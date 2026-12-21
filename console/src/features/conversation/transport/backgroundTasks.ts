@@ -17,13 +17,20 @@ export class BackgroundCancelNotSent extends Error {
   }
 }
 
-/** The backend has no chat identity here; known IDs must come from this chat. */
+export function toolInstanceQuery(chatId: string, instanceId?: string) {
+  const params = new URLSearchParams({ chat_id: chatId });
+  if (instanceId) params.set("instance_id", instanceId);
+  return `?${params}`;
+}
+
+/** Require local evidence even when the server supplies an execution ID. */
 export function createBackgroundTaskTransport(
   session: ConversationSession,
   ownsToolCall: (id: string, toolName?: string) => boolean,
   onConflict?: (id: string) => void,
 ) {
   const agentId = session.agentId;
+  const chatId = session.chatId;
   const sessionId = session.runtimeSessionId;
   const base = `/tool-calls/${encodeURIComponent(sessionId)}`;
   const options = (signal: AbortSignal) => ({
@@ -34,7 +41,10 @@ export function createBackgroundTaskTransport(
   });
   // started_at is a server monotonic value, comparable only within this visit.
   // A changed value disproves identity. A match alone never proves ownership.
-  const observed = new Map<string, { name: string; start?: number } | null>();
+  const observed = new Map<
+    string,
+    { name: string; start?: number; instance?: string } | null
+  >();
   const known = (id: string) => {
     const previous = observed.get(id);
     return !!id && previous !== null && ownsToolCall(id, previous?.name);
@@ -44,6 +54,9 @@ export function createBackgroundTaskTransport(
     if (
       info.agent_id !== agentId ||
       info.session_id !== sessionId ||
+      (info.chat_id !== undefined && info.chat_id !== chatId) ||
+      (info.instance_id !== undefined &&
+        (!info.instance_id || info.chat_id !== chatId)) ||
       !known(id)
     )
       return false;
@@ -53,6 +66,7 @@ export function createBackgroundTaskTransport(
     if (
       !ownsToolCall(id, name) ||
       (previous && previous.name !== name) ||
+      (previous && previous.instance !== info.instance_id) ||
       (previous?.start !== undefined && previous.start !== start)
     ) {
       observed.set(id, null);
@@ -60,19 +74,26 @@ export function createBackgroundTaskTransport(
       return false;
     }
     if (start !== undefined && !Number.isFinite(start)) return false;
-    observed.set(id, { name, start });
+    observed.set(id, { name, start, instance: info.instance_id });
     return true;
   };
   const assertKnown = (id: string, signal: AbortSignal) => {
     signal.throwIfAborted();
-    if (!agentId || !sessionId || !known(id))
+    if (!agentId || !chatId || !sessionId || !known(id))
       throw new Error("无法确认后台任务属于当前会话");
   };
-  const path = (id: string) => `${base}/${encodeURIComponent(id)}`;
+  const path = (id: string, action: string, instance?: string) =>
+    `${base}/${encodeURIComponent(id)}${action}${toolInstanceQuery(
+      chatId,
+      instance,
+    )}`;
 
   async function getInfo(id: string, signal: AbortSignal) {
     assertKnown(id, signal);
-    const info = await request<ToolCallInfo>(path(id), options(signal));
+    const info = await request<ToolCallInfo>(
+      path(id, "", observed.get(id)?.instance),
+      options(signal),
+    );
     assertKnown(id, signal);
     if (info.tool_call_id !== id || !belongs(info))
       throw new Error("后台任务归属与当前会话不一致");
@@ -84,8 +105,12 @@ export function createBackgroundTaskTransport(
     ownsToolCall: known,
     async list(signal: AbortSignal, tracked: readonly string[] = []) {
       signal.throwIfAborted();
-      if (!agentId || !sessionId) throw new Error("缺少后台任务的运行身份");
-      const result = await request<ToolCallListResponse>(base, options(signal));
+      if (!agentId || !chatId || !sessionId)
+        throw new Error("缺少后台任务的运行身份");
+      const result = await request<ToolCallListResponse>(
+        base + toolInstanceQuery(chatId),
+        options(signal),
+      );
       signal.throwIfAborted();
       const items = result.items
         .filter(belongs)
@@ -122,12 +147,15 @@ export function createBackgroundTaskTransport(
       signal: AbortSignal,
       onChunk: (data: unknown) => void,
     ): Promise<"closed" | "disconnected"> {
-      await getInfo(id, signal);
+      const info = await getInfo(id, signal);
       assertKnown(id, signal);
-      const response = await fetch(getApiUrl(`${path(id)}/stream`), {
-        ...options(signal),
-        headers: { ...buildAuthHeaders(), "X-Agent-Id": agentId },
-      });
+      const response = await fetch(
+        getApiUrl(path(id, "/stream", info.instance_id)),
+        {
+          ...options(signal),
+          headers: { ...buildAuthHeaders(), "X-Agent-Id": agentId },
+        },
+      );
       if (!response.ok) {
         discardResponseBody(response);
         throw new Error(`后台任务输出请求失败 (${response.status})`);
@@ -144,10 +172,10 @@ export function createBackgroundTaskTransport(
       return closed ? "closed" : "disconnected";
     },
     async getOutput(id: string, signal: AbortSignal) {
-      await getInfo(id, signal);
+      const info = await getInfo(id, signal);
       assertKnown(id, signal);
       const output = await request<ToolCallOutput>(
-        `${path(id)}/output`,
+        path(id, "/output", info.instance_id),
         options(signal),
       );
       assertKnown(id, signal);
@@ -155,8 +183,9 @@ export function createBackgroundTaskTransport(
       return output;
     },
     async cancel(id: string, signal: AbortSignal) {
+      let info: ToolCallInfo;
       try {
-        const info = await getInfo(id, signal);
+        info = await getInfo(id, signal);
         assertKnown(id, signal);
         if (info.status !== "running" && info.status !== "offloaded")
           throw new Error("Task is no longer running");
@@ -165,7 +194,7 @@ export function createBackgroundTaskTransport(
       }
       // Acceptance is not terminal completion; callers must refresh task state.
       return request<{ status: string; tool_call_id: string }>(
-        `${path(id)}/cancel`,
+        path(id, "/cancel", info.instance_id),
         { ...options(signal), method: "POST" },
       );
     },

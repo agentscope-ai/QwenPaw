@@ -2583,10 +2583,15 @@ class QwenPawAgent(Agent):
         mgr = self._get_tool_coordinator()
         if mgr is None:
             return
-        session_id = (self._request_context or {}).get("session_id", "")
+        context = self._request_context or {}
+        session_id = context.get("session_id", "")
         if not session_id:
             return
-        hints = await mgr.pop_pending_hints(session_id)
+        hints = await mgr.pop_pending_hints(
+            session_id,
+            agent_id=context.get("agent_id", ""),
+            chat_id=context.get("tool_chat_id", ""),
+        )
         for hint in hints:
             self.state.context.append(hint)
 

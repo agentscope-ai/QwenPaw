@@ -1,7 +1,10 @@
 import { request } from "../../../api/request";
 import type { ExtendResult } from "../../../api/modules/toolCalls";
 import { conversationActivity } from "../../conversation-host/activityGate";
-import type { createBackgroundTaskTransport } from "../transport/backgroundTasks";
+import {
+  type createBackgroundTaskTransport,
+  toolInstanceQuery,
+} from "../transport/backgroundTasks";
 import type { ConversationSession } from "../transport/execution";
 
 /** Commands are admitted and attributed before touching a backend tool. */
@@ -37,14 +40,17 @@ export function createToolCallControls(
     if (!lease)
       throw new DOMException("Conversation version is switching", "AbortError");
     try {
-      await getInfo(id, signal);
+      const info = await getInfo(id, signal);
       signal.throwIfAborted();
       if (!ownsToolCall(id))
         throw new Error("Tool no longer belongs to this chat");
       const result = await request<T>(
         `/tool-calls/${encodeURIComponent(
           runtimeSessionId,
-        )}/${encodeURIComponent(id)}/${action}`,
+        )}/${encodeURIComponent(id)}/${action}${toolInstanceQuery(
+          scope.chatId,
+          info.instance_id,
+        )}`,
         {
           ...options(signal),
           method: "POST",
