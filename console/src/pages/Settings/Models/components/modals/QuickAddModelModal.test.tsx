@@ -20,11 +20,29 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("@agentscope-ai/design", async (importOriginal) => {
+  const React = await import("react");
   const antd = await import("antd");
   const original = (await importOriginal()) as Record<string, unknown>;
   // Bridge to the real antd Form/Input so form validation paths execute
   // (the global design stub's Form.useForm returns [{}] without validateFields).
-  return { ...original, Form: antd.Form, Input: antd.Input };
+  // The global Button stub renders a bare <button>, which defaults to
+  // type="submit" and would fire a native form submit alongside our onClick,
+  // causing rc-field-form to invalidate the in-flight validateFields() with
+  // outOfDate. The real design Button wraps antd's (htmlType defaults to
+  // "button"), so mirror that here.
+  const Button = ({
+    children,
+    onClick,
+    icon,
+    ...props
+  }: Record<string, unknown>) =>
+    React.createElement(
+      "button",
+      { ...props, type: "button", onClick },
+      icon as React.ReactNode,
+      children as React.ReactNode,
+    );
+  return { ...original, Form: antd.Form, Input: antd.Input, Button };
 });
 
 const messageMocks = vi.hoisted(() => ({
@@ -178,28 +196,6 @@ describe("QuickAddModelModal", () => {
     await userEvent.type(idInput, "gpt-4o-mini");
 
     fireEvent.click(screen.getByText("models.quickAddAddModel"));
-
-    await new Promise((r) => setTimeout(r, 200));
-    console.log(
-      "QAM_DIAG_BTN",
-      JSON.stringify({
-        disabled: (
-          screen
-            .getByText("models.quickAddAddModel")
-            .closest("button") as HTMLButtonElement | null
-        )?.disabled,
-      }),
-    );
-    console.log("QAM_DIAG_ERR", JSON.stringify(messageMocks.error.mock.calls));
-    console.log(
-      "QAM_DIAG_WARN",
-      JSON.stringify(messageMocks.warning.mock.calls),
-    );
-    console.log("QAM_DIAG_OK", JSON.stringify(messageMocks.success.mock.calls));
-    console.log(
-      "QAM_DIAG_ADDMODEL",
-      JSON.stringify(vi.mocked(api.addModel).mock.calls),
-    );
 
     await waitFor(() => {
       expect(api.addModel).toHaveBeenCalledWith("openai", {
