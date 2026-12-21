@@ -41,6 +41,57 @@ def user_input(chat, text, event_ids=()):
     return SessionInput.from_request(chat, request)
 
 
+@pytest.mark.parametrize("legacy", [0, 400])
+async def test_queue_numbers_follow_the_native_chat_across_restarts(
+    tmp_path,
+    legacy,
+):
+    owner = SimpleNamespace(workspace_dir=tmp_path)
+    if legacy:
+        (tmp_path / ".queue-sequence").write_text(
+            str(legacy),
+            encoding="ascii",
+        )
+
+    async def numbers(registry, chat_id, conversation, count):
+        release = asyncio.Event()
+
+        async def stream(_request):
+            await release.wait()
+            yield DONE
+
+        async def submit():
+            request = AgentRequest(
+                channel="im",
+                session_id=conversation,
+                user_id="alice",
+            )
+            envelope = SessionInput.from_request(chat_id, request)
+            envelope.intent = "follow_up"
+            work = RunRequest(request, stream, owner, "im", envelope=envelope)
+            receipt, _ = await registry.admit(work, numbered=True)
+            return receipt
+
+        try:
+            assert (await submit()).disposition == "started"
+            return [(await submit()).queue_number for _ in range(count)]
+        finally:
+            release.set()
+            assert await registry.wait_all_done(3)
+
+    first = SessionRegistry()
+    assert await numbers(first, "one", "room-1", 2) == [legacy + 1, legacy + 2]
+    assert await numbers(first, "two", "room-2", 1) == [legacy + 1]
+    # Recreating a chat can change its internal ID while IM commands still
+    # arrive at exactly the same address.
+    assert await numbers(SessionRegistry(), "new", "room-1", 1) == [legacy + 3]
+    results = await asyncio.gather(
+        numbers(SessionRegistry(), "two", "room-2", 1),
+        numbers(SessionRegistry(), "two", "room-2", 1),
+    )
+    assert sorted(results) == [[legacy + 2], [legacy + 3]]
+
+
 @pytest.fixture
 def notice_workspace(tmp_path):
     calls = []

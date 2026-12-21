@@ -9,12 +9,40 @@ import pytest
 
 from qwenpaw.app.channels.command_registry import (
     CommandRegistry,
+    queue_control,
     session_command,
     session_command_request,
 )
 from qwenpaw.app.channels.session_feedback import admission_feedback
 from qwenpaw.runtime.session_input import InputReceipt, SessionInput
 from qwenpaw.schemas import AgentRequest, FileContent, Message, TextContent
+
+
+def test_queue_labels_are_unambiguous_across_generations():
+    envelope = SessionInput.from_request("chat", AgentRequest(channel="im"))
+    receipt = InputReceipt.for_input(envelope)
+    receipt.disposition = "followup_queued"
+    receipt.status = "pending"
+    for number, label in (
+        (1, "#1"),
+        (999, "#999"),
+        (1000, "#A1"),
+        (1098, "#A99"),
+        (1099, "#B1"),
+        (3573, "#Z99"),
+        (3574, "#AA1"),
+    ):
+        receipt.queue_number = number
+        text = admission_feedback(envelope, receipt, "en")
+        assert f"/sendnow {label} " in text and f"/cancel {label} " in text
+        assert queue_control(("sendnow", label)) == ("promote", number)
+        assert queue_control(("cancel", label.lower())) == ("cancel", number)
+
+    for label in ("#1000", "#A0", "#A100", "#A", "#A１", "#A1 now"):
+        for command in ("cancel", "sendnow"):
+            assert queue_control((command, label)) == ("invalid", None)
+    assert queue_control(("sendnow", "A1")) is None
+    assert queue_control(("sendnow", "1000")) is None
 
 
 @pytest.mark.parametrize(

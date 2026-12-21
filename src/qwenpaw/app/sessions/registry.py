@@ -4,23 +4,19 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import sqlite3
 from collections import deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from datetime import datetime, timezone
 from itertools import count
 from pathlib import Path
 from typing import NamedTuple
 from weakref import WeakValueDictionary
 
-from filelock import FileLock
-
-from ...utils.io_utils import (
-    run_async_to_completion,
-    run_sync_io,
-    write_text_atomic,
-)
+from ...utils.io_utils import run_async_to_completion, run_sync_io
 from ...tool_calls._context import CancelReason
 from ..._session_request import session_storage_identity
 from ...runtime.session_input import InputReceipt, InputSource, SessionInput
@@ -57,15 +53,35 @@ class _RetainedReplay(NamedTuple):
     timer: asyncio.TimerHandle
 
 
-def _reserve_queue_numbers(directory):
-    """Keep only a high-water mark. Unused numbers expire with the registry."""
-    path = Path(directory) / ".queue-sequence"
-    with FileLock(str(path) + ".lock", timeout=2):
-        last = int(path.read_text(encoding="ascii")) if path.exists() else 0
-        # Amortize atomic disk updates across ordinary admissions.
-        end = last + 100
-        write_text_atomic(path, str(end))
-    return iter(range(last + 1, end + 1))
+def _reserve_queue_number(directory, identity):
+    """Commit one counter per native address without retaining chat contents."""
+    root = Path(directory)
+    key = hashlib.sha256(json.dumps(identity).encode()).digest()
+    path = root / ".queue-sequences.sqlite3"
+    with closing(sqlite3.connect(path, timeout=2)) as db, db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS counters "
+            "(chat BLOB PRIMARY KEY, last INTEGER NOT NULL)",
+        )
+        # Take the write lock before deciding whether to seed a new chat.
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT last FROM counters WHERE chat = ?",
+            (key,),
+        ).fetchone()
+        if row is None:
+            # The old workspace-wide ceiling cannot identify individual chats.
+            legacy = root / ".queue-sequence"
+            last = int(legacy.read_text("ascii")) if legacy.exists() else 0
+        else:
+            last = row[0]
+        if not isinstance(last, int) or last < 0:
+            raise ValueError("Invalid queue counter")
+        db.execute(
+            "INSERT OR REPLACE INTO counters VALUES (?, ?)",
+            (key, last + 1),
+        )
+        return last + 1
 
 
 class SessionRegistry:
@@ -111,7 +127,7 @@ class SessionRegistry:
         self._settled_batches = deque()
         self._settled_key_count = 0
         self._order = count(1)
-        self._queue_numbers = iter(())
+        self._memory_queue_numbers = {}
         self._number_lock = asyncio.Lock()
         self._writers = WeakValueDictionary()
         self.max_runs = max_runs
@@ -449,18 +465,24 @@ class SessionRegistry:
             self._sessions.pop(session.chat_id, None)
         session.idle.set_result(None)
 
-    async def _next_queue_number(self, owner):
-        async with self._number_lock:
-            number = next(self._queue_numbers, None)
-            if number is None:
-                directory = getattr(owner, "workspace_dir", None)
-                self._queue_numbers = (
-                    await run_sync_io(_reserve_queue_numbers, directory)
-                    if directory
-                    else count(1)
-                )
-                number = next(self._queue_numbers)
+    async def _next_queue_number(self, work):
+        source = work.envelope.source
+        identity = session_storage_identity(
+            source.conversation,
+            source.session_user,
+            source.channel,
+        )
+        directory = getattr(work.owner, "workspace_dir", None)
+        if not directory:
+            number = self._memory_queue_numbers.get(identity, 0) + 1
+            self._memory_queue_numbers[identity] = number
             return number
+        async with self._number_lock:
+            return await run_sync_io(
+                _reserve_queue_number,
+                directory,
+                identity,
+            )
 
     async def resolve_destination(self, chat_id, lookup, authorize=None):
         """Discard stale address and permission reads across chat deletion."""
@@ -555,13 +577,10 @@ class SessionRegistry:
                 or self.input_receipt(envelope)
             ):
                 break
-            number = next(self._queue_numbers, None)
-            if number is not None:
-                break
-            # Revalidate the address and permissions after reserving a disk range.
+            # Revalidate the address and permissions after the durable write.
             try:
-                number = await self._next_queue_number(work.owner)
-            except (OSError, ValueError, TimeoutError):
+                number = await self._next_queue_number(work)
+            except (OSError, ValueError, OverflowError, sqlite3.Error):
                 logger.exception("Could not allocate a queue number")
                 return (
                     InputReceipt.for_input(envelope, "queue_unavailable"),

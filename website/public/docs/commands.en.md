@@ -938,6 +938,10 @@ Send `/daemon <subcommand>` or short names (e.g., `/status`) in chat, or run `qw
 
 In native messaging channels, messages sent while the agent is busy wait in order. Each newly queued message gets a number and a short list of commands. Only confirmed private chats include a short preview. Use `/queue` to see your full queue. Each conversation can hold up to 20 waiting messages. Large messages may fill the queue sooner. The bot tells you if it cannot accept a message. Pending work is held in memory and does not survive a restart.
 
+Each chat has its own numbering sequence. In a new workspace, numbers start at `#1`. After `#999`, they run from `#A1` to `#A99`, then continue at `#B1`. After `#Z99` comes `#AA1`. Letters are case-insensitive. Existing items keep their numbers. Clearing the queue or restarting the service does not reset the sequence. Upgrades skip numbers reserved by earlier versions.
+
+For example, `#999` and `#A1` can both be waiting. Use `/cancel #999` to remove the first message and `/sendnow #A1` to start the second one now. Use the full number from the confirmation or `/queue`.
+
 In Console, pressing Enter or clicking Send while a task is running tries to update that task. If it cannot accept the message, the message waits in the queue. Press Ctrl + Enter (⌘ + Enter on Mac) to queue a separate task.
 
 Example confirmation in a private chat

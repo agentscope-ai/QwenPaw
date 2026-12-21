@@ -6,6 +6,7 @@ import base64
 import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from pathlib import Path
 
 import httpx
 import pytest
@@ -1110,6 +1111,15 @@ async def test_native_waiting_inputs_keep_their_own_identity(
 
     async with sdk_channel(tmp_path) as (host, plugin, workspace):
         plugin.choose_output = answer
+        if action == "promote":
+            # Keep both sides of the first rollover pending at the same time.
+            (Path(workspace.workspace_dir) / ".queue-sequence").write_text(
+                "998",
+                encoding="ascii",
+            )
+            first, second = "999", "A1"
+        else:
+            first, second = "1", "2"
 
         async def send(text, event, **identity):
             await host.receive_channel(
@@ -1144,18 +1154,18 @@ async def test_native_waiting_inputs_keep_their_own_identity(
                     "/stop all 停止当前任务并清空队列"
                     for number, preview in (
                         (
-                            dinner.queue_number,
+                            first,
                             "【dinner】" if scope == "sender" else "",
                         ),
                         (
-                            travel.queue_number,
+                            second,
                             "【travel】" if scope == "sender" else "",
                         ),
                     )
                 ]
                 if action == "promote":
                     invalid = await send(
-                        f"/stop #{travel.queue_number}",
+                        f"/stop #{second}",
                         "wrong-command",
                     )
                     assert invalid.reason == "unexpected_stop_arguments"
@@ -1173,10 +1183,8 @@ async def test_native_waiting_inputs_keep_their_own_identity(
                 listing = plugin.storage.read_json("sent.json")[-1]["text"]
                 assert listing.split("\n\n") == [
                     "你的消息队列（2 条）",
-                    f"#{dinner.queue_number}"
-                    + (" dinner" if scope == "sender" else ""),
-                    f"#{travel.queue_number}"
-                    + (" travel" if scope == "sender" else ""),
+                    f"#{first}" + (" dinner" if scope == "sender" else ""),
+                    f"#{second}" + (" travel" if scope == "sender" else ""),
                     "可用命令（N 为消息编号）",
                     "/sendnow #N 立即处理 | /cancel #N 取消该条 | "
                     "/cancel all 清空队列 | /stop 停止当前任务 | "
@@ -1184,8 +1192,13 @@ async def test_native_waiting_inputs_keep_their_own_identity(
                 ]
                 assert len(plugin.storage.read_json("requests.json")) == 1
                 if action == "promote":
+                    for old in ("/cancel #1000", "/sendnow #1000"):
+                        assert (
+                            await send(old, old)
+                        ).reason == "invalid_queue_command"
+                    assert dinner.status == travel.status == "pending"
                     other = await send(
-                        f"/cancel #{travel.queue_number}",
+                        f"/cancel #{second}",
                         "other",
                         sender="bob",
                         acl="bob",
@@ -1193,7 +1206,7 @@ async def test_native_waiting_inputs_keep_their_own_identity(
                     assert other.reason == "unknown_input"
                     # A thread ID can have the same spelling as a reply handle.
                     command = incoming(
-                        f"/cancel #{travel.queue_number}",
+                        f"/cancel #{second}",
                         "other-thread",
                     )
                     await host.receive_channel(
@@ -1201,16 +1214,16 @@ async def test_native_waiting_inputs_keep_their_own_identity(
                         replace(command, thread_id=command.reply_to),
                     )
                     assert (await admissions.get()).reason == "unknown_input"
-                    await send(f"/cancel #{dinner.queue_number}", "delete")
+                    await send(f"/cancel #{first}", "delete")
                     assert dinner.status == "cancelled"
                     assert budget.count == 2
                     stale = await send(
-                        f"/sendnow #{dinner.queue_number}",
+                        f"/sendnow #{first}",
                         "stale",
                     )
                     assert stale.reason == "unknown_input"
                     assert current.status != "cancelled"
-                    await send(f"/sendnow #{travel.queue_number}", "now")
+                    await send(f"/sendnow #{second}", "now")
                 elif action.endswith("all"):
                     await send("/" + action, "clear")
                     assert dinner.status == travel.status == "cancelled"

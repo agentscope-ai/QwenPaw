@@ -4,6 +4,7 @@
 from collections import Counter
 
 from ...runtime.session_input import InputReceipt, SessionInput
+from .command_registry import queue_label
 
 _MESSAGES = {
     "zh": {
@@ -329,7 +330,7 @@ def _preview(envelope: SessionInput, labels, private: bool, limit: int) -> str:
     return " · ".join(parts)
 
 
-def _queue_help(labels, number: int | None = None) -> str:
+def _queue_help(labels, number: str | None = None) -> str:
     """Keep commands together and let the client wrap them to screen width."""
     target = "N" if number is None else number
     commands = []
@@ -365,9 +366,10 @@ def admission_feedback(
         text = _preview(envelope, labels, True, 24)
         if text:
             preview = labels["preview"].format(text=text)
-    line = labels["queued"].format(number=number, preview=preview)
+    label = queue_label(number)
+    line = labels["queued"].format(number=label, preview=preview)
     # A single newline is a soft break in Markdown-based channels.
-    return f"{line}\n\n{_queue_help(labels, number)}"
+    return f"{line}\n\n{_queue_help(labels, label)}"
 
 
 def queue_feedback(action, receipt, items, private, language):
@@ -378,7 +380,8 @@ def queue_feedback(action, receipt, items, private, language):
         lines = [labels["list"].format(count=len(items))]
         for item in items:
             preview = _preview(item.envelope, labels, private, 64)
-            lines.append(f"#{item.receipt.queue_number} {preview}".rstrip())
+            label = queue_label(item.receipt.queue_number)
+            lines.append(f"#{label} {preview}".rstrip())
         return "\n\n".join([*lines, labels["commands"], _queue_help(labels)])
     if action == "promote":
         return None
