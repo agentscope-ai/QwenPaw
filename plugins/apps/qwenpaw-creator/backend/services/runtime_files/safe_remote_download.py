@@ -23,6 +23,8 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 
+from utils.exceptions import redact_urls
+
 logger = logging.getLogger(
     "qwenpaw.creator.runtime_files.safe_remote_download",
 )
@@ -216,7 +218,17 @@ def open_safe_remote_stream(
                         urljoin(current, location),
                     )
                     continue
-                response.raise_for_status()
+                try:
+                    response.raise_for_status()
+                except httpx.HTTPStatusError as error:
+                    # The httpx message embeds the full pre-signed URL;
+                    # re-raise the same type with credentials scrubbed so
+                    # callers echoing str(error) cannot leak the grant.
+                    raise httpx.HTTPStatusError(
+                        redact_urls(str(error)),
+                        request=error.request,
+                        response=error.response,
+                    ) from None
                 if response.headers.get(
                     "content-encoding",
                     "identity",
