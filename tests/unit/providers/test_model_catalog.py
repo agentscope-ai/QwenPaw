@@ -156,7 +156,7 @@ def test_packaged_catalog_snapshot() -> None:
         f"qwen3.8-max": 1_000_000,
         f"qwen3.8-flash": 1_000_000,
         f"deepseek-v4.1-flash-1214": 1_000_000,
-        f"glm-5.4": 1_000_000,
+        f"glm-5.4": 1_048_576,
         f"kimi-k3.1-pro": 1_048_576,
     }
     assert all(
@@ -1087,6 +1087,21 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
     ds_kimi = dashscope.resolve_model_info(f"kimi-k3.1-pro")
     assert ds_kimi.max_output_length == 1_048_576
     assert ds_kimi.supports_video is False
+    assert ds_kimi.thinking_control is not None
+    assert ds_kimi.thinking_control.supports_off is True
+    assert dashscope.resolve_model_info(f"glm-5.4").max_input_length == (
+        1_048_576
+    )
+    assert (
+        dashscope.resolve_model_info(f"MiniMax/MiniMax-M4").max_output_length
+        is None
+    )
+    assert (
+        dashscope.resolve_model_info(
+            f"MiniMax/MiniMax-M3.1-Flash",
+        ).max_output_length
+        is None
+    )
     ds_0813 = model_resolution.resolve_model_info(
         dashscope,
         ModelInfo(id=f"deepseek-v4-pro-0813", name=f"deepseek-v4-pro-0813"),
