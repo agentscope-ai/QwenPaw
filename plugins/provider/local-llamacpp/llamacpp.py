@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import uuid
+from collections import deque
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
@@ -57,6 +58,9 @@ class LlamaCppBackend(BinaryDownloads):
     """
 
     _MIN_MACOS_VERSION = (13, 3)
+    _SERVER_LOG_TAIL_LINES = 20
+    _SERVER_LOG_TAIL_BYTES = 8192
+    _SERVER_LOG_DRAIN_WAIT_SECONDS = 1.0
 
     def __init__(self, *, data_dir: Path):
         self.os_name = self._resolve_os_name()
@@ -70,6 +74,9 @@ class LlamaCppBackend(BinaryDownloads):
         self._server_log_task: asyncio.Task[None] | None = None
         self._server_port: int | None = None
         self._server_model_name: str | None = None
+        self._server_log_lines: deque[str] = deque(
+            maxlen=self._SERVER_LOG_TAIL_LINES,
+        )
         self._server_transitioning = False
         self._progress = DownloadProgressTracker()
         self._download_controller = ProcessDownloadController(
@@ -274,14 +281,23 @@ class LlamaCppBackend(BinaryDownloads):
                     self._server_process.poll(),
                 )
         process = self._server_process
+        prevalidated_port = None
         if process is not None and process.poll() is None:
+            # Validate a requested replacement port before stopping the current
+            # server so an unavailable port does not leave no server running.
+            if port is not None and port != self._server_port:
+                prevalidated_port = self._resolve_server_port(port)
             if before_restart is not None:
                 before_restart(process.pid)
             await self.shutdown_server()
 
         self._server_transitioning = True
         try:
-            port = self._resolve_server_port(port)
+            port = (
+                prevalidated_port
+                if prevalidated_port is not None
+                else self._resolve_server_port(port)
+            )
             process = await self._create_server_process(
                 resolved_model_path=resolved_model_path,
                 resolved_mmproj_path=resolved_mmproj_path,
@@ -293,8 +309,10 @@ class LlamaCppBackend(BinaryDownloads):
             self._server_process = process
             self._server_port = port
             self._server_model_name = model_name
+            await self._cancel_server_log_task()
+            self._server_log_lines.clear()
             self._server_log_task = asyncio.create_task(
-                self._drain_server_logs(),
+                self._drain_server_logs(process),
                 name="llamacpp_server_logs",
             )
 
@@ -406,7 +424,7 @@ class LlamaCppBackend(BinaryDownloads):
             "--alias",
             model_name,
             "--log-file",
-            str(self.log_dir / "llama-server.log"),
+            str(self.server_log_path),
             "--gpu-layers",
             "auto",
         ]
@@ -469,6 +487,7 @@ class LlamaCppBackend(BinaryDownloads):
             # if we die abruptly the kernel takes it down too, instead of
             # leaving an orphan holding its port and its memory (#8830).
             self._server_job.assign(process)
+            self._server_log_lines.clear()
             self._server_process = process
             return process
 
@@ -709,6 +728,66 @@ class LlamaCppBackend(BinaryDownloads):
             )
         return requested_port
 
+    @property
+    def server_log_path(self) -> Path:
+        """The log file llama-server writes to for the current launch."""
+        return self.log_dir / "llama-server.log"
+
+    def _record_server_log_line(self, text: str) -> None:
+        """Keep a bounded tail of the current server process's output."""
+        encoded = text.encode("utf-8")
+        if len(encoded) > self._SERVER_LOG_TAIL_BYTES:
+            text = encoded[-self._SERVER_LOG_TAIL_BYTES :].decode(
+                "utf-8",
+                errors="replace",
+            )
+        self._server_log_lines.append(text)
+        total = sum(
+            len(item.encode("utf-8")) for item in self._server_log_lines
+        )
+        while (
+            len(self._server_log_lines) > 1
+            and total > self._SERVER_LOG_TAIL_BYTES
+        ):
+            total -= len(self._server_log_lines.popleft().encode("utf-8"))
+
+    async def _wait_for_server_logs(self) -> None:
+        """Wait briefly for the log reader to drain output after early exit."""
+        task = self._server_log_task
+        if task is not None:
+            if not task.done():
+                with suppress(asyncio.TimeoutError, Exception):
+                    await asyncio.wait_for(
+                        asyncio.shield(task),
+                        timeout=self._SERVER_LOG_DRAIN_WAIT_SECONDS,
+                    )
+            return
+        if self._server_process and self._server_process.stdout:
+            with suppress(asyncio.TimeoutError, Exception):
+                await asyncio.wait_for(
+                    self._drain_server_logs(self._server_process),
+                    timeout=self._SERVER_LOG_DRAIN_WAIT_SECONDS,
+                )
+
+    def _server_exit_message(self, returncode: int | None) -> str:
+        """Explain a dead server by its exit code and the tail of its log.
+
+        The bare "exited before becoming ready" leaves the reader with no way
+        to tell a missing runtime, an OOM kill and a bad model file apart. The
+        exit code and the last log lines distinguish them without another run.
+        """
+        head = (
+            "llama.cpp server exited before becoming ready "
+            f"(exit code {returncode})"
+        )
+        tail = "\n".join(self._server_log_lines)
+        if tail:
+            return f"{head}. Last server output:\n{tail}"
+        return (
+            f"{head}. No server output was captured "
+            f"(see {self.server_log_path})."
+        )
+
     async def server_ready(
         self,
         timeout: float = 120.0,
@@ -721,9 +800,11 @@ class LlamaCppBackend(BinaryDownloads):
         deadline = asyncio.get_running_loop().time() + timeout
         async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
             while asyncio.get_running_loop().time() < deadline:
-                if self._server_process.poll() is not None:
+                returncode = self._server_process.poll()
+                if returncode is not None:
+                    await self._wait_for_server_logs()
                     raise RuntimeError(
-                        "llama.cpp server exited before becoming ready",
+                        self._server_exit_message(returncode),
                     )
                 try:
                     response = await client.get(health_url)
@@ -746,20 +827,25 @@ class LlamaCppBackend(BinaryDownloads):
                 await asyncio.sleep(1)
         raise RuntimeError("Timed out waiting for llama.cpp server to start")
 
-    async def _drain_server_logs(self) -> None:
-        if not self._server_process or not self._server_process.stdout:
+    async def _drain_server_logs(
+        self,
+        process: subprocess.Popen | None = None,
+    ) -> None:
+        target = process if process is not None else self._server_process
+        if not target or not target.stdout:
             return
 
         while True:
-            line = await asyncio.to_thread(
-                self._server_process.stdout.readline,
-            )
+            try:
+                line = await asyncio.to_thread(target.stdout.readline)
+            except (OSError, ValueError):
+                break
             if not line:
                 break
-            logger.debug(
-                "llama-server: %s",
-                line.decode("utf-8", errors="replace").rstrip(),
-            )
+            text = line.decode("utf-8", errors="replace").rstrip()
+            logger.debug("llama-server: %s", text)
+            if self._server_process is target and text:
+                self._record_server_log_line(text)
 
     async def _cancel_server_log_task(self) -> None:
         task = self._server_log_task
@@ -800,6 +886,7 @@ class LlamaCppBackend(BinaryDownloads):
         self._server_log_task = None
         self._server_port = None
         self._server_model_name = None
+        self._server_log_lines.clear()
         self._server_transitioning = False
 
     def _shutdown_server_at_exit(self) -> None:
