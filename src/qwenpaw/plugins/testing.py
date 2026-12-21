@@ -10,11 +10,18 @@ independent hosts in separate processes, just as independent QwenPaw instances.
 
 from __future__ import annotations
 
+import asyncio
+
+# Host bridges intentionally use private runtime seams. Local result imports
+# also bind the contract types re-exported by this author-facing module.
+# pylint: disable=protected-access,redefined-outer-name
+
+import inspect
 import os
 import sys
-import inspect
-from pathlib import Path
+from contextlib import aclosing, ExitStack
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import AsyncGenerator, Sequence, Mapping, Any
 from .sdk import PluginContext
@@ -27,11 +34,15 @@ from .messages import (
     ContentBlock as ContentBlock,
 )
 from .apps import ChatRequest
-from .events import ChatEvent
+from .events import ChatEvent, JSONValue
+from .workflows import WorkflowResult
 from .hooks import HookPhase, HookResult
 from .markets import SearchPage
+from .stops import StopResult
 from .providers import ModelInfo, ModelToolChoice, ModelChunk
 from .memory import MemoryTask
+from .transcription import TranscriptionResult, TranscriptionStatus
+from .harnesses import HarnessRunRequest, HarnessStatus
 from .channels import ChannelMessage, ChannelHealth
 from .results import (
     InstallResult,
@@ -40,7 +51,6 @@ from .results import (
     ReloadResult,
     ConfigUpdateResult,
 )
-
 from .errors import SDKError
 from .tools import ToolResult, ToolEvent
 from ._testing_http import TestHttpResponse, TestConnection
@@ -132,15 +142,15 @@ class TestModel:
             await stream.aclose()
 
 
-# One author-facing host intentionally covers all SDK contribution types.
-# pylint: disable-next=too-many-public-methods
-class PluginTestHost:
+# The integration facade exposes one operation for each supported SDK service.
+class PluginTestHost:  # pylint: disable=too-many-public-methods
     def __init__(
         self,
         root: Path,
         *,
         tool_policy: dict[str, str] | None = None,
         workspace_dirs: Mapping[str, str | Path] | None = None,
+        process_channels: tuple[str, ...] = (),
     ):
         """Own isolated state; tools default to ALLOW, with explicit overrides.
 
@@ -149,11 +159,20 @@ class PluginTestHost:
         """
         self.root = Path(root).resolve()
         self._restore = []
+        self._dependency_readers = ExitStack()
         self._loader = None
         self._governors = {}
         self._tool_policy = dict(tool_policy or {})
         self._workspaces = {}
+        self._workspace_locks = {}
         self._workspace_dirs = dict(workspace_dirs or {})
+        if not isinstance(process_channels, tuple) or any(
+            not isinstance(name, str) or not name for name in process_channels
+        ):
+            raise ValueError(
+                "process_channels must be a tuple of channel names",
+            )
+        self._process_channels = process_channels
         paths = [self._workspace_path(key) for key in self._workspace_dirs]
         if len(set(paths)) != len(paths):
             raise SDKError("Workspace IDs must have distinct directories")
@@ -162,13 +181,39 @@ class PluginTestHost:
             raise ValueError("tool_policy values must be allow, deny or ask")
 
     async def __aenter__(self) -> PluginTestHost:
+        from ..utils.io_utils import run_sync_io
+
         try:
             result = self._enter()
+            if self._process_channels:
+                from ..__version__ import __version__
+                from .channel_adapter import ChannelRuntimeSettings
+                from .dependency_maintenance import scoped_environment_readers
+
+                site = self.root / "channel-dependencies"
+                site.mkdir(exist_ok=True)
+                await run_sync_io(
+                    self._dependency_readers.enter_context,
+                    scoped_environment_readers((site,)),
+                )
+                self._loader.registry.configure_channel_runtime(
+                    ChannelRuntimeSettings(
+                        python_executable=sys.executable,
+                        support_root=Path(__file__).resolve().parents[2],
+                        qwenpaw_version=__version__,
+                        selected_channels=frozenset(self._process_channels),
+                        dependency_paths=(site,),
+                        dependency_install_target=site,
+                    ),
+                )
             await self._app_services.start()
             return result
         except BaseException:
             if _ACTIVE_HOST is self:
-                self._restore_environment()
+                try:
+                    await run_sync_io(self._dependency_readers.close)
+                finally:
+                    self._restore_environment()
             raise
 
     def _enter(self):
@@ -247,10 +292,9 @@ class PluginTestHost:
         await self.close()
 
     async def close(self) -> None:
-        """
-        Retry cleanup after a failed close; ownership stays until it succeeds.
-        """
-        from .lifecycle import UnloadMode
+        """Retry cleanup after a failed close; ownership stays until it succeeds."""
+        from .lifecycle import QuiescenceError, UnloadMode
+        from ..utils.io_utils import run_sync_io
 
         if _ACTIVE_HOST is not self:
             return
@@ -258,8 +302,16 @@ class PluginTestHost:
         for connection in tuple(self._connections):
             await connection.close()
         for workspace_id, workspace in tuple(self._workspaces.items()):
+            if workspace.cron_manager is not None:
+                await workspace.cron_manager.stop()
             if workspace.channel_manager is not None:
-                await workspace.channel_manager.stop_all()
+                try:
+                    await workspace.channel_manager.stop_all()
+                except QuiescenceError as exc:
+                    raise SDKError(
+                        f"Workspace {workspace_id!r} channel cleanup has not "
+                        "stopped; retry close()",
+                    ) from exc
             # Native channel producers still persist their completion after
             # leaving the SDK invocation. Keep this host's environment until
             # that workspace-owned tail finishes; do not cancel its I/O.
@@ -289,10 +341,14 @@ class PluginTestHost:
             if not pending.future.done():
                 pending.future.cancel()
 
+        for workspace in self._workspaces.values():
+            if workspace.transcript_store is not None:
+                workspace.transcript_store.close()
         await self._app_services.stop()
         AuditLog.close_instance()
         for governor in self._governors.values():
             governor.stop()
+        await run_sync_io(self._dependency_readers.close)
         self._restore_environment()
 
     def _restore_environment(self):
@@ -340,6 +396,56 @@ class PluginTestHost:
                 or f"Plugin load failed: {record.status}",
             )
         return self.context(manifest.id)
+
+    async def run_workflow(
+        self,
+        name: str,
+        *,
+        workspace_id: str = "default",
+        parameters: Mapping[str, JSONValue] | None = None,
+        scheduled: bool = False,
+    ) -> "WorkflowResult":
+        """Invoke plugin-id:workflow through the real registered job callback.
+
+        Uses the native scheduler and the production cancellation/notification
+        bridge. This test helper is not a production manual-run endpoint.
+        """
+        from ..app.crons.manager import CronManager
+        from ..app.crons.repo.json_repo import JsonJobRepository
+        from .workflows import WorkflowResult
+
+        workspace = await self._workspace(workspace_id)
+        manager = workspace.cron_manager
+        if manager is None:
+            manager = CronManager(
+                repo=JsonJobRepository(workspace.workspace_dir / "jobs.json"),
+                workspace=workspace,
+                channel_manager=None,
+                agent_id=workspace_id,
+            )
+            workspace._service_manager.services["cron_manager"] = manager
+            await manager.start()
+        await self._loader.registry.projector.project_workspace(
+            workspace,
+            kinds={"sdk_workflow"},
+        )
+        plugin_id, separator, workflow = name.partition(":")
+        job = (
+            manager._scheduler.get_job(f"_service:sdk_{plugin_id}:{workflow}")
+            if separator
+            else None
+        )
+        if job is None:
+            raise SDKError(
+                "Workflow is not registered in this workspace: " + name,
+            )
+        result = await job.args[1].callback(
+            scheduled=scheduled,
+            parameters_override=parameters,
+        )
+        if not isinstance(result, WorkflowResult):
+            raise SDKError("Workflow did not return a result")
+        return result
 
     def inject_failure(
         self,
@@ -483,6 +589,11 @@ class PluginTestHost:
         return path
 
     async def _workspace(self, workspace_id):
+        lock = self._workspace_locks.setdefault(workspace_id, asyncio.Lock())
+        async with lock:
+            return await self._ensure_workspace(workspace_id)
+
+    async def _ensure_workspace(self, workspace_id):
         from ..app.workspace.workspace import Workspace
 
         path = self._workspace_path(workspace_id)
@@ -500,18 +611,34 @@ class PluginTestHost:
             workspace.set_app_services(self._app_services)
             from ..app.chats.manager import ChatManager
             from ..app.chats.repo.json_repo import JsonChatRepository
-            from ..app.chats.session import SafeJSONSession
+            from ..app.chats.session import DatabaseSession
+            from ..app.chats.transcript_catalog import TranscriptCatalog
 
             workspace._service_manager.services["chat_manager"] = ChatManager(
                 repo=JsonChatRepository(path / "chats.json"),
+                shell_workspace_id=workspace_id,
+                shell_targets_dir=self.root / "shell-targets",
             )
-            workspace._service_manager.services["session"] = SafeJSONSession(
-                save_dir=str(path / "sessions"),
+            catalog = TranscriptCatalog(path)
+            workspace._service_manager.services["transcript_store"] = catalog
+            workspace._service_manager.services["session"] = DatabaseSession(
+                catalog=catalog,
+                legacy_save_dir=str(path / "sessions"),
+                backend_runtime=lambda: workspace.backend_runtime,
             )
             from ..hooks.session import SessionLoadHook, SessionSaveHook
+            from ..checkpoints.hooks import CheckpointQueryGateHook
+            from ..runtime.builtin_commands import (
+                collect_builtin_command_specs,
+            )
 
             workspace.bootstrap_plugins(
-                builtin_hook_clses=[SessionLoadHook, SessionSaveHook],
+                builtin_hook_clses=[
+                    CheckpointQueryGateHook,
+                    SessionLoadHook,
+                    SessionSaveHook,
+                ],
+                builtin_command_specs=collect_builtin_command_specs(),
             )
             self._workspaces[workspace_id] = workspace
             from ..governance.resource_governor import ResourceGovernor
@@ -558,13 +685,29 @@ class PluginTestHost:
                     await result
         return self._workspaces[workspace_id]
 
-    async def _request_context(self, workspace_id, session_id, messages=()):
+    async def _request_context(
+        self,
+        workspace_id,
+        session_id,
+        messages=(),
+        *,
+        user_id="test",
+        channel="console",
+        session_saved=None,
+    ):
         from ..runtime.hooks import HookContext
+        from ..schemas import AgentRequest
+        from .._session_signals import SESSION_SAVE_SUCCEEDED_KEY
         from ._messages import to_host
 
         workspace = await self._workspace(workspace_id)
         return HookContext(
-            request=None,
+            request=AgentRequest(
+                input=[],
+                session_id=session_id,
+                user_id=user_id,
+                channel=channel,
+            ),
             session_id=session_id,
             agent_id=workspace_id,
             root_session_id=session_id,
@@ -573,6 +716,7 @@ class PluginTestHost:
             workspace=workspace,
             app_services=None,
             input_msgs=[to_host(message) for message in messages],
+            extras={SESSION_SAVE_SUCCEEDED_KEY: session_saved},
         )
 
     async def call_command(
@@ -582,6 +726,8 @@ class PluginTestHost:
         workspace_id: str = "test",
         session_id: str = "test",
         messages: Sequence[Message] = (),
+        user_id: str = "test",
+        channel: str = "console",
     ) -> Message | None:
         from ._messages import from_host
 
@@ -589,6 +735,8 @@ class PluginTestHost:
             workspace_id,
             session_id,
             messages,
+            user_id=user_id,
+            channel=channel,
         )
         result = (
             await context.workspace.plugins.slash_command_registry.dispatch(
@@ -598,6 +746,34 @@ class PluginTestHost:
         )
         return from_host(result) if result is not None else None
 
+    async def call_control_command(
+        self,
+        text: str,
+        *,
+        workspace_id: str = "test",
+        session_id: str = "test",
+        messages: Sequence[Message] = (),
+        user_id: str = "test",
+        channel: str = "console",
+    ) -> Message | None:
+        """Dispatch a declared control command through the real registry.
+
+        This helper verifies declaration and result handling; use a running
+        channel to verify immediate queue routing while another turn is busy.
+        """
+        workspace = await self._workspace(workspace_id)
+        match = workspace.plugins.slash_command_registry.resolve(text)
+        if match is None or match[0].metadata.get("sdk_control") is not True:
+            raise SDKError("Not a registered SDK control command")
+        return await self.call_command(
+            text,
+            workspace_id=workspace_id,
+            session_id=session_id,
+            messages=messages,
+            user_id=user_id,
+            channel=channel,
+        )
+
     async def run_hooks(
         self,
         phase: HookPhase | str,
@@ -605,6 +781,9 @@ class PluginTestHost:
         messages: Sequence[Message] = (),
         workspace_id: str = "test",
         session_id: str = "test",
+        user_id: str = "test",
+        channel: str = "console",
+        session_saved: bool | None = None,
     ) -> HookResult:
         from ..runtime.phases import Phase
         from ._messages import from_host
@@ -614,6 +793,9 @@ class PluginTestHost:
             workspace_id,
             session_id,
             messages,
+            user_id=user_id,
+            channel=channel,
+            session_saved=session_saved,
         )
         initial_messages = tuple(
             from_host(message) for message in context.input_msgs
@@ -626,9 +808,11 @@ class PluginTestHost:
             from_host(message) for message in context.input_msgs
         )
         return HookResult(
-            "reply"
-            if result.action.value == "short_circuit"
-            else result.action.value,
+            (
+                "reply"
+                if result.action.value == "short_circuit"
+                else result.action.value
+            ),
             from_host(result.payload) if result.payload is not None else None,
             final_messages if final_messages != initial_messages else None,
             tuple(
@@ -640,16 +824,74 @@ class PluginTestHost:
     async def build_prompt(
         self,
         *,
-        workspace_id="test",
-        session_id="test",
-        messages=(),
+        workspace_id: str = "test",
+        session_id: str = "test",
+        messages: Sequence[Message] = (),
+        user_id: str = "test",
+        channel: str = "console",
     ) -> str:
         context = await self._request_context(
             workspace_id,
             session_id,
             messages,
+            user_id=user_id,
+            channel=channel,
         )
         return await context.workspace.plugins.prompt_manager.build(context)
+
+    async def evaluate_stop(
+        self,
+        *,
+        workspace_id: str = "test",
+        session_id: str = "test",
+        user_id: str = "test",
+        channel: str = "console",
+        iteration: int = 1,
+        max_iterations: int = 20,
+        has_tool_calls: bool = False,
+        final_message: Message | None = None,
+        cancelled: bool = False,
+    ) -> "StopResult":
+        """Evaluate the real host chain with an explicit simulated turn."""
+        from ..loop.gates.runner import run_stop_handlers
+        from ._messages import to_host
+        from .stops import StopResult
+
+        if iteration < 1 or max_iterations < 1:
+            raise ValueError("Iteration counts and budgets must be positive")
+        if cancelled:
+            return StopResult("stop", reason="User cancelled")
+        workspace = await self._workspace(workspace_id)
+        agent = SimpleNamespace(
+            agent_id=workspace_id,
+            react_config=SimpleNamespace(max_iters=max_iterations),
+            _request_context={
+                "agent_id": workspace_id,
+                "session_id": session_id,
+                "user_id": user_id,
+                "channel": channel,
+            },
+        )
+        final = (
+            None
+            if has_tool_calls
+            else to_host(final_message or Message("assistant", ()))
+        )
+        result = await run_stop_handlers(
+            workspace.plugins.stop_handlers,
+            agent=agent,
+            final_msg=final,
+            iteration=iteration - 1,
+        )
+        return StopResult(
+            (
+                "continue"
+                if result.action.value == "interrupt_and_continue"
+                else "stop"
+            ),
+            result.continuation_message,
+            result.reason,
+        )
 
     async def start_channel(
         self,
@@ -664,7 +906,7 @@ class PluginTestHost:
         from ..app.channels.manager import ChannelManager
         from ..config.config import load_agent_config, save_agent_config
         from ..utils.io_utils import run_sync_io
-        from .workspace_projector import channel_passes_gates
+        from .api import channel_passes_gates
 
         workspace = await self._workspace(workspace_id)
 
@@ -690,7 +932,7 @@ class PluginTestHost:
             manager.set_workspace(workspace)
             workspace._service_manager.services["channel_manager"] = manager
             await manager.start_all()
-        registration = self._loader.registry.get_registered_channels().get(
+        registration = self._loader.registry.get_channel_registration(
             name,
         )
         if registration is None:
@@ -806,9 +1048,7 @@ class PluginTestHost:
         *,
         workspace_id="test",
     ):
-        """
-        Persist declared tool settings through the normal agent.json writer.
-        """
+        """Persist declared tool settings through the normal agent.json writer."""
         from ..config.config import (
             load_agent_config,
             save_agent_config,
@@ -841,14 +1081,18 @@ class PluginTestHost:
     async def active_modes(
         self,
         *,
-        workspace_id="test",
-        session_id="test",
-        messages=(),
+        workspace_id: str = "test",
+        session_id: str = "test",
+        messages: Sequence[Message] = (),
+        user_id: str = "test",
+        channel: str = "console",
     ) -> tuple[str, ...]:
         context = await self._request_context(
             workspace_id,
             session_id,
             messages,
+            user_id=user_id,
+            channel=channel,
         )
         return tuple(
             mode.name
@@ -861,16 +1105,20 @@ class PluginTestHost:
         name: str,
         event: str,
         *,
-        workspace_id="test",
-        session_id="test",
-        messages=(),
-    ):
+        workspace_id: str = "test",
+        session_id: str = "test",
+        messages: Sequence[Message] = (),
+        user_id: str = "test",
+        channel: str = "console",
+    ) -> None:
         if event not in {"turn_start", "reset"}:
             raise SDKError("Mode events are turn_start or reset")
         context = await self._request_context(
             workspace_id,
             session_id,
             messages,
+            user_id=user_id,
+            channel=channel,
         )
         mode = next(
             (
@@ -918,7 +1166,7 @@ class PluginTestHost:
         root = get_workspace_skills_dir(workspace.workspace_dir)
         return tuple(
             sorted(
-                str(path.relative_to(root))
+                path.relative_to(root).as_posix()
                 for path in root.rglob("*")
                 if path.is_file()
             ),
@@ -941,6 +1189,8 @@ class PluginTestHost:
         *,
         page: int = 1,
         limit: int = 10,
+        lang: str = "en",
+        category: str | None = None,
     ) -> SearchPage:
         from ..market.service import search_market
         from .markets import MarketResult
@@ -949,6 +1199,8 @@ class PluginTestHost:
             query,
             {key: page},
             limit,
+            lang=lang,
+            category=category,
         )
         if errors:
             raise SDKError("; ".join(error.message for error in errors))
@@ -1057,6 +1309,33 @@ class PluginTestHost:
         )
         return TestModel(model, workspace.workspace_dir, workspace_id)
 
+    async def transcribe(
+        self,
+        backend_id: str,
+        file_path: str,
+        *,
+        workspace_id: str = "",
+        session_id: str = "",
+    ) -> TranscriptionResult:
+        """Invoke the lifecycle-owned production transcription adapter."""
+        backend = self._loader.registry.get_transcription_backend(backend_id)
+        if backend is None:
+            raise SDKError(f"Unknown transcription backend: {backend_id}")
+        return await backend.transcribe(
+            file_path=file_path,
+            workspace_id=workspace_id,
+            session_id=session_id,
+        )
+
+    async def transcription_status(
+        self,
+        backend_id: str,
+    ) -> TranscriptionStatus:
+        backend = self._loader.registry.get_transcription_backend(backend_id)
+        if backend is None:
+            raise SDKError(f"Unknown transcription backend: {backend_id}")
+        return await backend.status()
+
     async def discover_models(self, provider_id: str) -> tuple[ModelInfo, ...]:
         from ..providers.provider_manager import ProviderManager
 
@@ -1075,6 +1354,127 @@ class PluginTestHost:
             )
             for item in await provider.fetch_models()
         )
+
+    async def _driver_manager(self, workspace_id):
+        from ..drivers.manager import DriverManager
+        from ..drivers.credentials.store import AsyncCredentialStore
+        from ..app.approvals.driver_gate import QwenPawDriverApprovalGate
+        from ._drivers import attach_driver_protocols
+
+        workspace = await self._workspace(workspace_id)
+        services = workspace._service_manager.services
+        manager = services.get("driver_manager")
+        if manager is None:
+            manager = DriverManager(
+                workspace.workspace_dir / "drivers",
+                AsyncCredentialStore(
+                    workspace.workspace_dir / "credentials.yaml",
+                ),
+                approval_gate=QwenPawDriverApprovalGate(),
+            )
+            services["driver_manager"] = manager
+        attach_driver_protocols(manager, self._loader.registry, workspace)
+        return manager
+
+    async def open_driver(
+        self,
+        source,
+        *,
+        workspace_id="test",
+        session_scope="",
+    ):
+        from ..drivers.contracts import DriverCard
+        from .drivers import _freeze, _thaw
+
+        try:
+            card = DriverCard(**_thaw(_freeze(source)))
+            manager = await self._driver_manager(workspace_id)
+            if session_scope:
+                await manager.replace_transient_drivers(session_scope, [card])
+            else:
+                await manager.register_driver(card)
+        except Exception as exc:
+            raise SDKError(str(exc)) from exc
+
+    async def list_driver_capabilities(
+        self,
+        source_id,
+        *,
+        workspace_id="test",
+        session_scope="",
+    ):
+        from ..drivers.constants import DRIVER_SCOPE_CONTEXT_KEY
+        from .drivers import _freeze
+        from dataclasses import asdict
+
+        try:
+            manager = await self._driver_manager(workspace_id)
+            capabilities = await manager.list_driver_capabilities(
+                source_id,
+                request_context={DRIVER_SCOPE_CONTEXT_KEY: session_scope},
+            )
+            return tuple(_freeze(asdict(value)) for value in capabilities)
+        except Exception as exc:
+            raise SDKError(str(exc)) from exc
+
+    async def call_driver(
+        self,
+        source_id,
+        name,
+        arguments,
+        *,
+        workspace_id="test",
+        session_scope="",
+        session_id="test",
+        user_id="test",
+        channel="console",
+    ):
+        from ..drivers.capabilities import (
+            DriverInvocation,
+            format_capability_id,
+        )
+        from ..drivers.constants import DRIVER_SCOPE_CONTEXT_KEY
+
+        manager = await self._driver_manager(workspace_id)
+        try:
+            handler = manager._get_handler(source_id)
+            result = await manager.invoke_capability(
+                DriverInvocation(
+                    format_capability_id(
+                        handler.card.protocol,
+                        source_id,
+                        "tool",
+                        "invoke",
+                        name,
+                    ),
+                    dict(arguments),
+                    {
+                        "agent_id": workspace_id,
+                        "session_id": session_id,
+                        "user_id": user_id,
+                        "channel": channel,
+                        DRIVER_SCOPE_CONTEXT_KEY: session_scope,
+                    },
+                ),
+            )
+            if not result.ok:
+                raise SDKError(result.message)
+            return result.value
+        except Exception as exc:
+            raise SDKError(str(exc)) from exc
+
+    async def close_driver(
+        self,
+        source_id,
+        *,
+        workspace_id="test",
+        session_scope="",
+    ):
+        try:
+            manager = await self._driver_manager(workspace_id)
+            await manager.close_driver(source_id, session_scope=session_scope)
+        except Exception as exc:
+            raise SDKError(str(exc)) from exc
 
     async def start_memory(
         self,
@@ -1195,6 +1595,74 @@ class PluginTestHost:
             else ()
         )
 
+    def list_harnesses(self) -> tuple[dict[str, Any], ...]:
+        """List external backend metadata without constructing any backend."""
+        from ._harness_http import backend_catalog
+
+        return tuple(backend_catalog(self._loader.registry)[1:])
+
+    async def harness_status(
+        self,
+        backend_id: str,
+        *,
+        workspace_id: str,
+    ) -> HarnessStatus:
+        workspace = await self._workspace(workspace_id)
+        return await workspace.backend_runtime.call(backend_id, "status")
+
+    async def run_harness(
+        self,
+        backend_id: str,
+        request: HarnessRunRequest,
+        *,
+        workspace_id: str,
+        session_id: str,
+        user_id: str = "test",
+        channel: str = "console",
+    ) -> AsyncGenerator[ChatEvent, None]:
+        """Run public values through the production backend stream bridge."""
+        from ..schemas import AgentRequest
+        from ._events import chat_event
+
+        workspace = await self._workspace(workspace_id)
+        contents = [{"type": "text", "text": request.prompt}]
+        for attachment in request.attachments:
+            if attachment.kind == "image":
+                contents.append(
+                    {"type": "image", "image_url": str(attachment.path)},
+                )
+            else:
+                contents.append(
+                    {
+                        "type": "file",
+                        "file_url": str(attachment.path),
+                        "filename": attachment.name,
+                    },
+                )
+        trusted = AgentRequest(
+            input=[{"role": "user", "content": contents}],
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+            agent_id=workspace_id,
+        )
+        from ..config.config import load_agent_config, save_agent_config
+        from ..utils.io_utils import run_sync_io
+
+        def select_backend():
+            config = load_agent_config(workspace_id)
+            config.backend = backend_id
+            save_agent_config(workspace_id, config)
+            return config
+
+        workspace._config = await run_sync_io(select_backend)
+        stream = workspace.stream_query(trusted)
+        try:
+            async for item in stream:
+                yield chat_event(item)
+        finally:
+            await stream.aclose()
+
     async def stream_chat(
         self,
         text: str | ChatRequest,
@@ -1207,7 +1675,7 @@ class PluginTestHost:
         Run the production Runtime, including registered command/hook routes.
         """
         from ..schemas import AgentRequest
-        from ._events import chat_event, _observing
+        from ._events import chat_event
 
         workspace = await self._workspace(workspace_id)
 
@@ -1229,23 +1697,9 @@ class PluginTestHost:
             agent_id=workspace_id,
             request_id=public.request_id,
         )
-        stream = workspace.stream_query(request)
-        try:
-            while True:
-                token = _observing.set(True)
-                try:
-                    result = await anext(stream)
-                except StopAsyncIteration:
-                    return
-                finally:
-                    _observing.reset(token)
+        async with aclosing(workspace.stream_query(request)) as stream:
+            async for result in stream:
                 yield chat_event(result)
-        finally:
-            token = _observing.set(True)
-            try:
-                await stream.aclose()
-            finally:
-                _observing.reset(token)
 
     def open_http(
         self,
@@ -1324,6 +1778,8 @@ class PluginTestHost:
         *,
         workspace_id: str = "test",
         session_id: str = "test",
+        user_id: str = "test",
+        channel: str = "console",
     ) -> AsyncGenerator[Any, None]:
         from ..governance.tool_registry import DEFAULT_REGISTRY
         from ..governance.tool_adapter import PolicyGuardedTool
@@ -1375,14 +1831,15 @@ class PluginTestHost:
             request_context={
                 "agent_id": workspace_id,
                 "session_id": session_id,
+                "user_id": user_id,
+                "channel": channel,
             },
         )
         decision = await tool.check_permissions(arguments)
         if decision.behavior is not PermissionBehavior.ALLOW:
             raise SDKError(f"Tool invocation denied: {decision.message}")
-        # Dynamic FunctionTool.__call__ is installed by __new__.
-        # pylint: disable-next=not-callable
-        normalized = await tool(**arguments)
+        # __new__ returns a dynamic FunctionTool subclass with __call__ installed.
+        normalized = await tool(**arguments)  # pylint: disable=not-callable
         try:
             while True:
                 workspace_token = current_workspace_dir.set(workspace)
@@ -1405,12 +1862,16 @@ class PluginTestHost:
         *,
         workspace_id: str = "test",
         session_id: str = "test",
+        user_id: str = "test",
+        channel: str = "console",
     ) -> AsyncGenerator[ToolEvent, None]:
         chunks = self._tool_chunks(
             name,
             arguments,
             workspace_id=workspace_id,
             session_id=session_id,
+            user_id=user_id,
+            channel=channel,
         )
         try:
             async for chunk in chunks:
@@ -1509,13 +1970,24 @@ class PluginTestHost:
         self,
         name: str,
         arguments: dict,
-        **context,
+        *,
+        workspace_id: str = "test",
+        session_id: str = "test",
+        user_id: str = "test",
+        channel: str = "console",
     ) -> ToolResult:
         from agentscope.tool import ToolResponse
         from ._messages import _from_block, _take_tool_metadata
 
         response = ToolResponse()
-        chunks = self._tool_chunks(name, arguments, **context)
+        chunks = self._tool_chunks(
+            name,
+            arguments,
+            workspace_id=workspace_id,
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+        )
         try:
             async for chunk in chunks:
                 response.append_chunk(chunk)
@@ -1622,7 +2094,8 @@ class PluginTestHost:
         result = context.resources.snapshot() if context else {"resources": ()}
         return {
             **result,
-            "active_calls": sum(instance.activity.tasks.values()),
+            "active_calls": sum(instance.activity.tasks.values())
+            + instance.activity.sync_calls,
             "generation": instance.generation,
             "state": instance.state.value,
         }

@@ -20,6 +20,11 @@ import httpx
 from ..config import utils as config_utils
 from ..utils.runtime_api import api_client, read_runtime_api
 
+from ..plugins.archive import (
+    find_plugin_root,
+    safe_extract_zip as _safe_extract_zip,
+)
+from ..plugins.discovery import read_manifest
 from ..plugins.validation import (
     validate_plugin_module as _validate_plugin_module,
 )
@@ -28,6 +33,68 @@ logger = logging.getLogger(__name__)
 
 
 # ── Live-API helpers ──────────────────────────────────────────────────────
+
+
+def _echo_install_result(body, fallback):
+    name = body.get("name", fallback)
+    if "status" in body:
+        click.echo(
+            f"Plugin '{name}' installation: {body['status']}; "
+            f"enabled={body.get('enabled', 'unknown')}.",
+        )
+    else:
+        click.echo(f"✅ Plugin '{name}' installed and loaded (hot reload).")
+    for diagnostic in body.get("diagnostics") or []:
+        click.echo(f"  {diagnostic}")
+
+
+def _echo_dependency_operation(operation):
+    click.echo(f"Dependency upgrade {operation['id']}: {operation['status']}")
+    for change in operation.get("changes") or ():
+        click.echo(
+            f"  {change['name']}: "
+            f"{change.get('current_version') or 'missing'} -> "
+            f"{change['target_version']}",
+        )
+    click.echo(operation.get("message") or "")
+    for instruction in operation.get("instructions") or ():
+        click.echo(instruction)
+    if operation["status"] == "needs_confirmation":
+        click.echo(
+            f"Review/apply: qwenpaw plugin dependency-upgrade apply {operation['id']}",
+        )
+        click.echo(
+            f"Cancel: qwenpaw plugin dependency-upgrade cancel {operation['id']}",
+        )
+
+
+def _report_install_http_error(
+    exc: httpx.HTTPStatusError,
+    action: str,
+) -> bool:
+    """Print the backend response. A pending upgrade can resume by ID."""
+    try:
+        detail = exc.response.json().get("detail", str(exc))
+    except (ValueError, AttributeError):
+        detail = str(exc)
+    if isinstance(detail, dict):
+        code = detail.get("code", "")
+        operation = detail.get("operation")
+        if code == "DEPENDENCY_UPGRADE_REQUIRED" and isinstance(
+            operation,
+            dict,
+        ):
+            _echo_dependency_operation(operation)
+            return operation["status"] == "needs_confirmation"
+        if str(code).startswith("DEPENDENCY_"):
+            click.echo(detail.get("message") or code, err=True)
+            for instruction in detail.get("instructions") or ():
+                click.echo(instruction, err=True)
+            return False
+    click.echo(f"❌ API {action} failed: {detail}", err=True)
+    if os.environ.get("QWENPAW_RUNTIME_ID"):
+        raise click.ClickException(str(exc)) from exc
+    return False
 
 
 def _get_api_base() -> Optional[str]:
@@ -44,7 +111,13 @@ def _get_api_base() -> Optional[str]:
     if api_info is None:
         return None
     host, port = api_info
-    return f"http://{host}:{port}/api"
+    address = httpx.URL(
+        scheme="http",
+        host=host.strip("[]"),
+        port=port,
+        path="/api",
+    )
+    return str(address)
 
 
 def _api_install_plugin(source: str, force: bool = False) -> bool:
@@ -57,10 +130,11 @@ def _api_install_plugin(source: str, force: bool = False) -> bool:
         force: Unload existing plugin first if already loaded
 
     Returns:
-        ``True`` on success, ``False`` otherwise
+        ``True`` for installation or a pending upgrade, ``False`` on failure
     """
     base = _get_api_base()
     if base is None:
+        click.echo("Running backend endpoint is unavailable.", err=True)
         return False
 
     try:
@@ -72,22 +146,10 @@ def _api_install_plugin(source: str, force: bool = False) -> bool:
             )
             response.raise_for_status()
             body = response.json()
-        name = body.get("name", source)
-        click.echo(
-            f"✅ Plugin '{name}' installed and loaded (hot reload).",
-        )
-        for diagnostic in body.get("diagnostics", []):
-            click.echo(diagnostic)
-        return True
+        _echo_install_result(body, source)
+        return body.get("status") != "failed"
     except httpx.HTTPStatusError as exc:
-        try:
-            detail = exc.response.json().get("detail", str(exc))
-        except Exception:
-            detail = str(exc)
-        click.echo(f"❌ API install failed: {detail}", err=True)
-        if os.environ.get("QWENPAW_RUNTIME_ID"):
-            raise click.ClickException(str(exc)) from exc
-        return False
+        return _report_install_http_error(exc, "install")
     except Exception as exc:
         if os.environ.get("QWENPAW_RUNTIME_ID"):
             raise click.ClickException(str(exc)) from exc
@@ -103,10 +165,11 @@ def _api_upload_plugin(zip_path: Path, force: bool = False) -> bool:
         force: Unload existing plugin first if already loaded
 
     Returns:
-        ``True`` on success, ``False`` otherwise
+        ``True`` for installation or a pending upgrade, ``False`` on failure
     """
     base = _get_api_base()
     if base is None:
+        click.echo("Running backend endpoint is unavailable.", err=True)
         return False
 
     # Build a minimal multipart/form-data body by hand so we avoid
@@ -140,22 +203,10 @@ def _api_upload_plugin(zip_path: Path, force: bool = False) -> bool:
             )
             response.raise_for_status()
             result = response.json()
-        name = result.get("name", zip_path.name)
-        click.echo(
-            f"✅ Plugin '{name}' installed and loaded (hot reload).",
-        )
-        for diagnostic in result.get("diagnostics", []):
-            click.echo(diagnostic)
-        return True
+        _echo_install_result(result, zip_path.name)
+        return result.get("status") != "failed"
     except httpx.HTTPStatusError as exc:
-        try:
-            detail = exc.response.json().get("detail", str(exc))
-        except Exception:
-            detail = str(exc)
-        click.echo(f"❌ API upload failed: {detail}", err=True)
-        if os.environ.get("QWENPAW_RUNTIME_ID"):
-            raise click.ClickException(str(exc)) from exc
-        return False
+        return _report_install_http_error(exc, "upload")
     except Exception as exc:
         if os.environ.get("QWENPAW_RUNTIME_ID"):
             raise click.ClickException(str(exc)) from exc
@@ -215,25 +266,98 @@ def _is_running() -> bool:
     return is_qwenpaw_running()
 
 
-def _safe_extract_zip(zip_ref: zipfile.ZipFile, extract_path: Path):
-    """Safely extract zip file, preventing Zip Slip attacks.
+def _offline_plugin_transaction(
+    plugin_id,
+    *,
+    source_path=None,
+    force=False,
+    temp_dir=None,
+    installation_source="",
+):
+    """Publish inactive sources and retain failed preparation custody."""
+    from ..plugins.channel_bootstrap import resolve_default_channel_runtime
+    from ..plugins.lifecycle import UnloadMode
+    from ..plugins.loader import PluginLoader
 
-    Args:
-        zip_ref: ZipFile object
-        extract_path: Target extraction directory
+    async def run():
+        from ..utils.io_utils import run_sync_io
 
-    Raises:
-        ValueError: If any zip member attempts path traversal
-    """
-    extract_resolved = extract_path.resolve()
-    for member in zip_ref.namelist():
-        member_path = (extract_path / member).resolve()
-        if not member_path.is_relative_to(extract_resolved):
-            raise ValueError(
-                f"Zip Slip detected: {member} attempts to extract "
-                f"outside target directory",
+        loader = await PluginLoader.create(
+            [config_utils.get_plugins_dir()],
+            channel_runtime=(
+                await run_sync_io(resolve_default_channel_runtime)
+                if source_path
+                else None
+            ),
+        )
+        try:
+            if source_path is not None:
+                try:
+                    return await loader.install_plugin_files(
+                        source_path,
+                        force=force,
+                        **(
+                            {"installation_source": installation_source}
+                            if installation_source
+                            else {}
+                        ),
+                    )
+                except RuntimeError as exc:
+                    from ..plugins.dependency_gate import SharedDependencyError
+
+                    if not isinstance(
+                        exc,
+                        SharedDependencyError,
+                    ) or exc.reason_code not in {
+                        "DEPENDENCY_RESTART_REQUIRED",
+                        "DEPENDENCY_UNSATISFIED",
+                    }:
+                        raise
+                    from ..plugins.dependency_upgrade import (
+                        dependency_upgrades,
+                    )
+
+                    return await dependency_upgrades(loader).stage(
+                        source_path,
+                        force=force,
+                    )
+            report = await loader.lifecycle.unload(
+                plugin_id,
+                UnloadMode.UNINSTALL,
             )
-    zip_ref.extractall(extract_path)
+            if (
+                not report.clean
+                or not report.quiescent
+                or report.needs_restart
+            ):
+                raise RuntimeError(
+                    "; ".join(report.errors) or "Uninstall needs_restart",
+                )
+            return None
+        finally:
+            reports = await loader.lifecycle.unload_all(UnloadMode.SHUTDOWN)
+            retained = temp_dir and loader.retains_preparation_source(temp_dir)
+            if temp_dir and not retained:
+                try:
+                    shutil.rmtree(temp_dir, ignore_errors=True)
+                except OSError as exc:
+                    logger.warning(
+                        "Failed to remove download staging: %s",
+                        exc,
+                    )
+            if retained or any(
+                not row.clean or not row.quiescent or row.needs_restart
+                for row in reports
+            ):
+                raise RuntimeError(
+                    "Channel cleanup failed; needs_restart. "
+                    "Retained source must remain until its child has stopped.",
+                )
+
+    try:
+        return asyncio.run(run())
+    except Exception as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 def _download_plugin_from_url(url: str) -> tuple[Path, Path]:
@@ -263,13 +387,10 @@ def _download_plugin_from_url(url: str) -> tuple[Path, Path]:
             _safe_extract_zip(zip_ref, temp_dir)
         click.echo("✓ Downloaded and extracted")
 
-        # Find the plugin directory (should be the only directory or root)
-        plugin_dirs = [d for d in temp_dir.iterdir() if d.is_dir()]
-        if len(plugin_dirs) == 1:
-            return plugin_dirs[0], temp_dir
-        if (temp_dir / "plugin.json").exists():
-            return temp_dir, temp_dir
-        raise ValueError("Invalid plugin archive structure")
+        return find_plugin_root(temp_dir), temp_dir
+    except BaseException:
+        shutil.rmtree(temp_dir)
+        raise
     finally:
         # Clean up zip file
         zip_path.unlink()
@@ -278,6 +399,71 @@ def _download_plugin_from_url(url: str) -> tuple[Path, Path]:
 @click.group()
 def plugin():
     """Plugin management commands."""
+
+
+@plugin.command("migrate-legacy-harnesses")
+@click.option("--plugin-dir", required=True, type=click.Path(path_type=Path))
+@click.option("--apply/--dry-run", default=False)
+def migrate_legacy_harnesses_command(plugin_dir: Path, apply: bool):
+    """Prepare local bundles in QWENPAW_WORKING_DIR before host restart."""
+    from ..plugins.harness_migration import migrate_legacy_harnesses
+
+    click.echo(
+        json.dumps(
+            asyncio.run(migrate_legacy_harnesses(plugin_dir, apply=apply)),
+            indent=2,
+        ),
+    )
+
+
+@plugin.group()
+def preset():
+    """Choose dormant bundled channel sources for this working directory."""
+
+
+@plugin.command("prepare-upgrade")
+def prepare_upgrade():
+    """Prepare dependencies for existing channel and local-model users."""
+    from ..plugins.official_channels import prepare_channel_upgrade
+    from ..plugins.local_model_legacy import prepare_local_model_upgrade
+
+    try:
+        errors = asyncio.run(prepare_channel_upgrade())
+        errors.update(asyncio.run(prepare_local_model_upgrade()))
+    except Exception as exc:
+        raise click.ClickException(
+            f"Plugin upgrade preparation failed: {type(exc).__name__}",
+        ) from exc
+    if errors:
+        raise click.ClickException(
+            "Plugin upgrade preparation failed: "
+            + "; ".join(f"{key}: {reason}" for key, reason in errors.items()),
+        )
+    click.echo("Plugin dependencies are ready.")
+
+
+@preset.command("apply")
+@click.argument("name", type=click.Choice(["light", "channels-full"]))
+@click.option(
+    "--offline",
+    is_flag=True,
+    help="Publish local sources at next boot; never download.",
+)
+def apply_channel_preset(name, offline):
+    """Persist intent; the running host owns source publication."""
+    from ..plugins.official_channels import initialize_channel_policy
+
+    del offline
+    initialize_channel_policy()
+
+    def apply(config):
+        config.channel_plugin_state.preset = name
+
+    config_utils.mutate_config(apply)
+    click.echo(
+        f"Channel preset {name} saved. Offline source publication "
+        "and activation pending next boot.",
+    )
 
 
 @plugin.command()
@@ -290,9 +476,9 @@ def plugin():
 def install(source: str, force: bool):
     """Install a plugin from local path or URL.
 
-    When QwenPaw is running, the plugin is hot-loaded immediately via
-    the API (no restart required).  When QwenPaw is stopped, the
-    plugin files are copied and will be loaded on next start.
+    A running App handles installation and asks for confirmation if a shared
+    package needs an upgrade. When the App is stopped, the plugin files are
+    installed for loading on the next start.
 
     Examples:
         qwenpaw plugin install examples/plugins/idealab-provider
@@ -304,33 +490,25 @@ def install(source: str, force: bool):
         click.echo(
             "QwenPaw is running — using hot-install via API...",
         )
-        is_url = source.startswith(("http://", "https://"))
-        if is_url:
-            # API accepts URLs directly
-            _api_install_plugin(source, force=force)
+        if source.startswith(("http://", "https://")):
+            accepted = _api_install_plugin(source, force=force)
         else:
-            # Check whether the local path is a directory or a zip
             source_path = Path(source).resolve()
-            if not source_path.exists():
-                click.echo(
-                    f"❌ Path not found: {source}",
-                    err=True,
-                )
-                return
-            if source_path.is_file() and source_path.suffix == ".zip":
-                _api_upload_plugin(source_path, force=force)
-            elif source_path.is_dir():
-                _api_install_plugin(str(source_path), force=force)
+            if source_path.is_dir():
+                accepted = _api_install_plugin(str(source_path), force=force)
+            elif source_path.is_file() and source_path.suffix == ".zip":
+                accepted = _api_upload_plugin(source_path, force=force)
+            elif not source_path.exists():
+                raise click.ClickException(f"Path not found: {source}")
             else:
-                click.echo(
-                    "❌ Source must be a directory or a .zip file.",
-                    err=True,
+                raise click.ClickException(
+                    "Source must be a directory or a .zip file.",
                 )
+        if not accepted:
+            raise click.exceptions.Exit(1)
         return
 
     # ── Offline install (app is not running) ─────────────────────────
-
-    from ..config.utils import get_plugins_dir
 
     is_url = source.startswith(("http://", "https://"))
     temp_dir = None
@@ -347,22 +525,23 @@ def install(source: str, force: bool):
             click.echo(f"❌ Path not found: {source}", err=True)
             return
 
-    from ..plugins.loader import PluginLoader
-
     try:
-        loader = PluginLoader([get_plugins_dir()])
-        record = asyncio.run(
-            loader.install_plugin_files(source_path, force=force),
+        record = _offline_plugin_transaction(
+            None,
+            source_path=source_path,
+            force=force,
+            temp_dir=temp_dir,
+            installation_source=source if is_url else "",
         )
     except Exception as exc:
         raise click.ClickException(f"Failed to install plugin: {exc}") from exc
-    finally:
-        if temp_dir is not None:
-            try:
-                shutil.rmtree(temp_dir, ignore_errors=True)
-            except OSError as exc:
-                logger.warning("Failed to remove download staging: %s", exc)
 
+    if (
+        isinstance(record, dict)
+        and record.get("status") == "needs_confirmation"
+    ):
+        _echo_dependency_operation(record)
+        return
     click.echo(
         f"\n✅ Plugin '{record.manifest.name}' installed successfully!",
     )
@@ -525,7 +704,8 @@ def uninstall(plugin_id: str):
         ):
             click.echo("Cancelled.")
             return
-        _api_uninstall_plugin(resolved_id)
+        if not _api_uninstall_plugin(resolved_id):
+            raise click.exceptions.Exit(1)
         return
 
     plugin_id = resolved_id
@@ -546,18 +726,8 @@ def uninstall(plugin_id: str):
         click.echo("Cancelled.")
         return
 
-    from ..plugins.lifecycle import UnloadMode
-    from ..plugins.loader import PluginLoader
-
     try:
-        loader = PluginLoader([get_plugins_dir()])
-        report = asyncio.run(
-            loader.lifecycle.unload(plugin_id, UnloadMode.UNINSTALL),
-        )
-        if not report.clean or not report.quiescent:
-            raise RuntimeError(
-                "; ".join(report.errors) or "Cleanup incomplete",
-            )
+        _offline_plugin_transaction(plugin_id)
     except Exception as exc:
         raise click.ClickException(
             f"Failed to uninstall plugin: {exc}",
@@ -572,33 +742,22 @@ def validate(path: str):
     plugin_path = Path(path).resolve()
 
     if not plugin_path.exists():
-        click.echo(f"❌ Path not found: {path}", err=True)
-        return
+        raise click.ClickException(f"Path not found: {path}")
 
     # Check plugin.json
     manifest_path = plugin_path / "plugin.json"
     if not manifest_path.exists():
-        click.echo("❌ plugin.json not found", err=True)
-        return
+        raise click.ClickException("plugin.json not found")
 
     try:
-        with open(manifest_path, encoding="utf-8") as f:
-            manifest = json.load(f)
-
-        # Validate required fields
-        required_fields = ["id", "name", "version"]
-        for field in required_fields:
-            if field not in manifest:
-                click.echo(f"❌ Missing required field: {field}", err=True)
-                return
-
-        # Check entry points
-        entry = manifest.get("entry", {})
-        backend_entry = entry.get("backend")
-        if backend_entry:
-            _validate_plugin_module(manifest["id"], plugin_path, backend_entry)
-
-        frontend_entry = entry.get("frontend")
+        manifest = read_manifest(manifest_path)
+        if manifest.entry.backend:
+            _validate_plugin_module(
+                manifest.id,
+                plugin_path,
+                manifest.entry.backend,
+            )
+        frontend_entry = manifest.entry.frontend
         if frontend_entry:
             frontend_path = plugin_path / frontend_entry
             if not frontend_path.exists():
@@ -608,10 +767,110 @@ def validate(path: str):
                 )
 
         click.echo("✅ Plugin validation passed")
-        click.echo(f"\nPlugin: {manifest['name']} (v{manifest['version']})")
-        click.echo(f"ID: {manifest['id']}")
+        click.echo(f"\nPlugin: {manifest.name} (v{manifest.version})")
+        click.echo(f"ID: {manifest.id}")
 
     except json.JSONDecodeError as e:
-        click.echo(f"❌ Invalid JSON in plugin.json: {e}", err=True)
+        raise click.ClickException(f"Invalid JSON in plugin.json: {e}") from e
     except Exception as e:
-        click.echo(f"❌ Validation failed: {e}", err=True)
+        raise click.ClickException(f"Validation failed: {e}") from e
+
+
+@plugin.group("dependency-upgrade")
+def dependency_upgrade():
+    """Review and apply retained shared dependency upgrades."""
+
+
+def _dependency_operation(action, operation_id):
+    online = bool(os.environ.get("QWENPAW_RUNTIME_ID") or _is_running())
+    if online:
+        base = _get_api_base()
+        if base is None:
+            raise click.ClickException(
+                "Running backend endpoint is unavailable.",
+            )
+        try:
+            with api_client(base, timeout=300) as client:
+                path = f"plugins/dependency-upgrades/{operation_id}"
+                if action == "apply":
+                    response = client.post(
+                        path + "/apply",
+                        params={"background": "true"},
+                    )
+                elif action == "status":
+                    response = client.get(path)
+                else:
+                    response = client.delete(path)
+                response.raise_for_status()
+                operation = response.json()
+            if response.status_code == 202:
+                click.echo(f"Dependency upgrade {operation_id} accepted.")
+                click.echo(
+                    "Check the result with: qwenpaw plugin dependency-upgrade "
+                    f"status {operation_id}",
+                )
+                return
+        except httpx.HTTPError as exc:
+            raise click.ClickException(
+                "Dependency operation failed through the running backend; "
+                "no offline write was attempted.",
+            ) from exc
+    else:
+        from ..plugins.channel_bootstrap import resolve_default_channel_runtime
+        from ..plugins.loader import PluginLoader
+        from ..plugins.dependency_upgrade import DependencyUpgradeManager
+
+        async def run():
+            from ..utils.io_utils import run_sync_io
+
+            loader = await PluginLoader.create(
+                [config_utils.get_plugins_dir()],
+                channel_runtime=await run_sync_io(
+                    resolve_default_channel_runtime,
+                ),
+            )
+            manager = DependencyUpgradeManager(loader)
+            operation = (
+                await manager.apply(operation_id)
+                if action == "apply"
+                else await run_sync_io(getattr(manager, action), operation_id)
+            )
+            return manager, operation
+
+        try:
+            manager, operation = asyncio.run(run())
+            if action == "apply" and operation["status"] == "waiting_restart":
+                operation = manager.start_maintenance_worker(operation_id)
+        except Exception as exc:
+            raise click.ClickException(str(exc)) from exc
+    _echo_dependency_operation(operation)
+    if operation["status"] == "failed" and action in {"apply", "status"}:
+        error = operation.get("error") or {}
+        raise click.ClickException(
+            error.get("message")
+            or error.get("code")
+            or "Dependency upgrade failed.",
+        )
+
+
+@dependency_upgrade.command("status")
+@click.argument("operation_id")
+def dependency_upgrade_status(operation_id):
+    """Show upgrade progress and the final result."""
+    _dependency_operation("status", operation_id)
+
+
+@dependency_upgrade.command("apply")
+@click.argument("operation_id")
+def dependency_upgrade_apply(operation_id):
+    """Approve the upgrade.
+
+    If the App reports 'accepted', use 'status' to check the result.
+    """
+    _dependency_operation("apply", operation_id)
+
+
+@dependency_upgrade.command("cancel")
+@click.argument("operation_id")
+def dependency_upgrade_cancel(operation_id):
+    _dependency_operation("cancel", operation_id)

@@ -1,0 +1,28 @@
+{
+  "id": "qq",
+  "name": "QQ",
+  "version": "0.1.2",
+  "type": "channel",
+  "description": "QQ gateway messaging and Portal binding channel.",
+  "author": "QwenPaw Team",
+  "entry": {
+    "descriptor": "channel.json"
+  },
+  "qwenpaw_version": {
+    "min": "2.3.1"
+  },
+  "publish": true,
+  "sdk": {
+    "version": "1.2.0",
+    "capabilities": [
+      "dependencies"
+    ]
+  },
+  "optional_dependencies": {
+    "transport": [
+      "websocket-client>=1.9.0",
+      "httpx>=0.27.0",
+      "cryptography>=43.0.0"
+    ]
+  }
+}

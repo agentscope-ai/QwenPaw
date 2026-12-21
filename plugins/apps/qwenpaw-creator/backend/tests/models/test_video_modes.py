@@ -9,10 +9,11 @@ Provider HTTP traffic is stubbed; no real model is ever called.
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 
-from PIL import Image
 import pytest
+from PIL import Image
 
 from models import config as model_config
 from models import video_model
@@ -32,8 +33,119 @@ from models.video_capabilities import (
 from utils.exceptions import ModelError
 
 
+@pytest.mark.parametrize(
+    ("model", "rules"),
+    [
+        (
+            "happyhorse-1.1-r2v",
+            (
+                "不支持的 mode（video_edit, video_extend）",
+                "1–9 张图片",
+                "3–15 秒",
+            ),
+        ),
+        ("happyhorse-1.0-r2v", ("video_edit：", "只取前 15 秒")),
+        (
+            "wan2.7-r2v",
+            (
+                "不支持的 mode（video_edit, video_extend）",
+                "`[Image 1]`、`[Image 2]`",
+                "图1、图2",
+                "视频1、视频2",
+                "`Image 1`、`Video 1`",
+                "各自类型的出现顺序分别计数",
+                "不得使用 Wan 2.6 的 `character1`",
+            ),
+        ),
+        (
+            "wan2.6-r2v",
+            ("`character1`、`character2`", "图片/视频混合总顺序", "Wan 2.7 的“图1/视频1”"),
+        ),
+        ("wan3.0-video", ("图1、图2", "图片最多 10 张", "视频最多 5 个", "2–30 秒")),
+        (
+            "doubao-seedance-2-0-260128",
+            (
+                "图片最多 9 张",
+                "视频最多 3 个",
+                "合计最多 12 个",
+                "不支持的 mode（video_edit, video_extend）",
+                "`image1`",
+                "`video1`",
+                "中文 Prompt 用“图片1、图片2",
+                "不要把 Wan 的“图1”当成统一语法",
+                "镜头 1 / 镜头 2",
+                "不写时间戳",
+                "最终视频不继承宫格、边框、编号、箭头",
+            ),
+        ),
+        (
+            "doubao-seedance-2-5-260628",
+            (
+                "图片最多 30 张",
+                "[4, 30] 秒",
+                "整数秒时间段",
+                "区间必须连续、无空档",
+                "不得使用小数秒",
+                "3–6 个可执行时间段",
+                "每段只写一个核心状态变化",
+            ),
+        ),
+        (
+            "veo-3.1-generate-preview",
+            (
+                "4/6/8 秒",
+                "仅支持 1–3 张图片",
+                "结构化 `referenceImages`",
+                "不要把虚构编号写进最终 Prompt",
+            ),
+        ),
+        ("veo-3.1-lite-generate-preview", ("官方不支持 r2v",)),
+        ("S2V-01", ("结构化 `subject_reference`", "没有官方图片序号标记")),
+        (
+            "vidu/viduq3-mix_reference2video",
+            (
+                "[1, 16] 秒",
+                "“图1为…；图2为…”",
+                "不发明 `视频N`",
+                "不支持的 mode（t2v, i2v, video_edit, video_extend）",
+            ),
+        ),
+        (
+            "viduq3-mix",
+            (
+                "720p/1080p",
+                "结构化 `images`/`videos`",
+                "这里不会渲染出任何位置标记",
+            ),
+        ),
+    ],
+)
+def test_video_prompt_guidance_keeps_provider_authoring_constraints(
+    model,
+    rules,
+):
+    guidance = video_model_prompt_guidance(model)
+    for rule in rules:
+        assert rule in guidance
+
+
+@pytest.mark.parametrize("version", ["2.6", "2.7"])
+@pytest.mark.parametrize("mode", ["i2v", "t2v"])
+def test_wan_prompt_guidance_selects_family_for_configured_modes(
+    version,
+    mode,
+):
+    guidance = video_model_prompt_guidance(f"wan{version}-{mode}")
+    assert f"Wan {version}：" in guidance
+    assert "报告阻塞" not in guidance
+
+
 class _FakeResponse:
     status_code = 200
+    # A real httpx response always carries both, and the submit path reads them
+    # to decide whether a failure is worth another paid attempt.
+    text = ""
+    headers: dict = {}
 
     def raise_for_status(self) -> None:
         return None
@@ -255,7 +367,7 @@ def test_effective_name_derives_suffix_for_bare_wan_family() -> None:
     ("backend", "model_name", "expected"),
     [
         ("wan", "wan2.7", {"r2v", "t2v", "i2v"}),
-        ("wan", "wan3.0-video", {"r2v", "t2v", "i2v"}),
+        ("wan", "wan3.0-video", {"r2v", "t2v", "i2v", "video_extend"}),
         ("wan", "happyhorse-1.1", {"r2v", "t2v", "i2v"}),
         ("seedance2", "doubao-seedance-2-5-260628", {"r2v", "t2v", "i2v"}),
         ("seedance2", "doubao-seedance-2-0-260128", {"r2v", "t2v", "i2v"}),
@@ -481,7 +593,7 @@ def test_happyhorse_11_video_edit_rejected_before_provider(
 def test_guidance_describes_the_mode_matrix_per_model() -> None:
     happyhorse = video_model_prompt_guidance("happyhorse-1.1-r2v")
     assert "生成模式矩阵" in happyhorse
-    assert "不支持的 mode（video_edit）" in happyhorse
+    assert "不支持的 mode（video_edit, video_extend" in happyhorse
     assert "`[Image 1]`、`[Image 2]`" in happyhorse
     assert "1–9 张图片" in happyhorse
     assert "3–15 秒" in happyhorse
@@ -492,7 +604,7 @@ def test_guidance_describes_the_mode_matrix_per_model() -> None:
     assert "只取前 15 秒" in happyhorse_10
 
     wan = video_model_prompt_guidance("wan2.7-r2v")
-    assert "不支持的 mode（video_edit）" in wan
+    assert "不支持的 mode（video_edit, video_extend" in wan
     # Canonical [Image N] is now the authoring form for every model; what
     # differs is the rendered wire syntax the guidance describes below it.
     assert "`[Image 1]`、`[Image 2]`" in wan
@@ -530,7 +642,7 @@ def test_guidance_describes_the_mode_matrix_per_model() -> None:
     assert "图片最多 9 张" in seedance
     assert "视频最多 3 个" in seedance
     assert "合计最多 12 个" in seedance
-    assert "不支持的 mode（video_edit）" in seedance
+    assert "不支持的 mode（video_edit, video_extend" in seedance
     assert "`image1`" in seedance
     assert "`video1`" in seedance
     assert "中文 Prompt 用“图片1、图片2" in seedance
@@ -578,7 +690,7 @@ def test_guidance_describes_the_mode_matrix_per_model() -> None:
     assert "[1, 16] 秒" in vidu_bailian
     assert "“图1为…；图2为…”" in vidu_bailian
     assert "不发明 `视频N`" in vidu_bailian
-    assert "不支持的 mode（t2v, i2v, video_edit）" in vidu_bailian
+    assert "不支持的 mode（t2v, i2v, video_edit, video_extend" in vidu_bailian
     vidu_direct = video_model_prompt_guidance("viduq3-mix")
     assert "720p/1080p" in vidu_direct
     assert "结构化 `images`/`videos`" in vidu_direct
@@ -769,19 +881,14 @@ def test_kling_and_vidu_names_do_not_select_a_channel(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_happyhorse_models_route_to_wan_backend(monkeypatch) -> None:
+def test_happyhorse_models_route_to_wan_backend(patch_attributes) -> None:
     token = model_config.set_request_tool_configs({})
     try:
         for model in ("happyhorse-1.1-r2v", "HappyHorse-1.0-R2V"):
-            monkeypatch.setattr(
+            patch_attributes(
                 model_config,
-                "get_video_model_name",
-                lambda value=model: value,
-            )
-            monkeypatch.setattr(
-                model_config,
-                "get_video_base_url",
-                lambda: "https://dashscope.aliyuncs.com/api/v1",
+                get_video_model_name=lambda value=model: value,
+                get_video_base_url=lambda: "https://dashscope.aliyuncs.com/api/v1",
             )
             assert model_config.get_video_backend() == "wan"
     finally:
@@ -1015,6 +1122,20 @@ def _png_bytes() -> bytes:
     return output.getvalue()
 
 
+def _noise_png_bytes() -> bytes:
+    """Deterministic noise PNG: ~31KB raw, ~11KB as an optimised JPEG.
+
+    The gap lets a test put the inline ceiling between the two, so the
+    downscale path is exercised without building a 20MB fixture.
+    """
+    output = io.BytesIO()
+    Image.effect_noise((128, 128), 128).convert("RGB").save(
+        output,
+        format="PNG",
+    )
+    return output.getvalue()
+
+
 def test_seedance_reference_media_becomes_base64_data_url(
     monkeypatch,
     tmp_path,
@@ -1056,8 +1177,143 @@ def test_seedance_local_reference_video_is_rejected(
         )
 
 
+def test_token_plan_wan_reference_inlines_base64(
+    monkeypatch,
+    patch_attributes,
+    tmp_path,
+) -> None:
+    """A Token Plan key has no upload route, so a local wan reference image
+    inlines as a Base64 data URL (HappyHorse/Wan media[].url accepts it)."""
+    image = tmp_path / "ref.png"
+    image.write_bytes(_png_bytes())
+    patch_attributes(
+        model_config,
+        get_video_model_name=lambda: "happyhorse-1.1-i2v",
+        get_video_base_url=lambda: "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1",
+    )
+
+    async def refuse_upload(*args, **kwargs):
+        raise AssertionError("Token Plan video reference reached uploads")
+
+    monkeypatch.setattr(
+        video_model,
+        "upload_reference_file_for_provider",
+        refuse_upload,
+    )
+
+    url, kind = asyncio.run(
+        video_model._resolve_reference_media_url(image.as_uri(), "wan"),
+    )
+
+    assert url.startswith("data:image/png;base64,")
+    assert kind == "image"
+
+
+def test_token_plan_wan_reference_video_needs_public_url(
+    patch_attributes,
+    tmp_path,
+) -> None:
+    """A local reference video/audio has no Base64 channel on Token Plan."""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"mp4")
+    patch_attributes(
+        model_config,
+        get_video_model_name=lambda: "happyhorse-1.1-i2v",
+        get_video_base_url=lambda: "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1",
+    )
+
+    with pytest.raises(ModelError, match="公网"):
+        asyncio.run(
+            video_model._resolve_reference_media_url(clip.as_uri(), "wan"),
+        )
+
+
+def test_token_plan_wan_oversized_reference_downscales(
+    monkeypatch,
+    patch_attributes,
+    tmp_path,
+) -> None:
+    """An oversized local reference shrinks instead of failing the request.
+
+    Inlining is the only channel a Token Plan key has, so refusing an image
+    the ladder can fit under the 20MB ceiling would lose a generation the
+    provider could have served. The payload becomes JPEG, so the data URL
+    must say jpeg rather than keep the source PNG suffix.
+    """
+    patch_attributes(
+        model_config,
+        get_video_model_name=lambda: "happyhorse-1.1-i2v",
+        get_video_base_url=lambda: "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1",
+    )
+    monkeypatch.setattr(
+        video_model,
+        "VIDEO_TOKEN_PLAN_INLINE_IMAGE_MAX_BYTES",
+        20_000,
+    )
+
+    async def refuse_upload(*args, **kwargs):
+        raise AssertionError("Token Plan video reference reached uploads")
+
+    monkeypatch.setattr(
+        video_model,
+        "upload_reference_file_for_provider",
+        refuse_upload,
+    )
+    raw = _noise_png_bytes()
+    assert len(raw) > 20_000
+    image = tmp_path / "big.png"
+    image.write_bytes(raw)
+
+    url, kind = asyncio.run(
+        video_model._resolve_reference_media_url(image.as_uri(), "wan"),
+    )
+
+    assert url.startswith("data:image/jpeg;base64,")
+    assert kind == "image"
+    payload = base64.b64decode(url.split(",", 1)[1])
+    assert len(payload) <= 20_000
+    assert len(payload) < len(raw)
+
+
+def test_token_plan_wan_unshrinkable_reference_fails_fast(
+    monkeypatch,
+    patch_attributes,
+    tmp_path,
+) -> None:
+    """A reference that cannot fit must not be marked retryable.
+
+    The ceiling is a provider constant, so the failure is permanent; a
+    retryable verdict would burn MAX_RETRIES x RETRY_BACKOFF_BASE seconds on
+    a request that cannot succeed and surface a transport-flavoured message
+    instead of the guidance the user can act on.
+    """
+    patch_attributes(
+        model_config,
+        get_video_model_name=lambda: "happyhorse-1.1-i2v",
+        get_video_base_url=lambda: "https://token-plan.cn-beijing.maas.aliyuncs.com/api/v1",
+    )
+    # Below the payload size, so the downscale path runs; the bytes are not
+    # an image, so no ladder rung can rescue them.
+    monkeypatch.setattr(
+        video_model,
+        "VIDEO_TOKEN_PLAN_INLINE_IMAGE_MAX_BYTES",
+        8,
+    )
+    blob = tmp_path / "ref.bin"
+    blob.write_bytes(b"not an image")
+
+    with pytest.raises(ModelError, match="20MB") as excinfo:
+        asyncio.run(
+            video_model._resolve_reference_media_url(blob.as_uri(), "wan"),
+        )
+
+    assert excinfo.value.retryable is False
+    assert "transport failed" not in str(excinfo.value)
+
+
 def test_wan_reference_media_uses_dashscope_temp_upload(
     monkeypatch,
+    patch_attributes,
     tmp_path,
 ) -> None:
     image = tmp_path / "ref.png"
@@ -1068,6 +1324,13 @@ def test_wan_reference_media_uses_dashscope_temp_upload(
         lambda: "wan2.7-r2v",
     )
     monkeypatch.setattr(model_config, "get_video_api_key", lambda: "video-key")
+    # The transport is chosen from the endpoint, so pin the section to Bailian:
+    # this case is about the model-bound temporary upload staying available.
+    patch_attributes(
+        model_config,
+        get_video_protocol=lambda: "DashScope（百炼）",
+        get_video_base_url=lambda: "https://dashscope.aliyuncs.com/api/v1",
+    )
 
     observed = {}
 
@@ -1077,6 +1340,7 @@ def test_wan_reference_media_uses_dashscope_temp_upload(
         api_key: str,
         model_name: str,
         media_type: str,
+        **_provider,
     ) -> str:
         assert path.read_bytes() == _png_bytes()
         observed["call"] = (path.name, api_key, model_name, media_type)
@@ -1084,7 +1348,7 @@ def test_wan_reference_media_uses_dashscope_temp_upload(
 
     monkeypatch.setattr(
         video_model,
-        "upload_local_file_to_dashscope_temp",
+        "upload_reference_file_for_provider",
         fake_upload,
     )
 

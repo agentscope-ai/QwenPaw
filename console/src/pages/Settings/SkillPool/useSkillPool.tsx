@@ -14,14 +14,22 @@ import { invalidateSkillCache } from "../../../api/modules/skill";
 import type {
   BuiltinImportSpec,
   BuiltinUpdateNotice,
+  PoolDownloadJob,
+  PoolDownloadState,
   PoolSkillDetail,
   PoolSkillSpec,
   SkillAutomationResponse,
   SkillAutomationUpdate,
+  SkillPoolDownloadRequest,
   WorkspaceSkillSummary,
 } from "../../../api/types";
+import type { SecurityScanErrorResponse } from "../../../api/modules/security";
 import { parseErrorDetail } from "../../../utils/error";
-import { handleScanError, checkScanWarnings } from "../../../utils/scanError";
+import {
+  handleScanError,
+  checkScanWarnings,
+  showScanErrorModal,
+} from "../../../utils/scanError";
 import { getAgentDisplayName } from "../../../utils/agentDisplayName";
 import { isSkillBuiltin } from "../../../utils/skill";
 import {
@@ -30,6 +38,10 @@ import {
 } from "../../Agent/Skills/components";
 import { useSkillFilter } from "../../Agent/Skills/useSkillFilter";
 import { useUploadLimitStore } from "../../../stores/uploadLimitStore";
+import {
+  startPoolDownloadJob,
+  type PoolDownloadHandle,
+} from "../../../utils/skillPoolDownloadJob";
 
 export type PoolMode = "broadcast" | "create" | "edit";
 
@@ -133,6 +145,13 @@ function writeBuiltinNoticeAcknowledgement(fingerprint: string): void {
 
 export function useSkillPool() {
   const { t, i18n } = useTranslation();
+  const [downloadState, setDownloadState] = useState<PoolDownloadState | null>(
+    null,
+  );
+  const downloadHandleRef = useRef<PoolDownloadHandle | null>(null);
+  // A batch is several jobs in a row. Cancelling between them leaves no
+  // handle to cancel, so the flag is what stops the next job from starting.
+  const downloadBatchCancelledRef = useRef(false);
   const [skills, setSkills] = useState<PoolSkillSpec[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceSkillSummary[]>([]);
   const [builtinNotice, setBuiltinNotice] =
@@ -200,6 +219,10 @@ export function useSkillPool() {
     [builtinNotice, builtinNoticeAck],
   );
   const builtinNoticeTotal = builtinNotice?.total_changes || 0;
+  const hasBuiltinVersionUpdates = [
+    ...(builtinNotice?.added || []),
+    ...(builtinNotice?.updated || []),
+  ].some((skill) => skill.status === "outdated");
 
   const confirmOverwrite = useCallback(
     (title: string, content: ReactNode) =>
@@ -483,10 +506,62 @@ export function useSkillPool() {
     [drawerContent, t],
   );
 
+  const runPoolDownload = async (
+    payload: SkillPoolDownloadRequest,
+  ): Promise<PoolDownloadJob> => {
+    const handle = startPoolDownloadJob(payload, {
+      onState: setDownloadState,
+    });
+    downloadHandleRef.current = handle;
+    try {
+      return await handle.done;
+    } finally {
+      downloadHandleRef.current = null;
+      setDownloadState(null);
+    }
+  };
+
+  const cancelDownload = useCallback(() => {
+    // Set this first: the batch may be between two groups, in which case
+    // there is no handle but the loop still has to stop before starting the
+    // next one.
+    downloadBatchCancelledRef.current = true;
+    const handle = downloadHandleRef.current;
+    if (!handle) return;
+    void handle.cancel().catch((error) => {
+      message.error(
+        error instanceof Error ? error.message : t("skillPool.cancelFailed"),
+      );
+    });
+  }, [message, t]);
+
+  // The single cleanup for a batch that stopped before finishing: a job
+  // that failed or was cancelled, or a cancel that landed between groups
+  // when there was no handle left to stop.
+  const handleDownloadStopped = async (
+    job: Pick<PoolDownloadJob, "state" | "error" | "result">,
+  ) => {
+    closeModal();
+    invalidateSkillCache({ pool: true, workspaces: true });
+    await loadData(true);
+    if (job.state === "cancelled") {
+      message.warning(t("skills.importCancelled"));
+      return;
+    }
+    // A rejected install keeps its scanner findings in `result`; show the
+    // same modal the blocking endpoint's 422 produces.
+    if (job.result?.type === "security_scan_failed") {
+      showScanErrorModal(job.result as unknown as SecurityScanErrorResponse, t);
+      return;
+    }
+    message.error(job.error || t("skillPool.broadcastFailed"));
+  };
+
   const handleBroadcast = async (
     broadcastSkillNames: string[],
     targetWorkspaceIds: string[],
   ) => {
+    downloadBatchCancelledRef.current = false;
     try {
       const conflicts: BroadcastConflict[] = [];
       for (const skillName of broadcastSkillNames) {
@@ -616,23 +691,45 @@ export function useSkillPool() {
           (workspaceId) => !overwriteTargetIds.has(workspaceId),
         );
 
-        if (cleanTargetIds.length > 0) {
-          await api.downloadSkillPoolSkill({
-            skill_name: skillName,
-            targets: cleanTargetIds.map((workspace_id) => ({
-              workspace_id,
-            })),
-          });
-        }
-
-        if (overwriteTargetIds.size > 0) {
-          await api.downloadSkillPoolSkill({
-            skill_name: skillName,
-            targets: Array.from(overwriteTargetIds).map((workspace_id) => ({
-              workspace_id,
-            })),
+        // Normal installs first, then the confirmed overwrites. Each group is
+        // checked just before it starts: a cancel that lands while the
+        // previous group ran skips the rest, while a batch whose last group
+        // already finished still reaches the success path below — everything
+        // it promised was installed.
+        const groups = [
+          { workspaceIds: cleanTargetIds, overwrite: false },
+          {
+            workspaceIds: Array.from(overwriteTargetIds),
             overwrite: true,
+          },
+        ] as const;
+
+        for (const group of groups) {
+          if (group.workspaceIds.length === 0) continue;
+          // There is no handle between groups, so only this flag can stop
+          // the next one from starting.
+          if (downloadBatchCancelledRef.current) {
+            await handleDownloadStopped({
+              state: "cancelled",
+              error: null,
+              result: null,
+            });
+            return;
+          }
+          const job = await runPoolDownload({
+            skill_name: skillName,
+            targets: group.workspaceIds.map((workspace_id) => ({
+              workspace_id,
+            })),
+            ...(group.overwrite ? { overwrite: true } : {}),
           });
+          if (job.state !== "completed") {
+            // Skills installed before the stop stay installed: only work
+            // that had not started yet is skipped, so a cancelled batch
+            // never undoes completed work.
+            await handleDownloadStopped(job);
+            return;
+          }
         }
       }
       message.success(t("skillPool.broadcastSuccess"));
@@ -776,21 +873,14 @@ export function useSkillPool() {
   );
 
   const handleAutomationQuickAction = useCallback(
-    async (skill: PoolSkillSpec) => {
-      const builtin = isSkillBuiltin(skill.source);
-      const autoSync = Boolean(skill.auto_sync);
-      if (builtin && autoSync !== Boolean(skill.auto_update)) {
-        await openEdit(skill);
-        return;
-      }
-
+    async (skill: PoolSkillSpec, setting: "auto_sync" | "auto_update") => {
       setAutomationPendingSkills((current) => new Set(current).add(skill.name));
       try {
-        const enabled = !autoSync;
+        const enabled = !skill[setting];
         const response = await api.updatePoolSkillAutomation(
           skill.name,
-          builtin
-            ? { auto_update: enabled, auto_sync: { enabled } }
+          setting === "auto_update"
+            ? { auto_update: enabled }
             : { auto_sync: { enabled } },
         );
         const issueCount = countAutomationAttentionItems(response);
@@ -799,14 +889,13 @@ export function useSkillPool() {
             t("skillPool.automationNeedsAttention", { count: issueCount }),
           );
         } else {
-          const successKey = builtin
-            ? enabled
-              ? "skillPool.automationEnabled"
-              : "skillPool.automationDisabled"
-            : enabled
-            ? "skillPool.autoSyncEnabled"
-            : "skillPool.autoSyncDisabled";
-          message.success(t(successKey, { name: skill.name }));
+          message.success(
+            `${t(
+              setting === "auto_update"
+                ? "skillPool.builtinAutoUpdate"
+                : "skillPool.autoSync",
+            )}: ${t(enabled ? "common.enabled" : "common.disabled")}`,
+          );
         }
         invalidateSkillCache({ pool: true, workspaces: true });
         await loadData(true);
@@ -824,7 +913,7 @@ export function useSkillPool() {
         });
       }
     },
-    [loadData, message, openEdit, t],
+    [loadData, message, t],
   );
 
   const handleSavePoolSkill = async () => {
@@ -1045,6 +1134,7 @@ export function useSkillPool() {
         ? t("skillPool.deleteBuiltinConfirm")
         : t("skillPool.deleteConfirm"),
       okText: t("common.delete"),
+      cancelText: t("common.cancel"),
       okType: "danger",
       onOk: async () => {
         await api.deleteSkillPoolSkill(skill.name);
@@ -1255,9 +1345,11 @@ export function useSkillPool() {
     builtinNotice,
     builtinNoticeTotal,
     hasUnseenBuiltinNotice,
+    hasBuiltinVersionUpdates,
     importBuiltinLoading,
     importModalOpen,
     importing,
+    downloadState,
     selectedPoolSkills,
     batchModeEnabled,
     viewMode,
@@ -1295,6 +1387,7 @@ export function useSkillPool() {
     handleDrawerContentChange,
     validateFrontmatter,
     handleBroadcast,
+    cancelDownload,
     handleImportBuiltins,
     handleBuiltinLanguageSwitch,
     handleAutomationQuickAction,

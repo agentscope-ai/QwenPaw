@@ -31,7 +31,7 @@ from pydantic import (
     model_validator,
 )
 
-CURRENT_PROJECT_SCHEMA_VERSION = 9
+CURRENT_PROJECT_SCHEMA_VERSION = 12
 DEFAULT_TIMELINE_ID = "timeline:main"
 DEFAULT_TIMELINE_TICKS_PER_SECOND = 1_000
 
@@ -110,6 +110,51 @@ class ExecutionPreauthorization(StrictModel):
         return self
 
 
+class SubtitleStyle(StrictModel):
+    """User overrides for the standard subtitle bar.
+
+    Every field is optional: ``None`` keeps the renderer default so an
+    untouched project behaves exactly as before.  These values style the
+    deterministic plain-subtitle path (PIL burn-in and its live preview);
+    designed 花字 (blueprint / VLM motion documents) keep their own
+    per-footage styling.
+    """
+
+    # Solid text colour, ``#rrggbb``.  None = renderer default (white).
+    color: str | None = Field(
+        default=None,
+        pattern=r"^#[0-9a-fA-F]{6}$",
+    )
+    # Font-size multiplier applied to the fitted base size.
+    font_scale: float | None = Field(default=None, ge=0.6, le=1.8)
+    # Outline-width multiplier; ``0`` disables the stroke entirely.
+    stroke_scale: float | None = Field(default=None, ge=0.0, le=3.0)
+    # Opacity of the pack's plate (the pill behind the glyphs), ``0`` = no
+    # plate.  It re-alpha's the plate the pack already draws and invents none:
+    # a pack without a plate stays plate-free whatever this says, so the value
+    # can never promise a block the renderer will not paint.
+    background_opacity: float | None = Field(default=None, ge=0.0, le=1.0)
+    # Subtitle font-family id (see overlay._SUBTITLE_FONT_FAMILIES).  None or
+    # "default" keeps the historical auto-detected sans CJK face, so an
+    # untouched project renders byte for byte as before.
+    font_family: Literal["default", "song", "hei", "kai"] | None = None
+
+
+class SubtitleAnimation(StrictModel):
+    """Project-level entrance / exit / loop default for the caption bar.
+
+    Every field is optional: ``None`` hands that decision to the selected
+    style pack, exactly like the per-caption picker leaving a choice unset.
+    The vocabulary is the renderer's own (``CAPTION_ENTRANCES`` and the
+    ``data-motion-exit`` contract), so a persisted pick can never name a
+    motion the pixels skip.
+    """
+
+    entrance: Literal["soft_fade", "pop", "slide", "type_on"] | None = None
+    exit: Literal["none", "soft_fade", "shrink"] | None = None
+    loop: bool | None = None
+
+
 class ProjectSettings(StrictModel):
     production_stage: Literal["script", "media"] = "media"
     script_approval_fingerprint: Sha256 | None = None
@@ -119,6 +164,25 @@ class ProjectSettings(StrictModel):
     language: str = "zh-CN"
     target_duration_seconds: float | None = Field(default=None, ge=0)
     content_type: str | None = None
+    # Project-level continuity dial (the UI's "段间连贯优先" switch):
+    # "continuity" (default) lets the planner route same-scene
+    # continuations onto anchored/extended shapes and serializes only
+    # those segments; "throughput" pins every r2v segment to plain
+    # omni-reference and lets the whole track render in parallel.
+    # Unset falls back to the global CREATOR_VIDEO_CONTINUITY env dial.
+    video_continuity: Literal["continuity", "throughput"] | None = None
+    # Captions are opt-in end to end: a Project without an explicit choice
+    # never grows subtitle Overlays on its own.
+    subtitle_policy: Literal["auto", "on", "off"] = "off"
+    # Optional JianYing-like subtitle style pack id (see
+    # motion_blueprints.SUBTITLE_TEMPLATE_PACKS).  None = smart recommend.
+    subtitle_template: str | None = None
+    # Optional per-project overrides for the standard subtitle bar.
+    subtitle_style: SubtitleStyle | None = None
+    # Optional project-level entrance / exit / loop default; captions drawn
+    # later adopt it over their pack's signature motion until a per-caption
+    # pick stamps something else.
+    subtitle_animation: SubtitleAnimation | None = None
     execution_preauthorization: ExecutionPreauthorization | None = None
 
 
@@ -791,6 +855,29 @@ class R2VPromptSync(StrictModel):
     video_input_fingerprint: Sha256 | None = None
 
 
+class R2VGenerationPlan(StrictModel):
+    """A generation choice authored by the planning model for one shot."""
+
+    method: Literal["r2v", "r2v_last_frame", "video_extend"]
+    use_storyboard: bool
+    predecessor_element_id: EntityId | None = None
+    anchor_instruction: str = ""
+
+    @model_validator(mode="after")
+    def _validate_inputs(self) -> R2VGenerationPlan:
+        if (self.method != "r2v") != bool(self.predecessor_element_id):
+            raise ValueError(
+                "只有末帧参考和视频延长使用 predecessor_element_id",
+            )
+        if self.method == "video_extend" and self.use_storyboard:
+            raise ValueError("视频延长只接收前段视频，不能同时使用分镜")
+        if (self.method == "r2v_last_frame") != bool(
+            self.anchor_instruction.strip(),
+        ):
+            raise ValueError("仅末帧参考方式需要填写 anchor_instruction")
+        return self
+
+
 class R2VCreation(StrictModel):
     """Declarative R2V creative facts, independent of the executing Agent."""
 
@@ -809,11 +896,27 @@ class R2VCreation(StrictModel):
     # frame.
     cast_lineup_refs: list[EntityId] = Field(default_factory=list)
     recipe: GenerationRecipe | None = None
+    # Manual override of the automatic storyboard tier (2026-11-25):
+    # anchored segments normally skip the storyboard when simple and ship
+    # it with the anchor when complex; forcing this flag pins the segment
+    # to the anchored+storyboard shape even when the complexity triage
+    # says the anchor alone is enough.
+    force_storyboard: bool = False
+    # Author/agent-declared routing intent (design review 2026-11-27):
+    # structured semantics outrank the keyword/regex fallbacks in the
+    # planner; None keeps legacy projects on the vocabulary path.
+    transition_intent: Literal["cut", "continue", "one_take"] | None = None
+    storyboard_intent: Literal["needed", "none"] | None = None
+    generation_plan: R2VGenerationPlan | None = None
     storyboard_prompt: str = ""
     storyboard_reference_version_ids: list[EntityId] = Field(
         default_factory=list,
     )
     video_prompt: str = ""
+    generate_audio: bool = Field(
+        default=True,
+        description="Generate native video audio. Set false for silent footage.",
+    )
     prompt_sync: R2VPromptSync | None = None
     video_reference_version_ids: list[EntityId] = Field(default_factory=list)
 
@@ -860,6 +963,10 @@ class T2VCreation(StrictModel):
     narrative: str = ""
     continuity: str = ""
     video_prompt: str = ""
+    generate_audio: bool = Field(
+        default=True,
+        description="Generate native video audio. Set false for silent footage.",
+    )
     recipe: GenerationRecipe | None = None
 
 
@@ -875,8 +982,21 @@ class I2VCreation(StrictModel):
     narrative: str = ""
     continuity: str = ""
     first_frame_version_id: EntityId | None = None
+    predecessor_element_id: EntityId | None = None
+    # An exact end-frame version used when the provider supports it.
+    last_frame_version_id: EntityId | None = None
     video_prompt: str = ""
+    generate_audio: bool = Field(
+        default=True,
+        description="Generate native video audio. Set false for silent footage.",
+    )
     recipe: GenerationRecipe | None = None
+
+    @model_validator(mode="after")
+    def _validate_first_frame(self) -> I2VCreation:
+        if self.first_frame_version_id and self.predecessor_element_id:
+            raise ValueError("I2V 首帧请选择一个素材版本或一个前段镜头")
+        return self
 
 
 class S2VCreation(StrictModel):
@@ -1016,6 +1136,19 @@ class OverlayCreation(StrictModel):
     type: Literal["overlay"] = "overlay"
     text: str = ""
     vibe: str = "chill"
+    caption_role: (
+        Literal[
+            "dialogue",
+            "narration",
+            "opening_title",
+            "opening_credit",
+            "ending_credit",
+            "location",
+            "chapter",
+            "interview_summary",
+        ]
+        | None
+    ) = None
     prompt: str = ""
     reference_version_ids: list[EntityId] = Field(default_factory=list)
     motion: MotionGraphic | None = None
@@ -1039,6 +1172,60 @@ def overlay_role(creation: OverlayCreation) -> str:
     """
 
     return "caption" if creation.text.strip() else "decoration"
+
+
+# The launch form writes ``pet_video`` (ui CONTENT_TYPE_OPTIONS) while the
+# motion palettes and the composer's bubble styling spell the same idea
+# ``pets``.  Classification has to accept both, otherwise every pet project
+# started from the UI would have its OS bubbles counted as subtitles.  The
+# styling side deliberately keeps its own narrower ``pets`` check: switching
+# a project from the interview card to the comic bubble would re-render
+# frames that already exist, which is a separate decision from defining what
+# a subtitle is.
+_PET_CONTENT_TYPES = frozenset({"pets", "pet_video"})
+
+
+def is_pet_content_type(content_type: str | None) -> bool:
+    """Whether ``content_type`` marks pet footage, accepting both spellings."""
+
+    return content_type in _PET_CONTENT_TYPES
+
+
+def is_pet_os_bubble(*, vibe: str, content_type: str | None) -> bool:
+    """Pet-OS first-person bubble rather than a subtitle card.
+
+    ``vibe="summary"`` is the migrated interview summary and stays a
+    subtitle even inside a pet project.
+    """
+
+    return is_pet_content_type(content_type) and vibe != "summary"
+
+
+def is_subtitle_overlay(
+    *,
+    text: str,
+    vibe: str,
+    caption_role: str | None,
+    content_type: str | None,
+) -> bool:
+    """Single source of truth for ``this overlay is a subtitle``.
+
+    Non-empty ``text`` is what turns an overlay into a caption card, and a
+    filled-in ``caption_role`` is the author declaring one.  A blank role is
+    not a declaration: the current model cannot store one (the field is a
+    ``Literal | None``), but legacy documents written while ``caption_role``
+    was a free string can carry ``""``, and the styling path already reads the
+    role by truthiness.  The pet-OS bubble is excluded on purpose: the prompts
+    tell the author to leave its ``caption_role`` empty and give it a dedicated
+    layout, so bulk subtitle work (the toolbar toggle, the v9->v10 stamping)
+    must never claim it.
+    """
+
+    if not (text or "").strip():
+        return False
+    if caption_role:
+        return True
+    return not is_pet_os_bubble(vibe=vibe, content_type=content_type)
 
 
 class TransitionCreation(StrictModel):
@@ -1369,13 +1556,25 @@ def narrative_timeline_ids(project: "Project") -> tuple[str, ...]:
     )
 
 
+class LinearPresentation(StrictModel):
+    """The empty presentation carried by a linear interactive-edition project."""
+
+    design_prompt: Literal[""] = ""
+    screens: dict[str, Any] = Field(default_factory=dict, max_length=0)
+    motion: None = None
+    cover_file_id: None = None
+    cover_checksum: None = None
+    cover_fingerprint: Literal[""] = ""
+
+
 class Project(StrictModel):
-    schema_version: Literal[9] = CURRENT_PROJECT_SCHEMA_VERSION
+    schema_version: Literal[10, 11, 12] = CURRENT_PROJECT_SCHEMA_VERSION
     project_id: EntityId
     generation: int = Field(default=0, ge=0)
     created_at: UtcDateTime
     updated_at: UtcDateTime
     name: str = Field(min_length=1)
+    name_source: Literal["user", "auto"] | None = None
     description: str = ""
     scenario: Literal["short_drama", "video_edit", "general"] = "general"
     settings: ProjectSettings = Field(default_factory=ProjectSettings)
@@ -1391,6 +1590,26 @@ class Project(StrictModel):
         ),
     )
     assets: AssetIndex = Field(default_factory=AssetIndex)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_linear_project(cls, value: Any) -> Any:
+        if not isinstance(value, dict) or not (
+            "narrative_edges" in value or "interactive_presentation" in value
+        ):
+            return value
+        if value.get("narrative_edges", []) != []:
+            raise ValueError(
+                "Interactive narrative edges require the interactive edition",
+            )
+        LinearPresentation.model_validate(
+            value.get("interactive_presentation", {}),
+        )
+        return {
+            key: item
+            for key, item in value.items()
+            if key not in {"narrative_edges", "interactive_presentation"}
+        }
 
     @model_validator(mode="before")
     @classmethod
@@ -1859,7 +2078,7 @@ class Project(StrictModel):
                     element_timelines[element_id].ticks_per_second,
                 )
 
-        _validate_narration_voiced_overlap(self.timelines)
+        _validate_narration_overlap(self.timelines)
         _validate_render_source_cycles(elements)
         return self
 
@@ -2025,36 +2244,44 @@ def _require_all(mapping: dict[str, Any], keys: list[str], label: str) -> None:
         _require_key(mapping, key, label)
 
 
-def _validate_narration_voiced_overlap(
+def _validate_narration_overlap(
     timelines: EntityCollection[Timeline],
 ) -> None:
-    """Reject overlap with S2V's explicit driving voice.
+    """Reject narration that collides with S2V driving voice or itself.
 
-    R2V narrative is not a timed speech annotation. Its actual audio must be
-    assessed from the produced media, never inferred from retired plan rows.
+    Two collisions make a timeline speak over itself:
+
+    - narration over an S2V interval, where the generated video natively
+      voices that span (s2v driving voice);
+    - narration over another narration, i.e. two voices at once. This is the
+      "switched the voice but both play" defect: re-voicing a segment must
+      rebind the existing Element (or delete it), never stack a second
+      narration over the same span.
+
+    ``bgm``/``sfx`` are exempt — a music bed and layered effects run under
+    narration on purpose — and adjacent narration segments ([a,b) then
+    [b,c)) do not overlap on the half-open interval. R2V narrative is not a
+    timed speech annotation: its audio is assessed from the produced media,
+    never inferred from retired plan rows.
     """
 
     for timeline in timelines.items.values():
         voiced_spans: list[tuple[str, TimelineSpan]] = []
+        narration_spans: list[tuple[str, TimelineSpan]] = []
         for element_id, element in timeline.elements_by_id.items():
             if not element.enabled:
                 continue
             creation = element.creation
             if isinstance(creation, S2VCreation):
                 voiced_spans.append((element_id, element.span))
-                continue
-        if not voiced_spans:
-            continue
-        for element_id, element in timeline.elements_by_id.items():
-            creation = element.creation
-            if (
-                not element.enabled
-                or not isinstance(creation, AudioCreation)
-                or creation.role != "narration"
+            elif (
+                isinstance(creation, AudioCreation)
+                and creation.role == "narration"
             ):
-                continue
+                narration_spans.append((element_id, element.span))
+        for element_id, span in narration_spans:
             for voiced_id, voiced_span in voiced_spans:
-                if element.span.overlaps(voiced_span):
+                if span.overlaps(voiced_span):
                     raise ValueError(
                         f"narration audio {element_id} overlaps the voiced "
                         f"interval [{voiced_span.start_tick}, "
@@ -2062,6 +2289,17 @@ def _validate_narration_voiced_overlap(
                         "the generated video natively voices that interval "
                         "(s2v driving voice); move the narration "
                         "span or adjust the driving voice clip",
+                    )
+        for index, (element_id, span) in enumerate(narration_spans):
+            for other_id, other_span in narration_spans[index + 1 :]:
+                if span.overlaps(other_span):
+                    raise ValueError(
+                        f"narration audio {element_id} overlaps narration "
+                        f"{other_id} on [{span.start_tick}, "
+                        f"{span.end_tick}): two narration tracks speak at "
+                        "once (double voice); re-voice a segment by "
+                        "rebinding or deleting the original Element, not "
+                        "by adding a second narration",
                     )
 
 
@@ -2189,6 +2427,7 @@ __all__ = [
     "ProjectSettings",
     "ProjectSource",
     "R2VCreation",
+    "R2VGenerationPlan",
     "RenderSource",
     "MotionGraphic",
     "SourceAssetVersion",
@@ -2203,5 +2442,8 @@ __all__ = [
     "VisualDevelopment",
     "VisualEntity",
     "VisualVariant",
+    "is_pet_content_type",
+    "is_pet_os_bubble",
+    "is_subtitle_overlay",
     "OverlayCreation",
 ]

@@ -1,7 +1,16 @@
+import {
+  checkAutomaticComposeRefusal,
+  composeGraph,
+  pollRoutes,
+  seedWithoutFinal,
+  cloneProject,
+  seedProject as seedProjectSnapshot,
+} from "@/test/projectSnapshotFixtures";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { act } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useWorkGraphStore } from "@/store/workGraphStore";
 import PlanPage from "@/pages/PlanPage";
 import { NavigationRuntime } from "@/routing/navigation";
 import { useAgentDockUiStore } from "@/store/agentDockUiStore";
@@ -9,33 +18,11 @@ import { useCreatorInteractionStore } from "@/store/creatorInteractionStore";
 import { useCreatorSessionStore } from "@/store/creatorSessionStore";
 import { useCreatorTaskViewStore } from "@/store/creatorTaskViewStore";
 import { useProjectSnapshotStore } from "@/store/projectSnapshotStore";
-import { projectDocument } from "@/test/creatorFixtures";
 import { installMockFetch } from "@/test/mockFetch";
 import type { ProjectDocument, TaskView } from "@/contracts/creator";
 
-function cloneProject(): ProjectDocument {
-  return structuredClone(projectDocument);
-}
-
-function seedProject(project = cloneProject()) {
-  useProjectSnapshotStore.getState().reset("p1");
-  useProjectSnapshotStore.setState({
-    projectId: "p1",
-    project,
-    generation: project.generation,
-    etag: '"sha256:g3"',
-    syncStatus: "healthy",
-    syncError: null,
-    lastGoodAt: "2026-07-20T00:02:00Z",
-  });
-}
-
-function seedWithoutFinal(project = cloneProject()) {
-  delete project.assets.artifact_slots_by_id["timeline:timeline:main:render"];
-  delete project.assets.artifact_versions_by_id["final-v1"];
-  seedProject(project);
-  return project;
-}
+const seedProject = (project?: ProjectDocument) =>
+  seedProjectSnapshot(project, "2026-07-20T00:02:00Z");
 
 function composeTask(
   progress: number,
@@ -56,24 +43,6 @@ function composeTask(
     resultRefs: [],
     createdAt: "2026-07-20T00:00:00Z",
   } satisfies TaskView;
-}
-
-function pollRoutes(tasks: TaskView[] = []) {
-  return [
-    { match: "/specialist-runs", response: { json: { items: [] } } },
-    { match: "/tasks", response: { json: { items: tasks } } },
-    {
-      match: "/projects/p1/project",
-      response: {
-        status: 304,
-        headers: {
-          ETag: '"sha256:g3"',
-          "X-Project-Generation": "3",
-          "X-Project-Sync-Status": "healthy",
-        },
-      },
-    },
-  ];
 }
 
 function renderPage(entry = "/project/p1/plan") {
@@ -112,6 +81,7 @@ function installTimelineRect(chart: Element) {
 
 describe("PlanPage Timeline/Element frontend", () => {
   beforeEach(() => {
+    useWorkGraphStore.getState().reset();
     useProjectSnapshotStore.getState().reset();
     useCreatorTaskViewStore.getState().reset();
     useCreatorInteractionStore.getState().reset();
@@ -303,48 +273,129 @@ describe("PlanPage Timeline/Element frontend", () => {
     ).toHaveTextContent(chip);
   });
 
-  it("auto-composes the final render once all compose elements are ready", async () => {
-    vi.useFakeTimers();
-    try {
+  it.each([true, false])(
+    "ignores a late compose response after leaving the project (success=%s)",
+    async (success) => {
       seedWithoutFinal();
-      const { calls } = installMockFetch([
-        {
-          match: "/timelines/timeline%3Amain/render",
-          method: "POST",
-          response: {
-            json: {
-              ok: true,
-              taskId: "task-render",
-              artifactVersionId: "final-v2",
-              generation: 4,
-              etag: '"sha256:g4"',
-              replayed: false,
-            },
-          },
-        },
-        ...pollRoutes(),
-      ]);
-      renderPage();
-
-      // All main-track elements ready and no final render → auto-compose.
-      expect(screen.getByRole("button", { name: "合成成片" })).toHaveAttribute(
-        "title",
-        "点击合成成片",
+      const { fetchMock } = installMockFetch(pollRoutes());
+      const original = fetchMock.getMockImplementation()!;
+      let finish!: (response: Response) => void;
+      const dispatch = new Promise<Response>((resolve) => {
+        finish = resolve;
+      });
+      fetchMock.mockImplementation((input, init) =>
+        String(input).endsWith("/render") ? dispatch : original(input, init),
       );
+      const mounted = renderPage();
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(1600);
+        fireEvent.click(screen.getByRole("button", { name: "合成成片" }));
       });
       expect(
-        calls.some(
-          (call) =>
-            call.method === "POST" &&
-            call.url.includes("/timelines/timeline%3Amain/render"),
-        ),
+        fetchMock.mock.calls.some(([url]) => String(url).endsWith("/render")),
       ).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+      mounted.unmount();
+      useProjectSnapshotStore.getState().reset("p2");
+      await useCreatorTaskViewStore.getState().refresh("p2");
+      await act(async () =>
+        finish(
+          new Response(
+            JSON.stringify(
+              success ? { taskId: "late-p1" } : { message: "failed" },
+            ),
+            { status: success ? 200 : 409 },
+          ),
+        ),
+      );
+      expect(useProjectSnapshotStore.getState().projectId).toBe("p2");
+      expect(useCreatorTaskViewStore.getState().projectId).toBe("p2");
+    },
+  );
+
+  it("refreshes the graph after a manual hold and still allows explicit render", () =>
+    checkAutomaticComposeRefusal(renderPage, "MANUAL_REGENERATION_HOLD", {
+      ...composeGraph("ready"),
+      manualHold: { revision: 1, nodeIds: ["compose:timeline:main"] },
+    }));
+
+  it.each(["first", "delegated superseded"])(
+    "auto-composes a %s cut only after its own hold clears",
+    async (cut) => {
+      vi.useFakeTimers();
+      try {
+        if (cut === "first") seedWithoutFinal();
+        else {
+          const project = cloneProject();
+          project.assets.artifact_versions_by_id["final-v1"].stale = true;
+          seedProject(project);
+        }
+        const graph = composeGraph("ready");
+        const { calls } = installMockFetch([
+          {
+            match: "/timelines/timeline%3Amain/render",
+            method: "POST",
+            response: {
+              json: {
+                ok: true,
+                taskId: "task-render",
+                artifactVersionId: "final-v2",
+                generation: 4,
+                etag: '"sha256:g4"',
+                replayed: false,
+              },
+            },
+          },
+          ...pollRoutes(),
+        ]);
+        renderPage();
+
+        // A late graph, including one retained from another project, grants no permission.
+        act(() =>
+          useWorkGraphStore.setState({
+            projectId: "p2",
+            graph: { ...graph, projectId: "p2" },
+          }),
+        );
+        await act(() => vi.advanceTimersByTimeAsync(1600));
+        const renders = () =>
+          calls.filter(
+            (call) => call.method === "POST" && call.url.includes("/render"),
+          );
+        expect(renders()).toHaveLength(0);
+        act(() =>
+          useWorkGraphStore.setState({
+            projectId: "p1",
+            graph: {
+              ...graph,
+              manualHold: { revision: 1, nodeIds: ["compose:timeline:main"] },
+            },
+          }),
+        );
+        await act(() => vi.advanceTimersByTimeAsync(1600));
+        expect(renders()).toHaveLength(0);
+        act(() =>
+          useWorkGraphStore.setState({
+            graph: {
+              ...graph,
+              manualHold: {
+                revision: 2,
+                nodeIds: ["compose:another-timeline"],
+              },
+            },
+          }),
+        );
+        expect(
+          screen.getByRole("button", { name: "合成成片" }),
+        ).toHaveAttribute("title", "点击合成成片");
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1600);
+        });
+        expect(renders()).toHaveLength(1);
+        expect(renders()[0].url).toContain("/render?automatic=true");
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("adopts an existing compose task and shows verified Element counts without inventing a percentage", async () => {
     seedWithoutFinal();

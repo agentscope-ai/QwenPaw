@@ -11,10 +11,11 @@
  */
 import type React from "react";
 import { chatExtensions } from "../registry/chatExtensions";
+import { harnessNamespace } from "../harnesses";
 import { auditStore } from "../registry/audit";
 import { pluginSystem } from "../hostExternals";
 import { combineDisposables } from "../registry/types";
-import { ChatScalar } from "../registry/slotKeys";
+import { ChatScalar, ThemeTokens } from "../registry/slotKeys";
 import type {
   ChatActionSpec,
   ChatApprovalRendererItem,
@@ -31,6 +32,8 @@ import type {
   ChatSuggestionsItem,
   Disposable,
   OverrideRecord,
+  ThemeTokenKey,
+  ThemeTokenOverrides,
   WelcomeRenderFn,
 } from "../registry/types";
 import {
@@ -43,6 +46,8 @@ import {
 } from "./hooks";
 import { hostFetch } from "./fetch";
 import { submitChat } from "./chatSubmit";
+import { composer } from "./composer";
+import { selectAgent } from "./selectAgent";
 import { openExternalLink } from "../../utils/openExternalLink";
 import type { ChatCodeBlockProps, ChatSubmitInput } from "../types/qwenpaw";
 
@@ -69,6 +74,47 @@ interface ThemePartial {
   colorPrimary?: ChatScalarValues["theme.colorPrimary"];
 }
 
+const THEME_TOKEN_KEYS: ReadonlySet<string> = new Set(
+  Object.values(ThemeTokens),
+);
+
+/**
+ * Reject anything the token layer cannot honour.
+ *
+ * Unknown keys are an error rather than being ignored: silently dropping a
+ * typo would leave the plugin author staring at an unchanged UI, and letting
+ * arbitrary `--app-*` names through would widen a deliberately closed API.
+ */
+function validateThemeTokens(
+  pluginId: string,
+  tokens: ThemeTokenOverrides,
+): ThemeTokenOverrides {
+  const validated: ThemeTokenOverrides = {};
+  for (const [key, value] of Object.entries(tokens)) {
+    if (!THEME_TOKEN_KEYS.has(key)) {
+      throw new Error(
+        `[QwenPaw] chat.theme.overrideTokens: unknown token "${key}" from plugin "${pluginId}". ` +
+          `Allowed tokens: ${Array.from(THEME_TOKEN_KEYS).join(", ")}.`,
+      );
+    }
+    const light = value?.light;
+    const dark = value?.dark;
+    if (
+      typeof light !== "string" ||
+      light === "" ||
+      typeof dark !== "string" ||
+      dark === ""
+    ) {
+      throw new Error(
+        `[QwenPaw] chat.theme.overrideTokens: token "${key}" from plugin "${pluginId}" ` +
+          `must provide both "light" and "dark" values.`,
+      );
+    }
+    validated[key as ThemeTokenKey] = { light, dark };
+  }
+  return validated;
+}
+
 interface SenderPartial {
   placeholder?: ChatScalarValues["sender.placeholder"];
   disclaimer?: ChatScalarValues["sender.disclaimer"];
@@ -80,6 +126,7 @@ interface ResponsePartial {
 }
 
 export interface QwenPawChatNamespace {
+  composer: typeof composer;
   codeBlock(
     pluginId: string,
     language: string,
@@ -92,6 +139,12 @@ export interface QwenPawChatNamespace {
   };
   theme: {
     set(pluginId: string, partial: ThemePartial): Disposable;
+    /**
+     * Override semantic theme roles for light and dark schemes at once.
+     * Keys are `styles/tokens.css` roles without the `--app-` prefix; each
+     * value must carry both schemes. Later registrations win per token.
+     */
+    overrideTokens(pluginId: string, tokens: ThemeTokenOverrides): Disposable;
   };
   leftHeader: {
     set(pluginId: string, partial: LeftHeaderPartial): Disposable;
@@ -276,6 +329,8 @@ function makeChatNamespace(): QwenPawChatNamespace {
     },
     theme: {
       set: (pid, partial) => applyPartial(pid, partial, themeFieldMap),
+      overrideTokens: (pid, tokens) =>
+        chatExtensions.setThemeTokens(pid, validateThemeTokens(pid, tokens)),
     },
     leftHeader: {
       set: (pid, partial) => applyPartial(pid, partial, leftHeaderFieldMap),
@@ -368,6 +423,7 @@ function makeChatNamespace(): QwenPawChatNamespace {
     codeBlock: (pid, language, component) =>
       chatExtensions.addCodeBlock(pid, language, component),
     submit: submitChat,
+    composer,
     toolRender: (pid, toolName, render) => {
       // Mirror to existing pluginSystem.toolRenderers so the old
       // `usePlugins().toolRenderConfig` path keeps producing the same map.
@@ -392,6 +448,7 @@ export function installHostSdk(): void {
   if (typeof window === "undefined") return;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const ns = (window.QwenPaw as any) ?? ((window as any).QwenPaw = {});
+  ns.harnesses = harnessNamespace;
 
   if (!ns.chat) {
     ns.chat = makeChatNamespace();
@@ -413,6 +470,7 @@ export function installHostSdk(): void {
   if (!host.useSelectedAgent) host.useSelectedAgent = useHostSelectedAgent;
   if (!host.useCurrentSession) host.useCurrentSession = useHostCurrentSession;
   if (!host.getSelectedAgentId) host.getSelectedAgentId = getSelectedAgentId;
+  if (!host.selectAgent) host.selectAgent = selectAgent;
   if (!host.getCurrentSessionId) host.getCurrentSessionId = getCurrentSessionId;
   if (!host.fetch) host.fetch = hostFetch;
   if (!host.openExternalLink) host.openExternalLink = openExternalLink;

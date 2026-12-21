@@ -13,6 +13,7 @@
     "windows": [
       {
         "title": "QwenPaw Desktop",
+        "create": false,
         "width": 1280,
         "height": 800,
         "minWidth": 960,
@@ -26,25 +27,46 @@
       "csp": {
         "default-src": "'self'",
         "connect-src": "'self' http://127.0.0.1:* ws://127.0.0.1:* ipc: http://ipc.localhost",
-        "script-src": "'self'",
-        "style-src": "'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "script-src": "'self' blob: http://127.0.0.1:*",
+        "style-src": "'self' 'unsafe-inline' http://127.0.0.1:* https://fonts.googleapis.com",
         "font-src": "'self' https://fonts.gstatic.com",
-        "img-src": "'self' asset: http://asset.localhost blob: data: https:"
+        "img-src": "'self' asset: http://asset.localhost blob: data: https: http://127.0.0.1:*",
+        "media-src": "'self' blob: data: http://127.0.0.1:* https:",
+        "frame-src": "'self' blob: http://127.0.0.1:* https:",
+        "worker-src": "'self' blob:",
+        "object-src": "'self' blob: http://127.0.0.1:*"
       }
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["app", "nsis"],
+    "targets": ["app", "nsis", "deb"],
+    "shortDescription": "Personal AI assistant that runs on your computer",
+    "longDescription": "QwenPaw Desktop runs your personal AI assistant locally. Use local or cloud models, extend it with skills and plugins, and connect it to your chat channels.",
     "icon": [
       "../../scripts/pack/assets/icon.icns",
-      "../../scripts/pack/assets/icon.ico"
+      "../../scripts/pack/assets/icon.ico",
+      "icons/icon.png"
     ],
     "resources": [
       "binaries/qwenpaw-backend",
       "binaries/python-runtime",
+      "binaries/channel-runtime",
       "binaries/node-runtime"
     ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0t64 | libgtk-3-0",
+          "libayatana-appindicator3-1",
+          "pkexec"
+        ],
+        "files": {
+          "/var/lib/swcatalog/yaml/qwenpaw-desktop.yml": "linux/qwenpaw-desktop.yml"
+        }
+      }
+    },
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper",

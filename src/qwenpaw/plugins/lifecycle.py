@@ -6,10 +6,12 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Awaitable, Callable, Literal
 
+from ..memory.registry import memory_registry
 from .activity import PluginActivity
 
 logger = logging.getLogger(__name__)
@@ -78,6 +80,8 @@ class UnloadReport:
     receipt: UnloadReceipt | None = None
     quiescent: bool = True
     needs_restart: bool = False
+    failed_shutdown_hooks: list[str] = field(default_factory=list)
+    failed_channel_stops: list[str] = field(default_factory=list)
 
     def absorb(self, other: "UnloadReport") -> None:
         """Merge errors and flags from another report into this one."""
@@ -88,6 +92,8 @@ class UnloadReport:
         if other.needs_restart:
             self.needs_restart = True
         self.errors.extend(other.errors)
+        self.failed_shutdown_hooks.extend(other.failed_shutdown_hooks)
+        self.failed_channel_stops.extend(other.failed_channel_stops)
         self.leftovers.extend(other.leftovers)
         self.workspace_leaks.extend(other.workspace_leaks)
         if other.receipt is not None:
@@ -104,6 +110,20 @@ class ReloadReport:
     errors: list[str] = field(default_factory=list)
     generation: int = 0
     needs_restart: bool = False
+
+
+class _ShutdownChannels:
+    """Pause one unload after its hooks, inside its lifecycle reservation."""
+
+    def __init__(self):
+        self.hooks_done = asyncio.Event()
+        self.result = asyncio.get_running_loop().create_future()
+
+    async def wait(self, report: UnloadReport) -> None:
+        self.hooks_done.set()
+        failure = await self.result
+        if failure is not None:
+            report.absorb(failure)
 
 
 @dataclass
@@ -504,6 +524,58 @@ class PluginLifecycle:
             self._activities[plugin_id] = PluginActivity(plugin_id)
         return self._activities[plugin_id]
 
+    async def prepare_backend(
+        self,
+        binding,
+        *,
+        allow_install,
+        probe,
+        wheels=(),
+        owns_dependency_env=True,
+    ):
+        """Enforce dependency ownership for preparation and probes."""
+        owns_dependency_env = (
+            self.delegate.owns_dependency_env(
+                binding.description.manifest.id,
+            )
+            and owns_dependency_env
+        )
+        return await binding.prepare(
+            allow_install=allow_install and owns_dependency_env,
+            probe=probe,
+            wheels=wheels if owns_dependency_env else (),
+            owns_dependency_env=owns_dependency_env,
+        )
+
+    async def preflight_backend(
+        self,
+        binding,
+        *,
+        allow_install,
+        probe,
+        **kwargs,
+    ):
+        """Check execution eligibility before destructive lifecycle changes."""
+        await self._loader._prepare_registration_dependencies(
+            binding,
+            allow_install and kwargs.get("owns_dependency_env", True),
+        )
+        async with self._loader._dependency_registration(
+            binding,
+            attach=False,
+        ) as token:
+            snapshot = await self.prepare_backend(
+                binding,
+                allow_install=allow_install,
+                probe=probe,
+                **kwargs,
+            )
+            return await self._loader._admit_dependencies(
+                binding,
+                token,
+                snapshot,
+            )
+
     def get_instance(self, plugin_id: str) -> PluginInstance | None:
         return self._instances.get(plugin_id)
 
@@ -594,6 +666,7 @@ class PluginLifecycle:
         *,
         delete_files: bool,
         interrupt_tasks: bool = False,
+        shutdown_channels: _ShutdownChannels | None = None,
     ) -> UnloadReport:
         if not self.delegate.owns_commit(plugin_id):
             receipt = await self.delegate.notify_unload(plugin_id, mode)
@@ -622,6 +695,7 @@ class PluginLifecycle:
             instance=inst,
             delete_files=delete_files,
             interrupt_tasks=interrupt_tasks,
+            shutdown_channels=shutdown_channels,
         )
         if (
             mode is not UnloadMode.SHUTDOWN
@@ -669,8 +743,6 @@ class PluginLifecycle:
         interrupt_tasks: bool = False,
     ) -> ConfigUpdateReport:
         """Rebuild contributions from *new_config* without reimporting."""
-        from qwenpaw.memory import memory_registry
-
         async with self._loader.plugin_lifecycle(plugin_id):
             async with self.activity(plugin_id).mutation(
                 interrupt_tasks=interrupt_tasks,
@@ -684,8 +756,6 @@ class PluginLifecycle:
                 finally:
                     memory_registry.cancel_owner_unload(plugin_id)
 
-    # pylint: disable=too-many-return-statements,too-many-statements
-    # pylint: disable=too-many-branches
     async def _update_config_unlocked(
         self,
         plugin_id: str,
@@ -693,7 +763,33 @@ class PluginLifecycle:
         *,
         confirm_legacy: bool,
     ) -> ConfigUpdateReport:
+        """Keep temporary admissions owned through switch and recovery."""
+        admissions = AsyncExitStack()
+        try:
+            return await self._update_config_transaction(
+                plugin_id,
+                new_config,
+                confirm_legacy=confirm_legacy,
+                admissions=admissions,
+            )
+        finally:
+            await admissions.aclose()
+
+    # pylint: disable=too-many-return-statements,too-many-statements
+    # pylint: disable=too-many-branches
+    # Lifecycle and Loader share the same locked transaction boundaries.
+    # pylint: disable=protected-access
+    async def _update_config_transaction(
+        self,
+        plugin_id: str,
+        new_config: dict[str, Any],
+        *,
+        confirm_legacy: bool,
+        admissions,
+    ) -> ConfigUpdateReport:
         from .settings import persist_plugin_settings, runtime_config
+        from .execution_backend import probes_before_activation
+        from .loader import _DependencyAdmission
 
         if not isinstance(new_config, dict):
             return ConfigUpdateReport(
@@ -704,6 +800,24 @@ class PluginLifecycle:
             )
         inst = self._instances.get(plugin_id)
         record = self._loader.get_loaded_plugin(plugin_id)
+        previous_diagnostics = list(record.diagnostics) if record else []
+        if record is not None:
+            try:
+                binding = await self._loader._binding_for_record(record)
+                validate = getattr(
+                    binding.backend,
+                    "validate_config_update",
+                    None,
+                )
+                if validate is not None:
+                    validate(binding.description, new_config)
+            except Exception as exc:
+                return ConfigUpdateReport(
+                    plugin_id=plugin_id,
+                    ok=False,
+                    unchanged=True,
+                    errors=[str(exc)],
+                )
         if inst is None or record is None or record.instance is None:
             return ConfigUpdateReport(
                 plugin_id=plugin_id,
@@ -741,7 +855,77 @@ class PluginLifecycle:
         previous_state = inst.state
         previous_status = record.status
         previous_enabled = record.enabled
+        previous_global_enabled = record.global_enabled
+        previous_definition = record.instance
         from ..utils.io_utils import run_sync_io
+
+        candidate_admission = None
+        old_admission = None
+        try:
+            if (
+                record.global_enabled
+                if record.global_enabled is not None
+                else record.enabled
+            ):
+                candidate_admission = _DependencyAdmission(binding)
+                candidate_token = await admissions.enter_async_context(
+                    self._loader._dependency_registration(
+                        binding,
+                        admission=candidate_admission,
+                        attach=False,
+                    ),
+                )
+                await self._loader._observe_host_dependencies(
+                    binding,
+                    candidate_token,
+                )
+                snapshot = await self.prepare_backend(
+                    binding,
+                    allow_install=False,
+                    probe=probes_before_activation(binding),
+                )
+                candidate_admission.snapshot = (
+                    await self._loader._admit_dependencies(
+                        binding,
+                        candidate_token,
+                        snapshot,
+                    )
+                )
+                # Candidate cleanup must not withdraw recovery's evidence.
+                old_admission = _DependencyAdmission(binding)
+                old_token = await admissions.enter_async_context(
+                    self._loader._dependency_registration(
+                        binding,
+                        admission=old_admission,
+                        attach=False,
+                    ),
+                )
+                await self._loader._observe_host_dependencies(
+                    binding,
+                    old_token,
+                )
+                old_admission.snapshot = (
+                    await self._loader._admit_dependencies(
+                        binding,
+                        old_token,
+                        candidate_admission.snapshot,
+                    )
+                )
+        except Exception as exc:
+            return ConfigUpdateReport(
+                plugin_id=plugin_id,
+                ok=False,
+                unchanged=True,
+                needs_restart=bool(
+                    getattr(exc, "needs_restart", False)
+                    or getattr(
+                        getattr(exc, "decision", None),
+                        "require_restart",
+                        False,
+                    ),
+                ),
+                errors=[str(exc)],
+            )
 
         persisted = False
 
@@ -769,7 +953,11 @@ class PluginLifecycle:
             )
         try:
             self._loader.registry.unregister_plugin(plugin_id)
-            await self._loader.reregister_unlocked(plugin_id, incoming)
+            await self._loader.reregister_unlocked(
+                plugin_id,
+                incoming,
+                dependency_admission=candidate_admission,
+            )
             await self._loader.activate_plugin_unlocked(
                 plugin_id,
                 preserve_instance_on_failure=True,
@@ -809,7 +997,14 @@ class PluginLifecycle:
             restore_cleanup: UnloadReport | None = None
             try:
                 self._loader.registry.unregister_plugin(plugin_id)
-                await self._loader.reregister_unlocked(plugin_id, previous)
+                record.instance = previous_definition
+                record.enabled = previous_enabled
+                record.global_enabled = previous_global_enabled
+                await self._loader.reregister_unlocked(
+                    plugin_id,
+                    previous,
+                    dependency_admission=old_admission,
+                )
                 await self._loader.activate_plugin_unlocked(
                     plugin_id,
                     preserve_instance_on_failure=True,
@@ -818,6 +1013,8 @@ class PluginLifecycle:
                 inst.state = previous_state
                 record.status = previous_status
                 record.enabled = previous_enabled
+                record.global_enabled = previous_global_enabled
+                record.diagnostics = previous_diagnostics
             except BaseException as restore_exc:
                 restore_cleanup = getattr(
                     restore_exc,
@@ -854,6 +1051,8 @@ class PluginLifecycle:
             )
         return ConfigUpdateReport(plugin_id=plugin_id, ok=True)
 
+    # Lifecycle and Loader share the locked load boundary.
+    # pylint: disable=protected-access
     async def set_enabled(
         self,
         plugin_id: str,
@@ -861,49 +1060,203 @@ class PluginLifecycle:
         *,
         interrupt_tasks: bool = False,
     ) -> Any:
-        """Load or unload first; persist ``enabled`` only when it is true."""
-        from .settings import persist_plugin_settings
-
+        """Persist an enable only after the bound definition activates."""
+        from .settings import (
+            persist_plugin_settings,
+            runtime_config,
+            clear_plugin_intent,
+        )
+        from .execution_backend import probes_before_activation
+        from ..config.utils import load_config
         from ..utils.io_utils import run_sync_io
 
         async with self._loader.plugin_lifecycle(plugin_id):
-            loaded = plugin_id in self._loader.get_all_loaded_plugins()
-            if not enabled and loaded:
+            record = self._loader.get_loaded_plugin(plugin_id)
+            if not enabled:
+                if record is not None:
+                    report = await self._unload_unlocked(
+                        plugin_id,
+                        UnloadMode.UNLOAD,
+                        delete_files=False,
+                        interrupt_tasks=interrupt_tasks,
+                    )
+                    if not report.quiescent:
+                        return report
+                else:
+                    report = None
+                await run_sync_io(
+                    persist_plugin_settings,
+                    plugin_id,
+                    enabled=False,
+                )
+                return report
+            if (
+                record is not None
+                and record.enabled
+                and record.status == "active"
+            ):
+                await run_sync_io(
+                    persist_plugin_settings,
+                    plugin_id,
+                    enabled=True,
+                )
+                await run_sync_io(
+                    clear_plugin_intent,
+                    plugin_id,
+                    plugins_dir=self._loader.plugin_dirs[0],
+                )
+                self._loader.startup_blocked_plugins.discard(plugin_id)
+                return record
+            await self._loader._retry_plugin_recovery_unlocked(plugin_id)
+            record = self._loader.get_loaded_plugin(plugin_id)
+            source = (
+                record.source_path
+                if record is not None
+                else self._loader.find_installed_plugin_dir(plugin_id)
+            )
+            if source is None:
+                raise KeyError(f"Plugin '{plugin_id}' is not installed")
+            if record is not None:
+                binding = await self._loader._binding_for_record(record)
+                manifest = binding.description.manifest
+            else:
+                _, manifest = await run_sync_io(
+                    self._loader._read_source_manifest,
+                    source,
+                )
+                binding = await run_sync_io(
+                    self._loader.backend_resolver.resolve,
+                    source,
+                    manifest,
+                )
+            inst = self._instances.get(plugin_id)
+            config = (
+                dict(inst.config or {})
+                if inst is not None
+                else runtime_config(
+                    (load_config().plugins or {}).get(plugin_id),
+                )
+            )
+            await self.preflight_backend(
+                binding,
+                allow_install=False,
+                probe=probes_before_activation(binding),
+            )
+            await binding.backend.before_activate(binding.description)
+            if record is not None:
                 report = await self._unload_unlocked(
                     plugin_id,
                     UnloadMode.UNLOAD,
                     delete_files=False,
                     interrupt_tasks=interrupt_tasks,
                 )
-                if report.quiescent:
-                    await run_sync_io(
-                        persist_plugin_settings,
-                        plugin_id,
-                        enabled=False,
-                    )
-                return report
-            if enabled and not loaded:
+                if not report.quiescent:
+                    return report
+            blocked = plugin_id in self._loader.startup_blocked_plugins
+            self._loader.startup_blocked_plugins.discard(plugin_id)
+            try:
+                record = await self._loader._load_plugin_unlocked(
+                    manifest,
+                    source,
+                    {**config, "enabled": True},
+                    activate=True,
+                    backend_binding=binding,
+                    prepared=True,
+                )
+            except BaseException:
+                if blocked:
+                    self._loader.startup_blocked_plugins.add(plugin_id)
+                raise
+            if record.status == "active" and record.enabled:
                 await run_sync_io(
                     persist_plugin_settings,
                     plugin_id,
                     enabled=True,
                 )
-                return await self._loader.load_installed_unlocked(plugin_id)
-            await run_sync_io(
-                persist_plugin_settings,
-                plugin_id,
-                enabled=enabled,
+                await run_sync_io(
+                    clear_plugin_intent,
+                    plugin_id,
+                    plugins_dir=self._loader.plugin_dirs[0],
+                )
+            elif blocked:
+                self._loader.startup_blocked_plugins.add(plugin_id)
+            return record
+
+    async def stop_channels_for_teardown(self, leases, mode):
+        """Drain channels for shutdown or retire crashed ones at uninstall."""
+        from ..app.channels.isolated_proxy import IsolatedChannelProxy
+        from ..app.channels.manager import ChannelHandle
+
+        owners = self._loader.registry.runtime_owners
+        stops = {}
+        for lease in leases:
+            if lease.key.kind != "channel" or not self.delegate.owns_commit(
+                lease.plugin_id,
+            ):
+                continue
+            channel = owners.resource(lease)
+            handle = getattr(channel, "_manager_handle", None)
+            if (
+                not isinstance(handle, ChannelHandle)
+                or handle.channel is not channel
+            ):
+                continue
+            if mode is UnloadMode.UNINSTALL and not (
+                isinstance(channel, IsolatedChannelProxy)
+                and channel.channel_process.exited_before_stop
+            ):
+                continue
+            stops[lease] = handle.manager.stop_one(
+                handle.key,
+                expected=handle,
+                retire_reaped=True,
             )
-            return self._loader.get_loaded_plugin(plugin_id)
+
+        results = await asyncio.gather(*stops.values(), return_exceptions=True)
+        failures = {}
+        for lease, result in zip(stops, results):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            if isinstance(result, Exception):
+                detail = str(result)
+            elif not result.stopped and not (
+                mode is UnloadMode.UNINSTALL and result.recovered_crash
+            ):
+                detail = result.detail
+            else:
+                continue
+            report = failures.setdefault(
+                lease.plugin_id,
+                UnloadReport(lease.plugin_id, mode),
+            )
+            report.clean = False
+            error = f"{lease.key.name}: {detail}"
+            report.errors.append(error)
+            if lease in owners.leases(lease.plugin_id):
+                report.quiescent = False
+                report.needs_restart = True
+            elif isinstance(result, Exception) or not result.recovered_crash:
+                report.failed_channel_stops.append(error)
+        return failures
 
     async def unload_all(self, mode: UnloadMode) -> list[UnloadReport]:
         """Unload every known instance (used at process shutdown)."""
-        reports: list[UnloadReport] = []
-        for plugin_id in list(self._instances):
+        leases = self._loader.registry.runtime_owners.leases()
+        plugin_ids = dict.fromkeys(
+            (*self._instances, *(lease.plugin_id for lease in leases)),
+        )
+
+        async def unload_one(plugin_id, channels=None):
             try:
-                reports.append(
-                    await self.unload(plugin_id, mode, delete_files=False),
-                )
+                if channels is None:
+                    return await self.unload(plugin_id, mode)
+                async with self._loader.plugin_lifecycle(plugin_id):
+                    return await self._unload_unlocked(
+                        plugin_id,
+                        mode,
+                        delete_files=False,
+                        shutdown_channels=channels,
+                    )
             except Exception as exc:  # noqa: BLE001
                 logger.error(
                     "Failed to %s plugin '%s': %s",
@@ -912,15 +1265,52 @@ class PluginLifecycle:
                     exc,
                     exc_info=True,
                 )
-                reports.append(
-                    UnloadReport(
-                        plugin_id=plugin_id,
-                        mode=mode,
-                        clean=False,
-                        errors=[str(exc)],
-                    ),
+                return UnloadReport(
+                    plugin_id=plugin_id,
+                    mode=mode,
+                    clean=False,
+                    quiescent=False,
+                    needs_restart=True,
+                    errors=[str(exc)],
                 )
-        return reports
+            finally:
+                # Preparation can fail before the channel stop stage.
+                if channels is not None:
+                    channels.hooks_done.set()
+
+        if mode is not UnloadMode.SHUTDOWN or not any(
+            lease.key.kind == "channel" for lease in leases
+        ):
+            return [await unload_one(plugin_id) for plugin_id in plugin_ids]
+
+        completed = {}
+        paused = {}
+        async with asyncio.TaskGroup() as group:
+            for plugin_id in plugin_ids:
+                channels = _ShutdownChannels()
+                task = group.create_task(unload_one(plugin_id, channels))
+                await channels.hooks_done.wait()
+                if task.done():
+                    completed[plugin_id] = task.result()
+                else:
+                    paused[plugin_id] = (task, channels)
+
+            if paused:
+                owners = self._loader.registry.runtime_owners
+                failures = await self.stop_channels_for_teardown(
+                    (
+                        lease
+                        for lease in owners.leases()
+                        if lease.plugin_id in paused
+                    ),
+                    mode,
+                )
+                # Resume ledger teardown in order; only worker stops overlap.
+                for plugin_id, (task, channels) in paused.items():
+                    if not channels.result.done():
+                        channels.result.set_result(failures.get(plugin_id))
+                    completed[plugin_id] = await task
+        return [completed[plugin_id] for plugin_id in plugin_ids]
 
 
 async def await_with_budget(
@@ -939,3 +1329,5 @@ async def await_with_budget(
         raise TimeoutError(
             f"Plugin '{plugin_id}' {what} exceeded {seconds:.0f}s",
         ) from exc
+
+    # pylint: enable=protected-access

@@ -8,6 +8,8 @@ import time
 
 import click
 
+from .plugin_cli import ExtensibleGroup
+
 from ..utils.stdio import ensure_standard_streams
 from ..utils.runtime_api import read_runtime_api
 
@@ -57,7 +59,7 @@ def log_init_timings() -> None:
         logger.debug("%.3fs %s", elapsed, label)
 
 
-class LazyGroup(click.Group):
+class LazyGroup(ExtensibleGroup):
     """Click group that supports lazy loading of subcommands."""
 
     def __init__(self, *args, lazy_subcommands=None, **kwargs):
@@ -81,21 +83,22 @@ class LazyGroup(click.Group):
         # the TUI, even when global options appear before it.
         if (
             project is not None
-            and project not in self.list_commands(ctx)
+            and project not in self._list_builtin_commands(ctx)
             and _looks_like_project_path(project)
+            and project not in self.list_commands(ctx)
         ):
             ctx.meta["tui_project"] = args.pop(project_index)
         return super().parse_args(ctx, args)
 
-    def list_commands(self, ctx):
+    def _list_builtin_commands(self, ctx):
         """Return all command names (both eager and lazy)."""
-        base = super().list_commands(ctx)
+        base = super()._list_builtin_commands(ctx)
         return sorted(set(base) | set(self.lazy_subcommands.keys()))
 
-    def get_command(self, ctx, cmd_name):
+    def _get_builtin_command(self, ctx, cmd_name):
         """Get command, loading lazily if needed."""
         # Try eager commands first
-        cmd = super().get_command(ctx, cmd_name)
+        cmd = super()._get_builtin_command(ctx, cmd_name)
         if cmd is not None:
             return cmd
 
@@ -152,6 +155,11 @@ def _looks_like_project_path(value: str) -> bool:
         "clean": ("qwenpaw.cli.clean_cmd", "clean_cmd", ".clean_cmd"),
         "cron": ("qwenpaw.cli.cron_cmd", "cron_group", ".cron_cmd"),
         "env": ("qwenpaw.cli.env_cmd", "env_group", ".env_cmd"),
+        "history": (
+            "qwenpaw.cli.history_cmd",
+            "history_group",
+            ".history_cmd",
+        ),
         "init": ("qwenpaw.cli.init_cmd", "init_cmd", ".init_cmd"),
         "models": (
             "qwenpaw.cli.providers_cmd",
@@ -175,6 +183,11 @@ def _looks_like_project_path(value: str) -> bool:
         "auth": ("qwenpaw.cli.auth_cmd", "auth_group", ".auth_cmd"),
         "agents": ("qwenpaw.cli.agents_cmd", "agents_group", ".agents_cmd"),
         "agent": ("qwenpaw.cli.agents_cmd", "agents_group", ".agents_cmd"),
+        "plugins": (
+            "qwenpaw.cli.plugin_commands",
+            "plugin",
+            ".plugin_commands",
+        ),
         "plugin": (
             "qwenpaw.cli.plugin_commands",
             "plugin",

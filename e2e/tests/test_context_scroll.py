@@ -14,6 +14,9 @@ Run: pytest tests/test_context_scroll.py -v
 from __future__ import annotations
 
 import logging
+import re
+from urllib.parse import urlsplit
+
 import pytest
 from playwright.sync_api import Page, expect, TimeoutError
 
@@ -26,6 +29,62 @@ from utils.helpers import (
 
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Answer-body extraction for the compression follow-up assertion
+# ---------------------------------------------------------------------------
+# The bubble renders a fixed scaffold around the model's answer:
+#
+#   'QwenPaw\nCompleted 1 steps\n\nThe first number ... was 1.\n\n16:04:05'
+#    ^brand   ^step counter                            ^answer  ^render stamp
+#
+# Asserting on the raw inner_text() therefore matched the scaffold instead of
+# the answer: "Completed 1 steps" alone contains the character "1", and so does
+# the trailing HH:MM:SS stamp. Proven mechanically on fork run 39074114725 --
+# of the 27 bubble texts captured inside the case's window, all 27 still
+# satisfied `"1" in text or "one" in text.lower()` after the answer body was
+# deleted and only the scaffold left behind; and rewriting the real answer to
+# "The first number was 7" also kept it true. The case could lose the whole
+# context and still PASS.
+#
+# These patterns strip the scaffold so the assertion reads the answer only.
+# The step counter has a cancelled variant ("Canceled · 1 steps", U+00B7 middle
+# dot, per console/src/locales/en.json chat.messageDisplay.stepsCanceled) which
+# must be stripped too: it carries its own digit, so a round the queue
+# stabiliser cancelled (upstream #7382; see the note on the send loop below)
+# would otherwise satisfy the assertion with no answer present at all.
+_STEPS_DONE_RE = re.compile(r"Completed\s+\d+\s+steps", re.IGNORECASE)
+_STEPS_CANCELED_RE = re.compile(r"Canceled\s*\u00b7?\s*\d+\s+steps", re.IGNORECASE)
+# The rendered stamp trails the bubble. The answer body may itself quote a
+# time, so this is a scaffold pattern only because chat_page.py's JS reader
+# already treats the LAST HH:MM:SS match as the stamp; keep the two in sync.
+_TIME_STAMP_RE = re.compile(r"\d{1,2}:\d{2}:\d{2}")
+_PLACEHOLDER_RE = re.compile(r"Thinking|Loading", re.IGNORECASE)
+_BRAND = "QwenPaw"
+
+
+def extract_answer_body(text: str) -> str:
+    """Return the model's answer with the bubble scaffold stripped away.
+
+    Removes, in order: the step counter in both its terminal states
+    (``Completed N steps`` / ``Canceled · N steps``), the rendered HH:MM:SS
+    stamp, the product brand line, and the Thinking/Loading placeholders that
+    ``chat_page.py``'s JS reader strips too. Whitespace is collapsed so an
+    answer-less bubble yields the empty string rather than stray newlines.
+
+    Args:
+        text: raw ``inner_text()`` of an AI bubble.
+
+    Returns:
+        The answer body only. Empty when the bubble carried no answer.
+    """
+    body = _STEPS_DONE_RE.sub(" ", text)
+    body = _STEPS_CANCELED_RE.sub(" ", body)
+    body = _TIME_STAMP_RE.sub(" ", body)
+    body = body.replace(_BRAND, " ")
+    body = _PLACEHOLDER_RE.sub(" ", body)
+    return re.sub(r"\s+", " ", body).strip()
 
 
 # ============================================================================
@@ -66,6 +125,7 @@ class TestLongConversationCompression:
     def test_long_conversation_compression(
         self,
         clean_chat_page: ChatPage,
+        api_context,
         request: pytest.FixtureRequest,
     ):
         """
@@ -78,7 +138,7 @@ class TestLongConversationCompression:
         4. Verify compression log appears
         5. Send follow-up question referencing early messages
         6. Verify AI understands context (compression preserved key info)
-        7. Check token usage increased
+        7. Verify the full conversation history
         """
         test_name = request.node.name
         log_test_step("1. Open Chat page and create new chat")
@@ -87,19 +147,9 @@ class TestLongConversationCompression:
 
         log_test_step("2. Send 25 short messages rapidly")
         for i in range(25):
-            clean_chat_page.send_message(f"Message {i+1}: count to {i+1}")
-            # 2026-09-18: widened per-round budget. After upstream #7382
-            # (chat SDK 1.1.73 -> 1.2.0) a round can stall while an earlier
-            # one is cancelled by the queue stabiliser; the gate-2/3 window
-            # used to be hard-capped at 30 s inside wait_for_ai_response
-            # (stability_timeout = min(timeout, 30000)), so raising only the
-            # outer timeout had no effect. The shared helper now takes
-            # stability_cap_ms (default unchanged = 30 s for all other
-            # callers); this 25-round case opts into a 60 s window.
-            ai_response = clean_chat_page.wait_for_ai_response(
-                timeout=60000, stability_cap_ms=60000
-            )
-            assert ai_response is not None, f"AI response {i+1} timed out"
+            prompt = f"Message {i+1}: count to {i+1}"
+            clean_chat_page.send_message(prompt)
+            clean_chat_page.wait_for_reply_to(prompt, timeout=60000)
 
         log_test_step("3. Wait for compression to trigger")
         # Compression happens asynchronously, wait for log entry
@@ -117,29 +167,25 @@ class TestLongConversationCompression:
             logger.info("Compression log not visible (may be in backend)")
 
         log_test_step("5. Send follow-up question referencing early messages")
-        clean_chat_page.send_message(
-            "What was the first number I asked you to count to?"
-        )
-        ai_response = clean_chat_page.wait_for_ai_response(
-            timeout=60000, stability_cap_ms=60000
-        )
-        assert ai_response is not None, "Follow-up AI response timed out"
+        follow_up = "What was the first number I asked you to count to?"
+        clean_chat_page.send_message(follow_up)
+        ai_response = clean_chat_page.wait_for_reply_to(follow_up, timeout=60000)
 
         log_test_step("6. Verify AI understands context")
-        last_ai_msg = clean_chat_page.get_last_ai_message()
-        if last_ai_msg is not None:
-            response_text = last_ai_msg.inner_text()
-            # AI should remember the first message asked to count to 1
-            assert "1" in response_text or "one" in response_text.lower(), \
-                "AI lost context after compression"
-        else:
-            logger.warning("Could not get last AI message")
+        response_text = ai_response.inner_text()
+        answer_body = extract_answer_body(response_text)
+        logger.info("Compression follow-up answer: %r", answer_body[:200])
+        assert answer_body, f"AI bubble carried no answer: {response_text[:200]!r}"
+        assert "1" in answer_body or "one" in answer_body.lower(), \
+            f"AI lost context after compression: answer={answer_body[:200]!r}"
 
-        log_test_step("7. Check token usage increased")
-        # Token usage is tracked in backend; verify via API if available
-        # For now, just verify conversation completed successfully
-        all_messages = clean_chat_page.get_all_messages()
-        assert len(all_messages) >= 50, "Message history incomplete"
+        log_test_step("7. Verify the full conversation history")
+        chat_id = urlsplit(clean_chat_page.page.url).path.rstrip("/").split("/")[-1]
+        history = api_context.get(f"/api/chats/{chat_id}?full_history=true")
+        assert history.ok, f"Could not read chat history: HTTP {history.status}"
+        roles = [message["role"] for message in history.json()["messages"]]
+        assert roles.count("user") >= 25, "User message history incomplete"
+        assert roles.count("assistant") >= 25, "Assistant message history incomplete"
 
         log_test_result(test_name, True, 0)
         logger.info(f"Test {test_name} passed")
