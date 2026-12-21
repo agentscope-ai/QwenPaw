@@ -94,6 +94,16 @@ async def test_get_trace_returns_none_when_missing(trace_dir: Path):
 
 
 @pytest.mark.asyncio
+async def test_trace_id_cannot_address_a_file_outside_store(trace_dir: Path):
+    trace_dir.mkdir()
+    neighbor = trace_dir.parent / "other.json"
+    neighbor.write_text("{}", encoding="utf-8")
+    assert await trace_store.get_trace("../other") is None
+    assert not await trace_store.delete_trace("../other")
+    assert neighbor.exists()
+
+
+@pytest.mark.asyncio
 async def test_get_trace_returns_payload(trace_dir: Path):
     await trace_store.create_trace("run-1", meta={"k": "v"})
     out = await trace_store.get_trace("run-1")
@@ -161,14 +171,14 @@ async def test_legacy_trace_projects_assistant_text_only(trace_dir: Path):
         },
         {"role": "user", "content": [{"type": "text", "text": title}]},
     ]
-    trace_store._write_trace(
-        "old",
-        {"events": [{"event": e} for e in entries]},
-    )
+    path = trace_dir / "old.json"
+    trace_dir.mkdir()
+    raw = json.dumps({"events": [{"event": e} for e in entries]})
+    path.write_text(raw, encoding="utf-8")
     trace = await trace_store.get_trace("old")
     plain, blocks, user = [e["event"] for e in trace["events"]]
     assert plain["content"] == body
     assert [b["text"] for b in blocks["content"][:2]] == ["", body]
     assert blocks["content"][2] == tool
     assert user == entries[2]
-    assert trace_store._read_trace("old")["events"][0]["event"] == entries[0]
+    assert path.read_text(encoding="utf-8") == raw

@@ -59,7 +59,7 @@ from ..sessions.delivery import (
     receive_channel,
     workspace_accepts_input,
 )
-from ..sessions.runtime import foreground_tool_cancellation
+from ..sessions.runtime import foreground_tool_cancellation, response_outcome
 from ..agent_context import get_agent_for_request
 from ..channels.private_reply import PrivateReply, resolve_private_reply
 from ..approvals.display import approval_display_fields
@@ -506,11 +506,6 @@ def _safe_filename(name: str) -> str:
     """Safe basename, alphanumeric/./-/_, max 200 chars."""
     base = Path(name).name if name else "file"
     return re.sub(r"[^\w.\-]", "_", base)[:200] or "file"
-
-
-def _safe_log_token(value: str) -> str:
-    """Neutralize CR/LF so untrusted IDs cannot forge log lines (CWE-117)."""
-    return value.replace("\r", "\\r").replace("\n", "\\n")
 
 
 def _extract_placeholder_name(content_parts: list) -> tuple[str, str]:
@@ -1379,7 +1374,6 @@ async def post_console_chat_stop(
     ),
 ) -> dict:
     """Stop the running chat and its foreground tool calls."""
-    logger.debug("[STOP API] Received stop request for chat_id=%s", chat_id)
     workspace = await get_agent_for_request(request)
 
     resolved_chat_id = chat_id
@@ -1409,8 +1403,8 @@ async def post_console_chat_stop(
                 chat = await chat_manager.get_chat(candidate)
                 logger.debug(
                     "[STOP API] Resolved session_id=%s to chat_id=%s",
-                    chat_id[:12] if len(chat_id) >= 12 else chat_id,
-                    candidate,
+                    sanitize_log_value(chat_id[:12]),
+                    sanitize_log_value(candidate),
                 )
         if chat is not None:
             runtime_session_id = chat.session_id
@@ -1453,9 +1447,9 @@ async def post_console_chat_stop(
     logger.info(
         "[STOP API] chat stop: chat_id=%s reason=%s initiator=%s "
         "stopped=%s run_stopped=%s tools_cancelled=%s",
-        _safe_log_token(resolved_chat_id),
+        sanitize_log_value(resolved_chat_id),
         cancel_reason.value,
-        _safe_log_token(initiator) or "-",
+        sanitize_log_value(initiator) or "-",
         stopped,
         run_stopped,
         tool_cancelled,
@@ -2126,23 +2120,40 @@ async def post_console_chat_task(
         parent_task_id=parent_task_id,
     )
 
-    # pylint: disable-next=too-many-branches
+    async def _fail(error: Any) -> None:
+        # Keep the channel's structured error (including backend error codes).
+        if not isinstance(error, dict):
+            error = {"message": str(error or "Background task failed")}
+        await _finalize_background_task(
+            task_id,
+            task_store.STATE_FAILED,
+            {"status": "failed", "error": error},
+        )
+        await _mark_background_fork_failed(
+            fork_project_dir,
+            fork_worktree_branch,
+            scope_id=fork_scope_id,
+            reason=error.get("message") or "Background task failed",
+            context="task error",
+        )
+
     async def _run() -> None:
         finalize_started = False
         try:
             await run.wait()
-            status = (last_response or {}).get("status")
-            if run.outcome == "cancelled" or status == "cancelled":
+            response = last_response or {}
+            outcome = response_outcome(
+                response.get("object", "response"),
+                response.get("status"),
+                response.get("error"),
+            )
+            if run.outcome == "cancelled" or outcome == "cancelled":
                 raise asyncio.CancelledError
             if run.error is not None:
                 raise run.error
-            # A channel can report failure on the wire and close normally.
-            error = (last_response or {}).get("error")
-            if status == "failed" or error:
-                message = (
-                    error.get("message") if isinstance(error, dict) else error
-                )
-                raise RuntimeError(message or "Background task failed")
+            if outcome == "failed":
+                await _fail(response.get("error"))
+                return
 
             # Fork subagents: commit dirty worktree so branch tips are
             # mergeable before exposing a completed task result.
@@ -2248,22 +2259,7 @@ async def post_console_chat_task(
                 )
             return
         except Exception as exc:
-            await _finalize_background_task(
-                task_id,
-                task_store.STATE_FAILED,
-                {
-                    "status": "failed",
-                    "error": {"message": str(exc)},
-                },
-            )
-            await _mark_background_fork_failed(
-                fork_project_dir,
-                fork_worktree_branch,
-                scope_id=fork_scope_id,
-                reason=str(exc),
-                context="task error",
-            )
-            return
+            await _fail(exc)
 
     atask = asyncio.create_task(_run())
     running.asyncio_task = atask

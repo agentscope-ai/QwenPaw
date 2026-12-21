@@ -24,6 +24,7 @@ from contextlib import (
 from contextvars import ContextVar
 from dataclasses import dataclass, replace as dataclass_replace
 from copy import deepcopy
+from functools import partial
 from pathlib import Path
 from typing import (
     Optional,
@@ -1927,24 +1928,14 @@ class BaseChannel(ABC):
 
         request.channel_meta = send_meta
 
-        async def _guard(
-            stage: str,
-            coro: Awaitable[Any],
-            default: Any = None,
-        ) -> Any:
-            return await self._run_delivery_hook(
-                request,
-                send_meta,
-                stage,
-                coro,
-                default=default,
-            )
-
-        await _guard(
+        await self._run_delivery_hook(
+            request,
+            send_meta,
             f"before_consume_process",
             self._before_consume_process(request),
         )
         send_meta = request.channel_meta
+        deliver = partial(self._run_delivery_hook, request, send_meta)
 
         last_response = None
         flush_cleanup_attempted = False
@@ -1975,12 +1966,12 @@ class BaseChannel(ABC):
             if err_msg:
                 self._clear_session_turn_usage(session_id)
                 flush_cleanup_attempted = True
-                await _guard(
+                await deliver(
                     f"stop_stream_flushes",
                     self._stop_stream_flushes(send_meta),
                 )
                 flush_cleanup_complete = True
-                await _guard(
+                await deliver(
                     f"consume_error",
                     self._on_consume_error(
                         request,
@@ -1989,7 +1980,7 @@ class BaseChannel(ABC):
                     ),
                 )
             else:
-                await _guard(
+                await deliver(
                     f"process_completed",
                     self._on_process_completed(request, to_handle, send_meta),
                 )
@@ -2000,7 +1991,7 @@ class BaseChannel(ABC):
                 ):
                     yield sse
 
-            await _guard(
+            await deliver(
                 f"finalize_reply_delivery",
                 self._finalize_reply_delivery(request, send_meta),
             )
@@ -2034,7 +2025,7 @@ class BaseChannel(ABC):
                 flush_cleanup_complete = True
             if not flush_cleanup_complete:
                 raise
-            await _guard(
+            await deliver(
                 f"consume_error",
                 self._on_consume_error(request, to_handle, f"Internal error"),
             )
@@ -2513,25 +2504,13 @@ class BaseChannel(ABC):
         notice_dispatch: Dict[str, Any] = {}
         self._clear_session_turn_usage(session_id)
 
-        async def _guard(
-            stage: str,
-            coro: Awaitable[Any],
-            default: Any = None,
-        ) -> Any:
-            return await self._run_delivery_hook(
-                request,
-                send_meta,
-                stage,
-                coro,
-                default=default,
-            )
-
+        deliver = partial(self._run_delivery_hook, request, send_meta)
         try:
             async for event in self._process(request):
                 obj = getattr(event, "object", None)
                 status = getattr(event, "status", None)
                 if obj == "content":
-                    if await _guard(
+                    if await deliver(
                         f"event_content",
                         self.on_event_content(
                             request,
@@ -2543,7 +2522,7 @@ class BaseChannel(ABC):
                     ):
                         continue
                 if obj == "message" and status == RunStatus.Completed:
-                    await _guard(
+                    await deliver(
                         f"message_completed",
                         self.on_event_message_completed(
                             request,
@@ -2552,7 +2531,7 @@ class BaseChannel(ABC):
                             send_meta,
                         ),
                     )
-                    await _guard(
+                    await deliver(
                         f"model_fallback_notice",
                         self._send_model_fallback_notice(
                             to_handle,
@@ -2563,14 +2542,14 @@ class BaseChannel(ABC):
                     )
                 elif obj == "response":
                     last_response = event
-                    await _guard(
+                    await deliver(
                         f"event_response",
                         self.on_event_response(request, event),
                     )
             err_msg = self._get_response_error_message(last_response)
             if err_msg:
                 self._clear_session_turn_usage(session_id)
-                await _guard(
+                await deliver(
                     f"consume_error",
                     self._on_consume_error(
                         request,
@@ -2579,7 +2558,7 @@ class BaseChannel(ABC):
                     ),
                 )
             else:
-                await _guard(
+                await deliver(
                     f"process_completed",
                     self._on_process_completed(request, to_handle, send_meta),
                 )
@@ -2588,7 +2567,7 @@ class BaseChannel(ABC):
                     session_id,
                     emit_sse=False,
                 )
-            await _guard(
+            await deliver(
                 f"finalize_reply_delivery",
                 self._finalize_reply_delivery(request, send_meta),
             )
@@ -2608,7 +2587,7 @@ class BaseChannel(ABC):
                 f"({type(exc).__name__})",
             )
             self._clear_session_turn_usage(session_id)
-            await _guard(
+            await deliver(
                 f"consume_error",
                 self._on_consume_error(
                     request,
