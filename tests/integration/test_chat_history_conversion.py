@@ -57,14 +57,78 @@ def mock_llm():
     srv.shutdown()
 
 
+def _wait_for_task_notification(
+    app_server,
+    *,
+    task_id: str,
+    chat_id: str,
+) -> None:
+    """Wait for this task's completion notification wake turn to settle.
+
+    The notification sweep claims a terminal task via ``notified_at`` and
+    then runs a wake turn that appends a ``<task-notification>`` message.
+    Tests that read history or take a checkpoint must wait for that turn
+    to finish, otherwise the wake can land between the read and later
+    assertions. Match on the task id so inherited history in a forked chat
+    cannot satisfy the check early.
+    """
+    deadline = time.time() + 120.0
+    notified = False
+    while time.time() < deadline:
+        poll = app_server.api_request(
+            "GET",
+            f"/api/console/chat/task/{task_id}",
+            timeout=default_http_timeout(15.0),
+        )
+        assert poll.status_code == 200, app_server.logs_tail()[-2000:]
+        if poll.json().get("notified_at") is not None:
+            notified = True
+            break
+        time.sleep(0.4)
+    if not notified:
+        raise AssertionError(
+            "task notification was not claimed: "
+            + app_server.logs_tail()[-2000:],
+        )
+
+    while time.time() < deadline:
+        history_resp = app_server.api_request(
+            "GET",
+            f"/api/chats/{chat_id}",
+            timeout=_HTTP_TIMEOUT,
+        )
+        assert history_resp.status_code == 200, app_server.logs_tail()[-2000:]
+        body = history_resp.json()
+        messages = body.get("messages")
+        assert isinstance(messages, list), body
+        has_notification = any(
+            "<task-notification>" in serialized and task_id in serialized
+            for serialized in (
+                json.dumps(message, ensure_ascii=False) for message in messages
+            )
+        )
+        if has_notification and body.get("status") == "idle":
+            return
+        time.sleep(0.4)
+    raise AssertionError(
+        "task notification wake turn did not settle: "
+        + app_server.logs_tail()[-2000:],
+    )
+
+
 def _run_turn(
     app_server,
     *,
     user_id: str,
     prompt: str,
     session_id: str | None = None,
+    notification_chat_id: str | None = None,
 ) -> None:
-    """Drive one console turn to completion for this session."""
+    """Drive one console turn to completion for this session.
+
+    When ``notification_chat_id`` is set, also wait for the completion
+    notification wake turn to settle in that chat before returning.
+    """
     submit = app_server.api_request(
         "POST",
         "/api/console/chat/task",
@@ -94,6 +158,12 @@ def _run_turn(
         )
         assert poll.status_code == 200, app_server.logs_tail()[-2000:]
         if poll.json().get("status") == "finished":
+            if notification_chat_id is not None:
+                _wait_for_task_notification(
+                    app_server,
+                    task_id=task_id,
+                    chat_id=notification_chat_id,
+                )
             return
         time.sleep(0.4)
     raise AssertionError(
@@ -435,9 +505,14 @@ def test_checkpoint_restore_preserves_history_and_fork(app_server, mock_llm):
             conn.close()
 
     try:
-        _run_turn(app_server, user_id=user_id, prompt="checkpoint baseline")
         chat_id = _create_chat(app_server, user_id=user_id, name="restore")
         chat_ids.append(chat_id)
+        _run_turn(
+            app_server,
+            user_id=user_id,
+            prompt="checkpoint baseline",
+            notification_chat_id=chat_id,
+        )
         baseline = _read_history(app_server, chat_id)
         state = runtime_state()
         assert state is not None
@@ -448,7 +523,12 @@ def test_checkpoint_restore_preserves_history_and_fork(app_server, mock_llm):
             timeout=_HTTP_TIMEOUT,
         )
         assert snapshot.status_code == 200, snapshot.text
-        _run_turn(app_server, user_id=user_id, prompt="after checkpoint")
+        _run_turn(
+            app_server,
+            user_id=user_id,
+            prompt="after checkpoint",
+            notification_chat_id=chat_id,
+        )
         assert len(_read_history(app_server, chat_id)) > len(baseline)
         restored = app_server.api_request(
             "POST",
@@ -459,7 +539,12 @@ def test_checkpoint_restore_preserves_history_and_fork(app_server, mock_llm):
         assert restored.status_code == 200, restored.text
         assert _read_history(app_server, chat_id) == baseline
         assert runtime_state() == state
-        _run_turn(app_server, user_id=user_id, prompt="continue restored")
+        _run_turn(
+            app_server,
+            user_id=user_id,
+            prompt="continue restored",
+            notification_chat_id=chat_id,
+        )
         history = _read_history(app_server, chat_id)
         assert len(history) > len(baseline)
         parent_id = chat_id
@@ -485,6 +570,7 @@ def test_checkpoint_restore_preserves_history_and_fork(app_server, mock_llm):
                 user_id=child["user_id"],
                 session_id=child["session_id"],
                 prompt="continue fork",
+                notification_chat_id=child["id"],
             )
             history = _read_history(app_server, child["id"])
             assert len(history) > len(inherited)

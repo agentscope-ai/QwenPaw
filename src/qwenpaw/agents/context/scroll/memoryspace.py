@@ -56,12 +56,15 @@ _RECALL_EXCL_PLACEHOLDERS = ", ".join("?" for _ in _RECALL_TOOL_NAMES)
 # working on the task."). They are not real requests: the active-turn floor
 # must anchor on the request that STARTED the turn, or the floor jumps to the
 # stub and the real request becomes searchable mid-turn again (echo loop).
+# Background-task completion notices are injected the same way: the model
+# must act on them, but they are not the user's request.
 # Values must match SYNTHETIC_USER_MESSAGE_TAGS in qwenpaw.constant (this
 # module stays stdlib-only for the sandboxed REPL, so no import).
 _SYNTHETIC_USER_TAGS = (
     "loop_continuation",
     "auto_continue",
     "rubric_evaluation",
+    "task_notification",
 )
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")

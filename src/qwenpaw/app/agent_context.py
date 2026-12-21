@@ -51,6 +51,14 @@ _current_approval_route: ContextVar[Optional[dict]] = ContextVar(
     default=None,
 )
 
+# Background task id owning the current turn. Tools use it as
+# ``parent_task_id`` when they submit nested tasks, so lineage is derived
+# from the running process instead of trusting the model.
+_current_task_id: ContextVar[Optional[str]] = ContextVar(
+    "current_task_id",
+    default=None,
+)
+
 
 async def get_agent_for_request(
     request: Request,
@@ -401,3 +409,13 @@ def set_current_approval_route(route: Optional[dict]) -> None:
 def get_current_approval_route() -> Optional[dict]:
     """Return routing metadata used only for spawned-child approvals."""
     return _current_approval_route.get()
+
+
+def set_current_task_id(task_id: Optional[str]) -> None:
+    """Set the background task id that owns the current turn."""
+    _current_task_id.set(task_id or None)
+
+
+def get_current_task_id() -> Optional[str]:
+    """Return the background task id owning the current turn, if any."""
+    return _current_task_id.get()

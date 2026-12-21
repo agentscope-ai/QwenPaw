@@ -5,8 +5,8 @@ Target routes (added by PR #5687 for the v2.0.0 background-task model):
   - POST /api/console/chat/task
   - GET  /api/console/chat/task/{task_id}
 
-The task_id is opaque (``task-<12hex>``), fresh per POST, and stored in a
-module-level ``_bg_tasks`` dict inside ``routers/console.py``.  Session
+The task_id is opaque (``task-<12hex>``), fresh per POST, and stored in
+the persistent background task store (``app/task_store.py``). Session
 id is orthogonal — it is what the console channel resolves for the run
 itself (``f"console:{sender_id}"`` when not provided explicitly).
 
