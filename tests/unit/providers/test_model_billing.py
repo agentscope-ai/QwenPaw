@@ -66,8 +66,8 @@ def test_generic_discovery_preserves_api_prices():
 @pytest.mark.parametrize(
     f"model_id",
     [
-        f"tencent/Hunyuan-MT-7B",
-        f"THUDM/GLM-4-9B-0414",
+        f"Qwen/Qwen3-8B",
+        f"Qwen/Qwen2.5-7B-Instruct",
         f"Qwen/Qwen3.5-4B",
     ],
 )

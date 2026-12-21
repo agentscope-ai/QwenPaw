@@ -2,12 +2,13 @@
   "api_urls": [
     "https://api.kimi.com/coding/v1"
   ],
-  "remote_id": null,
+  "remote_id": "kimi-code-plan-cn",
   "template_owner": false,
   "default_model_ids": [
     "k3.1-pro",
     "k3.1-pro-highspeed",
-    "kimi-for-coding"
+    "kimi-for-coding",
+    "kimi-for-coding-highspeed"
   ],
   "models": [
     {
@@ -16,7 +17,11 @@
       "max_input_length": 1048576,
       "thinking_control": {
         "kind": "effort",
-        "efforts": ["low", "high", "max"],
+        "efforts": [
+          "low",
+          "high",
+          "max"
+        ],
         "supports_off": false,
         "wire": "native"
       },
@@ -32,11 +37,13 @@
         "model_card": {
           "source": "documentation",
           "reference": "https://www.kimi.com/code/docs/kimi-code/models.html",
-          "updated_at": "2026-10-26",
-          "note": "Maximum context is plan-dependent. K3.1 Pro defaults to high effort on Coding Plan; the standard API defaults to max. Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
+          "updated_at": "2026-12-21",
+          "note": "Maximum context is plan-dependent. K3.1 Pro defaults to high effort on Coding Plan."
         }
       },
-      "released_at": "2026-10-23"
+      "released_at": "2026-10-23",
+      "max_output_length": 1048576,
+      "max_output_length_source": "catalog"
     },
     {
       "id": "k3.1-pro-highspeed",
@@ -44,7 +51,11 @@
       "max_input_length": 1048576,
       "thinking_control": {
         "kind": "effort",
-        "efforts": ["low", "high", "max"],
+        "efforts": [
+          "low",
+          "high",
+          "max"
+        ],
         "supports_off": false,
         "wire": "native"
       },
@@ -60,29 +71,67 @@
         "model_card": {
           "source": "documentation",
           "reference": "https://www.kimi.com/code/docs/kimi-code/models.html",
-          "updated_at": "2026-10-26",
-          "note": "Maximum context is plan-dependent. K3.1 Pro Highspeed defaults to high effort on Coding Plan; the standard API defaults to max. Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
+          "updated_at": "2026-12-21",
+          "note": "Maximum context is plan-dependent. K3.1 Pro defaults to high effort on Coding Plan."
         }
       },
-      "released_at": "2026-10-23"
+      "released_at": "2026-10-23",
+      "max_output_length": 1048576,
+      "max_output_length_source": "catalog"
     },
     {
       "id": "kimi-for-coding",
-      "name": "Kimi for Coding",
-      "supports_image": false,
-      "supports_video": false,
+      "name": "Kimi for Coding (K2.8 Preview)",
+      "supports_image": true,
+      "supports_video": true,
       "probe_source": "documentation",
       "is_free": false,
       "source": "builtin",
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 131072,
+      "max_input_length": 1048576,
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
       "billing": "paid",
       "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-21"
+        }
+      },
+      "max_output_length": 32768,
+      "max_output_length_source": "catalog",
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "released_at": "2026-09-11"
+    },
+    {
+      "id": "kimi-for-coding-highspeed",
+      "name": "Kimi for Coding Highspeed",
+      "max_input_length": 262144,
+      "max_output_length": 32768,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog",
+      "released_at": "2026-06-12",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-21"
+        },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
         }

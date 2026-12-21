@@ -26,6 +26,9 @@ from qwenpaw.providers.provider import ModelInfo, Provider
     ("model_id", "expected"),
     [
         # Qwen family, including the specific over the generic.
+        (f"qwen4-max", 1_000_000),
+        (f"tokenplan/qwen4-max", 1_000_000),
+        (f"qwen4-35b-a3b", 1_000_000),
         ("qwen-long", 10_000_000),
         ("qwen3.7-max", 1_000_000),
         ("qwen3.7-plus-2026-01-01", 1_000_000),
@@ -70,10 +73,19 @@ from qwenpaw.providers.provider import ModelInfo, Provider
         (f"glm-4.6v", 128_000),
         (f"glm-4.6", 200_000),
         (f"glm-4.5v", 64_000),
-        # MiniMax: M3 is a 1M-context flagship; the M2.7 series is 204.8k.
+        # MiniMax: M3/M4 are 1M-context flagships; the M2.7 series is 204.8k.
+        (f"MiniMax-M4", 1_000_000),
         ("MiniMax-M3", 1_000_000),
         ("MiniMax-M2.7", 204_800),
         ("MiniMax-M2.7-highspeed", 204_800),
+        # New 1M families: GPT-6, DeepSeek V4/Flash, Doubao-Seed, MiMo V2.6.
+        (f"gpt-6.3-astra", 1_050_000),
+        (f"gpt-6.2-sol", 1_050_000),
+        (f"deepseek-v4.1-flash-1214", 1_000_000),
+        (f"deepseek-flash", 1_000_000),
+        (f"doubao-seed-2-2-turbo-261215", 1_048_576),
+        (f"doubao-seed-evolving", 1_048_576),
+        (f"mimo-v2.6-pro", 1_048_576),
     ],
 )
 def test_known_windows(model_id: str, expected: int):

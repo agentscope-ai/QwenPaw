@@ -3,63 +3,224 @@
   "remote_id": null,
   "template_owner": false,
   "default_model_ids": [
+    "gpt-6.2-sol",
+    "gpt-6-astra",
+    "gpt-6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.4",
+    "gpt-5.4-mini",
+    "gpt-5.4-nano",
+    "gpt-5.2",
     "gpt-5-chat",
-    "gpt-5-mini",
-    "gpt-5-nano",
     "gpt-4.1",
     "gpt-4.1-mini",
-    "gpt-4.1-nano",
     "gpt-4o",
     "gpt-4o-mini"
   ],
   "models": [
     {
+      "id": "gpt-6.2-sol",
+      "name": "GPT-6.2 Sol",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 131072,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "released_at": "2026-11-17",
+      "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        }
+      }
+    },
+    {
+      "id": "gpt-6-astra",
+      "name": "GPT-6 Astra",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 131072,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "released_at": "2026-09-04",
+      "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        }
+      }
+    },
+    {
+      "id": "gpt-6-luna",
+      "name": "GPT-6 Luna",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 131072,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "released_at": "2026-09-22",
+      "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        }
+      }
+    },
+    {
+      "id": "gpt-5.6-sol",
+      "name": "GPT-5.6 Sol",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 131072,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "released_at": "2026-07-09",
+      "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        }
+      }
+    },
+    {
+      "id": "gpt-5.4",
+      "name": "GPT-5.4",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 131072,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "released_at": "2026-03-05",
+      "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        }
+      }
+    },
+    {
+      "id": "gpt-5.4-mini",
+      "name": "GPT-5.4 Mini",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 131072,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "released_at": "2026-03-17",
+      "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        }
+      }
+    },
+    {
+      "id": "gpt-5.4-nano",
+      "name": "GPT-5.4 Nano",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 131072,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "released_at": "2026-03-17",
+      "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        }
+      }
+    },
+    {
+      "id": "gpt-5.2",
+      "name": "GPT-5.2",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 131072,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "released_at": "2025-12-11",
+      "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        }
+      }
+    },
+    {
       "id": "gpt-5-chat",
       "name": "GPT-5 Chat",
-      "supports_image": true,
-      "supports_video": true,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_input_length": 131072,
-      "max_input_length_configured": false,
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "billing": "paid",
-      "capability_provenance": {
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
-    },
-    {
-      "id": "gpt-5-mini",
-      "name": "GPT-5 Mini",
-      "supports_image": true,
-      "supports_video": true,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_input_length": 131072,
-      "max_input_length_configured": false,
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "billing": "paid",
-      "capability_provenance": {
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
-    },
-    {
-      "id": "gpt-5-nano",
-      "name": "GPT-5 Nano",
       "supports_image": true,
       "supports_video": true,
       "probe_source": "documentation",
@@ -104,28 +265,6 @@
     {
       "id": "gpt-4.1-mini",
       "name": "GPT-4.1 Mini",
-      "supports_image": true,
-      "supports_video": true,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_input_length": 131072,
-      "max_input_length_configured": false,
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "billing": "paid",
-      "capability_provenance": {
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
-    },
-    {
-      "id": "gpt-4.1-nano",
-      "name": "GPT-4.1 Nano",
       "supports_image": true,
       "supports_video": true,
       "probe_source": "documentation",

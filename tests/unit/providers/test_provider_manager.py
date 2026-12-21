@@ -465,16 +465,16 @@ async def test_activate_provider_persists_active_model(
         lambda self, timeout=5: fake_client,
     )
 
-    await manager.activate_model("openai", "gpt-5")
+    await manager.activate_model(f"openai", f"gpt-5.4")
 
     assert manager.active_model is not None
-    assert manager.active_model.provider_id == "openai"
-    assert manager.active_model.model == "gpt-5"
+    assert manager.active_model.provider_id == f"openai"
+    assert manager.active_model.model == f"gpt-5.4"
 
     reloaded = ProviderManager()
     assert reloaded.active_model is not None
-    assert reloaded.active_model.provider_id == "openai"
-    assert reloaded.active_model.model == "gpt-5"
+    assert reloaded.active_model.provider_id == f"openai"
+    assert reloaded.active_model.model == f"gpt-5.4"
 
 
 async def test_activate_aliyun_token_plan_decision_model(
@@ -613,7 +613,7 @@ async def test_activate_provider_does_not_block_event_loop(
     monkeypatch.setattr(manager, "save_active_model", slow_save)
 
     activation = asyncio.create_task(
-        manager.activate_model("openai", "gpt-5"),
+        manager.activate_model(f"openai", f"gpt-5.4"),
     )
     await asyncio.sleep(0.02)
 
@@ -3778,19 +3778,19 @@ async def test_kimi_discovery_merges_api_and_catalog(
     async def fetch_models(_self, timeout=5):
         _ = timeout
         return [
-            ModelInfo(id="kimi-k3", name="Kimi K3"),
-            ModelInfo(id="kimi-k2.5", name="Kimi K2.5"),
-            ModelInfo(id="kimi-api-only", name="Kimi API Only"),
+            ModelInfo(id=f"kimi-k3", name=f"Kimi K3"),
+            ModelInfo(id=f"kimi-k3.1-pro", name=f"Kimi K3.1 Pro"),
+            ModelInfo(id=f"kimi-api-only", name=f"Kimi API Only"),
         ]
 
     monkeypatch.setattr(OpenAIProvider, "fetch_models", fetch_models)
     result = await manager.discover_provider_models("kimi-cn", save=False)
 
     by_id = {model.id: model for model in result.models}
-    assert by_id["kimi-k3"].discovery_origin == "both"
-    assert by_id["kimi-k2.5"].discovery_origin == "both"
-    assert by_id["kimi-api-only"].discovery_origin == "api"
-    assert by_id["kimi-k2.6"].discovery_origin == "catalog"
+    assert by_id[f"kimi-k3"].discovery_origin == f"both"
+    assert by_id[f"kimi-k3.1-pro"].discovery_origin == f"both"
+    assert by_id[f"kimi-api-only"].discovery_origin == f"api"
+    assert by_id[f"kimi-k3.1-pro-highspeed"].discovery_origin == f"catalog"
     assert result.discovered_count == 3
 
 
@@ -4268,13 +4268,13 @@ async def test_activate_model_clears_rejects_media_for_selected_model(
     fresh = ModelCapabilityCache()
     monkeypatch.setattr(ModelCapabilityCache, "_instance", fresh)
     cache = get_capability_cache()
-    cache.learn("openai:gpt-5", "rejects_media", True)
-    assert cache.get("openai:gpt-5", "rejects_media", False) is True
+    cache.learn(f"openai:gpt-5.4", f"rejects_media", True)
+    assert cache.get(f"openai:gpt-5.4", f"rejects_media", False) is True
 
     manager = ProviderManager()
-    await manager.activate_model("openai", "gpt-5")
+    await manager.activate_model(f"openai", f"gpt-5.4")
 
-    assert cache.get("openai:gpt-5", "rejects_media", False) is False
+    assert cache.get(f"openai:gpt-5.4", f"rejects_media", False) is False
 
 
 async def test_activate_model_preserves_other_models_and_capabilities(
@@ -4303,19 +4303,21 @@ async def test_activate_model_preserves_other_models_and_capabilities(
     fresh = ModelCapabilityCache()
     monkeypatch.setattr(ModelCapabilityCache, "_instance", fresh)
     cache = get_capability_cache()
-    cache.learn("openai:gpt-5", "rejects_media", True)
-    cache.learn("openai:gpt-5", "needs_reasoning_content", True)
-    cache.learn("ollama:llama3", "rejects_media", True)
+    cache.learn(f"openai:gpt-5.4", f"rejects_media", True)
+    cache.learn(f"openai:gpt-5.4", f"needs_reasoning_content", True)
+    cache.learn(f"ollama:llama3", f"rejects_media", True)
 
     manager = ProviderManager()
-    await manager.activate_model("openai", "gpt-5")
+    await manager.activate_model(f"openai", f"gpt-5.4")
 
     # rejects_media for the selected model is cleared
-    assert cache.get("openai:gpt-5", "rejects_media", False) is False
+    assert cache.get(f"openai:gpt-5.4", f"rejects_media", False) is False
     # needs_reasoning_content for the same model is preserved
-    assert cache.get("openai:gpt-5", "needs_reasoning_content", False) is True
+    assert (
+        cache.get(f"openai:gpt-5.4", f"needs_reasoning_content", False) is True
+    )
     # another model's entries are untouched
-    assert cache.get("ollama:llama3", "rejects_media", False) is True
+    assert cache.get(f"ollama:llama3", f"rejects_media", False) is True
 
 
 async def test_restore_latest_snapshot_removes_orphan_file(

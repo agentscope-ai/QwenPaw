@@ -60,7 +60,7 @@ from qwenpaw.providers.thinking import (
         ),
         (
             PROVIDER_GEMINI,
-            f"gemini-2.5-flash",
+            f"gemini-2.5-flash-lite",
             f"off",
             None,
             {f"thinking_config": {f"thinking_budget": 0}},
@@ -85,7 +85,7 @@ from qwenpaw.providers.thinking import (
         ),
         (
             PROVIDER_ANTHROPIC,
-            f"claude-sonnet-4-5",
+            f"claude-haiku-4-5",
             f"budget",
             4097,
             {f"thinking_enable": True, f"thinking_budget": 4097},
@@ -111,8 +111,8 @@ def test_unknown_card_does_not_guess_support(provider):
 
 def test_unavailable_off_preserves_model_defaults():
     provider = PROVIDER_OPENAI.model_copy(deep=True)
-    assert not provider.thinking_control(f"o3").supports_off
-    assert provider.get_agent_thinking_kwargs(f"o3", f"off") == {}
+    assert not provider.thinking_control(f"gpt-6.2-sol").supports_off
+    assert provider.get_agent_thinking_kwargs(f"gpt-6.2-sol", f"off") == {}
 
 
 def test_context_does_not_leak_between_constructions():
@@ -163,7 +163,7 @@ def test_invalid_preference_rejected(value):
 @pytest.mark.parametrize(f"cap", [None, 1024, 1025, 8192])
 def test_hub_native_protocols_keep_thinking_and_bound_budget(cap):
     model = {
-        f"upstream_model": f"claude-sonnet-4-5",
+        f"upstream_model": f"claude-haiku-4-5",
         f"output_limit_field": f"max_tokens",
     }
     connection = {

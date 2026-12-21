@@ -46,6 +46,7 @@ DEFAULT_CONTEXT_WINDOW = 128 * 1024
 # (pattern, max input tokens) — longest pattern wins (see _PATTERNS below).
 _KNOWN_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     # --- Qwen / DashScope --------------------------------------------------
+    (f"qwen4", 1_000_000),
     ("qwen-long", 10_000_000),
     ("qwen-flash", 1_000_000),
     ("qwen-turbo-latest", 1_000_000),
@@ -66,6 +67,7 @@ _KNOWN_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     ("claude-2", 100_000),  # some gateways/Bedrock
     ("claude", 200_000),
     # --- OpenAI -------------------------------------------------------------
+    (f"gpt-6", 1_050_000),
     ("gpt-4.1", 1_047_576),
     ("gpt-5", 272_000),
     ("o4-mini", 200_000),
@@ -73,8 +75,9 @@ _KNOWN_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     # --- Google (1.5-pro is 2M; the rest of the family is 1M) --------------
     ("gemini-1.5-pro", 2_097_152),
     ("gemini", 1_048_576),
-    # --- MiniMax (M3 is a 1M-context multimodal flagship; the M2.7 series
+    # --- MiniMax (M3/M4 are 1M-context multimodal flagships; the M2.7 series
     #     is 204.8k. Legacy M2.5/M2.1/M2 keep the conservative default.) -----
+    (f"minimax-m4", 1_000_000),
     ("minimax-m3", 1_000_000),
     ("minimax-m2.7", 204_800),
     # --- Zhipu GLM (windows vary across generations: 4.5v is 64k, 4.6v is
@@ -88,6 +91,15 @@ _KNOWN_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     (f"glm-4.6v", 128_000),
     (f"glm-4.6", 200_000),
     (f"glm-4.5v", 64_000),
+    # --- DeepSeek -----------------------------------------------------------
+    (f"deepseek-v4", 1_000_000),
+    (f"deepseek-flash", 1_000_000),
+    # --- Volcengine Doubao-Seed ---------------------------------------------
+    (f"doubao-seed-evolving", 1_048_576),
+    (f"doubao-seed-2-2", 1_048_576),
+    (f"doubao-seed-2.2", 1_048_576),
+    # --- Xiaomi MiMo --------------------------------------------------------
+    (f"mimo-v2.6", 1_048_576),
     # --- Others -------------------------------------------------------------
     ("kimi-k3", 1_000_000),
     ("kimi-k2", 262_144),

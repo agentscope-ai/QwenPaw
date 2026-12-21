@@ -28,8 +28,8 @@ async def test_catalog_is_candidate_until_selected(isolated_secret_dir):
     )
     assert card.supports_image is True
     assert card.billing == f"paid"
-    assert card.max_output_length == 384000
-    assert card.effective_max_input_length == 1000000
+    assert card.max_output_length == 393216
+    assert card.effective_max_input_length == 1048576
     selected = await manager.update_model_pool(
         provider.id,
         card.id,
@@ -204,7 +204,7 @@ async def test_candidate_config_survives_reload_without_selection(
     manager = ProviderManager()
     await manager.update_model_config(
         f"deepseek",
-        f"deepseek-v4-flash-vision-exp",
+        f"deepseek-v4-pro",
         {f"max_input_length": 64000, f"supports_image": False},
     )
     provider = ProviderManager().get_provider(f"deepseek")
@@ -212,7 +212,7 @@ async def test_candidate_config_survives_reload_without_selection(
     card = next(
         card
         for card in (await provider.get_info()).discovered_models
-        if card.id == f"deepseek-v4-flash-vision-exp"
+        if card.id == f"deepseek-v4-pro"
     )
     assert card.effective_max_input_length == 64000
     assert card.supports_image is False
@@ -305,20 +305,20 @@ async def test_unselected_catalog_model_can_be_tested_and_persisted(
     monkeypatch,
 ):
     manager = ProviderManager()
-    provider = manager.get_provider(f"deepseek")
+    provider = manager.get_provider(f"anthropic")
     monkeypatch.setattr(
         type(provider),
         f"check_model_connection",
         AsyncMock(return_value=(True, f"Connected")),
     )
     result = await manager.check_provider_model(
-        f"deepseek",
-        f"deepseek-v4-flash-vision-exp",
+        f"anthropic",
+        f"claude-fable-5-2",
     )
     assert result.success
-    reloaded = ProviderManager().get_provider(f"deepseek")
+    reloaded = ProviderManager().get_provider(f"anthropic")
     assert not reloaded.configured_models()
-    card = reloaded.get_discovered_model_info(f"deepseek-v4-flash-vision-exp")
+    card = reloaded.get_discovered_model_info(f"claude-fable-5-2")
     assert card.availability_status == f"available"
 
 

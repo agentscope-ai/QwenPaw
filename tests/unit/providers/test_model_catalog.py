@@ -48,28 +48,43 @@ def test_packaged_catalog_snapshot() -> None:
     catalog = model_catalog.load_model_catalog()
 
     assert len(catalog) == 31
-    assert sum(len(models) for models in catalog.values()) == 232
-    assert catalog["dashscope"][0].id == "qwen3.8-max"
-    assert catalog["dashscope"][0].supports_image is True
-    assert catalog["dashscope"][0].thinking_enabled is True
-    assert [model.id for model in catalog["deepseek"]] == [
-        "deepseek-v4-pro",
-        "deepseek-flash",
+    assert sum(len(models) for models in catalog.values()) == 295
+    assert catalog[f"dashscope"][0].id == f"qwen4-max"
+    assert catalog[f"dashscope"][0].supports_image is True
+    assert catalog[f"dashscope"][0].supports_video is True
+    assert catalog[f"dashscope"][0].thinking_enabled is True
+    assert catalog[f"dashscope"][0].thinking_control is not None
+    assert catalog[f"dashscope"][0].thinking_control.efforts == [
+        f"low",
+        f"high",
+        f"xhigh",
     ]
-    assert catalog["gemini"][0].id == "gemini-4-argon"
-    assert [model.id for model in catalog["minimax-cn"]] == [
-        "MiniMax-M3.1-Flash",
-        "MiniMax-M3",
-        "MiniMax-M2.7",
-        "MiniMax-M2.7-highspeed",
-        "MiniMax-M2.5",
-        "MiniMax-M2.5-highspeed",
-        "MiniMax-M2.1",
-        "MiniMax-M2.1-highspeed",
-        "MiniMax-M2",
+    assert catalog[f"dashscope"][0].thinking_control.supports_off is True
+    assert [model.id for model in catalog[f"deepseek"]] == [
+        f"deepseek-v4-pro",
+        f"deepseek-flash",
     ]
-    assert catalog["minimax-cn"][0].supports_image is True
-    assert catalog["minimax-cn"][0].supports_video is True
+    assert catalog[f"gemini"][0].id == f"gemini-4-neon"
+    assert [model.id for model in catalog[f"minimax-cn"]] == [
+        f"MiniMax-M4",
+        f"MiniMax-M4-Highspeed",
+        f"DeepSeek-Flash",
+        f"MiniMax-M3.1-Flash",
+        f"MiniMax-M3",
+    ]
+    assert catalog[f"minimax-cn"][0].supports_image is True
+    assert catalog[f"minimax-cn"][0].supports_video is True
+    tokenplan_ids = [model.id for model in catalog[f"aliyun-tokenplan"]]
+    assert tokenplan_ids[0] == f"qwen4-max"
+    assert {
+        f"qwen4-max",
+        f"qwen4-35b-a3b",
+        f"glm-5.4",
+        f"kimi-k3.1-pro",
+        f"deepseek-v4.1-flash-1214",
+    } <= set(tokenplan_ids)
+    assert f"qwen-image-2.0" not in tokenplan_ids
+    assert f"qwen3.8-max-preview" not in tokenplan_ids
     recommended = {
         (provider_id, model.id)
         for provider_id, models in catalog.items()
@@ -77,25 +92,29 @@ def test_packaged_catalog_snapshot() -> None:
         if model.is_recommended
     }
     assert recommended == {
-        ("dashscope", "qwen3.7-max"),
-        ("openai", "gpt-5.6-sol"),
-        ("openai-response", "gpt-6.1-sol"),
-        ("minimax", "MiniMax-M3.1-Flash"),
-        ("kimi-intl", "kimi-k3.1-pro"),
-        ("minimax-cn", "MiniMax-M3.1-Flash"),
-        ("kimi-cn", "kimi-k3.1-pro"),
-        ("gemini", "gemini-4-argon"),
+        (f"aliyun-tokenplan", f"qwen4-max"),
+        (f"aliyun-tokenplan-intl", f"qwen4-max"),
+        (f"dashscope", f"qwen4-max"),
+        (f"openai", f"gpt-5.6-sol"),
+        (f"openai-response", f"gpt-6.2-sol"),
+        (f"minimax", f"MiniMax-M4"),
+        (f"kimi-intl", f"kimi-k3.1-pro"),
+        (f"minimax-cn", f"MiniMax-M4"),
+        (f"kimi-cn", f"kimi-k3.1-pro"),
+        (f"gemini", f"gemini-4-neon"),
     }
     chat = {model.id: model for model in catalog[f"openai"]}
     responses = {model.id: model for model in catalog[f"openai-response"]}
-    sol = responses[f"gpt-6.1-sol"]
+    sol = responses[f"gpt-6.2-sol"]
     assert sol.max_input_length == 1_050_000
     assert sol.input_token_limit == 922_000
     assert sol.max_output_length == 128_000
     assert sol.supports_image is True
     assert sol.supports_video is False
     assert sol.supports_tool_calling is True
-    assert chat[f"gpt-6.1-sol"].supports_tool_calling is False
+    assert chat[f"gpt-6.2-sol"].supports_tool_calling is False
+    assert responses[f"gpt-6.3-astra"].supports_audio is True
+    assert responses[f"gpt-6.1-terra"].thinking_control.supports_off is True
     for provider_id, expected in (
         (f"openai", False),
         (f"openai-response", True),
@@ -117,53 +136,75 @@ def test_packaged_catalog_snapshot() -> None:
     assert sol.thinking_control.supports_off is False
     assert responses[f"gpt-6-luna"].thinking_control.supports_off is True
     assert {
-        model.id: model.max_input_length for model in catalog["dashscope"]
+        model.id: model.max_input_length
+        for model in catalog[f"dashscope"]
+        if model.id
+        in {
+            f"qwen4-max",
+            f"qwen4-35b-a3b",
+            f"qwen3.8-max",
+            f"qwen3.8-flash",
+            f"deepseek-v4.1-flash-1214",
+            f"glm-5.4",
+            f"kimi-k3.1-pro",
+        }
     } == {
-        "qwen3.8-max": 1_000_000,
-        "qwen3.7-max": 1_000_000,
-        "qwen3.7-plus": 1_000_000,
-        "qwen3.6-plus": 1_000_000,
-        "deepseek-v4-pro": 1_000_000,
-        "glm-5.2": 1_000_000,
+        f"qwen4-max": 1_000_000,
+        f"qwen4-35b-a3b": 1_000_000,
+        f"qwen3.8-max": 1_000_000,
+        f"qwen3.8-flash": 1_000_000,
+        f"deepseek-v4.1-flash-1214": 1_000_000,
+        f"glm-5.4": 1_000_000,
+        f"kimi-k3.1-pro": 1_048_576,
     }
     assert all(
-        model.max_input_length == 1_048_576 for model in catalog["gemini"]
+        model.max_input_length == 1_048_576 for model in catalog[f"gemini"]
     )
     assert {
         model.id: model.max_input_length
-        for model in catalog["openai"]
-        if model.id in {"gpt-5.2", "gpt-4.1", "o4-mini"}
+        for model in catalog[f"openai"]
+        if model.id in {f"gpt-6.3-astra", f"gpt-5.2", f"gpt-4.1"}
     } == {
-        "gpt-5.2": 400_000,
-        "gpt-4.1": 1_047_576,
-        "o4-mini": 200_000,
+        f"gpt-6.3-astra": 1_050_000,
+        f"gpt-5.2": 400_000,
+        f"gpt-4.1": 1_047_576,
     }
     assert {
         model.id: model.max_input_length
-        for model in catalog["volcengine-cn-codingplan"]
-        if model.id
-        in {"deepseek-v4-flash", "kimi-k2.7-code", "doubao-seed-2.1-turbo"}
+        for model in catalog[f"volcengine-cn-codingplan"]
+        if model.id in {f"deepseek-v4.1-flash-1214", f"glm-5.4", f"minimax-m4"}
     } == {
-        "deepseek-v4-flash": 1_048_576,
-        "kimi-k2.7-code": 262_144,
-        "doubao-seed-2.1-turbo": 262_144,
+        f"deepseek-v4.1-flash-1214": 1_048_576,
+        f"glm-5.4": 1_048_576,
+        f"minimax-m4": 1_048_576,
     }
     assert {
         model.id: model.max_input_length
-        for model in catalog["volcengine-cn-agentplan"]
+        for model in catalog[f"volcengine-cn-agentplan"]
         if model.id
-        in {"deepseek-v4-flash", "kimi-k2.7-code", "ark-code-latest"}
+        in {
+            f"doubao-seed-2-2-turbo-261215",
+            f"kimi-k3.1-pro",
+            f"ark-code-latest",
+        }
     } == {
-        "deepseek-v4-flash": 1_048_576,
-        "kimi-k2.7-code": 262_144,
-        "ark-code-latest": 262_144,
+        f"doubao-seed-2-2-turbo-261215": 1_048_576,
+        f"kimi-k3.1-pro": 1_048_576,
+        f"ark-code-latest": 262_144,
     }
-    assert {model.id: model.max_input_length for model in catalog["mimo"]} == {
-        "mimo-v2.6-pro": 1_048_576,
-        "mimo-v2.6-flash": 1_048_576,
-        "mimo-v2.5-pro": 1_048_576,
-        "mimo-v2.5": 1_048_576,
+    assert {
+        model.id: model.max_input_length for model in catalog[f"mimo"]
+    } == {
+        f"mimo-v2.6-pro": 1_048_576,
+        f"mimo-v2.6-flash": 1_048_576,
+        f"mimo-v2.6-pro-ultraspeed": 1_048_576,
     }
+    anth_pool = provider_catalog_models(
+        f"anthropic",
+        f"https://api.anthropic.com",
+    )
+    assert f"claude-fable-5-2" in {model.id for model in anth_pool}
+    assert f"claude-sonnet-4-5" not in {model.id for model in anth_pool}
 
 
 def test_catalog_overlays_merge_fields_in_priority_order(

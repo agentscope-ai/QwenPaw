@@ -128,7 +128,11 @@ def test_hub_publishes_only_modalities_supported_by_its_wire_bridge():
             f"MiniMax-M2.7",
             f"https://api.minimax.io/anthropic/v1/messages",
         ),
-        (f"opencode", f"union-alpha", f"https://opencode.ai/zen/v1/messages"),
+        (
+            f"opencode",
+            f"claude-fable-5-2",
+            f"https://opencode.ai/zen/v1/messages",
+        ),
         (f"opencode", f"gpt-5.6-sol", f"https://opencode.ai/zen/v1/responses"),
     ],
 )

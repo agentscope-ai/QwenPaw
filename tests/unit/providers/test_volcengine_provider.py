@@ -66,40 +66,55 @@ def test_volcengine_agentplan_provider_config() -> None:
 def test_volcengine_models_list() -> None:
     """Verify Volcengine model definitions."""
     model_ids = [m.id for m in VOLCENGINE_MODELS]
-    assert "doubao-seed-2-0-code-preview-260215" in model_ids
-    assert len(VOLCENGINE_MODELS) == 16
-    assert len(VOLCENGINE_CODINGPLAN_MODELS) == 9
-    # Coding Plan: glm-5.3 live; glm-5.2 "deprecating soon"
-    # (docs updated 2026-08-18).
+    assert f"doubao-seed-2-2-turbo-261215" in model_ids
+    assert f"deepseek-v4-1-flash-261214" in model_ids
+    assert f"glm-5-4-261123" in model_ids
+    assert f"kimi-k3-1-pro-261024" in model_ids
+    assert f"doubao-seed-2-0-code-preview-260215" not in model_ids
+    assert len(VOLCENGINE_MODELS) == 18
+    assert len(VOLCENGINE_CODINGPLAN_MODELS) == 16
     codingplan_ids = [m.id for m in VOLCENGINE_CODINGPLAN_MODELS]
-    assert "glm-5.3" in codingplan_ids
-    assert "glm-5.2" not in codingplan_ids
+    assert f"glm-5.4" in codingplan_ids
+    assert f"glm-5.3" in codingplan_ids
+    assert f"minimax-m4" in codingplan_ids
+    assert f"kimi-k3.1-pro" in codingplan_ids
+    assert f"glm-5.2" not in codingplan_ids
+    assert f"minimax-m3" not in codingplan_ids
 
 
 def test_volcengine_agentplan_models_list() -> None:
-    """Agent Plan seed list: 11 currently-active models per official docs."""
+    """Agent Plan seed list: 17 currently-active models per official docs."""
     model_ids = [m.id for m in VOLCENGINE_AGENTPLAN_MODELS]
-    assert len(model_ids) == 11
+    assert len(model_ids) == 17
     expected = [
-        "doubao-seed-2.0-lite",
-        "doubao-seed-2.0-mini",
-        "deepseek-v4-flash",
-        "deepseek-v4-pro",
-        "minimax-m3",
-        "glm-5.3",
-        "doubao-seed-2.1-turbo",
-        "doubao-seed-evolving",
-        "kimi-k3",
-        "kimi-k2.7-code",
-        "ark-code-latest",
+        f"ark-code-latest",
+        f"doubao-seed-2-2-turbo-261215",
+        f"doubao-seed-evolving",
+        f"doubao-seed-2.1-pro",
+        f"doubao-seed-2.1-lite",
+        f"doubao-seed-2.0-mini",
+        f"deepseek-v4.1-flash",
+        f"deepseek-v4.1-flash-1214",
+        f"deepseek-v4.1-flash-economy",
+        f"deepseek-v4-flash",
+        f"deepseek-v4-pro",
+        f"glm-5.4",
+        f"glm-5.3-flash",
+        f"glm-5.3",
+        f"kimi-k3.1-pro",
+        f"kimi-k2.8-preview",
+        f"minimax-m4",
     ]
     assert model_ids == expected
     # Deprecated models must NOT be seeded
-    assert "doubao-seed-2-0-code-preview-260215" not in model_ids
-    assert "doubao-seed-2-0-pro-260215" not in model_ids
-    assert "minimax-m2.7" not in model_ids
-    assert "kimi-k2.6" not in model_ids
-    assert "glm-5.2" not in model_ids
+    assert f"doubao-seed-2-0-code-preview-260215" not in model_ids
+    assert f"doubao-seed-2-0-pro-260215" not in model_ids
+    assert f"doubao-seed-2.0-lite" not in model_ids
+    assert f"minimax-m3" not in model_ids
+    assert f"minimax-m2.7" not in model_ids
+    assert f"kimi-k2.7-code" not in model_ids
+    assert f"kimi-k2.6" not in model_ids
+    assert f"glm-5.2" not in model_ids
 
 
 def test_volcengine_agentplan_model_limits() -> None:
@@ -108,14 +123,18 @@ def test_volcengine_agentplan_model_limits() -> None:
         m.id: (m.max_input_length, m.max_output_length)
         for m in VOLCENGINE_AGENTPLAN_MODELS
     }
-    assert limits["doubao-seed-2.0-lite"] == (256 * 1024, 128 * 1024)
-    assert limits["deepseek-v4-flash"] == (1024 * 1024, 384 * 1024)
-    assert limits["minimax-m3"] == (1024 * 1024, 128 * 1024)
-    assert limits["glm-5.3"] == (1024 * 1024, 128 * 1024)
-    assert limits["kimi-k3"] == (1024 * 1024, 128 * 1024)
-    assert limits["kimi-k2.7-code"] == (256 * 1024, 32 * 1024)
+    assert limits[f"doubao-seed-2-2-turbo-261215"] == (
+        1024 * 1024,
+        256 * 1024,
+    )
+    assert limits[f"deepseek-v4.1-flash-1214"] == (1024 * 1024, 384 * 1024)
+    assert limits[f"deepseek-v4-flash"] == (1024 * 1024, 384 * 1024)
+    assert limits[f"minimax-m4"] == (1024 * 1024, 256 * 1024)
+    assert limits[f"glm-5.4"] == (1024 * 1024, 128 * 1024)
+    assert limits[f"glm-5.3"] == (1024 * 1024, 128 * 1024)
+    assert limits[f"kimi-k3.1-pro"] == (1024 * 1024, 1024 * 1024)
     # Auto-routing model: limits per official OpenCode recommendation
-    assert limits["ark-code-latest"] == (256 * 1024, 32 * 1024)
+    assert limits[f"ark-code-latest"] == (256 * 1024, 32 * 1024)
 
 
 @pytest.fixture
@@ -169,11 +188,11 @@ def test_volcengine_has_expected_models(isolated_secret_dir) -> None:
     assert provider_codingplan is not None
     assert provider_agentplan is not None
 
-    assert provider_cn.has_model("doubao-seed-2-0-code-preview-260215")
-    assert provider_codingplan.has_model("doubao-seed-2.1-turbo")
-    assert provider_codingplan.has_model("ark-code-latest")
-    assert provider_agentplan.has_model("doubao-seed-2.0-lite")
-    assert provider_agentplan.has_model("ark-code-latest")
+    assert provider_cn.has_model(f"doubao-seed-2-2-turbo-261215")
+    assert provider_codingplan.has_model(f"doubao-seed-2.1-pro")
+    assert provider_codingplan.has_model(f"ark-code-latest")
+    assert provider_agentplan.has_model(f"doubao-seed-2-2-turbo-261215")
+    assert provider_agentplan.has_model(f"ark-code-latest")
 
 
 def test_volcengine_agentplan_has_expected_models(
