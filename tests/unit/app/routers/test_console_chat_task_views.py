@@ -1096,6 +1096,67 @@ async def test_nested_submission_derives_lineage_from_caller_scope(
 
 
 @pytest.mark.asyncio
+async def test_nested_submission_matches_parent_target_session(
+    app: FastAPI,
+    console_workspace,
+):
+    parent = await _seed_async(
+        "task-review",
+        caller_session_id="root-session",
+        target_session_id="review-session",
+        state=task_store.STATE_RUNNING,
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as ac:
+        response = await ac.post(
+            "/api/console/chat/task",
+            json=_chat_task_body(
+                caller_session_id="review-session",
+                caller_agent_id="maxvision_review",
+                parent_task_id="task-review",
+            ),
+        )
+        assert response.status_code == 200, response.text
+        child = await task_store.get_task(response.json()["task_id"])
+
+    assert child["caller_session_id"] == "review-session"
+    assert child["caller_agent_id"] == "maxvision_review"
+    assert child["parent_task_id"] == "task-review"
+    assert child["root_task_id"] == "task-review"
+    assert child["depth"] == parent["depth"] + 1
+
+
+@pytest.mark.asyncio
+async def test_nested_submission_rejects_parent_caller_session(
+    app: FastAPI,
+    console_workspace,
+):
+    await _seed_async(
+        "task-review",
+        caller_session_id="root-session",
+        target_session_id="review-session",
+        state=task_store.STATE_RUNNING,
+    )
+    transport = ASGITransport(app=app)
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as ac:
+        response = await ac.post(
+            "/api/console/chat/task",
+            json=_chat_task_body(
+                caller_session_id="root-session",
+                parent_task_id="task-review",
+            ),
+        )
+
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
 async def test_nested_submission_rejects_foreign_parent_callers(
     app: FastAPI,
     console_workspace,

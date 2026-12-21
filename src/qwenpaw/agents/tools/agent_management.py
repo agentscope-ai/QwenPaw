@@ -344,12 +344,13 @@ def _task_ownership_fields() -> Dict[str, Any]:
 
     Reads the running turn's ContextVars instead of asking the model, so a
     tool can only attach to the task that is actually executing it. The
-    user/channel pair is the owner identity of the chat in the current
-    workspace; for a cross-agent call that owner is the calling agent.
+    caller session is the session of the current turn; root_session_id is
+    only for cross-session approval routing. The user/channel pair is the
+    owner identity of the chat in the current workspace; for a cross-agent
+    call that owner is the calling agent.
     """
     from ...app.agent_context import (
         get_current_channel,
-        get_current_root_session_id,
         get_current_session_id,
         get_current_task_id,
         get_current_user_id,
@@ -357,7 +358,7 @@ def _task_ownership_fields() -> Dict[str, Any]:
     )
 
     fields: Dict[str, Any] = {}
-    session_id = get_current_root_session_id() or get_current_session_id()
+    session_id = get_current_session_id()
     if session_id:
         fields["caller_session_id"] = session_id
     agent_id = peek_current_agent_id()
@@ -574,11 +575,16 @@ def get_agent_chat_task_status(
     task_id: str,
     to_agent: Optional[str] = None,
     timeout: int = 10,
+    caller_session_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Get the current status for a background inter-agent chat task."""
+    params: Dict[str, Any] = {}
+    if caller_session_id:
+        params["caller_session_id"] = caller_session_id
     with create_agent_api_client(base_url) as client:
         response = client.get(
             f"/console/chat/task/{task_id}",
+            params=params,
             headers=_request_headers(to_agent),
             timeout=timeout,
         )
@@ -679,11 +685,16 @@ def get_agent_chat_task_artifact(
     name: str,
     to_agent: Optional[str] = None,
     timeout: int = 10,
+    caller_session_id: Optional[str] = None,
 ) -> str:
     """Download one artifact of a background task as text."""
+    params: Dict[str, Any] = {}
+    if caller_session_id:
+        params["caller_session_id"] = caller_session_id
     with create_agent_api_client(base_url) as client:
         response = client.get(
             f"/console/chat/task/{task_id}/artifacts/{name}",
+            params=params,
             headers=_request_headers(to_agent),
             timeout=timeout,
         )
@@ -694,6 +705,7 @@ def get_agent_chat_task_artifact(
 def _load_task_artifact_result(
     task_id: str,
     status: Dict[str, Any],
+    caller_session_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Fetch the spilled full result for a finished task, if any."""
     for item in status.get("artifacts") or []:
@@ -705,6 +717,7 @@ def _load_task_artifact_result(
                     None,
                     task_id,
                     str(item["name"]),
+                    caller_session_id=caller_session_id,
                 ),
             )
         except (httpx.HTTPError, ValueError):
@@ -1170,19 +1183,34 @@ async def check_agent_task(
             metadata. Completed tasks also include the resolved session ID
             and final agent text when available.
     """
+    from ...app.agent_context import get_current_session_id
+
     normalized_task_id = normalize_id(task_id)
     if not normalized_task_id:
         return _tool_text_response(
             "ERROR: 'task_id' is required to check task status",
         )
+    caller_session_id = get_current_session_id() or ""
+    if not caller_session_id:
+        return _tool_text_response(
+            "ERROR: unable to resolve the caller session",
+        )
 
-    result = await asyncio.to_thread(
-        get_agent_chat_task_status,
-        None,
-        normalized_task_id,
-        to_agent=None,
-        timeout=10,
-    )
+    try:
+        result = await asyncio.to_thread(
+            get_agent_chat_task_status,
+            None,
+            normalized_task_id,
+            to_agent=None,
+            timeout=10,
+            caller_session_id=caller_session_id,
+        )
+    except httpx.HTTPStatusError as exc:
+        return _tool_text_response(
+            f"ERROR: check failed with HTTP {exc.response.status_code}",
+        )
+    except httpx.HTTPError as exc:
+        return _tool_text_response(f"ERROR: check failed: {exc}")
     # A large result is spilled to an artifact; fetch it so the tool still
     # returns the final text instead of only the inline status.
     if isinstance(result, dict) and result.get("status") == "finished":
@@ -1190,6 +1218,7 @@ async def check_agent_task(
             _load_task_artifact_result,
             normalized_task_id,
             result,
+            caller_session_id,
         )
         if spilled is not None:
             result = {**result, "result": spilled}
@@ -1271,14 +1300,9 @@ async def list_agent_tasks(
             per task (including ``[METADATA: ...]`` when present), plus
             ``[NEXT_CURSOR: ...]`` when more pages exist.
     """
-    from ...app.agent_context import (
-        get_current_root_session_id,
-        get_current_session_id,
-    )
+    from ...app.agent_context import get_current_session_id
 
-    caller_session_id = (
-        get_current_root_session_id() or get_current_session_id() or ""
-    )
+    caller_session_id = get_current_session_id() or ""
     if not caller_session_id:
         return _tool_text_response(
             "ERROR: unable to resolve the caller session",
@@ -1348,14 +1372,9 @@ async def wait_agent_tasks(
             current states. Task lines include ``[METADATA: ...]`` when
             present.
     """
-    from ...app.agent_context import (
-        get_current_root_session_id,
-        get_current_session_id,
-    )
+    from ...app.agent_context import get_current_session_id
 
-    caller_session_id = (
-        get_current_root_session_id() or get_current_session_id() or ""
-    )
+    caller_session_id = get_current_session_id() or ""
     if not caller_session_id:
         return _tool_text_response(
             "ERROR: unable to resolve the caller session",
@@ -1431,17 +1450,12 @@ async def cancel_agent_task(
             A text response with the final state, whether this call
             cancelled it, and the cancelled descendants.
     """
-    from ...app.agent_context import (
-        get_current_root_session_id,
-        get_current_session_id,
-    )
+    from ...app.agent_context import get_current_session_id
 
     normalized_task_id = normalize_id(task_id)
     if not normalized_task_id:
         return _tool_text_response("ERROR: 'task_id' is required to cancel")
-    caller_session_id = (
-        get_current_root_session_id() or get_current_session_id() or ""
-    )
+    caller_session_id = get_current_session_id() or ""
     if not caller_session_id:
         return _tool_text_response(
             "ERROR: unable to resolve the caller session",

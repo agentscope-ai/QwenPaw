@@ -160,7 +160,11 @@ async def _resolve_task_lineage(
     parent_task_id: Optional[str],
     caller_session_id: str,
 ) -> tuple[Optional[str], int]:
-    """Return ``(root_task_id, depth)`` derived from an owned parent."""
+    """Return ``(root_task_id, depth)`` derived from an owned parent.
+
+    Nested submissions execute inside the parent task's target session, so
+    the caller must be that target session rather than the parent's caller.
+    """
     if not parent_task_id:
         return None, 0
     parent = await task_store.get_task(parent_task_id)
@@ -169,10 +173,10 @@ async def _resolve_task_lineage(
             status_code=404,
             detail=f"Parent task not found: {parent_task_id}",
         )
-    if parent.get("caller_session_id") != caller_session_id:
+    if parent.get("target_session_id") != caller_session_id:
         raise HTTPException(
             status_code=403,
-            detail="Parent task belongs to another session",
+            detail="Parent task does not target the calling session",
         )
     if parent.get("state") in task_store.TERMINAL_STATES:
         raise HTTPException(
@@ -1589,8 +1593,8 @@ async def post_console_chat_task(
         request_data.get("parent_task_id"),
     )
     # Ownership defaults to the resolved target session. Internal agent
-    # tools send the session that owns their conversation tree instead,
-    # so nested submissions stay in one caller scope.
+    # tools send the current turn's session, so nested submissions are
+    # owned by the direct caller session.
     caller_session_id = (
         _validate_task_id_field(
             "caller_session_id",
