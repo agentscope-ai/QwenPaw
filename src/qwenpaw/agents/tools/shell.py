@@ -998,8 +998,9 @@ _SANDBOX_SETUP_DEADLINE_EXTENSION = 180.0
 def _cancel_stderr_message(timeout: float) -> str:
     """Stderr suffix for CancelledError from cancellable_wait.
 
-    Coordinator kill_deadline expiry sets ``CancelReason.TIMEOUT``; user/API
-    cancel sets ``CancelReason.USER``. Distinguish them for LLM-facing text.
+    Coordinator kill_deadline expiry sets ``CancelReason.TIMEOUT``; outer
+    task timeout sets ``CancelReason.TASK_TIMEOUT``; user/API cancel sets
+    ``CancelReason.USER``. Distinguish them for LLM-facing text.
     """
     from ...tool_calls import get_call_context
     from ...tool_calls._context import CancelReason
@@ -1011,6 +1012,11 @@ def _cancel_stderr_message(timeout: float) -> str:
             f"the timeout of {timeout} seconds. "
             f"Please consider increasing the timeout value if this "
             f"command requires more time to complete."
+        )
+    if ctx is not None and ctx.cancel_reason == CancelReason.TASK_TIMEOUT:
+        return (
+            "⚠️ Command execution was cancelled because the task timed out. "
+            "Do not retry this command unless a new task is started."
         )
     if ctx is not None and ctx.cancel_reason == CancelReason.USER:
         return (

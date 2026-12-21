@@ -120,6 +120,11 @@ class TranscriptCatalog:
         self._handles: dict[str, _SessionHandle] = {}
         self._staged_deletions: set[str] = set()
         self._migration_resets: set[tuple[str, str, str]] = set()
+        # On exFAT SQLite's first write to an empty file can change its
+        # inode. Reopen after the probe byte so DELETE mode sees a stable
+        # inode instead of raising SQLITE_READONLY_DBMOVED during setup.
+        if not self._path.exists() or self._path.stat().st_size == 0:
+            sqlite3.connect(str(self._path)).close()
         self._conn = sqlite3.connect(
             str(self._path),
             check_same_thread=False,
