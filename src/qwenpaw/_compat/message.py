@@ -44,6 +44,14 @@ _MODALITY_DEFAULT_MIME = {
 }
 
 
+def _path_exists_safe(path: Path) -> bool:
+    """Return True when *path* exists, treating OS path-limit errors False."""
+    try:
+        return path.exists()
+    except OSError:
+        return False
+
+
 def _ensure_url_scheme(url: str) -> str:
     """Accept legacy encoded paths while preferring an existing literal."""
     if url[:7].lower() == f"file://":
@@ -55,7 +63,7 @@ def _ensure_url_scheme(url: str) -> str:
     ):
         return url
     path = Path(windows_io_path(url)).expanduser()
-    if f"%" in url and not path.exists():
+    if f"%" in url and not _path_exists_safe(path):
         path = Path(windows_io_path(unquote(url))).expanduser()
     if clean.startswith((f"\\\\", f"//")):
         share = strip_windows_verbatim_prefix(str(path)).replace(f"\\", f"/")

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import importlib.util
 from io import BytesIO
 import json
@@ -15,7 +16,7 @@ import threading
 import types
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from PIL import Image
 
@@ -441,6 +442,139 @@ async def test_literal_percent_and_space(workspace, formatter):
         msgs = _history(*refs)
         assert await freeze_local_images_async(msgs) == 2
         assert _images(await formatter.format(msgs)) == images
+
+
+def test_compat_long_encoded_chinese_path_survives_enametoolong(
+    tmp_path,
+    monkeypatch,
+):
+    """Long percent-encoded Chinese paths fall back cleanly on ENAMETOOLONG."""
+    name = f"\u89c4\u5212" * 20 + f".png"
+    target = tmp_path / name
+    payload = _solid_png_bytes((90, 140, 200))
+    target.write_bytes(payload)
+
+    encoded_name = quote(name)
+    assert len(encoded_name) > 255
+    encoded_path = str(tmp_path / encoded_name)
+
+    orig_exists = Path.exists
+
+    def _raise_enametoolong(self, *args, **kwargs):
+        if len(self.name.encode(f"utf-8")) > 255:
+            raise OSError(errno.ENAMETOOLONG, f"File name too long", str(self))
+        return orig_exists(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, f"exists", _raise_enametoolong)
+
+    url = _ensure_url_scheme(encoded_path)
+    assert Path(file_url_to_local_path(url)).read_bytes() == payload
+
+    msg = msg_from_dict(
+        {
+            f"id": f"m-cn-long",
+            f"name": f"user",
+            f"role": f"user",
+            f"content": [
+                {
+                    f"type": f"image",
+                    f"source": {f"type": f"url", f"url": encoded_path},
+                },
+            ],
+        },
+    )
+    msg_url = str(msg.content[0].source.url)
+    assert Path(file_url_to_local_path(msg_url)).read_bytes() == payload
+
+
+async def test_image_freezing_preserves_trailing_space_raw_path(
+    tmp_path,
+    workspace,
+    monkeypatch,
+):
+    """Raw image paths with trailing spaces must not load the sibling image."""
+    red = _solid_png_bytes((220, 30, 30))
+    blue = _solid_png_bytes((30, 60, 220))
+    ordinary = workspace / f"photo.png"
+    spaced = workspace / f"photo.png "
+    ordinary.write_bytes(red)
+    spaced.write_bytes(blue)
+    try:
+        raw_spaced = str((tmp_path / f"ws") / f"photo.png ")
+        msg = {
+            f"content": [
+                {
+                    f"type": f"image",
+                    f"source": {
+                        f"type": f"url",
+                        f"url": raw_spaced,
+                        f"media_type": f"image/png",
+                    },
+                },
+            ],
+        }
+        assert await freeze_local_images_async([msg]) == 1
+        frozen = msg[f"content"][0][f"source"][f"data"]
+        assert base64.b64decode(frozen) == blue
+    finally:
+        spaced.unlink(missing_ok=True)
+
+    # Verify POSIX raw paths also preserve trailing spaces without stripping.
+    monkeypatch.setattr(
+        channel_utils_mod,
+        f"os",
+        SimpleNamespace(name=f"posix"),
+    )
+    posix_raw = f"/tmp/photo.png "
+    assert file_url_to_local_path(posix_raw) == posix_raw
+    resolved = image_freezing_mod._local_path_from_url(posix_raw)
+    assert resolved is not None
+    assert resolved.as_posix() == posix_raw
+
+
+@pytest.mark.parametrize(
+    f"raw_expiry",
+    [f"1" + f"0" * 400, f"true"],
+    ids=[f"huge-int", f"bool"],
+)
+async def test_history_overflow_expiry_does_not_abort_image_freezing(
+    tmp_path,
+    workspace,
+    formatter,
+    raw_expiry,
+):
+    """Huge or bool expires_at degrades cleanly without OverflowError."""
+    bad_src = tmp_path / f"bad.png"
+    good_src = tmp_path / f"good.png"
+    good_bytes = _solid_png_bytes((40, 200, 80))
+    bad_src.write_bytes(_solid_png_bytes((200, 40, 40)))
+    good_src.write_bytes(good_bytes)
+
+    bad_payload = _local(await _prepare(bad_src))
+    good_block = await _prepare(good_src)
+    bad_dir = bad_payload.parent
+    state_file = bad_dir.parent / f".state.json"
+    state_file.write_text(
+        f'{{"schema":"qwenpaw.outbound-media.v1","name":"bad.png",'
+        f'"pending":[],"expires_at":{raw_expiry}}}',
+        encoding=f"utf-8",
+    )
+
+    bad_dir_block = _block(_path_to_file_url(str(bad_dir)))
+    msgs = _history(bad_dir_block, good_block)
+
+    assert await freeze_local_images_async(msgs) == 2
+    out_blocks = msgs[1].content[1].output
+    assert isinstance(out_blocks[0], TextBlock)
+    assert f"Image unavailable" in out_blocks[0].text
+    assert isinstance(out_blocks[1], DataBlock)
+    assert base64.b64decode(out_blocks[1].source.data) == good_bytes
+
+    wire = await formatter.format(msgs)
+    assert _images(wire) == [good_bytes]
+
+    # Cleanup must also treat overflow expiry as corrupt state, not crash.
+    await cleanup_outbound_media(workspace)
 
 
 @pytest.mark.parametrize(f"freeze", [False, True])

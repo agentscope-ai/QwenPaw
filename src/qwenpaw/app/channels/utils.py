@@ -436,7 +436,7 @@ def file_url_to_local_path(url: str) -> Optional[str]:
     if left_trimmed.startswith((f"\\\\?\\", f"//?/")):
         s = left_trimmed.rstrip(f"\r\n\t")
         s = strip_windows_verbatim_prefix(s, preserve_long_paths=True)
-    elif os.name == f"nt" and not left_trimmed.lower().startswith(
+    elif not left_trimmed.lower().startswith(
         (f"file:", f"http:", f"https:"),
     ):
         s = left_trimmed.rstrip(f"\r\n\t")

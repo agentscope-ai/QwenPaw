@@ -70,6 +70,7 @@ def _read_state(directory: Path) -> dict:
     if (
         not isinstance(name, str)
         or name in {"", ".", ".."}
+        or f"\x00" in name
         or Path(name).name != name
     ):
         raise ValueError("Invalid outbound media filename")
@@ -77,9 +78,17 @@ def _read_state(directory: Path) -> dict:
         isinstance(pin, str) for pin in state["pending"]
     ):
         raise ValueError("Invalid outbound media pins")
-    if not isinstance(state["expires_at"], (int, float)) or not math.isfinite(
-        state["expires_at"],
+    expires_at = state["expires_at"]
+    if isinstance(expires_at, bool) or not isinstance(
+        expires_at,
+        (int, float),
     ):
+        raise ValueError("Invalid outbound media expiry")
+    try:
+        finite_expiry = math.isfinite(expires_at)
+    except OverflowError as exc:
+        raise ValueError("Invalid outbound media expiry") from exc
+    if not finite_expiry:
         raise ValueError("Invalid outbound media expiry")
     return state
 
