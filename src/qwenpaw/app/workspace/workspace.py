@@ -30,6 +30,7 @@ from ...schemas import AgentResponse, RunStatus
 from ...runtime import Runtime
 from ...runtime.steer import current_steer, SteerControl
 from ..chats.models import session_storage_identity
+from ...services.session_thinking import session_model
 from ...checkpoints.runtime import RUNTIME as CHECKPOINT_RUNTIME
 from ...config.utils import load_config
 from ...constant import WORKING_DIR
@@ -495,6 +496,68 @@ class Workspace:  # pylint: disable=too-many-public-methods
             finally:
                 await stream.aclose()
 
+    async def _chat_session_model(self, request: Any) -> str | None:
+        """The chat's persisted model-override name, if this turn has a
+        chat and the override carries one (#9267).
+
+        The Console model picker stores its per-chat selection in the
+        controlled ``meta["runtime_context"]["model"]`` slot for every
+        chat, including harness-backed ones. Read failures resolve to
+        ``None`` so a broken chat record cannot break the turn.
+        """
+        session_id = str(getattr(request, "session_id", "") or "")
+        if not session_id:
+            return None
+        chat_manager = getattr(self, "chat_manager", None)
+        if chat_manager is None:
+            return None
+        channel = str(getattr(request, "channel", "") or "")
+        user_id = getattr(request, "user_id", None) or None
+        try:
+            chat_id = await chat_manager.get_chat_id_by_session(
+                session_id,
+                channel,
+                user_id,
+            )
+            if not chat_id:
+                return None
+            chat = await chat_manager.get_chat(chat_id)
+            if chat is None:
+                return None
+            slot = session_model(chat.meta)
+        except Exception:
+            return None
+        return slot.model if slot is not None else None
+
+    async def _harness_turn_settings(
+        self,
+        config: Any,
+        request: Any,
+        request_context: dict,
+    ) -> dict:
+        """Assemble the settings for one harness-backed turn.
+
+        Agent-scoped ``backend_settings`` come first, per-turn
+        ``backend_controls`` win over them, and the chat's persisted
+        session model override (#9267) outranks the agent default while
+        an explicit per-turn control still wins. The Console model
+        picker stores that override in the controlled
+        ``meta["runtime_context"]["model"]`` slot for every chat,
+        including harness-backed ones.
+        """
+        settings = dict(getattr(config, "backend_settings", {}))
+        backend_controls = request_context.pop("backend_controls", {})
+        if isinstance(backend_controls, dict):
+            settings.update(backend_controls)
+        turn_model_control = isinstance(backend_controls, dict) and (
+            "model" in backend_controls
+        )
+        if not turn_model_control:
+            session_model_name = await self._chat_session_model(request)
+            if session_model_name:
+                settings["model"] = session_model_name
+        return settings
+
     async def _stream_query(
         self,
         request: Any,
@@ -514,13 +577,11 @@ class Workspace:  # pylint: disable=too-many-public-methods
                     "PawPort compatibility workers require the qwenpaw "
                     "backend",
                 )
-            settings = dict(getattr(config, "backend_settings", {}))
-            backend_controls = request_context.pop(
-                "backend_controls",
-                {},
+            settings = await self._harness_turn_settings(
+                config,
+                request,
+                request_context,
             )
-            if isinstance(backend_controls, dict):
-                settings.update(backend_controls)
             stream = self.backend_runtime.stream(
                 backend,
                 request,
