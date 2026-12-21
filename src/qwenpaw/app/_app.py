@@ -842,7 +842,20 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
 
     platform_managed = await asyncio.to_thread(detect_platform_managed)
     app.state.platform_managed = platform_managed
-    community_service = CommunityConnectionService()
+
+    async def _local_platform_session():
+        connection = getattr(app.state, "platform_connection", None)
+        if connection is None:
+            return None
+        state = await asyncio.to_thread(connection.store.load)
+        if state is None or state.session is None:
+            return None
+        session = await connection.account.active_session()
+        return session, state.platform_url
+
+    community_service = CommunityConnectionService(
+        platform_session_provider=_local_platform_session,
+    )
     app.state.community_connection_service = community_service
     community_task = asyncio.create_task(community_service.poll_loop())
     _bg_task = asyncio.create_task(_background_startup())

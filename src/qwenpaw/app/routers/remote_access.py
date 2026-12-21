@@ -88,6 +88,26 @@ def app_platform_managed(app) -> bool:
     return bool(cached)
 
 
+def platform_base_for_request(request: Request) -> str | None:
+    """Resolve the official Platform origin for a hosted Console request."""
+    candidates = [
+        *request.headers.getlist("x-forwarded-host"),
+        request.headers.get("host", ""),
+        request.url.hostname or "",
+    ]
+    for raw in candidates:
+        host = raw.strip().lower().split(":", 1)[0]
+        if host == "platform.agentscope.io" or host.endswith(
+            ".platform.agentscope.io",
+        ):
+            return "https://platform.agentscope.io"
+    return None
+
+
+def is_hosted_platform_request(request: Request) -> bool:
+    return app_platform_managed(request.app) or _via_platform_gateway(request)
+
+
 def _via_platform_gateway(request: Request) -> bool:
     hosts = request.headers.getlist("x-forwarded-host")
     if len(hosts) != 1 or not is_trusted_proxy(request):

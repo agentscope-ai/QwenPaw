@@ -32,6 +32,8 @@ export interface CommunityConnectionStatus {
     | "rejected"
     | "cleared"
     | "unreadable";
+  managed_by_platform?: boolean;
+  platform_url?: string | null;
 }
 
 const connectionPath = "/community/connection";
@@ -40,6 +42,16 @@ export const communityConnectionApi = {
     request(`${connectionPath}/password`, {
       method: "POST",
       body: JSON.stringify({ account, password }),
+    }),
+  connectPlatform: (session: {
+    access_token: string;
+    refresh_token: string;
+    expires_in: number;
+    platform_url: string;
+  }) =>
+    request(`${connectionPath}/platform`, {
+      method: "POST",
+      body: JSON.stringify(session),
     }),
   clearPassword: () =>
     request(`${connectionPath}/password`, { method: "DELETE" }),

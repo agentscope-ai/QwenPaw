@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Opt-in Platform PKCE connection and read-only reply synchronization.
+"""Community connection and inbox sync using the shared Platform session.
 
-The shared Platform protocol supports a loopback browser callback. QwenPaw
-uses the existing CLI public client with a presentation-only source hint.
-No CLI credentials or browser cookies are reused.
+Local QwenPaw reuses the Console Platform account login, hosted QwenPaw
+receives a CLI-family token from the Platform hosted bridge, and the
+standalone PKCE/password login remains as a fallback.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any, Sequence
+from typing import Any, Awaitable, Callable, Sequence
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
@@ -29,9 +29,17 @@ from . import community_credentials as credentials
 from ..utils.io_utils import run_sync_io
 
 PLATFORM = "https://platform.agentscope.io"
+PLATFORM_MANAGED_SOURCES = frozenset({"platform", "platform_hosted"})
 AUTH_TTL = 300
 PAGE_SIZE = 50
 PAGES_PER_SYNC = 5
+
+
+def normalize_platform_url(value: str | None) -> str:
+    """Only the production Platform origin is accepted."""
+    if not isinstance(value, str) or value != PLATFORM:
+        raise CommunityConnectionError("invalid_platform_url", 400)
+    return PLATFORM
 
 
 class CommunityConnectionError(Exception):
@@ -106,14 +114,22 @@ class ConnectionConfig:
         return bool(self.client_id and self.scopes)
 
 
-def safe_platform_link(value: Any) -> str | None:
+def safe_platform_link(
+    value: Any,
+    *,
+    platform_url: str = PLATFORM,
+) -> str | None:
     """Permit only HTTPS Platform destinations in untrusted notifications."""
     if not isinstance(value, str) or len(value) > 4096:
         return None
     if any(ord(char) < 32 for char in value) or "\\" in value:
         return None
+    try:
+        base = normalize_platform_url(platform_url)
+    except CommunityConnectionError:
+        base = PLATFORM
     url = (
-        PLATFORM + value
+        base + value
         if value.startswith("/") and not value.startswith("//")
         else value
     )
@@ -165,10 +181,21 @@ def _timestamp(value: Any) -> float:
         return time.time()
 
 
-def normalize_message(kind: str, item: dict, *, initial: bool) -> dict | None:
+def normalize_message(
+    kind: str,
+    item: dict,
+    *,
+    initial: bool,
+    platform_url: str = PLATFORM,
+) -> dict | None:
     """Convert Platform My Messages feeds to local inbox events."""
     if kind in ("interactions", "feedback", "notifications"):
-        return normalize_platform_message(kind, item, initial=initial)
+        return normalize_platform_message(
+            kind,
+            item,
+            initial=initial,
+            platform_url=platform_url,
+        )
     is_reply = kind == "comments"
     remote_id = item.get("reply_id" if is_reply else "mention_id")
     if (
@@ -211,7 +238,10 @@ def normalize_message(kind: str, item: dict, *, initial: bool) -> dict | None:
             not bool(item["has_unread"]) if "has_unread" in item else initial
         ),
         "payload": {
-            "discussion_url": safe_platform_link(url),
+            "discussion_url": safe_platform_link(
+                url,
+                platform_url=platform_url,
+            ),
             "received_at": time.time(),
             "resource_name": str(
                 item.get(
@@ -244,6 +274,7 @@ def normalize_message(kind: str, item: dict, *, initial: bool) -> dict | None:
                             else "actor_avatar_url"
                         ),
                     ),
+                    platform_url=platform_url,
                 ),
             },
         },
@@ -255,6 +286,7 @@ def normalize_platform_message(
     item: dict,
     *,
     initial: bool,
+    platform_url: str = PLATFORM,
 ) -> dict | None:
     """Map remaining My Messages tabs without changing remote read state."""
     id_key = {
@@ -282,7 +314,7 @@ def normalize_platform_message(
     elif kind == "feedback":
         title = item.get("description_preview") or item.get("description")
         body = item.get("last_comment_preview") or item.get("description")
-        url = PLATFORM + "/notifications"
+        url = normalize_platform_url(platform_url) + "/notifications"
         occurred = (
             item.get("last_comment_at") or item.get("updated_at") or occurred
         )
@@ -308,7 +340,10 @@ def normalize_platform_message(
             not bool(item["has_unread"]) if "has_unread" in item else initial
         ),
         "payload": {
-            "discussion_url": safe_platform_link(url),
+            "discussion_url": safe_platform_link(
+                url,
+                platform_url=platform_url,
+            ),
             "received_at": time.time(),
             "platform_tab": kind,
             "resource_name": str(item.get("target_title") or "")[:300],
@@ -332,13 +367,19 @@ def _page_events(
     initial: bool,
     head: str | None,
     checkpoint: str | None,
+    platform_url: str = PLATFORM,
 ) -> tuple[list[dict], str | None, bool]:
     """Normalize one page up to the previously persisted remote event."""
     events = []
     for item in items:
         if not isinstance(item, dict):
             continue
-        event = normalize_message(kind, item, initial=initial)
+        event = normalize_message(
+            kind,
+            item,
+            initial=initial,
+            platform_url=platform_url,
+        )
         if event is None:
             continue
         head = head or event["remote_id"]
@@ -356,9 +397,14 @@ class CommunityConnectionService:
         config: ConnectionConfig | None = None,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
+        platform_session_provider: (
+            Callable[[], Awaitable[tuple[Any, str] | None]] | None
+        ) = None,
     ) -> None:
         self.config = config or ConnectionConfig.from_environment()
         self._transport = transport
+        self._platform_session_provider = platform_session_provider
+        self._default_platform_url = PLATFORM
         self._lock = asyncio.Lock()
         self._refresh_lock = asyncio.Lock()
         self._sync_lock = asyncio.Lock()
@@ -368,12 +414,20 @@ class CommunityConnectionService:
         self._closed = asyncio.Event()
         self._credential_revision = 0
 
+    def set_platform_origin(self, value: str) -> None:
+        """Bind this Runtime to the official Platform environment in use."""
+        try:
+            self._default_platform_url = normalize_platform_url(value)
+        except CommunityConnectionError:
+            pass
+
     async def _request(
         self,
         method: str,
         path: str,
         *,
         token: str | None = None,
+        platform_url: str | None = None,
         **kwargs,
     ) -> dict:
         # Keep user-controlled identifiers confined to the path: base_url
@@ -384,15 +438,19 @@ class CommunityConnectionService:
             or any(char in path for char in "\\?#")
         ):
             raise CommunityConnectionError("invalid_platform_path")
+        base = normalize_platform_url(
+            platform_url or self._default_platform_url,
+        )
+        host = urlsplit(base).hostname
         url = httpx.URL(
             scheme="https",
-            host="platform.agentscope.io",
+            host=host,
             path=path,
         )
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         try:
             async with httpx.AsyncClient(
-                base_url=PLATFORM,
+                base_url=base,
                 timeout=15,
                 follow_redirects=False,
                 transport=self._transport,
@@ -440,12 +498,164 @@ class CommunityConnectionService:
                 502,
             ) from exc
 
+    async def _platform_session(self) -> tuple[Any, str] | None:
+        if self._platform_session_provider is None:
+            return None
+        try:
+            value = await self._platform_session_provider()
+        except Exception:
+            return None
+        if not value:
+            return None
+        session, raw_url = value
+        try:
+            platform_url = normalize_platform_url(raw_url)
+        except CommunityConnectionError:
+            return None
+        return session, platform_url
+
+    async def _sync_platform_account(self) -> dict | None:
+        value = await self._platform_session()
+        if value is None:
+            return None
+        session, platform_url = value
+        current = await store.get_connection()
+        display_name = (
+            session.display_name
+            or (current or {}).get("display_name")
+            or session.user_id
+        )
+        if current and current.get("account_id") == session.user_id:
+            updated = dict(current)
+            changed = (
+                updated.get("access_token") != session.access_token
+                or updated.get("refresh_token") != session.refresh_token
+                or updated.get("expires_at") != session.expires_at
+                or updated.get("display_name") != display_name
+                or updated.get("platform_url") != platform_url
+                or updated.get("source") != "platform"
+            )
+            updated.update(
+                {
+                    "display_name": display_name,
+                    "access_token": session.access_token,
+                    "refresh_token": session.refresh_token,
+                    "expires_at": session.expires_at,
+                    "platform_url": platform_url,
+                    "source": "platform",
+                },
+            )
+            if not changed:
+                return current
+            await store.save_connection(updated, authorization_completed=True)
+            return updated
+        tokens = {
+            "access_token": session.access_token,
+            "refresh_token": session.refresh_token,
+            "expires_in": max(0, int(session.expires_at - time.time())),
+            "token_type": "Bearer",
+        }
+        try:
+            connection = await self._connection_from_tokens(
+                tokens,
+                platform_url=platform_url,
+            )
+        except CommunityConnectionError:
+            connection = {
+                "account_id": session.user_id,
+                "display_name": display_name,
+                "avatar_url": None,
+                "access_token": session.access_token,
+                "refresh_token": session.refresh_token,
+                "expires_at": session.expires_at,
+                "sync_enabled": self.config.messages_enabled,
+                "message_types": store.MESSAGE_TYPES,
+            }
+        connection["source"] = "platform"
+        if current and current.get("account_id") == connection["account_id"]:
+            connection["connection_id"] = current.get(
+                "connection_id",
+                connection["connection_id"],
+            )
+        await store.save_connection(connection, authorization_completed=True)
+        return connection
+
+    async def connect_platform_session(
+        self,
+        *,
+        access_token: str,
+        refresh_token: str,
+        expires_in: int,
+        platform_url: str,
+    ) -> dict:
+        base = normalize_platform_url(platform_url)
+        if (
+            not isinstance(access_token, str)
+            or not access_token
+            or len(access_token) > 8192
+            or not isinstance(refresh_token, str)
+            or len(refresh_token) > 8192
+            or isinstance(expires_in, bool)
+            or not isinstance(expires_in, int)
+            or expires_in < 0
+            or expires_in > 90 * 86400
+        ):
+            raise CommunityConnectionError("platform_session_required", 422)
+        tokens = {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "expires_in": expires_in,
+            "token_type": "Bearer",
+        }
+        async with self._lock:
+            self._credential_revision += 1
+            await self._stop_flow("cancelled")
+        connection = await self._connection_from_tokens(
+            tokens,
+            platform_url=base,
+        )
+        connection["source"] = "platform_hosted"
+        async with self._lock:
+            current = await store.get_connection()
+            if (
+                current
+                and current.get("account_id") == connection["account_id"]
+            ):
+                connection["connection_id"] = current.get(
+                    "connection_id",
+                    connection["connection_id"],
+                )
+            await store.save_connection(
+                connection,
+                authorization_completed=True,
+            )
+            saved = await run_sync_io(credentials.load)
+            if saved["password"]:
+                await run_sync_io(credentials.pause)
+        return {
+            "connected": True,
+            "account": {
+                "id": connection["account_id"],
+                "display_name": connection.get("display_name"),
+                "avatar_url": connection.get("avatar_url"),
+            },
+            "managed_by_platform": True,
+        }
+
     async def status(
         self,
         *,
         local: bool,
     ) -> dict:
-        connection = await store.get_connection()
+        synced = None
+        if self._platform_session_provider is not None:
+            synced = await self._sync_platform_account()
+        if synced is not None:
+            connection = synced
+        else:
+            connection = await store.get_connection()
+            if connection and connection.get("source") == "platform":
+                connection = None
         sync = await store.get_sync_state()
         reason = "not_configured" if not self.config.configured else None
         pending = self._flow and self._flow["status"] in {
@@ -471,6 +681,13 @@ class CommunityConnectionService:
             "status": status,
             "configured": self.config.configured,
             "connected": connection is not None,
+            "managed_by_platform": bool(
+                connection
+                and connection.get("source") in PLATFORM_MANAGED_SOURCES,
+            ),
+            "platform_url": connection.get("platform_url")
+            if connection
+            else None,
             "local_login_supported": local and self.config.configured,
             "connection_available": reason is None,
             "unavailable_reason": reason,
@@ -561,7 +778,7 @@ class CommunityConnectionService:
             }
             self._expiry_task = asyncio.create_task(self._expire(flow_id))
             authorize_url = (
-                PLATFORM
+                self._default_platform_url
                 + "/cli/login?"
                 + urlencode(
                     {
@@ -901,6 +1118,9 @@ class CommunityConnectionService:
                 "exchanging",
             }:
                 return
+            if self._platform_session_provider is not None:
+                if await self._sync_platform_account() is not None:
+                    return
             if not await store.get_connection():
                 await self._password_reconnect()
 
@@ -908,6 +1128,8 @@ class CommunityConnectionService:
         self,
         tokens: dict,
         previous: dict | None = None,
+        *,
+        platform_url: str | None = None,
     ) -> dict:
         access = tokens.get("access_token")
         if (
@@ -916,7 +1138,15 @@ class CommunityConnectionService:
             or str(tokens.get("token_type", "Bearer")).lower() != "bearer"
         ):
             raise CommunityConnectionError("invalid_token_response", 502)
-        me = await self._request("GET", "/api/cli/v1/me", token=access)
+        base = normalize_platform_url(
+            platform_url or self._default_platform_url,
+        )
+        me = await self._request(
+            "GET",
+            "/api/cli/v1/me",
+            token=access,
+            platform_url=base,
+        )
         user = me.get("user") or {}
         if not isinstance(user, dict):
             raise CommunityConnectionError("missing_account_identity", 502)
@@ -958,6 +1188,7 @@ class CommunityConnectionService:
             ),
             "connection_id": (previous or {}).get("connection_id")
             or str(uuid.uuid4()),
+            "platform_url": base,
         }
 
     async def _fresh_connection(
@@ -975,6 +1206,22 @@ class CommunityConnectionService:
                 and connection["connection_id"] != expected_connection_id
             ):
                 raise CommunityConnectionError("connection_changed", 409)
+            if (
+                connection.get("source") == "platform"
+                and self._platform_session_provider is not None
+            ):
+                synced = await self._sync_platform_account()
+                if synced is not None:
+                    if (
+                        expected_connection_id
+                        and synced["connection_id"] != expected_connection_id
+                    ):
+                        raise CommunityConnectionError(
+                            "connection_changed",
+                            409,
+                        )
+                    return synced
+                raise CommunityConnectionError("authorization_expired", 401)
             expires = connection.get("expires_at")
             if not force_refresh and (
                 not expires or expires > time.time() + 60
@@ -986,14 +1233,19 @@ class CommunityConnectionService:
                         "authorization_expired",
                         401,
                     )
+                base = normalize_platform_url(
+                    connection.get("platform_url", self._default_platform_url),
+                )
                 tokens = await self._request(
                     "POST",
                     "/api/cli/v1/auth/refresh",
                     json={"refresh_token": connection["refresh_token"]},
+                    platform_url=base,
                 )
                 refreshed = await self._connection_from_tokens(
                     tokens,
                     connection,
+                    platform_url=base,
                 )
                 if connection.get("password_account"):
                     refreshed["password_account"] = connection[
@@ -1042,6 +1294,10 @@ class CommunityConnectionService:
                 "POST",
                 "/api/cli/v1/oauth/revoke",
                 token=connection.get("access_token"),
+                platform_url=connection.get(
+                    "platform_url",
+                    self._default_platform_url,
+                ),
                 json={
                     "token": token,
                     "token_type_hint": (
@@ -1065,8 +1321,10 @@ class CommunityConnectionService:
             old = await store.get_connection()
             await store.disconnect()
         revoked = old is None
-        if old:
+        if old and old.get("source") != "platform":
             revoked = await self._revoke_token(old)
+        elif old is not None:
+            revoked = True
         return {"disconnected": True, "remote_revoked": revoked}
 
     async def set_sync(
@@ -1116,11 +1374,31 @@ class CommunityConnectionService:
         *,
         account_id: str | None = None,
         personalized: bool = False,
+        platform_url: str | None = None,
         **kwargs,
     ) -> dict:
         """Proxy community routes without exposing credentials."""
+        synced = None
+        if self._platform_session_provider is not None:
+            synced = await self._sync_platform_account()
+        if synced is not None:
+            connection = synced
+        else:
+            connection = await store.get_connection()
+            if connection and connection.get("source") == "platform":
+                connection = None
+        request_base = normalize_platform_url(
+            platform_url
+            or (connection.get("platform_url") if connection else None)
+            or self._default_platform_url,
+        )
         if method == "GET" and not personalized and account_id is None:
-            data = await self._request(method, path, **kwargs)
+            data = await self._request(
+                method,
+                path,
+                platform_url=request_base,
+                **kwargs,
+            )
             payload = data.get("data")
             if not isinstance(payload, dict):
                 raise CommunityConnectionError(
@@ -1128,7 +1406,6 @@ class CommunityConnectionService:
                     502,
                 )
             return payload
-        connection = await store.get_connection()
         if (method != "GET" or account_id is not None) and (
             not connection or connection["account_id"] != account_id
         ):
@@ -1142,12 +1419,23 @@ class CommunityConnectionService:
                 if method != "GET" or account_id is not None:
                     raise
                 # Public posts remain readable when authorization expires.
-                return await self.community_request("GET", path, **kwargs)
+                return await self.community_request(
+                    "GET",
+                    path,
+                    platform_url=platform_url,
+                    **kwargs,
+                )
+        base = normalize_platform_url(
+            connection.get("platform_url", request_base)
+            if connection
+            else request_base,
+        )
         try:
             data = await self._request(
                 method,
                 path,
                 token=connection["access_token"] if connection else None,
+                platform_url=base,
                 **kwargs,
             )
         except CommunityConnectionError as exc:
@@ -1163,16 +1451,25 @@ class CommunityConnectionService:
                     force_refresh=True,
                     expected_connection_id=connection["connection_id"],
                 )
+                base = normalize_platform_url(
+                    connection.get("platform_url", request_base),
+                )
                 data = await self._request(
                     method,
                     path,
                     token=connection["access_token"],
+                    platform_url=base,
                     **kwargs,
                 )
             except CommunityConnectionError:
                 if account_id is not None:
                     raise
-                return await self.community_request("GET", path, **kwargs)
+                return await self.community_request(
+                    "GET",
+                    path,
+                    platform_url=platform_url,
+                    **kwargs,
+                )
         if connection:
             current = await store.get_connection()
             if (
@@ -1197,11 +1494,15 @@ class CommunityConnectionService:
             "page_size": PAGE_SIZE,
             "mark_read": "false",
         }
+        base = normalize_platform_url(
+            connection.get("platform_url", self._default_platform_url),
+        )
         try:
             data = await self._request(
                 "GET",
                 f"/api/v1/messages/{endpoint}",
                 token=connection["access_token"],
+                platform_url=base,
                 params=params,
             )
         except CommunityConnectionError as exc:
@@ -1211,10 +1512,14 @@ class CommunityConnectionService:
                 force_refresh=True,
                 expected_connection_id=connection["connection_id"],
             )
+            base = normalize_platform_url(
+                connection.get("platform_url", self._default_platform_url),
+            )
             data = await self._request(
                 "GET",
                 f"/api/v1/messages/{endpoint}",
                 token=connection["access_token"],
+                platform_url=base,
                 params=params,
             )
         payload = data.get("data") or {}
@@ -1231,12 +1536,23 @@ class CommunityConnectionService:
         if self._sync_lock.locked():
             return {"status": "running", "inserted": 0}
         async with self._sync_lock:
-            connection = await store.get_connection()
+            synced = None
+            if self._platform_session_provider is not None:
+                synced = await self._sync_platform_account()
+            if synced is not None:
+                connection = synced
+            else:
+                connection = await store.get_connection()
+                if connection and connection.get("source") == "platform":
+                    connection = None
             if not connection or not connection.get("sync_enabled"):
                 return {"status": "disabled", "inserted": 0}
             try:
                 connection = await self._fresh_connection(
                     expected_connection_id=connection["connection_id"],
+                )
+                base = normalize_platform_url(
+                    connection.get("platform_url", self._default_platform_url),
                 )
                 state = await store.get_sync_state()
                 cursor = dict(state.get("cursor") or {})
@@ -1290,6 +1606,7 @@ class CommunityConnectionService:
                             initial=initial,
                             head=head,
                             checkpoint=checkpoint,
+                            platform_url=base,
                         )
                         page += 1
                         total = payload.get("total")

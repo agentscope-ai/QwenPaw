@@ -715,7 +715,9 @@ python -c "import whisper; print('openai-whisper installed')"
 
 ## Community account connection
 
-Under **Settings → Community & Messages**, enter your Platform account and password and select **Save and connect**. Replacement credentials are validated before changing the existing connection. Leaving the password blank reuses the saved password only for the same account. Disconnecting pauses automatic login; **Forget saved credentials** removes the stored account and password.
+When QwenPaw is signed in to Platform (locally through the Console Platform account or in a hosted Console), Community reuses that Platform session automatically; no second login is needed.
+
+For standalone use without a Platform account connection, open **Settings → Community & Messages**, enter your Platform account and password, and select **Save and connect**. Replacement credentials are validated before changing the existing connection. Leaving the password blank reuses the saved password only for the same account. Disconnecting pauses automatic login; **Forget saved credentials** removes the stored account and password.
 
 Credentials are encrypted in `SECRET_DIR/community_credentials.json`. They are not exported to tool process environments or exposed in general environment settings. The credential file and encryption key reside in the private directory protected by File Guard; POSIX permissions are `0600` for the file and `0700` for the directory. File Guard does not provide OS-level isolation against arbitrary code running as the same user. Keep it enabled and use an appropriate sandbox for untrusted tools.
 
