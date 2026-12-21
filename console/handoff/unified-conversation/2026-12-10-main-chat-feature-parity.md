@@ -26,7 +26,7 @@
 | FC14 | ApprovalLevelToggle、BackendApprovalToggle、ApprovalCard、ApprovalQueueOverlay | 审批与控制 | 后端能力差异、级别选择、待审批队列、允许/拒绝、作用域及插件 renderer；只读 viewer 无审批动作 | 待验证 |
 | FC15 | SessionProjectDirectory、pendingProjectDirectory、FilesDrawer、TerminalDock | 页级配套面板 | 工作目录、创建前配置迁移、文件/终端开关、内部链接与产物定位、agent/chat 隔离；保持已有能力限制 | 待验证 |
 | FC16 | ChatRouteGate、useChatRouteResolution、sessionSwitchStore、ChatSessionActivation | 路由与版本宿主 | 新建、已归档/跨 agent 会话解析、404/错误、预取、切换中发送互斥；新版不能绕过归属解析 | 通过（§208–216） |
-| FC17 | useSteerSender、chatRunLifecycle、sdkRequestSnapshot | 新版执行核心 | 普通发送、忙碌 steer、回执、停止、断线/回放恢复、身份冻结、unknown 反馈；不扩大后端保证 | 通过（§209、218–219） |
+| FC17 | useSteerSender、chatRunLifecycle、sdkRequestSnapshot | 新版执行核心 | 普通发送、忙碌 steer、回执、停止、断线/回放恢复、身份冻结、unknown 反馈；不扩大后端保证 | 通过（§209、218–219，§746–748 补同 ID 工具停止） |
 | FC18 | sessionApi、chatHistoryRefresh、HistoryMessageWindow、ChatUserMessageNavigation | 历史服务与 Timeline | 服务端分页、长历史有界窗口、用户消息导航、返回最新、锚点、快照收敛；不按文本猜测身份 | 通过（§150、213–214、220） |
 | FC19 | HostBubbles、工具卡片、MediaDownload | 消息 renderer | Markdown、代码与现有富内容、工具输入输出、媒体下载、产物、错误与停止展示、折叠和长内容性能 | 待验证 |
 | FC20 | TurnForkAction、actions/requestActions、QuoteSelection | 消息操作 | 复制用户/回复内容、时间、后端支持的 fork、引用与插件动作；保留作用范围与权限条件 | 已通过（§259） |
@@ -620,3 +620,13 @@ FC18 §633 已补真实跨页。六轮对话刷新后从五轮加载至六轮，
 §713–717 合成插件组合注册与反向释放、Advisor 错配回执、跨聊天同名上传及非空历史指令防重复派发通过。未实调压缩或插件服务。
 
 §718–722 §691 浏览器后退选区残留及 §705 工具卡焦点裁剪已修复。模拟 Chrome 取堆、两主题双缩放键盘检查、450 项定向测试通过。B12 保持原范围。
+
+§742–743 隔离联测 [81 条记录](fc31/742-samples.csv) 全部达标，§740 模拟两条失败保留。归属回归前端 246、后端 43 通过。真实部署、插件、设备、全量评审与归档待补，保持 legacy。
+
+## §744–745 工具任务归属复核
+
+[同 ID 对照及设计](tool-call-ownership.md)。6 组同 ID 漏停，6 组不同 ID 正常。重新打开 FC17 的工具停止部分，FC23 保持待验证。FC01–30 当前 15 项通过、15 项待验证，另计 FC31 未签收。旧统计为各阶段快照。未发现审批误操作，未完成真实插件与设备签收。
+
+## §746–748 实例隔离复测
+
+FC17 原范围恢复通过。原 6 组漏停与 6 组对照均通过，补验同 ID 父任务取消、前后台并存、完成回收和后台结果分发。实际工具路由回环联测中，三个同 ID 任务仅目标被停。FC23 的真实插件、设备及任务可见性仍待现场验收，未因合成结果签收。FC01–30 当前 16 项通过、14 项待验证，FC31 单列未签收。详见[设计与复测边界](tool-call-ownership.md)。

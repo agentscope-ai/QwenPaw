@@ -7593,3 +7593,72 @@ dee5df0d1，node stdin + playwright-core，Chrome 159.0.8154.107，独立 1280×
 - [x] 复核 §672，当前 dist 中没有两种 harness 对应的 ZIP。未构建插件或改动用户环境。
 - [ ] 优先补 FC31 端到端证据。隔离生产包连接临时后端，使用合成会话和独立数据目录，实测 resolve、messages 和目标正文绘制，复查 1000 条目录、500 轮、跨智能体切换与冷、热刷新。分开记录故障注入、隔离实测和真实部署，保留 1 秒标准。
 - [ ] 发布前继续核对审批、任务和工具操作归属，待有真实插件产物和设备后补验。保持 legacy 默认。
+
+## 742. 隔离联测与发布复核
+
+- [x] a529c76ff 工作区干净，§740 临时包 index.html 存在，console/src 递归比较一致。
+- [x] 回环联测、逐次计时及缓存核验。[逐次记录](fc31/742-samples.csv) 以点击捕获或 navigationStart 为零，单位 ms。resolve、messages 为 Resource Timing 起止，dom 为正文插入，paint 为目标正文 Element Timing，post_messages 为响应结束到绘制。input 为正文插入后首次检测到可见编辑区，未实发。hits 为当前文档累计零传输且有解码内容的资源数。热刷新每次 42，禁缓存每次 0。
+- [x] /tmp/copaw742.vYjxQU 下 server.py 与 run.cjs compare next，沿用 §740 包及独立 Chrome 159。FastAPI 回环适配器调用项目 resolve_chat、get_chat_messages，临时 JSON 每智能体 1000 条，两个 SQLite 目标各 500 轮单条用户消息。侧栏为共用模拟千条目录，外围 API 模拟，未覆盖完整服务中间件。前测修正脚本 c0 解析和虚拟列表目标排序后重跑。服务日志含前测共 193 次 GET 均 200，正式逐条核对两项非零传输、messages 智能体头、目标末条和绘制顺序。快切为脚本点击 A→B→A，间隔设为 35 ms，仅计最后点击，不保证中途 B 已完成解析。未逐帧检查闪现。
+- [x] 首访正文 464，输入 448.5。其余每组 20 次，最近秩 P50/P95/最大，81 条无超时。临时服务已停。联测 HOME 和业务数据隔离，但项目启动的依赖锁默认按系统账户目录定位，可能触碰共享锁文件。后续启动须另设 QWENPAW_DEPENDENCY_STATE_DIR。
+
+| 场景 | 正文 | 输入 |
+| --- | --- | --- |
+| 跨智能体切换 | 159/174.7/199.8 | 126.6/142.6/165.9 |
+| 热刷新 | 256/288/292 | 224.6/256.4/267.4 |
+| 禁缓存刷新 | 288/304/340 | 261.2/275.6/308.1 |
+| 快切返回 | 103.6/158.5/171.1 | 68.6/124.4/135.6 |
+
+## 743. 归属范围评审及默认入口判断
+
+- [x] 对照本地 main 5c3a05453、upstream/main 287dde136。重点检查新增 conversation/transport 的 approval、backgroundTasks 及 routers/console.py 前台停止。审批要求唯一匹配，决定请求携带所有者、根会话和请求 ID。后台取消前重新获取详情并检查调用名和启动时间。前台停止按解析出的聊天限定，跳过无法证明归属的工具。范围内未发现新增阻断缺陷或新增同步文件 IO、平台路径问题。保留 B08 及后台接口缺少聊天 ID 的限制，客户端复查与执行之间的同 ID 替换仍需真实并发验证。
+- [x] console 下 vitest run 归属相关 runtime、transport、组件和 ChatNext.test.tsx 共 9 文件 246 通过。pytest -q -p no:cacheprovider tests/unit/app/routers/test_console_chat_stop.py tests/unit/tool_calls/test_coordinator_completion.py 首次依赖锁被沙箱拦截，指定临时锁和工作目录后 43 通过。日志 ts、py2 同 §742。
+- [ ] dist/plugins/harness 缺失，未构建。无指定独立实体设备和真实部署。main 差异 595 文件，以上仅为定向评审，未完成全量功能签收。未找到语雀插件或 CLI，未使用真实用户登录会话，尚未归档。
+- [x] versionChoice.ts 首访仍为 legacy。§740 两项 1100 ms 注入失败及现场门槛保留，暂不切换。
+
+## 744. 归属竞态与回归计划
+
+- [x] 同 ID 并发对照 12 组，6 组漏停，6 组不同 ID 对照正常。见[归属问题及修复设计](tool-call-ownership.md)。该结果修订 §743 的范围判断。FC17/23 与 B15 新增发布阻断，不能据此认定已误停或真实进程残留。
+- [x] 静态核对审批服务的两条创建路径均生成独立 UUID。前端 runtime/approval 覆盖切换中拒绝新决定、卸载后迟到响应，execution 覆盖断开不误发停止和恢复时旧回执。审批与工具执行使用不同身份，不能把工具 ID 重复结论推及审批。真实插件审批、重连仍待现场补验。
+- [x] 只在 /tmp/copaw744.72FhlT 运行合成探针。HOME、QWENPAW_DEPENDENCY_STATE_DIR、QWENPAW_WORKING_DIR、QWENPAW_SECRET_DIR 分别指向临时目录及其 locks、work、secret。PYTHONPATH=src .venv/bin/python 分别执行 ownership.py、finish.py。首次试跑的 handler 参数名不匹配，修正临时脚本后重跑。未修改业务代码、构建插件、切换版本、提交或推送。
+
+## 745. 对照 main 与回归
+
+- [x] git merge-base --is-ancestor 分别确认本地 main 5c3a05453、upstream/main 287dde136 均为 HEAD a529c76ff 祖先，未拉取远端。git diff 3585145b0 main 在 console/src/pages/Chat 内仅 4 个文件，涉及旧版草稿变更、消费与跨标签页保护，chatInputDraft.ts 和上游一致，index.tsx 保留回调。C12 排除新版草稿持久化和跨版本传递。
+- [x] main 到 upstream/main 同目录 7 个文件，涉及头像、页头、附件预览挂载路径。当前 utils.ts、defaultConfig.ts、ChatHeaderTitle 与上游一致。新版 ConversationWelcome 在 §742 生产包使用 ./qwenpaw.png，默认构建依赖服务端注入 base href。SessionActions 保留上游焦点保护并允许抽屉接管。后端核对上传路径规范化、审批注释及中间件父任务取消，按原始 ID 回查的风险纳入 §744。
+- [ ] 仅核对上述增量，非 595 文件逐行审结。dist/plugins/harness 仍缺失，未连接外部插件、用户会话或实体设备。语雀归档仍受 §743 条件限制。
+
+- [x] 后端两批对话相关单测共 1108 通过，5 项 Windows 专属跳过。临时目录 back、more。不是全仓后端套件。命令沿用 §744 隔离变量，另设 PYTHONDONTWRITEBYTECODE=1。
+
+```sh
+.venv/bin/python -m pytest -p no:cacheprovider -q tests/unit/app/{approvals,chats,test_approval_scope.py,routers/test_console*.py,routers/test_tool_calls*.py} tests/unit/tool_calls tests/unit/runtime/test_approval*.py
+.venv/bin/python -m pytest -p no:cacheprovider -q -rs tests/unit/plugins/test_sdk_{approval_event_bridge,conversations,session_saved,chat_model_override,channel_approvals}.py tests/unit/runtime/test_{runtime_malformed_tool_call,conversation_model_settings,reme_command_approval,builder_helpers}.py tests/unit/agents/{utils/test_tool_call_coerce,tools/test_agent_management}.py tests/unit/services/test_session_thinking.py tests/unit/security/tool_guard/test_approval.py
+```
+
+- [x] console 下 npm run test:run -- --maxWorkers=5，780 文件通过，11017 项通过，2 项预期失败，退出码 0，397.69 秒。日志 front 有 jsdom 伪元素未实现及组件异常输出。套件不包含 §744 临时探针，不能抵消 6 组漏停。
+- [x] git diff --check main 及 upstream/main 通过。业务修复等待确认，暂不切默认。
+
+## 746. 已确认工具执行实例隔离方案
+
+- [x] 先验证重复 ID、自然完成与停止的失败用例。
+- [x] 协调器按实例注册及回收，模型 ID 保持原样，父任务与内部操作限定归属。
+- [x] 接口和新版操作绑定已核实的实例，歧义拒绝，验证旧版兼容。
+- [x] 回归并更新矩阵和交接，不切换默认、不提交或推送。
+
+- [x] 用户确认 §744 的[实例隔离设计](tool-call-ownership.md)，基于 a529c76ff 的工作树实施。pytest -k concurrent_tool_ownership 修改前 6 失败、6 通过，修改后 12 通过。三种归属组合、同 ID 与不同 ID、并发与先完成两种顺序均覆盖。模型协议调用 ID 保持不变，活动表、完成缓存用独立实例 ID。按聊天或会话停止直接作用于已核实的条目，父任务取消时中间件保留本次执行对象。
+- [x] 工具内 TaskStop 和工具斜杠命令限定到当前智能体、运行会话与聊天。不明确的 ID 不执行。完成通知曾只按运行会话分发，hintred 复现另一智能体可取到结果。改用三项归属后，测试确认另一智能体和另一聊天均取不到，目标仅能读取一次。
+
+## 747. API 与新版控制绑定
+
+- [x] 列表按请求提供的智能体与聊天过滤。详情、输出、流、转后台、取消、调整截止时间校验作用域及可选实例 ID。旧版只有唯一匹配时才执行，多候选返回 409，不匹配返回 404。完成记录仅在原有短期缓存内参与冲突判断。新版从列表或详情锁定实例，后续请求携带该实例，不以调用 ID 重选。旧后端未返回实例时仍沿用旧校验，不提供同等保证。
+- [x] 先后修正两处测试预期。原延长接口为 202，新增测试初写成 200。旧运行时测试期望裸路径，现改为断言已核实的聊天与实例参数。未改变 HTTP 成功状态。
+
+## 748. 实例隔离回归与回环联测
+
+- [x] 沿用 §744 临时目录和隔离变量。PYTHONPATH=src .venv/bin/python $HOME/joint.py 启动回环随机端口，joint.cjs 在 Node 中转译工作树 backgroundTasks.ts，以 fetch 代替通用请求包装层，连接实际 FastAPI 工具路由及协调器。合成处理器只等待事件。三个任务共用 session=shared 和调用 ID x。one/A、one/B、two/A 分别只见本聊天任务，未指定归属的旧请求 409，取消 one/B 返回 202，后续查询状态依次 running、completed、running，目标输出流已关闭。日志 joint748，临时服务已关闭。未覆盖真实浏览器登录、插件、子进程或生产部署。
+- [x] 后端相关回归 finalpy 共 1449 通过，5 个 Windows 专属路径测试在 macOS 跳过。前端列表过滤调整后 target748 单独复跑 4 文件 174 通过。Prettier、ESLint、tsc -p tsconfig.app.json --noEmit、Black py311、Flake8 通过。Git 对照 main、upstream/main 无空白错误。
+
+```sh
+.venv/bin/python -m pytest -p no:cacheprovider -q -rs tests/unit/app/{approvals,chats,test_approval_scope.py,routers/test_console*.py,routers/test_tool_calls*.py,mail/test_f1_exploration.py} tests/unit/tool_calls tests/unit/runtime/test_approval*.py tests/unit/plugins/test_sdk_{approval_event_bridge,conversations,session_saved,chat_model_override,channel_approvals}.py tests/unit/runtime/test_{runtime_malformed_tool_call,conversation_model_settings,reme_command_approval,builder_helpers}.py tests/unit/agents/{utils/test_tool_call_coerce,tools/test_agent_management,test_tool_result_pruning_middleware,test_response_completion_integrity}.py tests/unit/services/test_session_thinking.py tests/unit/security/tool_guard/test_approval.py tests/unit/agents/test_{reasoning_fallback_bridge,react_agent_*}.py
+```
+
+- [x] 前端全套 npm run test:run -- --maxWorkers=5。front748 启动后改了列表过滤，日志显示旧地址与新断言不符，1 项失败。固定工作树重启 finalfront，780 文件全部通过，11019 项通过、2 项预期失败，退出码 0，386.57 秒。保留 jsdom 未实现导航和预期组件错误日志。未提交、未推送，首访仍为 legacy。
