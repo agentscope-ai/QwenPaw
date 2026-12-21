@@ -59,7 +59,7 @@ from ..sessions.delivery import (
     receive_channel,
     workspace_accepts_input,
 )
-from ..sessions.runtime import foreground_tool_cancellation, response_outcome
+from ..sessions.runtime import foreground_tool_cancellation
 from ..agent_context import get_agent_for_request
 from ..channels.private_reply import PrivateReply, resolve_private_reply
 from ..approvals.display import approval_display_fields
@@ -2050,12 +2050,12 @@ async def post_console_chat_task(
     async def _tracked_stream(
         payload: AgentRequest,
     ) -> AsyncGenerator[str, None]:
-        """Capture the latest event for the polling task result."""
+        """Keep the terminal response for polling, even if usage follows."""
         nonlocal last_response
         await recorded.wait()
         async for sse_line in console_channel.stream_one(payload):
             parsed = _parse_sse_payload(sse_line)
-            if parsed and parsed.get("type") != "turn_usage":
+            if parsed and run.observe_response(parsed) is not None:
                 last_response = parsed
             yield sse_line
 
@@ -2141,18 +2141,15 @@ async def post_console_chat_task(
         finalize_started = False
         try:
             await run.wait()
-            response = last_response or {}
-            outcome = response_outcome(
-                response.get("object", "response"),
-                response.get("status"),
-                response.get("error"),
-            )
-            if run.outcome == "cancelled" or outcome == "cancelled":
+            if run.outcome == "cancelled":
                 raise asyncio.CancelledError
             if run.error is not None:
                 raise run.error
-            if outcome == "failed":
-                await _fail(response.get("error"))
+            if last_response is None:
+                await _fail("Stream ended without a response terminal")
+                return
+            if run.outcome == "failed":
+                await _fail(last_response.get("error"))
                 return
 
             # Fork subagents: commit dirty worktree so branch tips are
@@ -2197,18 +2194,7 @@ async def post_console_chat_task(
             # cancel the terminal write below.
             if guard_task is not None and not guard_task.done():
                 guard_task.cancel()
-            if last_response is not None:
-                result = {
-                    "status": "completed",
-                    "session_id": session_id,
-                    **last_response,
-                }
-            else:
-                result = {
-                    "status": "completed",
-                    "session_id": session_id,
-                    "output": [],
-                }
+            result = {"session_id": session_id, **last_response}
             await _finalize_background_task(
                 task_id,
                 task_store.STATE_COMPLETED,

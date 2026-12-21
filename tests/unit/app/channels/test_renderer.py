@@ -969,7 +969,7 @@ async def test_native_reply_failure_preserves_completed_run(
     request = AgentRequest(session_id="one", user_id="alice")
     run = SessionRegistry().start_if_idle(
         "one",
-        RunRequest(request, channel.stream_one),
+        RunRequest(request, channel.stream_one, owner=object()),
     )
     await asyncio.wait_for(run.wait(), 3)
     assert run.outcome == "completed"
@@ -1035,7 +1035,7 @@ async def test_stop_during_delivery_keeps_completed_facts_and_attachment(
     registry = SessionRegistry()
     run = registry.start_if_idle(
         "one",
-        RunRequest(request, channel.stream_one),
+        RunRequest(request, channel.stream_one, owner=object()),
     )
     try:
         async with asyncio.timeout(3):

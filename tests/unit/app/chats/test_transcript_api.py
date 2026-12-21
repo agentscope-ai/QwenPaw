@@ -30,6 +30,7 @@ from qwenpaw.app.chats.api import (
     get_chat_user_message_text,
     recover_pending_forks,
 )
+from qwenpaw.app.multi_agent_manager import MultiAgentManager
 from qwenpaw.app.sessions import SessionRegistry
 from qwenpaw.app.sessions.registry import RunUnavailableError
 from qwenpaw.app.workspace.workspace import Workspace
@@ -1273,6 +1274,7 @@ async def test_fork_cancellation_waits_for_consistent_finish(
         create_chat=AsyncMock(side_effect=create_chat),
     )
     workspace = SimpleNamespace(
+        stop=AsyncMock(),
         transcript_store=store,
         session=SimpleNamespace(ensure_legacy_migrated=AsyncMock()),
         config=SimpleNamespace(backend="qwenpaw"),
@@ -1287,14 +1289,28 @@ async def test_fork_cancellation_waits_for_consistent_finish(
             workspace,
         ),
     )
-    await asyncio.wait_for(reached.wait(), 5)
-    task.cancel()
-    release_thread.set()
-    release_async.set()
+    host = MultiAgentManager()
+    try:
+        async with asyncio.timeout(5):
+            await reached.wait()
+            await host._graceful_stop_old_instance(workspace, "agent")
+            workspace.stop.assert_not_awaited()
+            replacement = SimpleNamespace(sessions=workspace.sessions)
+            assert not await replacement.sessions.snapshot_active_tasks(
+                owner=replacement,
+                drain=True,
+            )
+    finally:
+        task.cancel()
+        release_thread.set()
+        release_async.set()
+        async with asyncio.timeout(5):
+            await asyncio.gather(task, return_exceptions=True)
+            await asyncio.gather(*host._cleanup_tasks)
 
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
+    assert task.cancelled()
+    workspace.stop.assert_awaited_once_with(final=False)
+    assert not await workspace.sessions.snapshot_active_tasks()
     manager.create_chat.assert_awaited_once()
     created = manager.create_chat.await_args.args[0]
     assert created.meta == {"keep": "value"}
@@ -1434,6 +1450,7 @@ async def test_native_fork_registration_failure_keeps_provider_owner() -> None:
             )
 
     backend_call.assert_awaited_once()
+    assert not await workspace.sessions.snapshot_active_tasks()
     store.record_provider_fact.assert_called_once()
     assert (
         store.record_provider_fact.call_args.kwargs["data"][
@@ -1520,6 +1537,13 @@ async def test_concurrent_native_forks_keep_live_local_copy(
             )
             await asyncio.wait({tasks[1]}, timeout=0.2)
             assert workspace.sessions.native_fork_lock.locked()
+            active = await workspace.sessions.snapshot_active_tasks(
+                owner=workspace,
+                drain=True,
+            )
+            # Native fork shields its writer from cancellation of the caller.
+            (writer,) = active.values()
+            assert not writer.done()
             assert not tasks[1].done()
             live_copy = (
                 tmp_path / "transcripts" / (children[0].storage_id + ".db")
@@ -1533,6 +1557,8 @@ async def test_concurrent_native_forks_keep_live_local_copy(
                 assert isinstance(results[0], ChatSpec)
             assert isinstance(results[1], ChatSpec)
             assert call.await_count == 2
+            assert writer.done() and not writer.cancelled()
+            assert not await workspace.sessions.snapshot_active_tasks()
             assert not store.pending_forks()
             for child in children:
                 assert await manager.get_chat(child.id) is not None

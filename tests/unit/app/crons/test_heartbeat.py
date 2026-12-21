@@ -198,9 +198,16 @@ async def test_heartbeat_cancellation_clears_only_its_own_usage(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_heartbeat_inbox_reports_terminal_failure(monkeypatch):
+@pytest.mark.parametrize("incomplete", [False, True])
+async def test_heartbeat_inbox_reports_terminal_failure(
+    monkeypatch,
+    incomplete,
+):
     async def stream(request):
         assert request.request_context["source"] == "heartbeat"
+        if incomplete:
+            yield Event(object="message", status=RunStatus.InProgress)
+            return
         yield Event(
             object="response",
             status=RunStatus.Failed,
@@ -225,7 +232,12 @@ async def test_heartbeat_inbox_reports_terminal_failure(monkeypatch):
     ):
         monkeypatch.setattr(f"qwenpaw.app.crons.heartbeat.{name}", mock)
 
-    with pytest.raises(RuntimeError, match="heartbeat model failed"):
+    expected = (
+        "without a response terminal"
+        if incomplete
+        else "heartbeat model failed"
+    )
+    with pytest.raises(RuntimeError, match=expected):
         await run_heartbeat_once(
             workspace=workspace,
             channel_manager=AsyncMock(),

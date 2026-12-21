@@ -24,7 +24,11 @@ from qwenpaw.constant import DEFAULT_STREAM_TASK_TIMEOUT_SECONDS
 from qwenpaw.tool_calls import CancelReason
 from qwenpaw.utils.timeout import parse_positive_timeout_seconds
 
-from .console_task_support import chat_task_body, create_task_app
+from .console_task_support import (
+    COMPLETED_SSE,
+    chat_task_body,
+    create_task_app,
+)
 
 pytestmark = pytest.mark.usefixtures("isolated_task_store")
 
@@ -251,12 +255,8 @@ async def test_chat_task_is_tracked_and_reconnectable(
         yield message_sse
         buffered.set()
         await release.wait()
-        from qwenpaw.app.sessions.runtime import current_run
-        from qwenpaw.schemas import Event, RunStatus
-
-        terminal = Event(object="response", status=RunStatus.Completed)
-        current_run.get().observe_response(terminal)
-        yield f"data: {terminal.model_dump_json()}\n\n"
+        yield COMPLETED_SSE
+        yield 'data: {"type":"private_reply","status":"failed"}\n\n'
 
     console_workspace.console_channel.stream_one = _controlled_stream
 
@@ -288,7 +288,8 @@ async def test_chat_task_is_tracked_and_reconnectable(
 
     record = await task_store.get_task(task_id)
     assert record["state"] == task_store.STATE_COMPLETED
-    assert (record.get("result") or {}).get("status") == "completed"
+    assert record["result"]["status"] == "completed"
+    assert record["result"]["object"] == "response"
     assert await console_workspace.sessions.get_status("chat-1") == "idle"
     console_workspace.chat_manager.mark_chat_finished.assert_awaited_once()
 
@@ -307,7 +308,7 @@ async def test_chat_task_rejects_duplicate_active_run(
         invocation_count += 1
         entered.set()
         await release.wait()
-        yield 'data: {"type":"message","output":[]}\n\n'
+        yield COMPLETED_SSE
 
     console_workspace.console_channel.stream_one = _controlled_stream
 
@@ -523,10 +524,9 @@ async def test_chat_task_completion_persist_failure_degrades_to_failed(
     monkeypatch,
 ):
     """A failed terminal write must not leave the task stuck in running."""
-    message_sse = 'data: {"type":"message","output":[]}\n\n'
 
     async def _controlled_stream(_payload):
-        yield message_sse
+        yield COMPLETED_SSE
 
     console_workspace.console_channel.stream_one = _controlled_stream
 
@@ -594,17 +594,24 @@ async def test_store_failure_releases_run_without_executing_task(
     assert console_workspace.sessions.active_run("chat-1") is None
 
 
-@pytest.mark.parametrize("wire_failure", [False, True])
+@pytest.mark.parametrize(
+    "failure",
+    ["exception", "wire", "empty", "incomplete"],
+)
 async def test_chat_task_preserves_tracked_producer_failure(
-    wire_failure,
+    failure,
     app,
     console_workspace,
 ):
-    """Tracker's generic SSE error must not hide the polling failure."""
+    """Polling must distinguish a missing response from a producer error."""
 
     async def _failing_stream(_payload):
+        if failure == "empty":
+            return
         yield 'data: {"type":"heartbeat"}\n\n'
-        if wire_failure:
+        if failure == "incomplete":
+            yield 'data: {"object":"message","status":"completed"}\n\n'
+        elif failure == "wire":
             yield 'data: {"object":"response","status":"failed","error":{"message":"subagent failed"}}\n\n'
         else:
             raise RuntimeError("subagent failed")
@@ -630,4 +637,7 @@ async def test_chat_task_preserves_tracked_producer_failure(
     assert record["state"] == task_store.STATE_FAILED
     assert (record.get("result") or {}).get("status") == "failed"
     error = (record.get("result") or {}).get("error") or {}
-    assert error == {"message": "subagent failed"}
+    if failure in {"empty", "incomplete"}:
+        assert "without a response terminal" in error["message"]
+    else:
+        assert error == {"message": "subagent failed"}

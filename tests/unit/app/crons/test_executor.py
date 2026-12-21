@@ -23,7 +23,14 @@ class _Workspace:
     def __init__(self, events=None) -> None:
         self.sessions = SessionRegistry()
         self.events_consumed = 0
-        self.events = events if events is not None else ("first", "second")
+        self.events = (
+            events
+            if events is not None
+            else (
+                Event(object="message", status=RunStatus.InProgress),
+                Event(object="response", status=RunStatus.Completed),
+            )
+        )
         self.requests = []
 
     async def stream_query(self, request):
@@ -92,6 +99,22 @@ async def test_agent_job_still_delivers_by_default(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status",
+    [None, RunStatus.InProgress, RunStatus.Completed],
+)
+async def test_missing_response_cannot_finish_agent_job(monkeypatch, status):
+    events = [] if status is None else [Event(object="message", status=status)]
+    workspace = _Workspace(events)
+    finalize = _patch_trace_storage(monkeypatch)
+    executor = CronExecutor(workspace=workspace, channel_manager=AsyncMock())
+    with pytest.raises(RuntimeError, match="without a response terminal"):
+        await executor.execute(make_cron_job_spec(job_id="incomplete"))
+    assert finalize.await_args.kwargs["status"] == "error"
+    assert not await workspace.sessions.has_active_tasks()
+
+
+@pytest.mark.asyncio
 async def test_final_mode_delivers_only_last_completed_message(monkeypatch):
     first = Event(
         object="message",
@@ -104,7 +127,14 @@ async def test_final_mode_delivers_only_last_completed_message(monkeypatch):
         status=RunStatus.Completed,
         data={"text": "final"},
     )
-    workspace = _Workspace([first, progress, final])
+    workspace = _Workspace(
+        [
+            first,
+            progress,
+            final,
+            Event(object="response", status=RunStatus.Completed),
+        ],
+    )
     channel_manager = AsyncMock()
     job = make_cron_job_spec(job_id="final-job")
     job.dispatch = DispatchSpec(
@@ -119,7 +149,7 @@ async def test_final_mode_delivers_only_last_completed_message(monkeypatch):
         channel_manager=channel_manager,
     ).execute(job)
 
-    assert workspace.events_consumed == 3
+    assert workspace.events_consumed == 4
     channel_manager.send_event.assert_awaited_once()
     assert channel_manager.send_event.await_args.kwargs["event"] is final
     assert result["delivery_status"] == "success"
@@ -128,7 +158,9 @@ async def test_final_mode_delivers_only_last_completed_message(monkeypatch):
 @pytest.mark.asyncio
 async def test_final_mode_reports_delivery_failure(monkeypatch):
     final = Event(object="message", status=RunStatus.Completed)
-    workspace = _Workspace([final])
+    workspace = _Workspace(
+        [final, Event(object="response", status=RunStatus.Completed)],
+    )
     channel_manager = AsyncMock()
     channel_manager.send_event.side_effect = RuntimeError("channel down")
     job = make_cron_job_spec(job_id="final-failure-job")
@@ -152,7 +184,9 @@ async def test_final_mode_reports_delivery_failure(monkeypatch):
 @pytest.mark.asyncio
 async def test_final_mode_no_completed_message_returns_no_content(monkeypatch):
     progress = Event(object="message", status=RunStatus.InProgress)
-    workspace = _Workspace([progress])
+    workspace = _Workspace(
+        [progress, Event(object="response", status=RunStatus.Completed)],
+    )
     channel_manager = AsyncMock()
     job = make_cron_job_spec(job_id="final-empty-job")
     job.dispatch = DispatchSpec(
@@ -167,7 +201,7 @@ async def test_final_mode_no_completed_message_returns_no_content(monkeypatch):
         channel_manager=channel_manager,
     ).execute(job)
 
-    assert workspace.events_consumed == 1
+    assert workspace.events_consumed == 2
     channel_manager.send_event.assert_not_awaited()
     assert result["delivery_status"] == "no_content"
 
@@ -332,6 +366,7 @@ async def test_agent_run_is_tracked_by_chat_id_and_can_stop(
     assert await workspace.sessions.get_status("cron-chat") == "idle"
     workspace.chat_manager.mark_chat_finished.assert_not_awaited()
     finalize.assert_awaited_once()
+    assert finalize.await_args.kwargs["status"] == "cancelled"
 
 
 @pytest.mark.asyncio

@@ -4,7 +4,7 @@
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, sentinel
 
 import pytest
 
@@ -376,6 +376,7 @@ async def test_idle_inject_owns_no_execution_slot_and_settles_on_cleanup(
     sessions.start_background_task(
         "occupied",
         lambda: asyncio.create_task(release.wait()),
+        owner=sentinel.workspace,
     )
     try:
         notice = build_notice(chat.id, "control")
@@ -507,6 +508,7 @@ async def test_retries_and_revoked_followup_are_scoped_to_one_input():
         work = RunRequest(
             text,
             stream,
+            owner=sentinel.workspace,
             envelope=envelope,
             reauthorize=AsyncMock(return_value=allowed),
         )
@@ -676,7 +678,13 @@ async def test_receipt_window_starts_when_the_session_releases_an_input():
 
     async def submit(envelope, text):
         receipt, _ = await sessions.admit(
-            RunRequest(text, stream, channel_id="console", envelope=envelope),
+            RunRequest(
+                text,
+                stream,
+                owner=sentinel.workspace,
+                channel_id="console",
+                envelope=envelope,
+            ),
         )
         return receipt
 
@@ -776,6 +784,7 @@ async def test_closing_chat_releases_sibling_routes_after_cancelled_cleanup(
                 RunRequest(
                     None,
                     stream,
+                    owner=sentinel.workspace,
                     envelope=envelope,
                     discard=discard,
                     reserve_input=input_capacity.reserve_channel_input,
@@ -800,10 +809,20 @@ async def test_admitted_followup_runs_after_previous_response_fails():
             yield DONE
 
     first, _ = await sessions.admit(
-        RunRequest("A", stream, envelope=user_input("one", "A")),
+        RunRequest(
+            "A",
+            stream,
+            owner=sentinel.workspace,
+            envelope=user_input("one", "A"),
+        ),
     )
     followup, _ = await sessions.admit(
-        RunRequest("B", stream, envelope=user_input("one", "B")),
+        RunRequest(
+            "B",
+            stream,
+            owner=sentinel.workspace,
+            envelope=user_input("one", "B"),
+        ),
     )
     assert followup.disposition == "followup_queued"
     assert await sessions.wait_all_done(1)
@@ -824,7 +843,12 @@ async def test_run_capacity_applies_only_when_configured(limit, submitted):
 
     async def submit(index):
         receipt, _ = await sessions.admit(
-            RunRequest(None, stream, envelope=user_input(str(index), "A")),
+            RunRequest(
+                None,
+                stream,
+                owner=sentinel.workspace,
+                envelope=user_input(str(index), "A"),
+            ),
         )
         return receipt
 
@@ -862,7 +886,12 @@ async def test_stale_native_stop_at_capacity_cannot_stop_the_next_run():
             envelope.intent = "stop"
             envelope.expected_run_id = target
         receipt, _ = await sessions.admit(
-            RunRequest(None, stream, envelope=envelope),
+            RunRequest(
+                None,
+                stream,
+                owner=sentinel.workspace,
+                envelope=envelope,
+            ),
         )
         return receipt
 
@@ -903,7 +932,12 @@ async def test_backlog_overflow_detaches_reader_without_stopping_run():
 
     async with asyncio.timeout(3):
         receipt, queue = await sessions.admit(
-            RunRequest(None, stream, envelope=user_input("chat", "A")),
+            RunRequest(
+                None,
+                stream,
+                owner=sentinel.workspace,
+                envelope=user_input("chat", "A"),
+            ),
             subscribe=True,
         )
         try:
@@ -934,6 +968,7 @@ async def test_default_admission_accepts_more_than_1024_pending_inputs():
                 RunRequest(
                     None,
                     stream,
+                    owner=sentinel.workspace,
                     envelope=user_input("chat", str(index)),
                 ),
             )
@@ -1020,7 +1055,13 @@ async def test_other_principal_or_reply_target_cannot_interrupt(change):
         envelope.intent = intent
         envelope.expected_run_id = target
         receipt, _ = await sessions.admit(
-            RunRequest(request, stream, envelope=envelope, steering=True),
+            RunRequest(
+                request,
+                stream,
+                owner=sentinel.workspace,
+                envelope=envelope,
+                steering=True,
+            ),
         )
         return receipt
 

@@ -129,7 +129,7 @@ async def test_delete_chat_stops_a_live_run():
 
     assert tracker.start_if_idle(
         "chat-live",
-        RunRequest(None, stream),
+        RunRequest(None, stream, owner=object()),
     )
     assert (await tracker.get_global_status())["running_task_count"] == 1
 

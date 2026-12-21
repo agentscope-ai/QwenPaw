@@ -1681,7 +1681,7 @@ async def test_delayed_markdown_rechecks_each_fragment_at_flush(
     from qwenpaw.app.sessions.runtime import AgentRun, RunRequest, current_run
     from qwenpaw.channel_protocol.response_policy import ResponsePolicy
 
-    run = AgentRun(RunRequest(None, None), None)
+    run = AgentRun(RunRequest(None, None, owner=object()), None)
     handle = "original"
     meta = {
         "response_handle": handle,
@@ -1749,7 +1749,7 @@ async def test_interrupt_while_pinning_media_sends_only_attachment(
     from qwenpaw.app.channels.base import ReplyText, native_reply_text
     from qwenpaw.app.sessions.runtime import AgentRun, RunRequest
 
-    run = AgentRun(RunRequest(None, None), None)
+    run = AgentRun(RunRequest(None, None, owner=object()), None)
     pinned, release = asyncio.Event(), asyncio.Event()
     pins = set()
     sent = []

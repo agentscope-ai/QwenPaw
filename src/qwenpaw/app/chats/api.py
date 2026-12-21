@@ -1713,6 +1713,7 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
         async with workspace.sessions.session_execution(
             identity,
             can_start_fork,
+            owner=workspace,
         ):
             return await run_async_to_completion(complete_fork())
     except RunUnavailableError as exc:

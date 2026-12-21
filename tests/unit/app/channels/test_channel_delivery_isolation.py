@@ -431,6 +431,7 @@ async def test_stream_delivery_error_keeps_runtime_exhausted_and_commits_usage(
             RunRequest(
                 _make_request(),
                 channel.stream_one,
+                owner=object(),
                 finished=mark_finished,
             ),
         )

@@ -41,15 +41,21 @@ async def test_background_task_tracks_until_completion_and_detaches():
     registry = SessionRegistry()
     release = asyncio.Event()
     start = Mock(side_effect=lambda: asyncio.create_task(release.wait()))
-    task = registry.start_background_task("workflow:report", start)
+    owner = object()
+    task = registry.start_background_task("workflow:report", start, owner)
     try:
         assert (await registry.get_global_status())["last_run_at"] is not None
-        assert await registry.snapshot_active_tasks() == {
+        assert not await registry.snapshot_active_tasks(owner=object())
+        assert await registry.snapshot_active_tasks(owner=owner) == {
             "workflow:report": task,
         }
         assert await registry.has_active_tasks_excluding(task) is False
         with pytest.raises(ValueError, match="already tracked"):
-            registry.start_background_task("workflow:report", start)
+            registry.start_background_task(
+                "workflow:report",
+                start,
+                owner=object(),
+            )
         start.assert_called_once_with()
         queue = await registry.attach("workflow:report")
         release.set()
@@ -92,7 +98,7 @@ async def test_has_active_tasks_excluding_uses_task_identity():
 
     queue = registry.start_if_idle(
         "tracked-producer",
-        RunRequest(None, producer),
+        RunRequest(None, producer, owner=object()),
     ).events.subscribe()
     await asyncio.wait_for(started.wait(), timeout=1)
 
@@ -113,7 +119,7 @@ async def test_streams_events_and_releases_finished_execution():
 
     run = registry.start_if_idle(
         "run-1",
-        RunRequest(None, _make_stream(events)),
+        RunRequest(None, _make_stream(events), owner=object()),
     )
     assert run is not None
     queue = run.events.subscribe()
@@ -136,7 +142,10 @@ async def test_same_chat_starts_one_producer_for_concurrent_callers():
     producer = Mock(wraps=stream)
 
     async def start():
-        return registry.start_if_idle("chat", RunRequest(None, producer))
+        return registry.start_if_idle(
+            "chat",
+            RunRequest(None, producer, owner=object()),
+        )
 
     try:
         runs = await asyncio.gather(start(), start(), start())
@@ -152,7 +161,7 @@ async def test_failed_task_creation_leaves_the_chat_available(monkeypatch):
     from qwenpaw.app.sessions import registry as registry_module
 
     registry = SessionRegistry()
-    work = RunRequest(None, _make_stream(["data: done\n\n"]))
+    work = RunRequest(None, _make_stream(["data: done\n\n"]), owner=object())
     with monkeypatch.context() as patch:
         patch.setattr(
             registry_module,
@@ -193,7 +202,7 @@ async def test_closing_a_replaced_direct_stream_keeps_its_successor_running():
             assert await registry.request_stop("chat")
             successor = registry.start_if_idle(
                 "chat",
-                RunRequest(None, stream),
+                RunRequest(None, stream, owner=object()),
             )
             await direct.aclose()
             assert successor is registry.active_run("chat")
@@ -262,7 +271,10 @@ async def test_waiting_direct_request_does_not_reopen_deleted_chat():
         pytest.fail("A request waiting on a deleted chat started executing")
         yield
 
-    registry.start_if_idle("original-chat", RunRequest(None, active))
+    registry.start_if_idle(
+        "original-chat",
+        RunRequest(None, active, owner=object()),
+    )
     direct = registry.stream_direct(workspace, request, unexpected, ready)
     waiting = asyncio.create_task(anext(direct))
     try:
@@ -328,7 +340,7 @@ async def test_completed_replay_can_expire_immediately():
     event = "data: done\n\n"
     run = registry.start_if_idle(
         "chat",
-        RunRequest(None, _make_stream([event])),
+        RunRequest(None, _make_stream([event]), owner=object()),
     )
     live = run.events.subscribe()
     assert await _drain(live, 2) == [event, None]
@@ -342,7 +354,7 @@ async def test_completed_replay_expires_by_age_and_completion_order(
         reconnect_grace_seconds=60,
         completed_run_max=1,
     )
-    work = RunRequest(None, _make_stream(["data: done\n\n"]))
+    work = RunRequest(None, _make_stream(["data: done\n\n"]), owner=object())
     for chat in ("first", "second"):
         registry.start_if_idle(chat, work)
         assert await registry.wait_all_done(1)
@@ -377,7 +389,12 @@ async def test_reports_completion_before_becoming_idle():
     terminal = f"data: {event.model_dump_json()}\n\n"
     queue = registry.start_if_idle(
         "run-with-callback",
-        RunRequest(None, _make_stream([event]), finished=on_finished),
+        RunRequest(
+            None,
+            _make_stream([event]),
+            owner=object(),
+            finished=on_finished,
+        ),
     ).events.subscribe()
     assert await asyncio.wait_for(queue.get(), timeout=1) == terminal
     assert await asyncio.wait_for(queue.get(), timeout=1) is None
@@ -422,6 +439,7 @@ async def test_completion_callback_requires_successful_response(
                     'data: {"object":"response","status":"completed"}\n\n',
                 ],
             ),
+            owner=object(),
             finished=callback,
         ),
     ).events.subscribe()
@@ -454,7 +472,7 @@ async def test_terminal_result_distinguishes_execution_and_delivery_failure(
 
     queue = registry.start_if_idle(
         "interrupted-test",
-        RunRequest(None, stream, finished=callback),
+        RunRequest(None, stream, owner=object(), finished=callback),
     ).events.subscribe()
     async for _ in queue.events():
         pass
@@ -478,7 +496,7 @@ async def test_client_disconnect_waits_for_actual_background_completion():
 
     queue = registry.start_if_idle(
         "detached-completion",
-        RunRequest(None, stream, finished=callback),
+        RunRequest(None, stream, owner=object(), finished=callback),
     ).events.subscribe()
     await asyncio.wait_for(started.wait(), timeout=1)
     queue.detach()
@@ -508,7 +526,7 @@ async def test_request_stop_cancels_live_run():
 
     assert registry.start_if_idle(
         "run-cancel",
-        RunRequest(None, stream),
+        RunRequest(None, stream, owner=object()),
     )
     try:
         async with asyncio.timeout(1):
@@ -535,7 +553,7 @@ async def test_producer_exception_emits_error_sse():
 
     queue = registry.start_if_idle(
         "run-error",
-        RunRequest(None, boom),
+        RunRequest(None, boom, owner=object()),
     ).events.subscribe()
 
     err = await asyncio.wait_for(queue.get(), timeout=1)
@@ -555,7 +573,10 @@ async def test_cancel_subscriber_leaves_producer_and_detaches():
         await release.wait()
         yield "data: done\n\n"
 
-    run = registry.start_if_idle("chat", RunRequest(None, producer))
+    run = registry.start_if_idle(
+        "chat",
+        RunRequest(None, producer, owner=object()),
+    )
     queue = await registry.attach("chat")
     reader = queue.events()
     try:
@@ -648,7 +669,7 @@ async def test_wait_all_done_times_out_when_task_runs():
 
     queue = registry.start_if_idle(
         "run-long",
-        RunRequest(None, producer),
+        RunRequest(None, producer, owner=object()),
     ).events.subscribe()
 
     try:
@@ -706,12 +727,12 @@ async def test_wait_tasks_done_ignores_runs_started_after_snapshot():
 
     old_queue = registry.start_if_idle(
         "run-old",
-        RunRequest(None, old_producer),
+        RunRequest(None, old_producer, owner=object()),
     ).events.subscribe()
     snapshot = await registry.snapshot_active_tasks()
     new_queue = registry.start_if_idle(
         "run-new",
-        RunRequest(None, new_producer),
+        RunRequest(None, new_producer, owner=object()),
     ).events.subscribe()
 
     release_old.set()
@@ -745,7 +766,7 @@ async def test_attach_appends_replay_end_marker_after_buffer():
 
     queue_a = registry.start_if_idle(
         "run-replay",
-        RunRequest(None, slow_stream),
+        RunRequest(None, slow_stream, owner=object()),
     ).events.subscribe()
     try:
         await asyncio.wait_for(started.wait(), timeout=1)
@@ -808,7 +829,10 @@ async def test_same_session_name_in_two_agents_keeps_each_runs_usage():
 
     async with asyncio.timeout(2):
         runs = [
-            SessionRegistry().start_if_idle("main", RunRequest(agent, stream))
+            SessionRegistry().start_if_idle(
+                "main",
+                RunRequest(agent, stream, owner=object()),
+            )
             for agent in ("first", "second")
         ]
         await asyncio.gather(*(run.wait() for run in runs))

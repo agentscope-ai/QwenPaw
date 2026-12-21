@@ -2001,7 +2001,10 @@ async def test_stopped_run_closes_qq_preview_without_a_model_final(
                 cancelled.set()
 
     registry = SessionRegistry()
-    run = registry.start_if_idle("one", RunRequest(request, execute))
+    run = registry.start_if_idle(
+        "one",
+        RunRequest(request, execute, owner=object()),
+    )
     try:
         async with asyncio.timeout(3):
             await pending.wait()

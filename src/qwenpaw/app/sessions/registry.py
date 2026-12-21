@@ -136,7 +136,7 @@ class SessionRegistry:
         self._last_start = self._last_finish = None
 
     @asynccontextmanager
-    async def session_execution(self, identity, can_start, *, owner=None):
+    async def session_execution(self, identity, can_start, owner: object):
         """Track all workspace writers, including callers outside channels."""
         identity = session_storage_identity(*identity)
         task = asyncio.current_task()
@@ -1166,7 +1166,7 @@ class SessionRegistry:
                 del self._receipts[key]
             self._settled_key_count -= len(expired)
 
-    def start_background_task(self, run_key, start, owner=None):
+    def start_background_task(self, run_key, start, owner: object):
         """Register an externally managed task until its resource cleanup ends."""
         if self.active_run(run_key):
             raise ValueError(f"Task is already tracked: {run_key}")

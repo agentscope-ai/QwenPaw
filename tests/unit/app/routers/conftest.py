@@ -18,6 +18,8 @@ from qwenpaw.app import task_artifacts, task_runtime, task_store
 from qwenpaw.app.channels.console.channel import ConsoleChannel
 from qwenpaw.app.sessions import SessionRegistry
 
+from .console_task_support import COMPLETED_SSE
+
 
 @pytest.fixture
 def workspace_mock() -> Any:
@@ -67,8 +69,7 @@ def console_workspace(workspace_mock, tmp_path, monkeypatch):
 
     async def _stream_one(_payload):
         # Complete immediately so TestClient does not leave hung tasks.
-        for _ in ():
-            yield ""
+        yield COMPLETED_SSE
 
     console_channel.stream_one = _stream_one
     workspace_mock.channel_manager.get_channel = AsyncMock(

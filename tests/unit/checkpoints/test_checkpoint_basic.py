@@ -446,12 +446,12 @@ async def test_control_restore_waits_for_active_agent(
 
     agent_queue = tracker.start_if_idle(
         "running-agent",
-        RunRequest(None, running_agent),
+        RunRequest(None, running_agent, owner=object()),
     ).events.subscribe()
     await asyncio.wait_for(agent_started.wait(), timeout=1)
     restore_queue = tracker.start_if_idle(
         "restore-command",
-        RunRequest(None, restore_command),
+        RunRequest(None, restore_command, owner=object()),
     ).events.subscribe()
     await asyncio.wait_for(restore_started.wait(), timeout=1)
     for _ in range(100):

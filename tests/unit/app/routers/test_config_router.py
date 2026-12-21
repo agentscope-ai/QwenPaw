@@ -55,8 +55,7 @@ from qwenpaw.exceptions import AgentConfigConflictError
 
 class _HeartbeatWorkspace:
     async def stream_query(self, _req):
-        for event in ():
-            yield event
+        yield SimpleNamespace(object="response", status="completed")
 
 
 def _root_transaction(config, calls=None):

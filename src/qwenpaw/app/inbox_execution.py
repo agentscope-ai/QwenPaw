@@ -12,7 +12,7 @@ from typing import Any
 from ..runtime import Runtime
 from ..runtime.turn_context import turn_usage_for
 from ..schemas import AgentResponse, Message, MessageType, RunStatus
-from .sessions import response_outcome
+from .sessions import stream_outcome
 
 _TOOL_CALLS = {
     MessageType.FUNCTION_CALL,
@@ -125,15 +125,12 @@ async def stream_inbox_query(workspace, request, trace=None, scheduled=False):
                     elif isinstance(event, AgentResponse):
                         for message in event.output:
                             trace.record(message)
-                event_error = getattr(event, "error", None)
-                terminal = response_outcome(
-                    getattr(event, "object", None),
-                    getattr(event, "status", None),
-                    event_error,
-                )
+                terminal = stream_outcome(event)
                 if terminal is not None:
-                    outcome, error = terminal, event_error
+                    outcome, error = terminal, getattr(event, "error", None)
                 yield event
+    if outcome is None:
+        raise RuntimeError("Stream ended without a response terminal")
     if outcome == "cancelled":
         raise asyncio.CancelledError
     if outcome == "failed":

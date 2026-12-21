@@ -24,7 +24,7 @@ from qwenpaw.config.config import (
     AgentMailPushConfig,
     AgentMailPushRule,
 )
-from qwenpaw.schemas import Message
+from qwenpaw.schemas import AgentResponse, Message
 from qwenpaw.app.mail.monitor import (
     MailMonitorService,
     build_wake_prompt,
@@ -161,7 +161,7 @@ class FakeWorkspace:
 
     async def stream_query(self, req):
         self.queries.append(req.model_dump(exclude_unset=True))
-        yield {"type": "done"}
+        yield AgentResponse(object="response", status="completed")
 
 
 class FakeWorkspaceWithOutput(FakeWorkspace):
@@ -175,6 +175,7 @@ class FakeWorkspaceWithOutput(FakeWorkspace):
         self.queries.append(req.model_dump(exclude_unset=True))
         for message in self.run_messages:
             yield Message.model_validate(message).completed()
+        yield AgentResponse(object="response", status="completed")
 
 
 def _mail_config(
@@ -1025,7 +1026,9 @@ async def test_rules_then_agent_wakes_when_no_rule_matches(
     assert recorder.events[1]["status"] == "success"
 
 
+@pytest.mark.parametrize("incomplete", [False, True])
 async def test_approved_wake_failure_is_visible_as_retryable(
+    incomplete,
     tmp_path,
     recorder,
 ):
@@ -1033,7 +1036,8 @@ async def test_approved_wake_failure_is_visible_as_retryable(
 
     async def _failed_query(_req):
         yield {"type": "started"}
-        raise RuntimeError("temporary failure")
+        if not incomplete:
+            raise RuntimeError("temporary failure")
 
     workspace.stream_query = _failed_query
     result = await wake_agent_for_mail(
@@ -1850,8 +1854,6 @@ async def test_approved_replay_stops_after_possible_side_effect(
     tmp_path,
     recorder,
 ):
-    from qwenpaw.schemas import AgentResponse
-
     service, workspace = _service(tmp_path, mode="rules_only")
     store = service._mail_acl_store
     store.add_pending(

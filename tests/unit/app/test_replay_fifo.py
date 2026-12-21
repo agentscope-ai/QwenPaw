@@ -199,7 +199,10 @@ async def test_subscription_boundary_excludes_future_db_completions(tmp_path):
         yield f"data: {item.model_dump_json()}\n\n"
 
     try:
-        sessions.start_if_idle("chat", RunRequest(None, stream))
+        sessions.start_if_idle(
+            "chat",
+            RunRequest(None, stream, owner=object()),
+        )
         await asyncio.wait_for(ready.wait(), 5)
         prefix, queue = await sessions.attach_materialized("chat")
         release.set()
@@ -231,7 +234,10 @@ async def test_reconnect_restores_completed_fifo(tmp_path):
             yield f"data: {item.model_dump_json()}\n\n"
 
     try:
-        sessions.start_if_idle("chat", RunRequest(None, stream))
+        sessions.start_if_idle(
+            "chat",
+            RunRequest(None, stream, owner=object()),
+        )
         await sessions.wait_all_done(timeout=5)
         prefix, queue = await sessions.attach_materialized("chat")
         events = [item async for item in queue.events(prefix)]

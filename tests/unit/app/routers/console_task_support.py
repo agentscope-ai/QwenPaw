@@ -7,6 +7,10 @@ from fastapi import FastAPI
 
 from qwenpaw.app.routers import console
 
+COMPLETED_SSE = (
+    'data: {"object":"response","status":"completed","output":[]}\n\n'
+)
+
 
 def create_task_app(manager) -> FastAPI:
     app = FastAPI()

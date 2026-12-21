@@ -7,6 +7,7 @@ import asyncio
 import logging
 import threading
 from collections import deque
+from collections.abc import Mapping
 from contextlib import aclosing
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -70,6 +71,16 @@ def response_outcome(object_type, status, error):
     return None
 
 
+def stream_outcome(event):
+    """Apply the same terminal rules to native events and decoded wire events."""
+    read = event.get if isinstance(event, Mapping) else partial(getattr, event)
+    return response_outcome(
+        read("object", None),
+        read("status", None),
+        read("error", None),
+    )
+
+
 @dataclass
 class InputCharge:
     """A producer's payload reservation and its shorter-lived waiting slot."""
@@ -117,7 +128,7 @@ class RunRequest:
 
     payload: Any
     stream: Callable[[Any], AsyncIterator[Any]] | None
-    owner: object | None = None
+    owner: object
     channel_id: str | None = None
     finished: Callable[[str, datetime], Awaitable[Any]] | None = None
     handoff_safe: bool = False
@@ -283,16 +294,13 @@ class AgentRun:
             self.request.payload._run_inbox = self.inbox
 
     def observe_response(self, event):
-        """Record the producer's terminal result before transport formatting."""
-        outcome = response_outcome(
-            getattr(event, "object", None),
-            getattr(event, "status", None),
-            getattr(event, "error", None),
-        )
+        """Record a terminal response and return its outcome, ignoring progress."""
+        outcome = stream_outcome(event)
         if outcome is not None:
             self.outcome = outcome
             if isinstance(event, AgentResponse):
                 self.final_answer = event.final_answer
+        return outcome
 
     def record_delivery_error(self, error):
         """Report this run's first native send failure independently of execution."""

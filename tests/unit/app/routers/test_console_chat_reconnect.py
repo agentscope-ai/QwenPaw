@@ -218,7 +218,7 @@ async def test_reconnect_with_active_run_replays_buffer_and_marker(
 
     assert tracker.start_if_idle(
         "chat-1",
-        RunRequest(None, slow_stream),
+        RunRequest(None, slow_stream, owner=object()),
     )
     await asyncio.wait_for(buffered.wait(), 2)
 
@@ -288,7 +288,10 @@ async def test_reconnect_with_active_run_replays_buffer_and_marker(
 
     async def attach_during_handover(*args):
         snapshot = await attach(*args)
-        assert tracker.start_if_idle("chat-1", RunRequest(None, slow_stream))
+        assert tracker.start_if_idle(
+            "chat-1",
+            RunRequest(None, slow_stream, owner=object()),
+        )
         return snapshot
 
     monkeypatch.setattr(tracker, "attach_materialized", attach_during_handover)
@@ -339,7 +342,10 @@ async def test_reconnect_returns_one_materialized_replay_snapshot(
         buffered.set()
         await release.wait()
 
-    run = tracker.start_if_idle("chat-1", RunRequest(None, slow_stream))
+    run = tracker.start_if_idle(
+        "chat-1",
+        RunRequest(None, slow_stream, owner=object()),
+    )
     assert run is not None
     await asyncio.wait_for(buffered.wait(), 2)
 
@@ -412,7 +418,7 @@ async def test_new_message_rejects_active_run(
 
     assert tracker.start_if_idle(
         "chat-1",
-        RunRequest(None, slow_stream),
+        RunRequest(None, slow_stream, owner=object()),
     )
     monkeypatch.setattr(
         console,

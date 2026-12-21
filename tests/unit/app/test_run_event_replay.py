@@ -77,7 +77,10 @@ async def test_live_and_reconnect_paths_preserve_fold_then_tail_order() -> None:
     sessions = SessionRegistry()
     stream_fn, reached, release = _gated_stream(events, 3)
 
-    run = sessions.start_if_idle("run-reconnect", RunRequest(None, stream_fn))
+    run = sessions.start_if_idle(
+        "run-reconnect",
+        RunRequest(None, stream_fn, owner=object()),
+    )
     live = run.events.subscribe()
     await asyncio.wait_for(reached.wait(), timeout=5)
 
@@ -107,7 +110,10 @@ async def test_materialized_attach_snapshots_prefix_before_live_tail() -> None:
     sessions = SessionRegistry()
     stream_fn, reached, release = _gated_stream(events, 3)
 
-    run = sessions.start_if_idle("run-snapshot", RunRequest(None, stream_fn))
+    run = sessions.start_if_idle(
+        "run-snapshot",
+        RunRequest(None, stream_fn, owner=object()),
+    )
     live = run.events.subscribe()
     await asyncio.wait_for(reached.wait(), timeout=5)
 
@@ -136,7 +142,10 @@ async def test_error_replays_after_completion() -> None:
         raise RuntimeError("boom")
 
     sessions = SessionRegistry()
-    run = sessions.start_if_idle("run-error", RunRequest(None, fail))
+    run = sessions.start_if_idle(
+        "run-error",
+        RunRequest(None, fail, owner=object()),
+    )
     live = run.events.subscribe()
     await asyncio.wait_for(reached.wait(), timeout=5)
     reconnect = await sessions.attach("run-error")

@@ -344,6 +344,7 @@ async def test_workflow_admission_and_cancellation_before_start(
         old = tracker.start_background_task(
             key,
             lambda: asyncio.create_task(release.wait()),
+            owner=object(),
         )
         try:
             await host._loader.registry.projector.project_workspace(workspace)

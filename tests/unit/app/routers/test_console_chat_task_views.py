@@ -25,7 +25,11 @@ from qwenpaw.app.channels.console.channel import ConsoleChannel
 from qwenpaw.constant import DEFAULT_STREAM_TASK_TIMEOUT_SECONDS
 from qwenpaw.schemas import AgentRequest
 
-from .console_task_support import chat_task_body, create_task_app
+from .console_task_support import (
+    COMPLETED_SSE,
+    chat_task_body,
+    create_task_app,
+)
 
 pytestmark = pytest.mark.usefixtures("isolated_task_store")
 
@@ -949,8 +953,7 @@ async def test_submit_uses_caller_scope_and_exposes_task_to_the_turn(
     async def _capture(payload):
         captured["payload"] = payload
         started.set()
-        for _ in ():
-            yield ""
+        yield COMPLETED_SSE
 
     console_workspace.console_channel.stream_one = _capture
     transport = ASGITransport(app=app)

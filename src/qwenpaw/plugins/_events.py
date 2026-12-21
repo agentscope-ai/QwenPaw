@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from contextlib import aclosing
 from types import MappingProxyType
 
-from ..app.sessions import response_outcome
+from ..app.sessions import stream_outcome
 from .errors import SDKError
 from .events import (
     ApprovalDisplay,
@@ -165,20 +165,6 @@ def approval_changed(pending):
         _log.exception("SDK approval snapshot failed")
 
 
-def _stream_outcome(item):
-    if isinstance(item, Mapping):
-        return response_outcome(
-            item.get("object"),
-            item.get("status"),
-            item.get("error"),
-        )
-    return response_outcome(
-        getattr(item, "object", None),
-        getattr(item, "status", None),
-        getattr(item, "error", None),
-    )
-
-
 def observe_stream(function):
     @functools.wraps(function)
     async def observed(workspace, request):
@@ -220,7 +206,7 @@ def observe_stream(function):
                     # Keep the outcome once observed, even across a gap
                     # between subscribers.
                     if identity is not None or _listeners:
-                        outcome = _stream_outcome(item) or outcome
+                        outcome = stream_outcome(item) or outcome
                     if _listeners:
                         try:
                             publish("run.updated", chat_event(item))
@@ -231,7 +217,7 @@ def observe_stream(function):
                     yield item
             # A listener may have joined after the final response was yielded.
             if _listeners and outcome is None:
-                outcome = _stream_outcome(item)
+                outcome = stream_outcome(item)
         except (asyncio.CancelledError, GeneratorExit):
             outcome, reason = "cancelled", "consumer cancelled or closed"
             raise

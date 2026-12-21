@@ -27,6 +27,8 @@ from qwenpaw.app.channels.console.channel import ConsoleChannel
 from qwenpaw.app.sessions import SessionRegistry
 from qwenpaw.app import task_runtime, task_store
 
+from .console_task_support import COMPLETED_SSE
+
 pytestmark = pytest.mark.usefixtures("isolated_task_store")
 
 
@@ -111,7 +113,7 @@ class _ConsoleChannel(ConsoleChannel):
         self,
         payload: dict[str, Any],
     ) -> AsyncGenerator[str, None]:
-        yield 'data: {"type":"message","output":[]}\n\n'
+        yield COMPLETED_SSE
 
 
 class _ChannelManager:

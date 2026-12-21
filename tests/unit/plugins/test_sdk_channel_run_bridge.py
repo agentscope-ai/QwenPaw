@@ -567,7 +567,7 @@ async def test_interrupt_while_sync_channel_send_waits_for_its_thread(
             worker.setattr(asyncio, "to_thread", to_thread)
             run = registry.start_if_idle(
                 "one",
-                RunRequest(request, channel.stream_one),
+                RunRequest(request, channel.stream_one, owner=object()),
             )
             try:
                 async with asyncio.timeout(WAIT_TIMEOUT):
@@ -669,7 +669,7 @@ async def test_interrupt_after_stream_final_handoff_sends_attachment_once(
         request = AgentRequest(session_id="one", user_id="alice")
         run = registry.start_if_idle(
             "one",
-            RunRequest(request, channel.stream_one),
+            RunRequest(request, channel.stream_one, owner=object()),
         )
         try:
             async with asyncio.timeout(WAIT_TIMEOUT):

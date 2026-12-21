@@ -1136,7 +1136,7 @@ async def test_precise_guard_timeout_resumes_cron() -> None:
 
     queue = workspace.sessions.start_if_idle(
         "running-agent",
-        RunRequest(None, running_agent),
+        RunRequest(None, running_agent, owner=object()),
     ).events.subscribe()
     guard = WorkspaceMutationGuard(workspace, timeout=0.01)
 

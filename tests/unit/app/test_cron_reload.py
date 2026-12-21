@@ -20,6 +20,7 @@ from qwenpaw.app.crons.repo.json_repo import JsonJobRepository
 from qwenpaw.app.multi_agent_manager import MultiAgentManager
 from qwenpaw.app.workspace import Workspace
 from qwenpaw.config.config import AgentProfileConfig
+from qwenpaw.schemas import Event, RunStatus
 from qwenpaw.app.workspace.service_manager import (
     ServiceDescriptor,
     ServiceManager,
@@ -201,7 +202,7 @@ async def test_reload_preserves_scheduled_run_until_history_saved(
     async def stream(_request):
         if blocked_stage == "model":
             await block()
-        yield SimpleNamespace(object="message", status="completed")
+        yield Event(object="response", status=RunStatus.Completed)
 
     old.stream_query = stream
     if blocked_stage == "delivery":
@@ -293,11 +294,11 @@ async def test_candidate_cannot_run_crons_before_commit(
 
     async def old_stream(_request):
         old_ran.set()
-        yield None
+        yield Event(object="response", status=RunStatus.Completed)
 
     async def new_stream(_request):
         new_ran.set()
-        yield None
+        yield Event(object="response", status=RunStatus.Completed)
 
     old.stream_query = old_stream
     new.stream_query = new_stream
@@ -398,7 +399,7 @@ async def test_consecutive_reloads_wait_only_for_each_outgoing_workspace(
         async def stream(_request):
             entered[index].set()
             await release[index].wait()
-            yield None
+            yield Event(object="response", status=RunStatus.Completed)
 
         return stream
 
@@ -496,7 +497,7 @@ async def test_shared_session_conflict_records_error(cron_workspace):
     async def stream(_request):
         entered.set()
         await release.wait()
-        yield None
+        yield Event(object="response", status=RunStatus.Completed)
 
     workspace.stream_query = stream
     jobs = [
@@ -606,7 +607,7 @@ async def test_shutdown_immediately_after_reload_drains_cancelled_history(
             await asyncio.Event().wait()
         finally:
             cancelled.set()
-        yield None
+        yield Event(object="response", status=RunStatus.Completed)
 
     old.stream_query = stream
     await repo.upsert_job(job)
@@ -707,7 +708,7 @@ async def test_manual_request_crossing_handoff_runs_on_new_workspace(
     async def stream(_request):
         running.set()
         await run_release.wait()
-        yield None
+        yield Event(object="response", status=RunStatus.Completed)
 
     new.stream_query = stream
     get_job = repo.get_job
@@ -758,12 +759,12 @@ async def test_manual_runs_across_reload_share_job_concurrency_limit(
     async def old_stream(_request):
         old_entered.set()
         await old_release.wait()
-        yield None
+        yield Event(object="response", status=RunStatus.Completed)
 
     async def new_stream(_request):
         new_entered.set()
         await new_release.wait()
-        yield None
+        yield Event(object="response", status=RunStatus.Completed)
 
     old.stream_query = old_stream
     new.stream_query = new_stream
@@ -855,7 +856,7 @@ async def test_scheduler_limits_survive_repeated_handoffs(
 
         async def stream(_request):
             await blocked(index)
-            yield None
+            yield Event(object="response", status=RunStatus.Completed)
 
         workspace.stream_query = stream
         if kind == "heartbeat":
@@ -968,8 +969,8 @@ async def test_retired_cron_delivers_through_replacement_channel_owner(
     entered, release = asyncio.Event(), asyncio.Event()
     yielded = asyncio.Event()
     handoff_entered, finish_handoff = asyncio.Event(), asyncio.Event()
-    event = SimpleNamespace(object="message", status="completed")
-    second_event = SimpleNamespace(object="message", status="completed")
+    message = Event(object="message", status=RunStatus.Completed)
+    response = Event(object="response", status=RunStatus.Completed)
     send_entered, finish_send = asyncio.Event(), asyncio.Event()
     candidate_prepared, second_release = asyncio.Event(), asyncio.Event()
 
@@ -984,10 +985,10 @@ async def test_retired_cron_delivers_through_replacement_channel_owner(
         entered.set()
         await release.wait()
         yielded.set()
-        yield event
         if handoff == "sending":
+            yield message
             await second_release.wait()
-            yield second_event
+        yield response
 
     # Exercise both the run owner and its nested session writer.
     old._stream_query = stream
@@ -1128,7 +1129,9 @@ async def test_retired_cron_delivers_through_replacement_channel_owner(
         )
         if handoff == "sending":
             old_transport.send_event.assert_awaited_once()
-            assert old_transport.send_event.await_args.kwargs["event"] is event
+            assert (
+                old_transport.send_event.await_args.kwargs["event"] is message
+            )
         else:
             old_transport.send_event.assert_not_awaited()
         if handoff == "cancel":
@@ -1157,7 +1160,7 @@ async def test_retired_cron_delivers_through_replacement_channel_owner(
         recipient.send_event.assert_awaited_once_with(
             user_id="u",
             session_id="s",
-            event=second_event if handoff == "sending" else event,
+            event=response,
             meta={
                 "suppress_console_push": True,
                 "session_id": "s",
