@@ -36,9 +36,10 @@ logger = logging.getLogger(__name__)
 
 def _load_genai() -> ModuleType:
     """Load the Gemini SDK only when a native operation needs it."""
-    from google import genai
+    import google.genai.errors
+    import google.genai.types
 
-    return genai
+    return google.genai
 
 
 def resolve_thinking_config(config: dict, parameters=None) -> dict:

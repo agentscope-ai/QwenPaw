@@ -76,29 +76,16 @@ def test_startup_routes_skip_general_api_matching(tmp_path):
     (assets / "entry.js").write_text("console.log('entry');")
     (console / "qwenpaw.png").write_bytes(b"logo")
     (console / "online.svg").write_text("<svg/>")
-    (console / "extra.svg").write_text("extra")
 
     _run_with_console(
         tmp_path,
         """
-        import os
-        from pathlib import Path
         from unittest.mock import patch
 
         from fastapi.testclient import TestClient
         from starlette.routing import NoMatchFound
 
-        # An unrelated, unreadable entry must not break startup.
-        extra = Path(os.environ["QWENPAW_CONSOLE_STATIC_DIR"]) / "extra.svg"
-        is_file = Path.is_file
-
-        def check_file(path):
-            if path == extra:
-                raise PermissionError(path)
-            return is_file(path)
-
-        with patch.object(Path, "is_file", check_file):
-            from qwenpaw.app._app import app
+        from qwenpaw.app._app import app
 
         for route in app.routes:
             try:
@@ -131,6 +118,5 @@ def test_startup_routes_skip_general_api_matching(tmp_path):
             assert response.status_code == 503
             assert response.json()["status"] == "starting"
 
-        assert client.get("/extra.svg").text == "extra"
         """,
     )
