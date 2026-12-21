@@ -244,6 +244,7 @@ def test_create_agent_api_client_accepts_recorded_ipv6_host(
     monkeypatch,
     base_path,
 ):
+    monkeypatch.setattr("qwenpaw.app.base_path._server_base_path", None)
     monkeypatch.setattr(agent_management, "read_runtime_api", lambda: None)
     monkeypatch.setattr(
         agent_management,
