@@ -33,18 +33,26 @@ export function QuickAddModelModal({
   const configuredProviders = providers.filter(getIsConfigured);
 
   const handleAdd = async () => {
+    console.log("QAM_ENTER");
     try {
       const values = await form.validateFields();
+      console.log(
+        "QAM_VALUES",
+        JSON.stringify(values),
+        "spid=" + String(selectedProviderId),
+      );
       const id = (values.id ?? "").trim();
       const name = values.name?.trim() || id;
 
       if (!selectedProviderId) {
+        console.log("QAM_NO_PROVIDER");
         message.error(t("models.quickAddNoProvider"));
         return;
       }
 
       // Backend also rejects whitespace-only IDs; guard here for a snappy UX.
       if (!id) {
+        console.log("QAM_NO_ID");
         message.error(t("models.modelIdRequired"));
         return;
       }
@@ -60,6 +68,7 @@ export function QuickAddModelModal({
         return;
       }
 
+      console.log("QAM_BEFORE_ADD", selectedProviderId, id, name);
       setSaving(true);
       await api.addModel(selectedProviderId, { id, name });
       message.success(t("models.quickAddSaved", { name }));
