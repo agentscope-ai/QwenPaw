@@ -1,0 +1,5 @@
+# 字体二进制（*.ttf / *.TTF / *.otf / *.ttc）在本分支是**有意提交**的：
+# deploy/fonts/ 下的字体文件全部入库，clone 后即可构建 deploy/Dockerfile.offline。
+# 授权与分发范围见 deploy/fonts/README.md 的「授权提示」。
+#
+# 因此这里不再忽略字体文件；新增字体直接 `git add` 即可。
