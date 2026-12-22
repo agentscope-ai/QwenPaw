@@ -707,6 +707,24 @@ When `null`, uses the global default model. Can be configured in Console (Agent 
 
 ---
 
+#### `skill_models` — Choose a model for a skill command
+
+In the agent's workspace `agent.json`, map the installed skill directory name to an existing provider and model. For example, add this field to use a smaller model for `/summarize <text>`:
+
+```json
+{
+  "skill_models": {
+    "summarize": { "provider_id": "dashscope", "model": "qwen-plus" }
+  }
+}
+```
+
+The binding applies only to the turn that loads the enabled skill through a slash command with input. A request override or saved chat model takes precedence. Bare `/summarize` shows skill information. Automatic skill discovery and subsequent ordinary turns keep their usual model.
+
+Choose a provider you trust with this conversation's context. A disabled bound provider raises an error. A skill's own metadata cannot set the binding. Remove the entry to restore normal routing.
+
+---
+
 #### `approval_level` — Tool execution security level
 
 | Field            | Type   | Default  | Description                                                                                     |
