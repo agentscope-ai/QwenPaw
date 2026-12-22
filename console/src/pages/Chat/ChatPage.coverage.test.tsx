@@ -4155,16 +4155,91 @@ describe("ChatPage coverage", () => {
     );
   });
 
-  it("keeps IM supplements and edited drafts on their original channel", async () => {
+  function mockChannelChat() {
     const chatId = "11111111-1111-4111-8111-111111111112";
-    const identity = {
+    vi.mocked(sessionApi.getSessionIdentity).mockReturnValue({
       sessionId: "feishu:group",
       sdkSessionId: chatId,
       chatId,
       userId: "group",
       channel: "feishu",
-    };
-    vi.mocked(sessionApi.getSessionIdentity).mockReturnValue(identity);
+    });
+    return chatId;
+  }
+
+  it("recovers an IM turn completed entirely while offline", async () => {
+    const chatId = mockChannelChat();
+    mockGetChatStatus.mockResolvedValue({ status: "idle" });
+    renderWithProviders(<ChatPage />, { initialEntries: [`/chat/${chatId}`] });
+    await screen.findByTestId("chat-ui");
+    await act(async () => window.dispatchEvent(new Event("offline")));
+    expect(sessionApi.refreshSession).not.toHaveBeenCalled();
+    vi.mocked(sessionApi.refreshSession).mockResolvedValue({
+      id: chatId,
+      name: "Channel",
+      messages: [storedUser("missed")],
+    });
+    await act(async () => window.dispatchEvent(new Event("online")));
+    expect(mockSetSessionMessages).toHaveBeenCalledWith(
+      chatId,
+      expect.arrayContaining([storedUser("missed")]),
+    );
+    expect(mockRuntimeResume).not.toHaveBeenCalled();
+  });
+
+  it.each(["stop", "send now"])(
+    "does not %s against an unseen IM successor",
+    async (action) => {
+      const chatId = mockChannelChat();
+      renderQueuePanel = true;
+      mockHoldOwnershipLock.mockResolvedValue(undefined);
+      mockGetChatStatus.mockResolvedValue({ status: "running", run_id: "A" });
+      mockRuntimeGetActiveRun.mockResolvedValue(null);
+      const store = useMessageQueueStore.getState();
+      if (action === "send now")
+        store.enqueue(chatId, { text: "queued", channel: "feishu" });
+      renderWithProviders(<ChatPage />, {
+        initialEntries: [`/chat/${chatId}`],
+      });
+      await waitFor(() => expect(mockRuntimeResume).toHaveBeenCalledOnce());
+      mockRuntimeGetActiveRun.mockResolvedValue({
+        getState: () => "disconnected",
+      });
+      mockGetChatStatus.mockResolvedValue({ status: "running", run_id: "B" });
+      const next = {
+        id: chatId,
+        name: "Channel",
+        messages: [storedUser("B")],
+        generating: true,
+      };
+      let finish!: () => void;
+      vi.mocked(sessionApi.refreshSession).mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () => resolve(next);
+        }),
+      );
+      await act(async () => window.dispatchEvent(new Event("online")));
+      vi.mocked(chatApi.stopChat).mockResolvedValue({ stopped: false });
+      await act(async () => {
+        fireEvent.click(
+          action === "stop"
+            ? screen.getByRole("button", { name: "Stop generating" })
+            : sendNowButton("queued"),
+        );
+      });
+      expect(chatApi.stopChat).not.toHaveBeenCalledWith(chatId, "default", "B");
+      if (action === "send now") expect(store.getQueue(chatId)).toHaveLength(1);
+      await act(async () => finish());
+      await waitFor(() =>
+        expect(mockRuntimeResume).toHaveBeenCalledWith(
+          expect.objectContaining({ runId: "B" }),
+        ),
+      );
+    },
+  );
+
+  it("keeps IM supplements and edited drafts on their original channel", async () => {
+    const chatId = mockChannelChat();
     mockGetChatStatus.mockResolvedValue({ status: "running", run_id: "old" });
     renderQueuePanel = true;
     renderWithProviders(<ChatPage />, { initialEntries: [`/chat/${chatId}`] });

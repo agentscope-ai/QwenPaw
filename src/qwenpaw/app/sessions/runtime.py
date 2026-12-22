@@ -320,7 +320,7 @@ class AgentRun:
         )
 
     @property
-    def accepts_input_during_stop(self) -> bool:
+    def accepts_control_during_stop(self) -> bool:
         return self.continue_followups and not self.pause_console
 
     def begin_stop(self):
@@ -539,21 +539,19 @@ class SessionRuntime:
         if run is None and not work.passive:
             receipt.disposition = "started"
             return None
-        if run and (
-            start_only
-            or (
-                not work.passive
-                and (
-                    run.request.owner is not work.owner
-                    or (
-                        run.stopping
-                        and run.successor is None
-                        and not run.accepts_input_during_stop
-                    )
-                )
-            )
-        ):
+        if run and start_only:
             return "busy"
+        if run and not work.passive:
+            if run.request.owner is not work.owner:
+                return "busy"
+            if run.stopping and run.successor is None:
+                if not run.continue_followups:
+                    return "busy"
+                if run.pause_console and (
+                    work.channel_id == "console"
+                    or envelope.intent != "follow_up"
+                ):
+                    return "busy"
         compatible = run is not None and run.request.accepts_control_from(work)
         if envelope.intent == "interrupt":
             target = envelope.submitted_during_run_id
@@ -569,7 +567,7 @@ class SessionRuntime:
             successor = run.successor
             if compatible and (
                 not run.stopping
-                or (successor is None and run.accepts_input_during_stop)
+                or (successor is None and run.accepts_control_during_stop)
                 or (
                     successor is not None
                     and successor.accepts_control_from(work)

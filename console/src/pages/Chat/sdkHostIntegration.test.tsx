@@ -1561,6 +1561,12 @@ describe("ChatPage coverage", () => {
       const stop = capturedOptions.api.cancel(run);
 
       // A finished on the server. Its response headers are still in transit.
+      vi.mocked(sessionApi.refreshSession).mockResolvedValue({
+        id: "test-session",
+        name: "Successor",
+        messages: [{ id: "B", role: "user", cards: [] }],
+        generating: true,
+      });
       mockGetChatStatus.mockResolvedValue({ status: "running", run_id: "B" });
       await act(async () => window.dispatchEvent(new Event("online")));
       // A new POST owns the sender until its headers arrive. A reconnect

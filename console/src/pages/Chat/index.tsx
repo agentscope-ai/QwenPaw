@@ -2039,10 +2039,7 @@ export default function ChatPage() {
         queueVisit,
       );
       let disconnectedWriter: PendingHistoryWriter | undefined;
-      if (
-        syncState.handoffRunId &&
-        syncState.handoffRunId === syncState.runId
-      ) {
+      if (!requireIdle && syncState.handoffRunId) {
         disconnectedWriter = candidate;
       } else if (requireIdle && candidate) {
         const activeRun = await chatRef.current?.execution.getActiveRun(
@@ -2077,6 +2074,7 @@ export default function ChatPage() {
       );
       return Boolean(applied && (!requireIdle || !hasPendingLiveTurn(applied)));
     };
+    let refreshIdle = false;
     const syncRun = async () => {
       if (
         inFlight ||
@@ -2112,10 +2110,12 @@ export default function ChatPage() {
             syncState.resumeAttempted = false;
             syncState.recovery = { attempts: 0, notified: false };
           }
-          syncState.runId = runStatus.run_id ?? null;
           const handoff = Boolean(
             runStatus.run_id && runStatus.run_id === syncState.handoffRunId,
           );
+          // Stop and Send Now must still target the displayed turn until
+          // the successor's history has replaced it.
+          if (!handoff) syncState.runId = runStatus.run_id ?? null;
           const firstRunningObservation = !syncState.sawRunning;
           const execution = chatRef.current?.execution;
           const activeRun = await execution?.getActiveRun(queueSessionId);
@@ -2149,6 +2149,7 @@ export default function ChatPage() {
             if (!(await refreshMessages(requestRevision))) return;
           }
           if (!isCurrent(requestRevision)) return;
+          if (handoff) syncState.runId = runStatus.run_id!;
           syncState.sawRunning = true;
           syncState.resumeAttempted = true;
           const recovery = syncState.recovery;
@@ -2174,11 +2175,12 @@ export default function ChatPage() {
         syncState.handoffRunId = null;
         syncState.runId = null;
         setRunningVisit(null);
-        if (!syncState.sawRunning) return;
+        if (!syncState.sawRunning && !refreshIdle) return;
         if (
           (await refreshMessages(requestRevision, { requireIdle: true })) &&
           isCurrent(requestRevision)
         ) {
+          refreshIdle = false;
           syncState.sawRunning = false;
           syncState.resumeAttempted = false;
           syncState.recovery = { attempts: 0, notified: false };
@@ -2231,8 +2233,11 @@ export default function ChatPage() {
       },
     );
 
-    const retryWhenVisible = () => {
-      if (!document.hidden) void syncRun();
+    const retryWhenVisible = (event?: Event) => {
+      // A channel turn can finish entirely while this page is away.
+      if (document.hidden) return;
+      if (event && replyChannel) refreshIdle = true;
+      void syncRun();
     };
     if (replyChannel) retryWhenVisible();
     const retryTimer = window.setInterval(
@@ -2242,13 +2247,13 @@ export default function ChatPage() {
     const observeOffline = () => {
       syncState.sawOffline = true;
     };
-    const retryWhenOnline = () => {
+    const retryWhenOnline = (event: Event) => {
       if (syncState.sawOffline) {
         syncState.sawOffline = false;
         syncState.recovery = { attempts: 0, notified: false };
         syncState.resumeAttempted = false;
       }
-      retryWhenVisible();
+      retryWhenVisible(event);
     };
     window.addEventListener("offline", observeOffline);
     window.addEventListener("online", retryWhenOnline);

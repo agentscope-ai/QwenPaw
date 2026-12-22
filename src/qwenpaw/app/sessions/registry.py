@@ -668,7 +668,7 @@ class SessionRegistry:
             if (
                 run.stopping
                 and not run.successor
-                and not run.accepts_input_during_stop
+                and not run.accepts_control_during_stop
             ):
                 return self.reject_targeted_input(envelope, "busy"), ()
             # No await since selection. Claim the exact request, including its route.
@@ -1226,7 +1226,7 @@ class SessionRegistry:
         ):
             return None
         run.begin_stop()
-        if pause_followups and run.accepts_input_during_stop:
+        if pause_followups and run.accepts_control_during_stop:
             run.pause_console = True
             if run.request.channel_id == "console":
                 self._stopped_console_runs[key, run.run_id] = None

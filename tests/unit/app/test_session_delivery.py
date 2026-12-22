@@ -708,7 +708,7 @@ async def test_parallel_chats_admit_independent_runs():
 @pytest.mark.parametrize(
     ("action", "web_status", "im_status", "expected"),
     [
-        ("console", "paused", "completed", ["A", "IM"]),
+        ("console", "paused", "completed", ["A", "IM", "Late"]),
         ("stop", "completed", "completed", ["A", "Web", "IM"]),
         ("stop_all", "completed", "cancelled", ["A", "Web"]),
         ("reload", "paused", "cancelled", ["A"]),
@@ -761,7 +761,29 @@ async def test_stop_preserves_independent_work_by_source(
                 current.run_id,
                 pause_followups=True,
             )
-            run.stop(CancelReason.USER)
+            if action == "console":
+                cleanup = asyncio.Event()
+
+                async def cancel_tools(**_):
+                    await cleanup.wait()
+
+                run.stop(CancelReason.USER, cancel_tools)
+                try:
+                    late, _ = await sessions.admit(
+                        work("im", "Late"),
+                        numbered=True,
+                    )
+                    steer, _ = await sessions.admit(
+                        work("im", "edit", "steer", current.run_id),
+                    )
+                finally:
+                    cleanup.set()
+                    await run.wait()
+                assert late.disposition == "followup_queued"
+                assert late.queue_number > im.queue_number
+                assert steer.disposition == "rejected"
+            else:
+                run.stop(CancelReason.USER)
             if action == "reload":
                 await sessions.stop_owned_runs(owner, CancelReason.SHUTDOWN)
             elif action == "delete":
