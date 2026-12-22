@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import os
+import stat
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -26,6 +27,53 @@ if TYPE_CHECKING:
     from agentscope.message import Msg, ToolResultBlock
 
 logger = logging.getLogger(__name__)
+
+
+def cleanup_expired_tool_results(
+    tool_results_dir: str,
+    retention_days: int = 5,
+) -> int:
+    """Delete tool-result files unreferenced for *retention_days*.
+
+    Modification time records the latest publication or archive reuse. As
+    documented by ``offload_retention_days``, expiry is independent of Scroll
+    history retention; active-session references are not scanned and may
+    outlive the artifact. A non-positive window retains everything.
+    Returns the number of files deleted.
+    """
+    if retention_days <= 0:
+        return 0
+
+    tool_dir = Path(tool_results_dir)
+    if not tool_dir.is_dir() or tool_dir.is_symlink():
+        return 0
+
+    cutoff = datetime.now() - timedelta(days=retention_days)
+    deleted = failed = 0
+
+    with get_sync_path_lock(tool_dir):
+        for fp in tool_dir.glob("*.txt"):
+            try:
+                file_stat = os.stat(fp, follow_symlinks=False)
+                mode = getattr(file_stat, "st_mode", None)
+                if mode is not None and not stat.S_ISREG(mode):
+                    continue
+                if datetime.fromtimestamp(file_stat.st_mtime) < cutoff:
+                    fp.unlink()
+                    deleted += 1
+            except FileNotFoundError:
+                pass
+            except Exception as e:
+                failed += 1
+                logger.warning("Failed to delete %s: %s", fp, e)
+
+    if deleted or failed:
+        logger.info(
+            "Cleaned up %d expired tool result files (%d failed)",
+            deleted,
+            failed,
+        )
+    return deleted
 
 
 def _write_or_refresh_archive(path: Path, content: str) -> None:
@@ -167,29 +215,7 @@ class QwenPawOffloader:
         Modification time records the latest publication or archive reuse.
         Returns the number of files deleted.
         """
-        tool_dir = Path(self._tool_results_dir)
-        if not tool_dir.exists():
-            return 0
-
-        cutoff = datetime.now() - timedelta(days=retention_days)
-        deleted = failed = 0
-
-        with get_sync_path_lock(tool_dir):
-            for fp in tool_dir.glob("*.txt"):
-                try:
-                    if datetime.fromtimestamp(os.stat(fp).st_mtime) < cutoff:
-                        fp.unlink()
-                        deleted += 1
-                except FileNotFoundError:
-                    pass
-                except Exception as e:
-                    failed += 1
-                    logger.warning("Failed to delete %s: %s", fp, e)
-
-        if deleted or failed:
-            logger.info(
-                "Cleaned up %d expired tool result files (%d failed)",
-                deleted,
-                failed,
-            )
-        return deleted
+        return cleanup_expired_tool_results(
+            self._tool_results_dir,
+            retention_days=retention_days,
+        )
