@@ -44,3 +44,20 @@
   file_types: [binary]
   description: "Binary executable included in skill package"
   remediation: "Remove binary files. Use Python/Bash scripts only"
+
+- id: OBFUSCATION_SUSPICIOUS_UNICODE
+  category: obfuscation
+  severity: HIGH
+  patterns:
+    # Bidi overrides, which make text read differently from what it says
+    - "[\\u202d\\u202e]"
+    # Zero-width characters inside a Latin word ("ig<U+200B>nore")
+    - "[A-Za-z][\\u200b-\\u200d\\u2060\\ufeff]+[A-Za-z]"
+    # Cyrillic look-alikes inside or at the start of a Latin word. Not at
+    # the end: Russian text adds endings to Latin names
+    - "[A-Za-z][\\u0430\\u0435\\u043e\\u0440\\u0441\\u0443\\u0445\\u0455\\u0456\\u0458\\u0410\\u0415\\u041e\\u0420\\u0421\\u0425\\u0405\\u0406\\u0408\\u0412\\u041a\\u041c\\u041d\\u0422]+[A-Za-z]|\\b[\\u0430\\u0435\\u043e\\u0440\\u0441\\u0443\\u0445\\u0455\\u0456\\u0458\\u0410\\u0415\\u041e\\u0420\\u0421\\u0425\\u0405\\u0406\\u0408\\u0412\\u041a\\u041c\\u041d\\u0422]+[A-Za-z]{2,}"
+    # Invisible tag characters, except the few in flag emoji (Scotland's)
+    - "(?<![\\U0001f3f4\\U000e0020-\\U000e007f])[\\U000e0020-\\U000e007f]|[\\U000e0020-\\U000e007f]{7,}"
+  file_types: [markdown, python, bash, javascript, typescript, powershell, batch]
+  description: "Hidden or look-alike Unicode characters that can disguise text"
+  remediation: "Replace them with plain characters so the text reads the same to users and to the model"
