@@ -700,6 +700,17 @@ qwenpaw skills test ./my_skill --workspace /path/to/workspace --json
 
 ## 维护
 
+### qwenpaw history prune-tool-results
+
+在包含 `agent.json` 的智能体工作区中预览过期工具输出。执行删除前请停止所有写入该工作区的服务。`--confirm-stopped` 表示操作者已确认停服，命令无法自动检测所有运行中的进程。
+
+```bash
+qwenpaw history prune-tool-results /path/to/workspace
+qwenpaw history prune-tool-results /path/to/workspace --apply --confirm-stopped
+```
+
+缓存目录应位于工作区内且由该智能体独占。命令按 `offload_retention_days` 筛选文件，保留已保存会话、对话归档、会话数据库和 Scroll 历史引用的结果。发现运行中的对话轮次或无法读取的存储时会停止删除。建议先核对预览计数。重复执行只会删除新符合条件的文件。此命令不改变原有的关闭清理策略。
+
 ### qwenpaw clean
 
 清空工作目录（默认 `~/.qwenpaw`）下的所有内容。

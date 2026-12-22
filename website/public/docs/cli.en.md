@@ -721,6 +721,17 @@ with `--agent-id`.
 
 ## Maintenance
 
+### qwenpaw history prune-tool-results
+
+Preview expired tool outputs in an agent workspace containing `agent.json`. Stop all writers to that workspace before applying. The confirmation flag records your confirmation. It cannot detect every live process.
+
+```bash
+qwenpaw history prune-tool-results /path/to/workspace
+qwenpaw history prune-tool-results /path/to/workspace --apply --confirm-stopped
+```
+
+Use a dedicated cache inside the workspace. The command checks `offload_retention_days` and keeps results referenced by saved sessions, dialog archives, transcripts and Scroll history. A running turn or an unreadable store blocks deletion. Review the counts first. Running the command again only removes newly eligible files. This maintenance command leaves the existing shutdown policy unchanged.
+
 ### qwenpaw clean
 
 Remove everything under the working directory (default `~/.qwenpaw`).
