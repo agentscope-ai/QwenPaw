@@ -145,18 +145,90 @@ def test_connection_diagnostics(error, expected):
     assert connection_error_code(error) == expected
 
 
-async def test_failed_close_does_not_block_later_refresh(workspace):
+@pytest.fixture
+async def disabled_runtime(workspace):
     runtime = LazyDriverService(workspace)
     runtime._guard = lambda: None
     runtime._reconcile_watcher = AsyncMock()
     runtime._manager = workspace.driver_manager
-    manager = workspace.driver_manager
-    manager.close_driver = AsyncMock(side_effect=RuntimeError("shutdown"))
-    manager.reload_driver = AsyncMock()
-    runtime._runtime = AsyncMock(return_value=manager)
     card = await MCPConfigService(workspace).load_card("GitHub")
     card.enabled = False
     await runtime.card_store.save(card)
+    return runtime, card
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "cancel"])
+async def test_concurrent_disables_share_only_a_successful_close(
+    disabled_runtime,
+    outcome,
+):
+    runtime, card = disabled_runtime
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def close(_name):
+        if started.is_set():
+            return
+        started.set()
+        await release.wait()
+        if outcome == "failure":
+            raise RuntimeError("shutdown")
+
+    shutdown = AsyncMock(side_effect=close)
+    runtime.manager.close_driver = shutdown
+    first = asyncio.create_task(runtime._refresh(card))
+    await asyncio.wait_for(started.wait(), 2)
+    second = asyncio.create_task(runtime._refresh(card))
+    third = asyncio.create_task(runtime._refresh(card))
+    await asyncio.sleep(0)
+    if outcome == "cancel":
+        first.cancel()
+    release.set()
+    results = await asyncio.wait_for(
+        asyncio.gather(first, second, third, return_exceptions=True),
+        2,
+    )
+    if outcome == "failure":
+        assert isinstance(results[0], RuntimeError)
+    elif outcome == "cancel":
+        assert isinstance(results[0], asyncio.CancelledError)
+    else:
+        assert results[0] == runtime._info(card)
+    assert results[1:] == [runtime._info(card)] * 2
+    assert shutdown.await_count == (1 if outcome == "success" else 2)
+    assert runtime._disabling == {}
+
+
+async def test_cancelled_waiter_does_not_cancel_close(disabled_runtime):
+    runtime, card = disabled_runtime
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def close(_name):
+        started.set()
+        await release.wait()
+
+    shutdown = AsyncMock(side_effect=close)
+    runtime.manager.close_driver = shutdown
+    first = asyncio.create_task(runtime._refresh(card))
+    await asyncio.wait_for(started.wait(), 2)
+    waiter = asyncio.create_task(runtime._refresh(card))
+    await asyncio.sleep(0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    release.set()
+    assert await asyncio.wait_for(first, 2) == runtime._info(card)
+    shutdown.assert_awaited_once_with("GitHub")
+    assert runtime._disabling == {}
+
+
+async def test_failed_close_does_not_block_later_refresh(disabled_runtime):
+    runtime, card = disabled_runtime
+    manager = runtime.manager
+    manager.close_driver = AsyncMock(side_effect=RuntimeError("shutdown"))
+    manager.reload_driver = AsyncMock()
+    runtime._runtime = AsyncMock(return_value=manager)
     with pytest.raises(RuntimeError, match="shutdown"):
         await runtime._refresh(card)
     card.enabled = True

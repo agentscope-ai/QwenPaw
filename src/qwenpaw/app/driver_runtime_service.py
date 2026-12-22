@@ -62,7 +62,7 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
         self._monitoring = set()
         self._explicit_monitoring = set()
         self._operations = {}
-        self._disabling: dict[str, asyncio.Event] = {}
+        self._disabling: dict[str, asyncio.Future[bool]] = {}
         self._watch_lock = asyncio.Lock()
         self._metadata_lock = asyncio.Lock()
         self._manager_lock = asyncio.Lock()
@@ -632,11 +632,13 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
             if self._configured(card):
                 self._monitoring.add(card.protocol)
                 await self._reconcile_watcher()
-            closing = self._disabling.get(card.name)
-            if closing is not None:
-                await closing.wait()
+            while (closing := self._disabling.get(card.name)) is not None:
+                closed = await asyncio.shield(closing)
                 if not card.enabled:
-                    return self._info(card)
+                    if closed:
+                        return self._info(card)
+                    # Another waiter may already be retrying this disable.
+                    continue
                 # A queued reload will read the latest card after shutdown.
                 pending = connections.get(card.name)
                 if not reload and pending and not pending.finished.is_set():
@@ -658,22 +660,23 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
         if connections.get(card.name) is not owner:
             return None
         if self._manager:
-            closing = asyncio.Event()
+            closing = asyncio.get_running_loop().create_future()
             self._disabling[card.name] = closing
+            closed = False
             try:
-                # A watcher can see no attempt both before and after a
-                # newer connection succeeds. Recheck while reloads wait.
-                if owner is None:
-                    latest = await self.card_store.load(
-                        card.name,
-                        protocol=card.protocol,
-                    )
-                    if latest.enabled or card.name in connections:
-                        return None
+                # A queued disable can outlive both its card and its owner.
+                latest = await self.card_store.load(
+                    card.name,
+                    protocol=card.protocol,
+                )
+                if latest.enabled or connections.get(card.name) is not owner:
+                    return None
                 await self._manager.close_driver(card.name)
+                closed = True
             finally:
                 self._disabling.pop(card.name)
-                closing.set()
+                # Errors propagate to the caller. Waiters can take over.
+                closing.set_result(closed)
         if owner is not None and connections.get(card.name) is owner:
             connections.pop(card.name)
         return self._info(card)

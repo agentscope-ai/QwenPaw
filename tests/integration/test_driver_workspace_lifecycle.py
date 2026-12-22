@@ -3,6 +3,7 @@
 # pylint: disable=redefined-outer-name
 import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -98,6 +99,77 @@ async def echo_service(
     await asyncio.gather(*service._driver_config._reload_tasks)
     await runtime.watcher.stop()
     return workspace, runtime, service
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.p1
+@pytest.mark.parametrize("reenabled", [False, True])
+async def test_api_disable_rechecks_skipped_watcher_close(
+    monkeypatch: pytest.MonkeyPatch,
+    echo_service,
+    reenabled: bool,
+) -> None:
+    # pylint: disable=protected-access
+    workspace, runtime, service = echo_service
+    watcher = runtime.watcher
+    await watcher._check_once()
+    (transport,) = FakeStdIOClient.instances
+    close = AsyncMock(wraps=runtime.manager.close_driver)
+    monkeypatch.setattr(runtime.manager, "close_driver", close)
+    config = service._driver_config
+    reload_driver = config.reload_driver_best_effort
+    load = runtime.card_store.load
+    reconcile = runtime._reconcile_watcher
+    reading = asyncio.Event()
+    waiting = asyncio.Event()
+
+    async def load_during_disable(*args, **kwargs):
+        if not reading.is_set():
+            reading.set()
+            await asyncio.wait_for(waiting.wait(), 5)
+            if reenabled:
+                # Simulate an external edit while the API is waiting.
+                latest = await service.load_card("echo")
+                latest.enabled = True
+                await runtime.card_store.save(latest)
+        return await load(*args, **kwargs)
+
+    async def signal_api_refresh():
+        await reconcile()
+        if "echo" in workspace.driver_connections and reading.is_set():
+            waiting.set()
+
+    async def reload_after_watcher_starts(name):
+        # The disabled card is on disk, but the API has no attempt yet.
+        tick = asyncio.create_task(watcher._check_once())
+        try:
+            await asyncio.wait_for(reading.wait(), 5)
+            await reload_driver(name)
+            await tick
+        finally:
+            tick.cancel()
+            await asyncio.gather(tick, return_exceptions=True)
+
+    monkeypatch.setattr(runtime.card_store, "load", load_during_disable)
+    monkeypatch.setattr(runtime, "_reconcile_watcher", signal_api_refresh)
+    monkeypatch.setattr(
+        config,
+        "reload_driver_best_effort",
+        reload_after_watcher_starts,
+    )
+    await service.toggle_client("echo")
+    await asyncio.gather(*config._reload_tasks)
+    assert waiting.is_set()
+    if reenabled:
+        close.assert_not_awaited()
+    else:
+        close.assert_awaited_once_with("echo")
+    assert runtime.is_driver_active("echo") is reenabled
+    assert transport.is_connected is reenabled
+    assert workspace.driver_connections == {}
+    await watcher._check_once()
+    assert close.await_count == (0 if reenabled else 1)
 
 
 @pytest.mark.integration
