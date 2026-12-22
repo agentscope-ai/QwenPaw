@@ -388,6 +388,41 @@ describe("messageQueueStore", () => {
   // clear
   // ---------------------------------------------------------------------------
 
+  it("clears only waiting snapshot rows and confirmed host inputs after Stop all", () => {
+    const store = useMessageQueueStore.getState();
+    store.enqueue(SESSION_ID, { text: "waiting" });
+    const failed = store.enqueue(SESSION_ID, { text: "failed" })!;
+    store.setItemStatus(SESSION_ID, failed.id, "failed");
+    const draft = store.enqueue(SESSION_ID, { text: "withdrawn" })!;
+    const sending = store.enqueue(SESSION_ID, { text: "in flight" })!;
+    const localIds = new Set(
+      store.getDispatchQueue(SESSION_ID).map((row) => row.id),
+    );
+    const host = store.enqueue(SESSION_ID, {
+      text: "host",
+      hostInput: "submitting",
+    })!;
+    const unknown = store.enqueue(SESSION_ID, {
+      text: "unknown",
+      hostInput: "submitting",
+    })!;
+    store.pauseQueue(SESSION_ID, [host.clientMessageId!]);
+
+    store.setItemStatus(SESSION_ID, draft.id, "draft");
+    store.setItemStatus(SESSION_ID, sending.id, "sending");
+    const later = store.enqueue(SESSION_ID, { text: "later" })!;
+    resetStore();
+    store.clearWaiting(SESSION_ID, localIds, new Set([host.clientMessageId!]));
+
+    expect(store.getQueue(SESSION_ID).map((row) => row.id)).toEqual([
+      draft.id,
+      sending.id,
+      unknown.id,
+      later.id,
+    ]);
+    expect(store.getRunState(SESSION_ID)).toBe("paused");
+  });
+
   it("clear removes the session queue and its runState", () => {
     useMessageQueueStore.getState().enqueue(SESSION_ID, { text: "x" });
     useMessageQueueStore.getState().setRunState(SESSION_ID, "paused");
@@ -493,9 +528,47 @@ describe("messageQueueStore", () => {
   // setItemStatus
   // ---------------------------------------------------------------------------
 
+  it("merges late queue labels by input ID without replacing newer queue state", () => {
+    const store = useMessageQueueStore.getState();
+    const host = store.enqueue(SESSION_ID, {
+      text: "host",
+      hostInput: "submitting",
+    })!;
+    const draft = store.enqueue(SESSION_ID, { text: "draft" })!;
+    const legacy = { ...draft, id: "legacy", clientMessageId: undefined };
+    const later = store.enqueue(SESSION_ID, { text: "later" })!;
+    store.setQueueLabels(SESSION_ID, { [host.clientMessageId!]: "1" });
+    store.setItemStatus(SESSION_ID, draft.id, "draft");
+    store.pauseQueue(SESSION_ID, [host.clientMessageId!]);
+    const before = store.getQueue(SESSION_ID);
+    localStorage.setItem(
+      getStorageKey(SESSION_ID),
+      JSON.stringify({
+        items: [legacy, ...before],
+        runState: "paused",
+      }),
+    );
+
+    store.setQueueLabels(SESSION_ID, {
+      [host.clientMessageId!]: "2",
+      [draft.clientMessageId!]: "3",
+      legacy: "4",
+    });
+    resetStore();
+    store.loadFromStorage(SESSION_ID);
+    expect(store.getQueue(SESSION_ID)).toEqual([
+      { ...legacy, queueLabel: "4" },
+      { ...host, queueLabel: "1", hostInput: "paused", resumeRequested: false },
+      { ...draft, status: "draft" },
+      later,
+    ]);
+    expect(store.getRunState(SESSION_ID)).toBe("paused");
+  });
+
   it("keeps a withdrawn draft out of dispatch when an earlier send or status check finishes late", () => {
     const store = useMessageQueueStore.getState();
     const draft = store.enqueue(SESSION_ID, { text: "original" })!;
+    store.setQueueLabels(SESSION_ID, { [draft.clientMessageId!]: "1" });
     store.setItemStatus(SESSION_ID, draft.id, "draft");
     store.setItemStatus(SESSION_ID, draft.id, "sending");
     store.setItemStatus(SESSION_ID, draft.id, "failed", "status unavailable");
@@ -505,12 +578,14 @@ describe("messageQueueStore", () => {
     expect(
       store.enqueue(SESSION_ID, { text: "original" }, draft),
     ).toBeUndefined();
+    const edited = store.getQueue(SESSION_ID)[0];
     const fresh = store.enqueue(
       SESSION_ID,
-      { text: "updated" },
-      store.getQueue(SESSION_ID)[0],
+      { ...edited, hostInput: undefined },
+      edited,
     )!;
     expect(fresh.clientMessageId).not.toBe(draft.clientMessageId);
+    expect(fresh.queueLabel).toBeUndefined();
     expect(store.getQueue(SESSION_ID)).toEqual([fresh]);
   });
 

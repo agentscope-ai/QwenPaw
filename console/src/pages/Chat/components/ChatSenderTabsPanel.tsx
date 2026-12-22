@@ -50,6 +50,7 @@ interface ChatSenderTabsPanelProps {
   onReorder: (items: QueueItem[]) => void;
   onSendInput: (item: QueueItem) => void;
   onClear: () => void;
+  onStopAll?: () => void;
   onPauseResume: (action: "pause" | "resume") => void;
 }
 
@@ -64,6 +65,7 @@ export default function ChatSenderTabsPanel({
   onRemoveDraftFile,
   onSendInput,
   onClear,
+  onStopAll,
   onPauseResume,
 }: ChatSenderTabsPanelProps) {
   const { t } = useTranslation();
@@ -385,7 +387,14 @@ export default function ChatSenderTabsPanel({
         </button>
       </div>
     ) : activeTab === "queue" && hasQueue ? (
-      <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+      <div
+        style={{
+          display: "inline-flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          gap: 4,
+        }}
+      >
         {runState === "paused" && (
           <span style={{ fontSize: 11, color: "#faad14", marginRight: 2 }}>
             {t("chat.queue.paused")}
@@ -439,6 +448,15 @@ export default function ChatSenderTabsPanel({
             </span>
           </button>
         </Tooltip>
+        {onStopAll && (
+          <button type="button" onClick={onStopAll} style={chipBtnStyle}>
+            <SparkStopCircleLine
+              size="1em"
+              style={{ ...chipIconStyle, color: "#ff4d4f" }}
+            />
+            <span style={chipLabelStyle}>{t("chat.queue.stopAll")}</span>
+          </button>
+        )}
         {localQueueCount > 1 && (
           <Tooltip title={clearQueueLabel} mouseEnterDelay={0.5}>
             <button
@@ -477,6 +495,7 @@ export default function ChatSenderTabsPanel({
           display: "flex",
           alignItems: "center",
           gap: 8,
+          flexWrap: "wrap",
           padding: "6px 10px 0",
           borderBottom: `1px solid ${borderColor}`,
           background: isDark ? "rgba(0,0,0,0.15)" : "rgba(0,0,0,0.02)",
@@ -487,7 +506,7 @@ export default function ChatSenderTabsPanel({
             display: "flex",
             alignItems: "flex-end",
             gap: 4,
-            flex: 1,
+            flex: "1 1 auto",
             minWidth: 0,
           }}
         >
@@ -513,7 +532,7 @@ export default function ChatSenderTabsPanel({
             style={{
               display: "flex",
               alignItems: "center",
-              flexShrink: 0,
+              maxWidth: "100%",
               paddingBottom: 5,
             }}
           >

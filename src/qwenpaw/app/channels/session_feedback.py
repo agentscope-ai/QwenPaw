@@ -4,7 +4,7 @@
 from collections import Counter
 
 from ...runtime.session_input import InputReceipt, SessionInput
-from .command_registry import queue_label
+from ...runtime.session_commands import queue_label
 
 _MESSAGES = {
     "zh": {

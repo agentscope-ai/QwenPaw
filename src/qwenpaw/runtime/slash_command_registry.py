@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from .occupancy import occupancy_conflict
+from .session_commands import SESSION_COMMAND_INTENTS, split_slash_command
 
 if TYPE_CHECKING:
     from agentscope.message import Msg
@@ -24,24 +25,6 @@ if TYPE_CHECKING:
 
 CommandHandler = Callable[["HookContext", str], Awaitable["Msg | None"]]
 FallbackHandler = Callable[[str, "HookContext"], Awaitable["Msg | None"]]
-
-SESSION_COMMAND_INTENTS = {
-    "sendnow": "interrupt",
-    "cancel": "cancel",
-    "steer": "steer",
-    "queue": "follow_up",
-    "stop": "stop",
-}
-
-
-def split_slash_command(text: str) -> tuple[str, str] | None:
-    """Return the normalized command name and the verbatim argument body."""
-    text = text.lstrip()
-    if not text.startswith("/"):
-        return None
-    parts = text.split(None, 1)
-    name = parts[0][1:].lower()
-    return (name, parts[1] if len(parts) > 1 else "") if name else None
 
 
 @dataclass(frozen=True)

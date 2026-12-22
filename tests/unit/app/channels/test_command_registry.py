@@ -9,13 +9,42 @@ import pytest
 
 from qwenpaw.app.channels.command_registry import (
     CommandRegistry,
-    queue_control,
-    session_command,
     session_command_request,
 )
 from qwenpaw.app.channels.session_feedback import admission_feedback
+from qwenpaw.runtime.session_commands import (
+    parse_session_command,
+    queue_control,
+    session_command,
+)
 from qwenpaw.runtime.session_input import InputReceipt, SessionInput
 from qwenpaw.schemas import AgentRequest, FileContent, Message, TextContent
+
+
+@pytest.mark.parametrize(
+    ("text", "rich", "expected"),
+    [
+        ("hello", False, None),
+        ("/stopwatch", False, None),
+        (" /STOP ", False, {"action": "stop"}),
+        ("/stop all", False, {"action": "stop_all"}),
+        ("/cancel all", False, {"action": "cancel_all"}),
+        ("/queue", False, {"action": "list"}),
+        ("/queue", True, {"action": "follow_up", "text": ""}),
+        ("/queue  a\n  b ", False, {"action": "follow_up", "text": "a\n  b"}),
+        ("/steer", True, {"action": "steer", "text": ""}),
+        ("/sendnow now", False, {"action": "interrupt", "text": "now"}),
+        ("/cancel #a1", False, {"action": "cancel", "label": "A1"}),
+        ("/sendnow #9", False, {"action": "promote", "label": "9"}),
+        ("/stop session=im", False, {"action": "invalid"}),
+        ("/steer", False, {"action": "invalid"}),
+        ("/sendnow #1 extra", False, {"action": "invalid"}),
+        ("/stop all", True, {"action": "invalid"}),
+        ("/cancel #1", True, {"action": "invalid"}),
+    ],
+)
+def test_parse_session_command(text, rich, expected):
+    assert parse_session_command(text, rich) == expected
 
 
 def test_queue_labels_are_unambiguous_across_generations():

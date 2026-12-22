@@ -21,6 +21,11 @@ export interface ChatUploadResponse {
   stored_name?: string;
 }
 
+export type SessionCommand =
+  | { action: "stop" | "stop_all" | "cancel_all" | "list" | "invalid" }
+  | { action: "cancel" | "promote"; label: string }
+  | { action: "steer" | "interrupt" | "follow_up"; text: string };
+
 export interface InputReceipt {
   run_id?: string | null;
   disposition: string;
@@ -29,6 +34,7 @@ export interface InputReceipt {
 }
 
 export interface ConsoleQueueInput {
+  queue_label?: string;
   input_id: string;
   status: "pending" | "paused";
   text: string;
@@ -355,7 +361,7 @@ export const chatApi = {
     content: Array<Record<string, unknown>>,
     agentId: string,
     admission: {
-      intent: "auto" | "follow_up";
+      intent: "auto" | "follow_up" | "steer" | "interrupt";
       approvalLevel?: string;
       duringRunId?: string;
     },
@@ -366,7 +372,9 @@ export const chatApi = {
       body: JSON.stringify({
         chat_id: chatId,
         intent: admission.intent,
-        submitted_during_run_id: admission.duringRunId,
+        ...(admission.intent === "steer" || admission.intent === "interrupt"
+          ? { expected_run_id: admission.duringRunId }
+          : { submitted_during_run_id: admission.duringRunId }),
         approval_level: admission.approvalLevel,
         input_id: inputId,
         input: [
@@ -378,6 +386,22 @@ export const chatApi = {
         ],
       }),
     }),
+
+  parseSessionCommand: (query: string, rich: boolean) =>
+    request<SessionCommand | null>("/console/chat/command/parse", {
+      method: "POST",
+      body: JSON.stringify({ query, rich }),
+    }),
+
+  queueLabels: (chatId: string, agentId: string, ids: string[]) =>
+    request<Record<string, string>>(
+      `/console/chat/queue/${encodeURIComponent(chatId)}/labels`,
+      {
+        method: "POST",
+        headers: { "X-Agent-Id": agentId },
+        body: JSON.stringify(ids),
+      },
+    ),
 
   getChatQueue: (chatId: string, agentId: string, signal?: AbortSignal) =>
     request<ConsoleQueueInput[]>(
@@ -447,6 +471,20 @@ export const chatApi = {
         headers: { "X-Agent-Id": agentId },
       },
     ),
+
+  clearChatQueue: (
+    chatId: string,
+    agentId: string,
+    runId: string | undefined,
+    stop: boolean,
+  ) => {
+    const params = new URLSearchParams({ stop: String(stop) });
+    if (runId) params.set("expected_run_id", runId);
+    return request<{ stopped: boolean; cleared_input_ids: string[] }>(
+      `/console/chat/queue/${encodeURIComponent(chatId)}/cancel?${params}`,
+      { method: "POST", headers: { "X-Agent-Id": agentId } },
+    );
+  },
 
   stopChat: (chatId: string, agentId?: string, runId?: string) =>
     request<{ stopped: boolean }>(

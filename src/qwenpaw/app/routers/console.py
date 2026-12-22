@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import re
+import sqlite3
 import time
 import uuid
 from contextlib import aclosing
@@ -18,6 +19,7 @@ from typing import Any, AsyncGenerator, Dict, Literal, Optional, Union
 
 from fastapi import (
     APIRouter,
+    Body,
     File,
     HTTPException,
     Query,
@@ -37,6 +39,7 @@ from qwenpaw.schemas import (
 from qwenpaw.tool_calls import CancelReason
 from qwenpaw.tool_calls._context import ForegroundChat
 from qwenpaw.runtime.console_turn_state import CLIENT_ID
+from qwenpaw.runtime.session_commands import parse_session_command, queue_label
 from qwenpaw.runtime.session_input import InputReceipt, SessionInput
 from qwenpaw.utils.timeout import resolve_stream_task_timeout
 from ...providers.thinking import ThinkingPreference
@@ -54,7 +57,7 @@ from ..sessions.delivery import (
     receive_channel,
     workspace_accepts_input,
 )
-from ..sessions.runtime import foreground_tool_cancellation
+from ..sessions.runtime import SessionRuntime, foreground_tool_cancellation
 from ..agent_context import get_agent_for_request
 from ..channels.private_reply import PrivateReply, resolve_private_reply
 from ..approvals.display import approval_display_fields
@@ -1077,10 +1080,19 @@ async def post_console_chat(
     )
 
 
+@router.post("/chat/command/parse")
+async def parse_console_command(
+    query: str = Body(),
+    rich: bool = Body(False),
+) -> dict | None:
+    """Resolve slash syntax without executing a command or submitting a turn."""
+    return parse_session_command(query, rich)
+
+
 class ConsoleChatInput(BaseModel):
     chat_id: str
     input: list[Message] = Field(min_length=1)
-    intent: Literal["auto", "steer", "follow_up"] = "auto"
+    intent: Literal["auto", "steer", "follow_up", "interrupt"] = "auto"
     expected_run_id: str | None = None
     submitted_during_run_id: str | None = None
     approval_level: str | None = None
@@ -1110,9 +1122,8 @@ class ConsoleChatInput(BaseModel):
 
 
 async def _get_console_input_chat(request, chat_id):
-    workspace = await get_agent_for_request(request)
-    chat = await workspace.chat_manager.get_chat(chat_id)
-    if chat is None or chat.channel != "console" or is_app_owned_chat(chat):
+    workspace, chat = await _get_queue_chat(request, chat_id)
+    if chat.channel != "console":
         raise HTTPException(status_code=404, detail="Console chat not found")
     return workspace, chat
 
@@ -1136,7 +1147,7 @@ async def post_console_chat_input(body: ConsoleChatInput, request: Request):
             status_code=422,
             detail="Expected authored user input",
         )
-    if body.intent == "steer" and not body.expected_run_id:
+    if body.intent in ("steer", "interrupt") and not body.expected_run_id:
         raise HTTPException(status_code=422, detail="Expected a target run ID")
     digest = body.submission_digest()
     request_context = {}
@@ -1197,7 +1208,7 @@ def _console_queue_item(work):
                     },
                 )
     context = work.payload.request_context or {}
-    return {
+    item = {
         "input_id": work.receipt.input_id,
         "status": work.receipt.status,
         "text": "\n".join(text),
@@ -1205,6 +1216,9 @@ def _console_queue_item(work):
         "approval_level": context.get("approval_level"),
         "received_at": work.envelope.received_at,
     }
+    if work.receipt.queue_number is not None:
+        item["queue_label"] = queue_label(work.receipt.queue_number)
+    return item
 
 
 @router.get("/chat/queue/{chat_id}")
@@ -1215,6 +1229,72 @@ async def get_console_queue(chat_id: str, request: Request):
         _console_queue_item(work)
         for work in workspace.sessions.console_queue(chat)
     ]
+
+
+async def _get_queue_chat(request, chat_id):
+    workspace = await get_agent_for_request(request)
+    chat = await workspace.chat_manager.get_chat(chat_id)
+    if chat is None or is_app_owned_chat(chat):
+        raise HTTPException(404, "Chat not found")
+    return workspace, chat
+
+
+@router.post("/chat/queue/{chat_id}/cancel")
+async def cancel_console_queue(
+    chat_id: str,
+    request: Request,
+    stop: bool,
+    expected_run_id: str | None = None,
+) -> dict:
+    """Clear Console work and optionally stop the displayed run, including IM."""
+    workspace, chat = await _get_queue_chat(request, chat_id)
+    sessions = workspace.sessions
+    active = sessions.active_run(chat.id)
+    # A missing run ID describes an idle chat, never a later reply.
+    if (active.run_id if active else None) != expected_run_id:
+        raise HTTPException(409, "Chat run changed")
+    if stop and active:
+        target = sessions.begin_stop(
+            chat.id,
+            expected_run_id,
+            pause_followups=True,
+        )
+        _, cleared = await _stop_console_run(
+            request,
+            workspace,
+            chat.session_id,
+            CancelReason.USER,
+            target,
+            clear_chat_id=chat.id,
+        )
+    else:
+        cleared = await sessions.clear_console_queue(chat.id)
+    return {
+        "stopped": stop and active is not None,
+        # A claimed steer can still commit before the run finishes.
+        "cleared_input_ids": [
+            r.input_id for r in cleared if r.status == "deleted"
+        ],
+    }
+
+
+@router.post("/chat/queue/{chat_id}/labels")
+async def label_console_inputs(
+    chat_id: str,
+    request: Request,
+    input_ids: list[str] = Body(max_length=SessionRuntime.max_pending),
+) -> dict[str, str]:
+    """Allocate display labels on demand, including local queues in IM chats."""
+    workspace, chat = await _get_queue_chat(request, chat_id)
+    try:
+        numbers = await workspace.sessions.console_queue_numbers(
+            workspace.workspace_dir,
+            chat,
+            input_ids,
+        )
+    except (OSError, ValueError, OverflowError, sqlite3.Error) as exc:
+        raise HTTPException(503, "Queue numbers unavailable") from exc
+    return {key: queue_label(number) for key, number in numbers.items()}
 
 
 @router.post("/chat/queue/{chat_id}/receipts")
@@ -1400,7 +1480,7 @@ async def post_console_chat_stop(
     )
     if expected_run_id is not None and target is None:
         return {"stopped": False}
-    tool_cancelled = await _stop_console_run(
+    tool_cancelled, _ = await _stop_console_run(
         request,
         workspace,
         runtime_session_id,
@@ -1426,7 +1506,14 @@ async def post_console_chat_stop(
     return {"stopped": stopped}
 
 
-async def _stop_console_run(request, workspace, session_id, reason, target):
+async def _stop_console_run(
+    request,
+    workspace,
+    session_id,
+    reason,
+    target,
+    clear_chat_id=None,
+):
     """Join the pinned run, or stop tools from a legacy untracked request."""
     cancel_tools = (
         foreground_tool_cancellation(
@@ -1439,11 +1526,16 @@ async def _stop_console_run(request, workspace, session_id, reason, target):
     )
     if target is not None:
         cleanup = target.stop(reason, cancel_tools)
+        cleared = []
+        if clear_chat_id is not None:
+            cleared = await workspace.sessions.clear_console_queue(
+                clear_chat_id,
+            )
         await target.wait()
-        return cleanup.result() if cleanup is not None else 0
+        return (cleanup.result() if cleanup is not None else 0), cleared
     if cancel_tools is not None:
-        return await cancel_tools(reason=reason, run_id=None)
-    return 0
+        return await cancel_tools(reason=reason, run_id=None), []
+    return 0, []
 
 
 @router.post("/upload", response_model=dict, summary="Upload file for chat")

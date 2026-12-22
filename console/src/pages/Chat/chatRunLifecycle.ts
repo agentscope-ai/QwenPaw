@@ -126,6 +126,7 @@ export async function restoreHostQueue(
     rows.map((row) => ({
       id: "mq-" + row.input_id,
       clientMessageId: row.input_id,
+      queueLabel: row.queue_label,
       agentId,
       channel: "console",
       text: row.text,

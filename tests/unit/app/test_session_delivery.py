@@ -74,9 +74,18 @@ async def test_queue_numbers_follow_the_native_chat_across_restarts(
     first = SessionRegistry()
     assert await numbers(first, "one", "room-1", 2) == [1, 2]
     assert await numbers(first, "two", "room-2", 1) == [1]
+    chat = SimpleNamespace(
+        id="one",
+        session_id="room-1",
+        user_id="alice",
+        channel="im",
+    )
+    assert await first.console_queue_numbers(tmp_path, chat, ["local"]) == {
+        "local": 3,
+    }
     # Recreating a chat can change its internal ID while IM commands still
     # arrive at exactly the same address.
-    assert await numbers(SessionRegistry(), "new", "room-1", 1) == [3]
+    assert await numbers(SessionRegistry(), "new", "room-1", 1) == [4]
     results = await asyncio.gather(
         numbers(SessionRegistry(), "two", "room-2", 1),
         numbers(SessionRegistry(), "two", "room-2", 1),
@@ -709,6 +718,7 @@ async def test_parallel_chats_admit_independent_runs():
     ("action", "web_status", "im_status", "expected"),
     [
         ("console", "paused", "completed", ["A", "IM", "Late"]),
+        ("console_all", "deleted", "completed", ["A", "IM", "Late"]),
         ("stop", "completed", "completed", ["A", "Web", "IM"]),
         ("stop_all", "completed", "cancelled", ["A", "Web"]),
         ("reload", "paused", "cancelled", ["A"]),
@@ -755,13 +765,13 @@ async def test_stop_preserves_independent_work_by_source(
         web, _ = await sessions.admit(work("console", "Web"))
         im, _ = await sessions.admit(work("im", "IM"), numbered=True)
         assert web.status == im.status == "pending"
-        if action in ("console", "reload", "delete"):
+        if action in ("console", "console_all", "reload", "delete"):
             run = sessions.begin_stop(
                 "chat",
                 current.run_id,
                 pause_followups=True,
             )
-            if action == "console":
+            if action in ("console", "console_all"):
                 cleanup = asyncio.Event()
 
                 async def cancel_tools(**_):
@@ -769,6 +779,10 @@ async def test_stop_preserves_independent_work_by_source(
 
                 run.stop(CancelReason.USER, cancel_tools)
                 try:
+                    if action == "console_all":
+                        assert await sessions.clear_console_queue("chat") == [
+                            web,
+                        ]
                     late, _ = await sessions.admit(
                         work("im", "Late"),
                         numbered=True,

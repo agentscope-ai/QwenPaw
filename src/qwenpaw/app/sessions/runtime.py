@@ -199,15 +199,27 @@ class RunRequest:
         )
 
     @property
-    def is_waiting_console_input(self) -> bool:
-        """Editable Console work excludes claimed, turn-bound and passive inputs."""
+    def is_console_input(self) -> bool:
         return (
             self.channel_id == "console"
             and self.envelope.source.channel == "console"
             and isinstance(self.envelope.payload, UserInput)
+        )
+
+    @property
+    def is_waiting_console_input(self) -> bool:
+        """Editable Console work excludes claimed, turn-bound and passive inputs."""
+        return (
+            self.is_console_input
+            and not self.cancel_if_returned
             and not self.envelope.requires_active_run
             and self.receipt.status == "pending"
             and self.receipt.disposition != "interrupt_accepted"
+        )
+
+    def cancel_input(self):
+        self.receipt.status = (
+            "deleted" if self.is_console_input else "cancelled"
         )
 
     def reserve(self, waiting):
@@ -672,25 +684,25 @@ class SessionRuntime:
             and work.accepts_control_from(caller)
         ]
 
-    def cancel_inputs(self, caller, selected, include_reserved):
+    def cancel_inputs(self, selected, stop_caller=None):
         """Revoke ownership before any route or tool cleanup can yield."""
         run = self.active
-        if include_reserved and run:
+        if stop_caller and run:
             reserved = run.successor
-            if reserved and reserved.accepts_control_from(caller):
-                run.successor = None
-                self.pending.appendleft(reserved)
+            if reserved and reserved.accepts_control_from(stop_caller):
                 selected.append(reserved)
             selected.extend(
                 work
                 for work in self.pending
-                if work is not reserved
-                and work.receipt.disposition
+                if work.receipt.disposition
                 in ("interrupt_accepted", "steer_accepted")
                 and work.receipt.status in ("pending", "claimed")
-                and work.accepts_control_from(caller)
+                and work.accepts_control_from(stop_caller)
             )
         for work in selected:
+            if run and run.successor is work:
+                run.successor = None
+                self.pending.appendleft(work)
             if (
                 work.receipt.status == "claimed"
                 and work.receipt.disposition == "steer_accepted"
@@ -700,7 +712,7 @@ class SessionRuntime:
                 continue
             if run and run.inbox:
                 run.inbox.withdraw_offer(work.receipt)
-            work.receipt.status = "cancelled"
+            work.cancel_input()
         return self.take_settled_inputs()
 
     def take_settled_inputs(self):
@@ -888,7 +900,7 @@ class SessionRuntime:
             if receipt.status != "pending":
                 continue
             if work.cancel_if_returned:
-                receipt.status = "cancelled"
+                work.cancel_input()
                 continue
             if not work.envelope.requires_active_run:
                 if work.passive:

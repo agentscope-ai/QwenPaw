@@ -22,6 +22,7 @@ from typing import Any, Dict
 
 from ....exceptions import SystemCommandException
 from ....checkpoints.models import CheckpointError
+from ...session_commands import SESSION_COMMAND_INTENTS
 from .base import BaseControlCommandHandler, ControlContext
 from .checkpoint_handler import CheckpointCommandHandler
 from .approval_handler import (
@@ -54,7 +55,6 @@ def _registry_key(command_name: str) -> str:
 def command_owner(command_name: str) -> str | None:
     """Return the plugin id or ``core`` occupying *command_name*."""
     wanted = _command_key(command_name)
-    from ...slash_command_registry import SESSION_COMMAND_INTENTS
 
     if wanted in SESSION_COMMAND_INTENTS:
         return "core"

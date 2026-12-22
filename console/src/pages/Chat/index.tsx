@@ -124,6 +124,13 @@ import {
   prepareLoopModeMessage,
   useLoopStore,
 } from "../../stores/loopStore";
+import type { SessionCommand } from "../../api/modules/chat";
+import {
+  sessionCommands,
+  listWaitingItems,
+  localWaitingIds,
+  waitingItems,
+} from "./sessionCommands";
 import { buildLoopSlashSuggestions } from "./loopSlashSuggestions";
 import { InlineMarkdown } from "../../components/Markdown/InlineMarkdown";
 import { LoopModeSelector } from "../../components/LoopInput";
@@ -1965,7 +1972,9 @@ export default function ChatPage() {
           } else {
             recheckActiveRunRef.current?.();
           }
+          return stopped;
         }
+        return true;
       } catch (error) {
         if (queueVisitRef.current === queueVisit) {
           message.error(
@@ -2750,7 +2759,7 @@ export default function ChatPage() {
       chatId: string,
       item: QueueItem,
       duringRunId?: string,
-      intent: "auto" | "follow_up" = "auto",
+      intent: "auto" | "follow_up" | "steer" | "interrupt" = "auto",
     ) => {
       const store = useMessageQueueStore.getState();
       const inputId = item.clientMessageId ?? item.id;
@@ -2805,13 +2814,13 @@ export default function ChatPage() {
       input: QueueItemInput,
       runningChatId?: string,
       duringRunId?: string,
-      intent: "auto" | "follow_up" = "auto",
+      intent: "auto" | "follow_up" | "steer" | "interrupt" = "auto",
     ) => {
       const store = useMessageQueueStore.getState();
       const queue = store.getDispatchQueue(queueKey);
       // An explicit follow-up must wait behind earlier local or unconfirmed work.
       const canAppend =
-        intent === "auto" ||
+        intent !== "follow_up" ||
         (!isQueuePaused(queue, store.getRunState(queueKey)) &&
           queue.every(
             (item) =>
@@ -2825,6 +2834,10 @@ export default function ChatPage() {
         canSubmitHostInput(input, supportsConsoleInput)
           ? runningChatId
           : undefined;
+      if (!hostChat && intent === "steer") {
+        message.warning(t("chat.queue.cannotSteer"));
+        return false;
+      }
       const item = store.enqueue(queueKey, {
         ...input,
         text:
@@ -2839,7 +2852,7 @@ export default function ChatPage() {
       }
       if (hostChat)
         void submitHostChatInput(hostChat, item, duringRunId, intent);
-      return true;
+      return item;
     },
     [
       message,
@@ -3024,7 +3037,7 @@ export default function ChatPage() {
           if (discard) {
             if (item.status === "failed") discardFailedQueueItem(id);
             else store.remove(queueKey, id);
-            return;
+            return true;
           }
           if (item.status === "sending") return;
           if (!store.setItemStatus(queueKey, id, "draft")) return;
@@ -3396,6 +3409,66 @@ export default function ChatPage() {
       sendHostInputNow,
       sendLocalQueueItem,
       getObservedRunId,
+    ],
+  );
+
+  const clearConsoleQueue = useCallback(
+    async (stop: boolean, local = localWaitingIds(queueKey)) => {
+      const target = getObservedRunId();
+      const store = useMessageQueueStore.getState();
+      let cleared = false;
+      // Keep automatic dispatch from racing the server's cancellation.
+      await trackQueueHandoff(queueKey, async () => {
+        if (queueVisitRef.current !== queueVisit) return;
+        try {
+          const result = backendChatId
+            ? await chatApi.clearChatQueue(
+                backendChatId,
+                selectedAgent,
+                target,
+                stop,
+              )
+            : { stopped: false, cleared_input_ids: [] };
+          store.clearWaiting(
+            queueKey,
+            local,
+            new Set(result.cleared_input_ids),
+          );
+          if (queueVisitRef.current === queueVisit) {
+            if (
+              result.stopped &&
+              target &&
+              settleStoppedRun(`${selectedAgent}:${queueSessionId}`, target)
+            )
+              markTurnStopped(queueSessionId);
+            message.success(t("chat.queue.cleared"));
+          }
+          cleared = true;
+        } catch (error) {
+          if (queueVisitRef.current === queueVisit) {
+            message.error(
+              t(
+                error instanceof ApiError && error.status === 409
+                  ? "chat.steer.statusUnknown"
+                  : "chat.queue.withdrawFailed",
+              ),
+            );
+            recheckActiveRunRef.current?.();
+          }
+        }
+      });
+      return cleared;
+    },
+    [
+      backendChatId,
+      getObservedRunId,
+      message,
+      queueKey,
+      queueSessionId,
+      queueVisit,
+      selectedAgent,
+      settleStoppedRun,
+      t,
     ],
   );
 
@@ -5400,6 +5473,8 @@ export default function ChatPage() {
     const reservedCommands = new Set(
       commandSuggestions.map((item) => item.command.slice(1).trim()),
     );
+    if (usesQwenPawBackend)
+      sessionCommands.forEach((name) => reservedCommands.add(name));
     const loopCommandNames = new Set(
       loopAvailableModes.map((mode) => mode.slash_command).filter(Boolean),
     );
@@ -5426,9 +5501,72 @@ export default function ChatPage() {
         value: skill.name,
         description: "",
       }));
+    const handleSessionControl = async (
+      command: Exclude<SessionCommand, { text: string }>,
+      running: boolean,
+      local: Set<string>,
+    ) => {
+      switch (command.action) {
+        case "stop":
+          if (running) return stopBackendRun(Boolean(chatLoadingRef.current));
+          message.info(t("chat.queue.noRunning"));
+          return false;
+        case "stop_all":
+        case "cancel_all":
+          return clearConsoleQueue(command.action === "stop_all", local);
+        case "list": {
+          const signal = queueExecutionScopeRef.current.signal;
+          const items: QueueItem[] = backendChatId
+            ? await listWaitingItems(
+                queueKey,
+                backendChatId,
+                selectedAgent,
+                supportsConsoleInput,
+                signal,
+              )
+            : [];
+          if (signal.aborted) return false;
+          if (!items.length) message.info(t("chat.queue.emptyWaiting"));
+          else
+            Modal.info({
+              title: t("chat.queue.waitingList"),
+              content: (
+                <div style={{ maxHeight: "50vh", overflow: "auto" }}>
+                  {items.map((item) => (
+                    <p key={item.id}>
+                      <strong>#{item.queueLabel}</strong>{" "}
+                      {item.text || item.attachments?.[0]?.name || "📎"}
+                    </p>
+                  ))}
+                </div>
+              ),
+            });
+          return true;
+        }
+        case "cancel":
+        case "promote": {
+          useMessageQueueStore.getState().loadFromStorage(queueKey);
+          const item = waitingItems(queueKey).find(
+            (entry) => entry.queueLabel === command.label,
+          );
+          if (!item) {
+            message.warning(t("chat.queue.unknownNumber"));
+            return false;
+          }
+          if (command.action === "cancel")
+            return updateWaitingInput(item.id, "delete");
+          sendQueueInput(item);
+          return true;
+        }
+        default:
+          message.warning(t("chat.queue.commandHelp"));
+          return false;
+      }
+    };
     const prepareComposerSubmission = async (
       data: IAgentScopeRuntimeWebUIInputData,
       forceQueue: boolean,
+      sessionCommand: boolean,
       submittedWhileRunning: boolean,
       submittedDuringRunId: string | undefined,
       switchVersion: number,
@@ -5464,7 +5602,63 @@ export default function ChatPage() {
         route.channel === enqueueIdentity.channel
           ? route.id
           : undefined;
-      const val = data.query.trim();
+      let input: Extract<SessionCommand, { text: string }> | undefined;
+      if (sessionCommand) {
+        const local = localWaitingIds(queueKey);
+        const rich = Boolean(
+          data.attachments?.length ||
+            data.fileList?.length ||
+            data.images?.length ||
+            data.mentions?.length ||
+            data.quote,
+        );
+        let command: SessionCommand | null;
+        try {
+          command = await chatApi.parseSessionCommand(data.query, rich);
+        } catch {
+          message.error(t("chat.queue.sendFailed"));
+          return false;
+        }
+        if (
+          !command ||
+          queueVisitRef.current !== admissionVisit ||
+          !sessionSwitch.canSubmit(switchVersion)
+        )
+          return false;
+        if (
+          command.action !== "follow_up" &&
+          command.action !== "list" &&
+          command.action !== "cancel" &&
+          submittedDuringRunId !== getObservedRunId()
+        ) {
+          message.warning(t("chat.steer.statusUnknown"));
+          return false;
+        }
+        if (!("text" in command)) {
+          try {
+            const accepted = await handleSessionControl(
+              command,
+              submittedWhileRunning,
+              local,
+            );
+            return {
+              proceed: false,
+              clear: Boolean(
+                accepted && queueVisitRef.current === admissionVisit,
+              ),
+            };
+          } catch {
+            message.error(t("chat.queue.sendFailed"));
+            return false;
+          }
+        }
+        input = command;
+      }
+      const val = input?.text ?? data.query.trim();
+      if (input?.action === "steer" && !submittedDuringRunId) {
+        message.warning(t("chat.queue.cannotSteer"));
+        return false;
+      }
       const files = getSubmissionAttachments(data);
       const content = {
         text: val,
@@ -5490,7 +5684,7 @@ export default function ChatPage() {
               ))
         );
       };
-      if (!forceQueue && !submittedWhileRunning && backendChatId) {
+      if (!forceQueue && !input && !submittedWhileRunning && backendChatId) {
         try {
           // A different tab may already have started the reply.
           const chat = await chatApi.getChatStatus(backendChatId, {
@@ -5512,6 +5706,7 @@ export default function ChatPage() {
       if (
         pluginsLoading ||
         forceQueue ||
+        (input && backendChatId) ||
         backendRunning ||
         !sameVisit ||
         queueBusy()
@@ -5535,9 +5730,11 @@ export default function ChatPage() {
             ? backendChatId
             : undefined,
           observedRunId,
-          forceQueue ? "follow_up" : "auto",
+          input?.action ?? (forceQueue ? "follow_up" : "auto"),
         );
         if (!enqueued) return false;
+        if (input?.action === "interrupt" && !enqueued.hostInput && sameVisit)
+          sendQueueInput(enqueued);
         if (
           !sameVisit &&
           enqueueIdentity.sessionId &&
@@ -5557,7 +5754,7 @@ export default function ChatPage() {
       }
 
       const prepared = usesQwenPawBackend
-        ? beginLoopModeSubmission(data.query)
+        ? beginLoopModeSubmission(input ? val : data.query)
         : data.query;
       // beforeSubmit runs before the SDK allocates a new session. An empty
       // route therefore has no runtime identity yet; let the SDK supply the
@@ -5591,7 +5788,12 @@ export default function ChatPage() {
     ): ReturnType<typeof prepareComposerSubmission> => {
       // The SDK snapshots input during dispatch. Browsers can run microtasks
       // between the document capture listener and the SDK's key handler.
-      const forceQueue = Boolean(queueShortcutRef.current?.eventPhase);
+      const token = data.query.trimStart().split(/\s/, 1)[0].toLowerCase();
+      const command =
+        usesQwenPawBackend &&
+        sessionCommands.some((name) => token === "/" + name);
+      const forceQueue =
+        !command && Boolean(queueShortcutRef.current?.eventPhase);
       queueShortcutRef.current = null;
       const running = Boolean(chatLoadingRef.current || showDetachedRunStop);
       const runId = running ? getObservedRunId() : undefined;
@@ -5600,12 +5802,14 @@ export default function ChatPage() {
         prepareComposerSubmission(
           data,
           forceQueue,
+          command,
           running,
           runId,
           switchVersion,
         );
       const execution = chatRef.current?.execution;
       if (
+        command ||
         forceQueue ||
         running ||
         !navigator.locks ||
@@ -6024,6 +6228,11 @@ export default function ChatPage() {
             onReorder={handleQueueReorder}
             onSendInput={sendQueueInput}
             onClear={handleQueueClear}
+            onStopAll={
+              usesQwenPawBackend
+                ? () => void clearConsoleQueue(true)
+                : undefined
+            }
             onPauseResume={handleQueuePauseResume}
           />
         ) : undefined,
@@ -6680,6 +6889,7 @@ export default function ChatPage() {
     selectedAgentBackend,
     backendCapabilities,
     usesQwenPawBackend,
+    supportsConsoleInput,
     supportsAttachments,
     runningConfigApprovalLevel,
     captureRequestContext,
@@ -6706,6 +6916,7 @@ export default function ChatPage() {
     enqueueComposerInput,
     getObservedRunId,
     handleQueueClear,
+    clearConsoleQueue,
     handleQueuePauseResume,
     handleCompactCommand,
     handleNewCommand,

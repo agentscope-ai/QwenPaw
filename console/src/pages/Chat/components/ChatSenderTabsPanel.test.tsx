@@ -487,11 +487,17 @@ describe("ChatSenderTabsPanel queue toolbar", () => {
     ];
     renderPanel();
     expect(screen.queryByRole("button", { name: /Clear.*queue/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop all" })).toBeNull();
   });
 
-  it("offers the clear action once more than one message is queued", () => {
+  it("keeps Stop all independent from clearing local messages", () => {
     h.queueItems = [queueItem(), queueItem({ id: "q2", text: "second" })];
-    const { props } = renderPanel();
+    const onStopAll = vi.fn();
+    const { props } = renderPanel({ onStopAll });
+    fireEvent.click(screen.getByRole("button", { name: "Stop all" }));
+    expect(onStopAll).toHaveBeenCalledOnce();
+    expect(props.onClear).not.toHaveBeenCalled();
+    expect(props.onPauseResume).not.toHaveBeenCalled();
     const clear = screen.getByRole("button", { name: /Clear queue/ });
     fireEvent.click(clear);
     expect(props.onClear).toHaveBeenCalledTimes(1);

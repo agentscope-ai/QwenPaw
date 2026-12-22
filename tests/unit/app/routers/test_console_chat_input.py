@@ -48,6 +48,7 @@ async def console_chat(
     )
     channel = SimpleNamespace(channel="console", stream_one=stream)
     workspace = SimpleNamespace(
+        workspace_dir=tmp_path,
         agent_id="test",
         _manager=None,
         sessions=SessionRegistry(),
@@ -1604,3 +1605,180 @@ async def test_console_batch_and_targeted_input_keep_distinct_retry_ids(
         assert settled["status"] == "applied"
         assert settled["run_id"] == exact["run_id"]
         assert workspace.sessions.active_run(chat.id) is None
+
+
+@pytest.mark.parametrize("stop", [False, True])
+async def test_clear_console_queue_is_bound_to_observed_run(
+    tmp_path,
+    monkeypatch,
+    stop,
+    reasoning_boundary,
+):
+    release = asyncio.Event()
+    executed = []
+
+    async def stream(request):
+        executed.append(request.input[0].content[0].text)
+        await release.wait()
+        yield DONE
+
+    async with console_chat(tmp_path, monkeypatch, stream) as (
+        client,
+        workspace,
+        chat,
+    ):
+        sessions = workspace.sessions
+        first = await submit(client, chat.id, "first", "first")
+        await submit(client, chat.id, "park", "park", intent="follow_up")
+        await client.post(f"/console/chat/queue/{chat.id}/pause")
+        await submit(client, chat.id, "next", "next", intent="follow_up")
+        await submit(client, chat.id, "edit", "edit")
+        url = f"/console/chat/queue/{chat.id}/cancel"
+        assert (await client.post(url)).status_code == 422
+        params = {"stop": stop}
+        for target in ({}, {"expected_run_id": "stale"}):
+            response = await client.post(url, params={**params, **target})
+            assert response.status_code == 409
+        params["expected_run_id"] = first["run_id"]
+        if stop:
+            # Stop returns a claimed, uncommitted correction to the queue.
+            async with reasoning_boundary(sessions.active_run(chat.id)):
+                response = await client.post(url, params=params)
+        else:
+            response = await client.post(url, params=params)
+        assert response.json() == {
+            "stopped": stop,
+            "cleared_input_ids": ["park", "next", "edit"],
+        }
+        assert (sessions.active_run(chat.id) is None) == stop
+        assert not sessions.console_queue(chat)
+        release.set()
+        assert await sessions.wait_all_done(1)
+        assert executed == ["first"]
+        if stop:
+            late = await submit(
+                client,
+                chat.id,
+                "late",
+                "late",
+                submitted_during_run_id=first["run_id"],
+            )
+            # A second tab may still be observing the stopped run. The
+            # original clear cannot delete a later submission from that tab.
+            assert late["status"] == "paused"
+            assert [
+                item.receipt.input_id for item in sessions.console_queue(chat)
+            ] == ["late"]
+
+
+@pytest.mark.parametrize("clear", [False, True])
+async def test_interrupt_reserves_only_the_observed_run(
+    tmp_path,
+    monkeypatch,
+    clear,
+):
+    entered, cancelling, finish = (asyncio.Event() for _ in range(3))
+    executed = []
+
+    async def stream(request):
+        text = request.input[0].content[0].text
+        executed.append(text)
+        if text == "first":
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelling.set()
+                await finish.wait()
+        yield DONE
+
+    async with console_chat(tmp_path, monkeypatch, stream) as (
+        client,
+        workspace,
+        chat,
+    ):
+        first = await submit(client, chat.id, "first", "first")
+        await entered.wait()
+
+        async def interrupt(target):
+            return await submit(
+                client,
+                chat.id,
+                "now",
+                "now",
+                intent="interrupt",
+                expected_run_id=target,
+            )
+
+        with pytest.raises(HTTPStatusError) as error:
+            await interrupt(None)
+        assert error.value.response.status_code == 422
+        assert (await interrupt("stale"))["reason"] == "stale_run"
+        await submit(client, chat.id, "later", "later", intent="follow_up")
+        try:
+            receipt = await interrupt(first["run_id"])
+            assert receipt["disposition"] == "interrupt_accepted"
+            await cancelling.wait()
+            assert (await read_receipt(client, chat.id, "later"))[
+                "status"
+            ] == "paused"
+            if clear:
+                response = await client.post(
+                    f"/console/chat/queue/{chat.id}/cancel",
+                    params={
+                        "stop": False,
+                        "expected_run_id": first["run_id"],
+                    },
+                )
+                assert response.json() == {
+                    "stopped": False,
+                    "cleared_input_ids": ["later", "now"],
+                }
+        finally:
+            finish.set()
+        assert await workspace.sessions.wait_all_done(1)
+        assert executed == (["first"] if clear else ["first", "now"])
+
+
+async def test_queue_labels_are_lazy_and_shared_across_browsers(
+    tmp_path,
+    monkeypatch,
+):
+    async def stream(request):
+        await asyncio.Event().wait()
+        yield DONE
+
+    async with console_chat(tmp_path, monkeypatch, stream) as (
+        client,
+        workspace,
+        chat,
+    ):
+        await submit(client, chat.id, "first", "first")
+        await submit(client, chat.id, "queued", "q", intent="follow_up")
+        queue = f"/console/chat/queue/{chat.id}"
+        assert "queue_label" not in (await client.get(queue)).json()[0]
+        assert not (tmp_path / ".queue-sequences.sqlite3").exists()
+        responses = await asyncio.gather(
+            *(
+                client.post(f"{queue}/labels", json=["q", "q"])
+                for _ in range(2)
+            ),
+        )
+        assert [r.json() for r in responses] == [{"q": "1"}, {"q": "1"}]
+        await client.post(f"{queue}/pause")
+        assert (await client.get(queue)).json()[0]["queue_label"] == "1"
+        labels = await client.post(
+            f"{queue}/labels",
+            json=["local", "q", "draft"],
+        )
+        assert labels.json() == {"q": "1", "local": "2", "draft": "3"}
+        im = await workspace.chat_manager.get_or_create_chat(
+            "room",
+            "alice",
+            "im",
+        )
+        labels = await client.post(
+            f"/console/chat/queue/{im.id}/labels",
+            json=["local"],
+        )
+        assert labels.json() == {"local": "1"}

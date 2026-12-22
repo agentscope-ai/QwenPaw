@@ -15,78 +15,15 @@ Example:
 from __future__ import annotations
 
 import logging
-import re
-from string import ascii_uppercase
 from typing import Dict, Callable
 
-from ...runtime.slash_command_registry import (
+from ...runtime.session_commands import (
     SESSION_COMMAND_INTENTS,
-    split_slash_command,
+    queue_control,
+    session_command,
 )
 
 logger = logging.getLogger(__name__)
-
-_NUMERIC_LIMIT = 999
-_GENERATION_SIZE = 99
-
-
-def session_command(query: str) -> tuple[str, str] | None:
-    command = split_slash_command(query)
-    if command and command[0] in SESSION_COMMAND_INTENTS:
-        return command
-    return None
-
-
-def queue_label(number: int) -> str:
-    """Show 1…999, A1…A99, B1…Z99, AA1… without reusing a label."""
-    if number <= _NUMERIC_LIMIT:
-        return str(number)
-    generation, index = divmod(number - _NUMERIC_LIMIT - 1, _GENERATION_SIZE)
-    generation += 1
-    prefix = ""
-    while generation:
-        generation, letter = divmod(generation - 1, len(ascii_uppercase))
-        prefix = ascii_uppercase[letter] + prefix
-    return f"{prefix}{index + 1}"
-
-
-def _queue_number(arg: str) -> int | None:
-    if not arg.startswith("#"):
-        return None
-    value = arg[1:]
-    if len(value) > 18 or not value.isascii():
-        return None
-    if value.isdigit():
-        number = int(value)
-        return number if 1 <= number <= _NUMERIC_LIMIT else None
-    match = re.fullmatch(r"([A-Z]+)([1-9][0-9]?)", value.upper())
-    if not match:
-        return None
-    generation = 0
-    for letter in match[1]:
-        generation *= len(ascii_uppercase)
-        generation += ascii_uppercase.index(letter) + 1
-    return _NUMERIC_LIMIT + (generation - 1) * _GENERATION_SIZE + int(match[2])
-
-
-def queue_control(command):
-    """Distinguish operations on waiting work from content sent to the model."""
-    if not command:
-        return None
-    name, body = command
-    arg = body.strip()
-    if name == "queue" and not arg:
-        return "list", None
-    if name == "stop" and arg == "all":
-        return "stop_all", None
-    if name == "cancel" and arg == "all":
-        return "cancel", None
-    if name == "cancel" or (name == "sendnow" and arg.startswith("#")):
-        number = _queue_number(arg)
-        if number is not None:
-            return ("cancel" if name == "cancel" else "promote"), number
-        return "invalid", None
-    return None
 
 
 def session_command_request(request, command):

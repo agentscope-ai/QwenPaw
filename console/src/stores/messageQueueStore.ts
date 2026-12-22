@@ -57,6 +57,7 @@ type QueueFailure = string | { message: string; unstartedInputId: string };
 export interface QueueItem extends QueueRichContent {
   id: string;
   clientMessageId?: string;
+  queueLabel?: string;
   text: string;
   attachments?: QueueAttachment[];
   /** Agent ID captured at enqueue time to prevent cross-agent delivery */
@@ -672,6 +673,12 @@ interface MessageQueueStore {
   ) => void;
   reorder: (sessionId: string, items: QueueItem[]) => void;
   clear: (sessionId: string, keepHostInputs?: boolean) => void;
+  setQueueLabels: (sessionId: string, labels: Record<string, string>) => void;
+  clearWaiting: (
+    sessionId: string,
+    localIds: ReadonlySet<string>,
+    clearedInputIds: ReadonlySet<string>,
+  ) => void;
   /** Move all items from one session id to another (and clear the source). */
   migrateQueue: (
     fromSessionId: string,
@@ -866,6 +873,40 @@ export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
     });
   },
 
+  setQueueLabels: (sessionId, labels) => {
+    set((state) => {
+      const { items, runState } = queueForMutation(sessionId, state);
+      const next = items.map((item) => {
+        if (item.status === "draft" || item.queueLabel) return item;
+        const queueLabel = labels[item.clientMessageId ?? item.id];
+        return typeof queueLabel === "string" ? { ...item, queueLabel } : item;
+      });
+      if (next.every((item, index) => item === items[index])) return state;
+      return commitQueueUpdate(state, "edit", sessionId, next, runState);
+    });
+  },
+
+  clearWaiting: (sessionId, localIds, clearedInputIds) => {
+    set((state) => {
+      const { items, runState } = queueForMutation(sessionId, state);
+      const remaining = items.filter((item) => {
+        if (item.hostInput)
+          return !clearedInputIds.has(item.clientMessageId ?? item.id);
+        return (
+          !localIds.has(item.id) ||
+          (item.status !== "pending" && item.status !== "failed")
+        );
+      });
+      return commitQueueUpdate(
+        state,
+        "remove",
+        sessionId,
+        remaining,
+        recoveredRunState(runState, remaining),
+      );
+    });
+  },
+
   clear: (sessionId: string, keepHostInputs = false) => {
     set((state) => {
       const items = keepHostInputs
@@ -1005,6 +1046,7 @@ export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
       // a manual retry, shared by all tabs. Ignore stale receipts.
       if (current.clientMessageId !== failure.unstartedInputId) return;
       updated.clientMessageId = createClientMessageId();
+      delete updated.queueLabel;
     }
     if (status === "draft" && current.images?.length) {
       // The editor has a single removable file list.

@@ -1163,7 +1163,8 @@ async def test_native_waiting_inputs_keep_their_own_identity(
     scope,
     monkeypatch,
 ):
-    from qwenpaw.app.channels import command_registry, input_capacity
+    from qwenpaw.app.channels import input_capacity
+    from qwenpaw.runtime import session_commands
 
     monkeypatch.setattr(input_capacity, "MAX_WAITING", 2)
     budget = input_capacity.InputBudget(4, input_capacity.MAX_INPUT_BYTES)
@@ -1180,7 +1181,7 @@ async def test_native_waiting_inputs_keep_their_own_identity(
         plugin.choose_output = answer
         if action == "promote":
             # Keep both sides of the first rollover pending at the same time.
-            monkeypatch.setattr(command_registry, "_NUMERIC_LIMIT", 1)
+            monkeypatch.setattr(session_commands, "_NUMERIC_LIMIT", 1)
             first, second = "1", "A1"
         else:
             first, second = "1", "2"

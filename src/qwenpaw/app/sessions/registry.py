@@ -53,8 +53,8 @@ class _RetainedReplay(NamedTuple):
     timer: asyncio.TimerHandle
 
 
-def _reserve_queue_number(directory, identity):
-    """Commit one counter per native address without retaining chat contents."""
+def _reserve_queue_numbers(directory, identity, count):
+    """Allocate consecutive numbers per chat without retaining chat contents."""
     key = hashlib.sha256(json.dumps(identity).encode()).digest()
     path = Path(directory) / ".queue-sequences.sqlite3"
     with closing(sqlite3.connect(path, timeout=2)) as db, db:
@@ -72,7 +72,7 @@ def _reserve_queue_number(directory, identity):
             raise ValueError("Invalid queue counter")
         db.execute(
             "INSERT OR REPLACE INTO counters VALUES (?, ?)",
-            (key, last + 1),
+            (key, last + count),
         )
         return last + 1
 
@@ -467,10 +467,49 @@ class SessionRegistry:
         )
         async with self._number_lock:
             return await run_sync_io(
-                _reserve_queue_number,
+                _reserve_queue_numbers,
                 work.owner.workspace_dir,
                 identity,
+                1,
             )
+
+    async def console_queue_numbers(self, directory, chat, input_ids):
+        """Number browser-local items and reuse numbers on live Console receipts."""
+        identity = session_storage_identity(
+            chat.session_id,
+            chat.user_id,
+            chat.channel,
+        )
+        async with self._number_lock:
+            # Only live server items own a receipt. A failed item retained
+            # in the browser may still share an ID with a terminal receipt.
+            waiting = {
+                work.receipt.input_id: work.receipt
+                for work in self.console_queue(chat)
+            }
+            numbers = {}
+            missing = []
+            for input_id in dict.fromkeys(input_ids):
+                receipt = waiting.get(input_id)
+                if receipt is not None and receipt.queue_number is not None:
+                    numbers[input_id] = receipt.queue_number
+                else:
+                    missing.append(input_id)
+            if missing:
+                first = await run_sync_io(
+                    _reserve_queue_numbers,
+                    directory,
+                    identity,
+                    len(missing),
+                )
+                for number, input_id in enumerate(missing, first):
+                    receipt = waiting.get(input_id)
+                    if receipt is not None:
+                        if receipt.status not in ("pending", "paused"):
+                            continue
+                        receipt.queue_number = number
+                    numbers[input_id] = number
+            return numbers
 
     async def resolve_destination(self, chat_id, lookup, authorize=None):
         """Discard stale address and permission reads across chat deletion."""
@@ -686,7 +725,7 @@ class SessionRegistry:
             stop = action == "stop_all"
             if stop and run and run.run_id != envelope.expected_run_id:
                 return self.reject_targeted_input(envelope, "stale_run"), ()
-            discarded = session.cancel_inputs(caller, items, stop)
+            discarded = session.cancel_inputs(items, caller if stop else None)
             if stop and run:
                 if run.request.accepts_control_from(caller):
                     if not run.stopping:
@@ -719,8 +758,7 @@ class SessionRegistry:
         if (
             not start_only
             and not envelope.expected_run_id
-            and envelope.submitted_during_run_id
-            and envelope.source.channel == work.channel_id == "console"
+            and work.is_console_input
             and (envelope.session_id, envelope.submitted_during_run_id)
             in self._stopped_console_runs
         ):
@@ -815,6 +853,28 @@ class SessionRegistry:
             is item.receipt
         ]
 
+    async def clear_console_queue(self, chat_id):
+        """Revoke Console work before yielding to any native route cleanup."""
+        session = self._sessions.get(chat_id)
+        if not session:
+            return []
+        selected = [
+            work
+            for work in session.waiting_requests()
+            if work.is_console_input and work.receipt.awaiting_execution
+        ]
+        receipts = [work.receipt for work in selected]
+        for item in session.paused:
+            item.receipt.status = "deleted"
+            self._archive_receipt(item.envelope)
+            receipts.append(item.receipt)
+        session.paused.clear()
+        discarded = session.cancel_inputs(selected)
+        self._release_idle(chat_id)
+        if discarded:
+            await run_async_to_completion(_release_routes(discarded))
+        return sorted(receipts, key=lambda receipt: receipt.sequence)
+
     def pause_console_queue(self, chat_id):
         session = self._sessions.get(chat_id)
         if not session:
@@ -880,6 +940,9 @@ class SessionRegistry:
     def _interrupt(self, session, work, cancel_tools=None):
         """Reserve one successor before closing the exact run's output and task."""
         run = session.active
+        if work.is_console_input:
+            self.begin_stop(session.chat_id, run.run_id, pause_followups=True)
+            session.pause_console_queue()
         session.reserve_next(work)
         if run.successor is work:
             if run.inbox:
@@ -949,8 +1012,6 @@ class SessionRegistry:
         if join and work:
             session.join_handoff(work)
         elif run and work:
-            self.begin_stop(chat.id, run.run_id, pause_followups=True)
-            session.pause_console_queue()
             self._interrupt(session, work, cancel_tools)
             await run.wait()
         return receipt, None

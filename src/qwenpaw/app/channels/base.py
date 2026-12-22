@@ -72,11 +72,11 @@ from .session_feedback import (
     session_command_error,
     stop_feedback,
 )
-from .command_registry import (
+from .command_registry import session_command_request
+from ...runtime.session_commands import (
     SESSION_COMMAND_INTENTS,
     queue_control,
     session_command,
-    session_command_request,
 )
 from ...config.utils import load_config
 from ...exceptions import ReplyDeliveryError
@@ -2355,14 +2355,12 @@ class BaseChannel(ABC):
     def _session_command(self, payload, query):
         """A queue control must account for the entire authored message."""
         command = session_command(query) if self.channel != "console" else None
-        control = queue_control(command)
-        if control:
-            parts = list(self._command_parts(payload))
-            messages = getattr(payload, "input", None) or ()
-            if len(parts) > 1 or len(messages) > 1:
-                # /queue with a body submits work. Other controls take no extra content.
-                control = None if control[0] == "list" else ("invalid", None)
-        return command, control
+        if not command:
+            return None, None
+        parts = list(self._command_parts(payload))
+        messages = getattr(payload, "input", None) or ()
+        rich = len(parts) > 1 or len(messages) > 1
+        return command, queue_control(command, rich)
 
     def input_priority(self, payload, registry):
         """Reserve control capacity only for a standalone queue listing."""
