@@ -225,26 +225,41 @@ def test_derive_notify_policy_from_trusted_context():
     assert derive({"meta": {}}, parent_task_id=None) == (
         task_store.NOTIFY_POLICY_USER
     )
-    assert derive(
-        {"meta": {"request_context": {"root_agent_id": "root"}}},
-        parent_task_id=None,
-    ) == task_store.NOTIFY_POLICY_USER
-    assert derive(
-        {"meta": {"request_context": {"_spawn_subagent": True}}},
-        parent_task_id=None,
-    ) == task_store.NOTIFY_POLICY_NONE
-    assert derive(
-        {"meta": {"request_context": {"_background_task_id": "task-bg"}}},
-        parent_task_id=None,
-    ) == task_store.NOTIFY_POLICY_NONE
-    assert derive(
-        {"meta": {"request_context": {"_background_task_id": "   "}}},
-        parent_task_id=None,
-    ) == task_store.NOTIFY_POLICY_USER
-    assert derive(
-        {"meta": {"request_context": {"_spawn_subagent": False}}},
-        parent_task_id=None,
-    ) == task_store.NOTIFY_POLICY_USER
+    assert (
+        derive(
+            {"meta": {"request_context": {"root_agent_id": "root"}}},
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_USER
+    )
+    assert (
+        derive(
+            {"meta": {"request_context": {"_spawn_subagent": True}}},
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_NONE
+    )
+    assert (
+        derive(
+            {"meta": {"request_context": {"_background_task_id": "task-bg"}}},
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_NONE
+    )
+    assert (
+        derive(
+            {"meta": {"request_context": {"_background_task_id": "   "}}},
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_USER
+    )
+    assert (
+        derive(
+            {"meta": {"request_context": {"_spawn_subagent": False}}},
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_USER
+    )
     assert derive({"meta": {}}, parent_task_id="task-parent") == (
         task_store.NOTIFY_POLICY_NONE
     )

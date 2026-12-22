@@ -2520,15 +2520,15 @@ async def test_list_agent_tasks_requires_a_caller_and_valid_limit(
     assert no_caller.content[0].text == (
         "ERROR: unable to resolve the caller session"
     )
-    assert (
-        await agent_management.wait_agent_tasks('["task-1"]')
-    ).content[0].text == "ERROR: unable to resolve the caller session"
-    assert (
-        await agent_management.cancel_agent_task("task-1")
-    ).content[0].text == "ERROR: unable to resolve the caller session"
-    assert (
-        await agent_management.check_agent_task("task-1")
-    ).content[0].text == "ERROR: unable to resolve the caller session"
+    assert (await agent_management.wait_agent_tasks('["task-1"]')).content[
+        0
+    ].text == "ERROR: unable to resolve the caller session"
+    assert (await agent_management.cancel_agent_task("task-1")).content[
+        0
+    ].text == "ERROR: unable to resolve the caller session"
+    assert (await agent_management.check_agent_task("task-1")).content[
+        0
+    ].text == "ERROR: unable to resolve the caller session"
 
     _patch_caller(monkeypatch)
     assert (
