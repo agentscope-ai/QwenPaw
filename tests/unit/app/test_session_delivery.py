@@ -409,6 +409,7 @@ async def test_native_input_stays_with_its_authorized_channel(
     from qwenpaw.app.channels.access_control import get_access_control_store
     from qwenpaw.app.channels.isolated_proxy import IsolatedChannelProxy
     from qwenpaw.channel_protocol.models import IdentityParams
+    from qwenpaw.channel_protocol.targets import encode_reply_target
 
     workspace, _ = notice_workspace
     sessions = workspace.sessions
@@ -520,7 +521,9 @@ async def test_native_input_stays_with_its_authorized_channel(
         return
     assert finishes == [("channel.response.finish", 1, "bob", "completed")]
     proxy.send_content_parts.assert_awaited_once()
-    assert proxy.send_content_parts.await_args.args[0] == "bob"
+    target, _, meta = proxy.send_content_parts.await_args.args
+    assert target == encode_reply_target(user_id="room", session_id="thread")
+    assert meta["response_handle"] == "bob"
 
 
 async def test_receipt_window_starts_when_the_session_releases_an_input():

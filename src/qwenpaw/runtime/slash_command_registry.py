@@ -14,8 +14,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
+from .commands import split_slash_command
 from .occupancy import occupancy_conflict
-from .session_commands import SESSION_COMMAND_INTENTS, split_slash_command
+from .session_commands import SESSION_COMMAND_INTENTS
 
 if TYPE_CHECKING:
     from agentscope.message import Msg

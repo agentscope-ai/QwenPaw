@@ -35,7 +35,8 @@ from qwenpaw.schemas import AgentRequest, FileContent, Message, TextContent
         ("/steer", True, {"action": "steer", "text": ""}),
         ("/sendnow now", False, {"action": "interrupt", "text": "now"}),
         ("/cancel #a1", False, {"action": "cancel", "label": "A1"}),
-        ("/sendnow #9", False, {"action": "promote", "label": "9"}),
+        ("/sendnow #007", False, {"action": "promote", "label": "7"}),
+        ("/sendnow 2026", False, {"action": "interrupt", "text": "2026"}),
         ("/stop session=im", False, {"action": "invalid"}),
         ("/steer", False, {"action": "invalid"}),
         ("/sendnow #1 extra", False, {"action": "invalid"}),
@@ -67,7 +68,17 @@ def test_queue_labels_are_unambiguous_across_generations():
         assert queue_control(("sendnow", label)) == ("promote", number)
         assert queue_control(("cancel", label.lower())) == ("cancel", number)
 
-    for label in ("#1000", "#A0", "#A100", "#A", "#A１", "#A1 now"):
+    for label in (
+        "#1000",
+        "#A0",
+        "#A01",
+        "#A100",
+        "#A",
+        "#A１",
+        "#1A1",
+        "#A1 now",
+        "#" + "A" * 18 + "1",
+    ):
         for command in ("cancel", "sendnow"):
             assert queue_control((command, label)) == ("invalid", None)
     assert queue_control(("sendnow", "A1")) is None
@@ -341,6 +352,7 @@ class TestLookupAndConflictResolution:
     ):
         assert registry.get_priority_level("/stop now please") == 0
         assert registry.get_priority_level("/stop all") == 0
+        assert registry.get_priority_level("/STOP\r\nall") == 0
         assert registry.get_priority_level("/queue") == 10
 
     def test_prefix_word_boundary_no_false_match(

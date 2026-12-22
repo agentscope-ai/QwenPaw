@@ -23,6 +23,7 @@ from typing import Any, Dict
 from ....exceptions import SystemCommandException
 from ....checkpoints.models import CheckpointError
 from ...session_commands import SESSION_COMMAND_INTENTS
+from .. import split_slash_command
 from .base import BaseControlCommandHandler, ControlContext
 from .checkpoint_handler import CheckpointCommandHandler
 from .approval_handler import (
@@ -170,8 +171,8 @@ def _extract_command_token(query: str | None) -> str | None:
     """
     if not query or not isinstance(query, str):
         return None
-    parts = query.strip().lower().split(None, 1)
-    return parts[0] if parts else None
+    command = split_slash_command(query)
+    return f"/{command[0]}" if command else None
 
 
 def is_control_command(query: str | None) -> bool:

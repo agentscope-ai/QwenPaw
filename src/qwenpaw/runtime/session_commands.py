@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
-import re
-from string import ascii_uppercase
+from string import ascii_uppercase, digits
+
+from .commands import split_slash_command
 
 SESSION_COMMAND_INTENTS = {
     "sendnow": "interrupt",
@@ -13,17 +14,6 @@ SESSION_COMMAND_INTENTS = {
     "queue": "follow_up",
     "stop": "stop",
 }
-
-
-def split_slash_command(text: str) -> tuple[str, str] | None:
-    """Return the normalized command name and the verbatim argument body."""
-    text = text.lstrip()
-    if not text.startswith("/"):
-        return None
-    parts = text.split(None, 1)
-    name = parts[0][1:].lower()
-    return (name, parts[1] if len(parts) > 1 else "") if name else None
-
 
 _NUMERIC_LIMIT = 999
 _GENERATION_SIZE = 99
@@ -55,17 +45,24 @@ def _queue_number(arg: str) -> int | None:
     value = arg[1:]
     if len(value) > 18 or not value.isascii():
         return None
-    if value.isdigit():
-        number = int(value)
-        return number if 1 <= number <= _NUMERIC_LIMIT else None
-    match = re.fullmatch(r"([A-Z]+)([1-9][0-9]?)", value.upper())
-    if not match:
+    prefix = value.rstrip(digits)
+    suffix = value[len(prefix) :]
+    if not suffix:
+        return None
+    index = int(suffix)
+    if not prefix:
+        return index if 1 <= index <= _NUMERIC_LIMIT else None
+    if (
+        not prefix.isalpha()
+        or suffix.startswith("0")
+        or index > _GENERATION_SIZE
+    ):
         return None
     generation = 0
-    for letter in match[1]:
+    for letter in prefix.upper():
         generation *= len(ascii_uppercase)
         generation += ascii_uppercase.index(letter) + 1
-    return _NUMERIC_LIMIT + (generation - 1) * _GENERATION_SIZE + int(match[2])
+    return _NUMERIC_LIMIT + (generation - 1) * _GENERATION_SIZE + index
 
 
 def queue_control(

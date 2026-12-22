@@ -2352,24 +2352,27 @@ class BaseChannel(ABC):
                 first.content = merged
         return True
 
+    def _has_extra_content(self, payload):
+        """Include additional text blocks, attachments and messages in routing."""
+        messages = getattr(payload, "input", None) or ()
+        return len(messages) > 1 or len(list(self._command_parts(payload))) > 1
+
     def _session_command(self, payload, query):
-        """A queue control must account for the entire authored message."""
         command = session_command(query) if self.channel != "console" else None
         if not command:
             return None, None
-        parts = list(self._command_parts(payload))
-        messages = getattr(payload, "input", None) or ()
-        rich = len(parts) > 1 or len(messages) > 1
-        return command, queue_control(command, rich)
+        return command, queue_control(
+            command,
+            self._has_extra_content(payload),
+        )
 
     def input_priority(self, payload, registry):
         """Reserve control capacity only for a standalone queue listing."""
         query = self._extract_query_from_payload(payload)
-        command, control = self._session_command(payload, query)
-        if command and command[0] == "queue" and not control:
-            # A caption or attachment can supply the body in a later block.
-            query = ""
-        return registry.get_priority_level(query)
+        rich = query.lstrip().startswith("/") and self._has_extra_content(
+            payload,
+        )
+        return registry.get_priority_level(query, rich)
 
     def _input_route(self, payload):
         """Classify execution and whether the input can occupy a session slot."""

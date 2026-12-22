@@ -206,99 +206,40 @@ class CommandRegistry:
             f"Registered command: {command_prefix} → level={level}",
         )
 
-    def is_control_command(self, query: str) -> bool:
-        """Check if query is a registered control command.
+    def _control_level(self, query: str, rich: bool = False) -> int | None:
+        """Resolve registered prefixes, queue controls and live plugin commands."""
+        if not isinstance(query, str) or not query.lstrip().startswith("/"):
+            return None
 
-        Args:
-            query: User query (e.g. "/stop" or "normal question")
-
-        Returns:
-            True if query matches any registered command prefix
-
-        Examples:
-            is_control_command("/stop") → True
-            is_control_command("/daemon status") → True
-            is_control_command("/stopx") → False (no match)
-            is_control_command("hello") → False
-        """
-        if not query or not isinstance(query, str):
-            return False
-
-        query_lower = query.strip().lower()
-
-        if not query_lower.startswith("/"):
-            return False
-
-        if self._control_resolver and self._control_resolver(query):
-            return True
-
-        if queue_control(session_command(query)):
-            return True
-
-        sorted_prefixes = sorted(
-            self._command_to_level.keys(),
+        # A registered subcommand such as /daemon status takes precedence
+        # over its parent. Only complete words can match.
+        text = query.strip().lower()
+        match = max(
+            (
+                prefix
+                for prefix in self._command_to_level
+                if text.startswith(prefix)
+                and (len(text) == len(prefix) or text[len(prefix)].isspace())
+            ),
             key=len,
-            reverse=True,
+            default=None,
         )
-        for prefix in sorted_prefixes:
-            if query_lower.startswith(prefix):
-                next_char_idx = len(prefix)
-                if next_char_idx >= len(query_lower):
-                    return True
-                next_char = query_lower[next_char_idx]
-                if next_char in (" ", "\t", "\n"):
-                    return True
-
-        return False
-
-    def get_priority_level(self, query: str) -> int:
-        """Get priority level for a query.
-
-        Args:
-            query: User query (e.g. "/stop" or "normal question")
-
-        Returns:
-            Priority level (0-100, lower = higher priority)
-
-        Examples:
-            get_priority_level("/stop") → 0 (critical)
-            get_priority_level("/status") → 10 (high)
-            get_priority_level("/statusx") → 20 (no match, default)
-            get_priority_level("hello") → 20 (normal, default)
-        """
-        if not query or not isinstance(query, str):
-            return self._default_level
-
-        query_lower = query.strip().lower()
-
-        if not query_lower.startswith("/"):
-            return self._default_level
-
-        sorted_prefixes = sorted(
-            self._command_to_level.items(),
-            key=lambda x: len(x[0]),
-            reverse=True,
-        )
-        for prefix, level in sorted_prefixes:
-            if query_lower.startswith(prefix):
-                next_char_idx = len(prefix)
-                if next_char_idx >= len(query_lower):
-                    logger.debug(
-                        f"Command {prefix}: priority_level={level}",
-                    )
-                    return level
-                next_char = query_lower[next_char_idx]
-                if next_char in (" ", "\t", "\n"):
-                    logger.debug(
-                        f"Command {prefix}: priority_level={level}",
-                    )
-                    return level
-
-        if queue_control(session_command(query)) or (
+        if match is not None:
+            return self._command_to_level[match]
+        if queue_control(session_command(query), rich) or (
             self._control_resolver and self._control_resolver(query)
         ):
             return 10
-        return self._default_level
+        return None
+
+    def is_control_command(self, query: str) -> bool:
+        """A registered control can have the same priority as ordinary input."""
+        return self._control_level(query) is not None
+
+    def get_priority_level(self, query: str, rich: bool = False) -> int:
+        """Lower levels run first. Zero is the highest priority."""
+        level = self._control_level(query, rich)
+        return self._default_level if level is None else level
 
     def get_priority_name(self, level: int) -> str:
         """Get priority name from level number.
