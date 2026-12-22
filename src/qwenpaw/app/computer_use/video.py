@@ -1,132 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Keep the current desktop clip out of durable agent messages."""
+"""Computer Use compatibility for the shared desktop media store."""
 
-import json
-from dataclasses import dataclass, field
-from threading import Lock
+from ..desktop_media import ClipRef, bind_clip, get_clip
+from ..desktop_media import clear_clip as _clear_clip
+from ..desktop_media import put_clip as _put_clip
 
-from agentscope.message import (
-    Base64Source,
-    DataBlock,
-    Msg,
-    TextBlock,
-    ToolResultBlock,
-)
-
-from ...exceptions import ModelFormatterError
-
-
-@dataclass(frozen=True)
-class ClipRef:
-    target_id: str
-    b64: str = field(repr=False)
-
-    @property
-    def size(self) -> int:
-        return len(self.b64) * 3 // 4 - (
-            len(self.b64) - len(self.b64.rstrip("="))
-        )
-
-    @property
-    def block(self) -> DataBlock:
-        return DataBlock(
-            source=Base64Source(media_type="video/mp4", data=self.b64),
-        )
-
-    def verify(self, wire_messages: list[dict]) -> None:
-        # DashScope documents both a MIME data URI and a bare Base64 URI.
-        count = 0
-        for message in wire_messages:
-            content = message.get("content")
-            if not isinstance(content, list):
-                continue
-            for item in content:
-                if (
-                    not isinstance(item, dict)
-                    or item.get("type") != "video_url"
-                ):
-                    continue
-                url = item.get("video_url", {}).get("url", "")
-                if (
-                    isinstance(url, str)
-                    and url.partition(";base64,")[2] == self.b64
-                ):
-                    count += 1
-        if count != 1:
-            raise ModelFormatterError(
-                message="The current desktop video was not included exactly once.",
-            )
-
-
-_clips: dict[str, ClipRef] = {}
-_lock = Lock()
+__all__ = ["ClipRef", "bind_clip", "clear_clip", "get_clip", "put_clip"]
 
 
 def put_clip(turn_id: str, target_id: str, b64: str) -> None:
-    with _lock:
-        _clips[turn_id] = ClipRef(target_id, b64)
-
-
-def get_clip(turn_id: str | None) -> ClipRef | None:
-    if turn_id is None:
-        return None
-    with _lock:
-        return _clips.get(turn_id)
+    _put_clip(turn_id, "computer_use", target_id, b64)
 
 
 def clear_clip(turn_id: str | None) -> None:
-    if turn_id is not None:
-        with _lock:
-            _clips.pop(turn_id, None)
-
-
-def bind_clip(messages: list[Msg], clip: ClipRef) -> list[Msg]:
-    """Append a clip to its result without changing any caller-owned message."""
-    for msg_index in range(len(messages) - 1, -1, -1):
-        msg = messages[msg_index]
-        if not isinstance(msg.content, list):
-            continue
-        for index, result in enumerate(msg.content):
-            if (
-                not isinstance(result, ToolResultBlock)
-                or result.name != "computer_use"
-            ):
-                continue
-            output = result.output
-            if not isinstance(output, list) or not _matches(
-                output,
-                clip.target_id,
-            ):
-                continue
-            content = list(msg.content)
-            content[index] = result.model_copy(
-                update={"output": [*output, clip.block]},
-            )
-            bound = list(messages)
-            bound[msg_index] = msg.model_copy(update={"content": content})
-            return bound
-    raise ModelFormatterError(
-        message="The current desktop video's observation is missing.",
-    )
-
-
-def _matches(output: list, target_id: str) -> bool:
-    for part in output:
-        if not isinstance(part, TextBlock):
-            continue
-        try:
-            payload = json.loads(part.text)
-        except ValueError:
-            continue
-        if (
-            not isinstance(payload, dict)
-            or payload.get("action") != "observe_window"
-        ):
-            continue
-        visual = payload.get("visual")
-        if (
-            isinstance(visual, dict)
-            and visual.get("screenshot_id") == target_id
-        ):
-            return True
-    return False
+    _clear_clip(turn_id, "computer_use")

@@ -198,6 +198,20 @@ class AgentBuilder:
 
         # Final pass: cover workspace + extras + memory in one filter.
         tools = self.apply_subagent_tool_whitelist(tools, request_context)
+        allowed = (request_context or {}).get("turn_allowed_tools")
+        if isinstance(allowed, list):
+            tools = [
+                tool for tool in tools if self._tool_name(tool) in allowed
+            ]
+            if allowed == ["pawlive"] and not tools:
+                from ..exceptions import ConfigurationException
+
+                raise ConfigurationException(
+                    "PawLive is unavailable for this turn.",
+                    config_key="pawlive",
+                    error_code="PAWLIVE_UNAVAILABLE",
+                )
+            return Toolkit(tools=tools)
         coding = agent_config.coding_mode.enabled
         tools.sort(key=self._tool_name)
         make_toolkit = partial(Toolkit, tools=tools)
@@ -394,6 +408,11 @@ class AgentBuilder:
             agent_config = agent_config.model_copy(deep=True)
             agent_config.coding_mode.enabled = True
         agent_config = await apply_session_thinking(ctx, agent_config)
+        if request_context.get("turn_allowed_tools") is not None and (
+            agent_config.coding_mode.enabled
+        ):
+            agent_config = agent_config.model_copy(deep=True)
+            agent_config.coding_mode.enabled = False
         ctx.agent_config = agent_config
 
         # Validate model availability.
@@ -439,6 +458,8 @@ class AgentBuilder:
             effective_skills = [s for s in subagent_skills if s in parent_set]
 
         # Compute active modes.
+        if request_context.get("turn_allowed_tools") is not None:
+            effective_skills = []
         active_modes: set[str] = set()
         workspace = getattr(ctx, "workspace", None)
         if workspace is not None:

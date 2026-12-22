@@ -47,8 +47,7 @@ from .utils.message_request_normalizer import (
     normalize_messages_for_model_request_async,
 )
 from .utils.image_freezing import MAX_SNAPSHOT_IMAGE_BYTES
-from ..app.computer_use import get_current_computer_use_turn_id
-from ..app.computer_use.video import bind_clip, get_clip
+from ..app.desktop_media import bind_clip, get_clip, get_turn_id
 from ..exceptions import ProviderError, ModelFormatterError
 from ..providers import ProviderManager
 from ..providers.capability_baseline import get_provider_max_image_side
@@ -145,10 +144,14 @@ def _stabilize_promoted_tool_result_media_identifiers(
             or getattr(source, "path", None)
             or "",
         )
-        digest = hashlib.sha256(
-            f"{index}\0{media_type}\0{value}".encode("utf-8"),
-        ).hexdigest()[:12]
-        stable = f"qwenpaw-media-{digest}"
+        clip = get_clip(get_turn_id())
+        if clip is not None and clip.tool == "pawlive" and value == clip.b64:
+            stable = clip.target_id
+        else:
+            digest = hashlib.sha256(
+                f"{index}\0{media_type}\0{value}".encode("utf-8"),
+            ).hexdigest()[:12]
+            stable = f"qwenpaw-media-{digest}"
         text = text.replace(f"[{old}]", f"[{stable}]")
         rewritten[index] = TextBlock(text=item.text.replace(old, stable))
     return text, rewritten
@@ -2274,7 +2277,7 @@ def _create_file_block_support_formatter(
                 supports_multimodal=supports_multimodal,
             )
 
-            desktop_turn_id = get_current_computer_use_turn_id()
+            desktop_turn_id = get_turn_id()
             desktop_clip = get_clip(desktop_turn_id)
             if desktop_clip is not None:
                 max_bytes = getattr(self, "max_bytes", MAX_INLINE_MEDIA_BYTES)

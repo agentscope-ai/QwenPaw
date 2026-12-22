@@ -1,6 +1,6 @@
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        let source = "src/computer_use_server/platform_macos/video_capture.m";
+        let source = "src/desktop_media/video_capture.m";
         println!("cargo:rerun-if-changed={source}");
         cc::Build::new()
             .file(source)

@@ -20,19 +20,6 @@ use super::super::state::{merge_app_list, InstalledApp, WindowInfo};
 use super::accessibility_tree::{find_ax_window, focused_window_id};
 use super::{dict_i64, dict_string};
 
-/// Directories a macOS application bundle is normally installed into.
-///
-/// Only one level is scanned, plus the Utilities folders Apple ships, because
-/// a full recursive walk would pick up the many nested helper bundles inside
-/// each application.
-const APP_SEARCH_DIRS: [&str; 5] = [
-    "/Applications",
-    "/Applications/Utilities",
-    "/System/Applications",
-    "/System/Applications/Utilities",
-    "/System/Library/CoreServices",
-];
-
 // A close request is asynchronous: wait briefly for the window to go away
 // before reporting that it is still open (usually a save prompt).
 const CLOSE_POLL_ATTEMPTS: u32 = 40;
@@ -72,33 +59,14 @@ pub(crate) fn active_window() -> Option<WindowInfo> {
 /// Discovery matters because launching an application is only useful when it
 /// is not already open, and a window-derived list can never name those.
 fn installed_apps() -> Vec<InstalledApp> {
-    let mut apps = Vec::new();
-    let mut roots: Vec<PathBuf> = APP_SEARCH_DIRS.iter().map(PathBuf::from).collect();
-    if let Some(home) = std::env::var_os("HOME") {
-        roots.push(PathBuf::from(home).join("Applications"));
-    }
-    for root in roots {
-        let Ok(entries) = std::fs::read_dir(&root) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if !path
-                .extension()
-                .is_some_and(|value| value.eq_ignore_ascii_case("app"))
-            {
-                continue;
-            }
-            let Some(display_name) = path.file_stem().and_then(|value| value.to_str()) else {
-                continue;
-            };
-            apps.push(InstalledApp {
+    crate::desktop_apps::application_paths()
+        .filter_map(|path| {
+            Some(InstalledApp {
                 app_id: app_id_from_bundle_path(&path),
-                display_name: display_name.to_string(),
-            });
-        }
-    }
-    apps
+                display_name: path.file_stem()?.to_str()?.to_owned(),
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn resolve_window(value: &str) -> Result<WindowInfo, (&'static str, String)> {
@@ -198,7 +166,7 @@ fn app_id_for_pid(pid: i32, owner: &str) -> String {
 /// here -- as this once did -- made every identifier unlaunchable on a
 /// case-sensitive APFS volume.
 pub(crate) fn app_id_from_bundle_path(path: &Path) -> String {
-    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let resolved = crate::desktop_apps::canonical_app_path(path);
     format!("app:{}", resolved.to_string_lossy())
 }
 

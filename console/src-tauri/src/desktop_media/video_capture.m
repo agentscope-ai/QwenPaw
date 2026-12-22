@@ -1,12 +1,15 @@
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <CoreMedia/CoreMedia.h>
 #import <Foundation/Foundation.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <VideoToolbox/VideoToolbox.h>
 #include <stdbool.h>
+#include <dlfcn.h>
 
-typedef void (*SampleCallback)(const void *, const uint8_t *, size_t, uint64_t,
+typedef void (*SampleCallback)(const void *, const uint8_t *, size_t, uint64_t, uint64_t,
                                bool, uint32_t, uint32_t, const uint8_t *, size_t,
-                               const uint8_t *, size_t);
+                               const uint8_t *, size_t, const uint8_t *);
 
 @interface PawWindowStream : NSObject <SCStreamDelegate, SCStreamOutput> {
 @public
@@ -15,6 +18,9 @@ typedef void (*SampleCallback)(const void *, const uint8_t *, size_t, uint64_t,
     dispatch_source_t timer;
     VTCompressionSessionRef encoder;
     CVPixelBufferRef frame;
+    uint64_t sourceTime;
+    uint64_t gridTime;
+    uint8_t grid[40 * 30];
     SampleCallback callback;
     const void *context;
 }
@@ -27,7 +33,7 @@ typedef void (*SampleCallback)(const void *, const uint8_t *, size_t, uint64_t,
     frame = NULL;
     if (callback) {
         VTCompressionSessionCompleteFrames(encoder, kCMTimeInvalid);
-        callback(context, NULL, 0, 0, false, 0, 0, NULL, 0, NULL, 0);
+        callback(context, NULL, 0, 0, 0, false, 0, 0, NULL, 0, NULL, 0, NULL);
     }
 }
 
@@ -52,6 +58,9 @@ typedef void (*SampleCallback)(const void *, const uint8_t *, size_t, uint64_t,
     if (!image) return;
     if (frame) CVPixelBufferRelease(frame);
     frame = CVPixelBufferRetain(image);
+    CMTime pts = CMTimeConvertScale(CMSampleBufferGetPresentationTimeStamp(sample), 1000000,
+                                    kCMTimeRoundingMethod_Default);
+    sourceTime = CMTIME_IS_NUMERIC(pts) && pts.value > 0 ? (uint64_t)pts.value : 0;
 }
 
 - (void)dealloc {
@@ -62,7 +71,6 @@ typedef void (*SampleCallback)(const void *, const uint8_t *, size_t, uint64_t,
 
 static void encoded(void *opaque, void *source, OSStatus status, VTEncodeInfoFlags flags,
                     CMSampleBufferRef sample) {
-    (void)source;
     (void)flags;
     if (status || !sample || !CMSampleBufferDataIsReady(sample)) return;
     PawWindowStream *capture = (__bridge PawWindowStream *)opaque;
@@ -92,12 +100,12 @@ static void encoded(void *opaque, void *source, OSStatus status, VTEncodeInfoFla
         return;
     }
     capture->callback(capture->context, (const uint8_t *)bytes, size,
-                      (uint64_t)pts.value, sync, dimensions.width, dimensions.height,
-                      sps, spsLength, pps, ppsLength);
+                      (uint64_t)pts.value, (uint64_t)(uintptr_t)source, sync, dimensions.width, dimensions.height,
+                      sps, spsLength, pps, ppsLength, NULL);
 }
 
 void *qp_video_start(uint32_t windowID, int32_t pid, uint32_t width, uint32_t height,
-                     double timeout, SampleCallback callback, const void *context) {
+                     double timeout, bool showCursor, SampleCallback callback, const void *context) {
     @autoreleasepool {
         dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC));
         dispatch_semaphore_t found = dispatch_semaphore_create(0);
@@ -126,7 +134,7 @@ void *qp_video_start(uint32_t windowID, int32_t pid, uint32_t width, uint32_t he
         config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
         config.minimumFrameInterval = CMTimeMake(1, 15);
         config.queueDepth = 5;
-        config.showsCursor = YES;
+        config.showsCursor = showCursor;
         config.ignoreShadowsSingleWindow = YES;
         config.ignoreGlobalClipSingleWindow = YES;
         config.scalesToFit = YES;
@@ -172,9 +180,28 @@ void *qp_video_start(uint32_t windowID, int32_t pid, uint32_t width, uint32_t he
                 if (!owner || !owner->frame) return;
                 // Repeat the last delivered pixel buffer while the window is
                 // still. The stream sends no new image for an idle frame.
+                if (owner->gridTime != owner->sourceTime &&
+                    CVPixelBufferLockBaseAddress(owner->frame, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess) {
+                    const uint8_t *luma = CVPixelBufferGetBaseAddressOfPlane(owner->frame, 0);
+                    size_t stride = CVPixelBufferGetBytesPerRowOfPlane(owner->frame, 0);
+                    size_t width = CVPixelBufferGetWidthOfPlane(owner->frame, 0);
+                    size_t height = CVPixelBufferGetHeightOfPlane(owner->frame, 0);
+                    if (luma && width && height) {
+                        for (size_t y = 0; y < 30; y++) {
+                            for (size_t x = 0; x < 40; x++) {
+                                owner->grid[y * 40 + x] = luma[((2 * y + 1) * height / 60) * stride +
+                                                              (2 * x + 1) * width / 80];
+                            }
+                        }
+                        owner->gridTime = owner->sourceTime;
+                        owner->callback(owner->context, NULL, 0, 0, owner->sourceTime,
+                                        false, 0, 0, NULL, 0, NULL, 0, owner->grid);
+                    }
+                    CVPixelBufferUnlockBaseAddress(owner->frame, kCVPixelBufferLock_ReadOnly);
+                }
                 VTCompressionSessionEncodeFrame(owner->encoder, owner->frame,
                     CMClockGetTime(CMClockGetHostTimeClock()), CMTimeMake(1, 15),
-                    NULL, NULL, NULL);
+                    NULL, (void *)(uintptr_t)owner->sourceTime, NULL);
             });
             dispatch_activate(capture->timer);
         });
@@ -194,4 +221,85 @@ void qp_video_stop(void *handle) {
             capture->callback = NULL;
         });
     }
+}
+
+uint64_t qp_video_clock_us(void) {
+    CMTime time = CMClockGetTime(CMClockGetHostTimeClock());
+    return (uint64_t)CMTimeConvertScale(time, 1000000, kCMTimeRoundingMethod_Default).value;
+}
+
+int32_t qp_open_in_background(const char *applicationPath, const char *bundle, const char *path) {
+    @autoreleasepool {
+        NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+        NSURL *app = [NSURL fileURLWithFileSystemRepresentation:applicationPath isDirectory:YES relativeToURL:nil];
+        NSString *identifier = [NSString stringWithUTF8String:bundle];
+        if (![[NSBundle bundleWithURL:app].bundleIdentifier isEqualToString:identifier]) return 0;
+        NSWorkspaceOpenConfiguration *configuration = [NSWorkspaceOpenConfiguration configuration];
+        configuration.activates = NO;
+        configuration.addsToRecentItems = NO;
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        configuration.allowsRunningApplicationSubstitution = NO;
+        __block int32_t pid = 0;
+        void (^completion)(NSRunningApplication *, NSError *) = ^(NSRunningApplication *application, NSError *error) {
+            if (!error && [application.bundleIdentifier isEqualToString:identifier]) {
+                pid = application.processIdentifier;
+            }
+            dispatch_semaphore_signal(done);
+        };
+        if (path) {
+            NSURL *document = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
+            [workspace openURLs:@[document] withApplicationAtURL:app configuration:configuration completionHandler:completion];
+        } else {
+            [workspace openApplicationAtURL:app configuration:configuration completionHandler:completion];
+        }
+        return dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0 ? pid : 0;
+    }
+}
+
+CFStringRef qp_ax_text_format(AXUIElementRef element, CFIndex start, CFIndex length) {
+    @autoreleasepool {
+        if (start < 0 || length <= 0) return NULL;
+        CFRange range = CFRangeMake(start, length);
+        AXValueRef query = AXValueCreate(kAXValueCFRangeType, &range);
+        if (!query) return NULL;
+        CFTypeRef value = NULL;
+        AXError error = AXUIElementCopyParameterizedAttributeValue(element,
+            kAXAttributedStringForRangeParameterizedAttribute, query, &value);
+        CFRelease(query);
+        if (error != kAXErrorSuccess || !value) return NULL;
+        id result = CFBridgingRelease(value);
+        if (![result isKindOfClass:NSAttributedString.class]) return NULL;
+        NSAttributedString *text = result;
+        if (text.length != (NSUInteger)length) return NULL;
+        NSMutableArray *runs = [NSMutableArray array];
+        [text enumerateAttribute:(__bridge NSString *)kAXFontTextAttribute
+                         inRange:NSMakeRange(0, text.length) options:0
+                      usingBlock:^(id font, NSRange run, BOOL *stop) {
+            (void)stop;
+            if (![font isKindOfClass:NSDictionary.class]) return;
+            NSMutableDictionary *entry = [NSMutableDictionary dictionary];
+            entry[@"range"] = @[@(start + run.location), @(run.length)];
+            entry[@"family"] = font[(__bridge NSString *)kAXFontFamilyKey];
+            entry[@"font"] = font[(__bridge NSString *)kAXFontNameKey];
+            entry[@"points"] = font[(__bridge NSString *)kAXFontSizeKey];
+            [runs addObject:entry];
+        }];
+        if (!runs.count || ![NSJSONSerialization isValidJSONObject:runs]) return NULL;
+        NSData *data = [NSJSONSerialization dataWithJSONObject:runs options:0 error:NULL];
+        return data ? CFBridgingRetain([[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]) : NULL;
+    }
+}
+
+// The system uses a distinct window-local location when routing a CGEvent
+// directly to a process. The symbol is optional across macOS versions.
+bool qp_set_event_window_location(CGEventRef event, CGPoint position) {
+    typedef void (*SetWindowLocation)(CGEventRef, CGFloat, CGFloat);
+    static dispatch_once_t once;
+    static SetWindowLocation setter;
+    dispatch_once(&once, ^{
+        setter = (SetWindowLocation)dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
+    });
+    if (!setter) return false;
+    setter(event, position.x, position.y);
+    return true;
 }

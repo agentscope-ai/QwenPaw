@@ -83,6 +83,7 @@ _DEAD_ENDPOINT_ERRORS = frozenset(
     {"invalid_frame", "runtime_disconnected", "runtime_unavailable"},
 )
 
+
 # The helper refuses rather than queues when another session holds the desktop,
 # so the waiting is done here. Five attempts with doubling delays give a little
 # over two seconds, which covers one action's worth of contention; beyond that
@@ -91,6 +92,13 @@ _DESKTOP_BUSY_ATTEMPTS = 5
 _DESKTOP_BUSY_DELAY_SECONDS = 0.15
 _ACQUIRE_RETRY_DELAY_SECONDS = 0.5
 TransportFactory = Callable[[], ComputerUseTransport]
+
+
+def window_video_enabled() -> bool:
+    return (
+        sys.platform == "darwin"
+        and os.environ.get("QWENPAW_CU_OBSERVATION") == "video"
+    )
 
 
 class ComputerUseClient:
@@ -130,8 +138,9 @@ class ComputerUseClient:
         params: Mapping[str, Any],
         *,
         deadline_ms: int = _DEFAULT_DEADLINE_MS,
+        current_window: bool = False,
     ) -> dict[str, Any]:
-        """Execute one native operation through the authenticated transport."""
+        """Execute a native operation. A wait refreshes only a bound window."""
         turn_id = get_current_computer_use_turn_id()
         if not turn_id:
             raise ComputerUseProtocolError(
@@ -144,6 +153,10 @@ class ComputerUseClient:
             # operation. Recheck after acquiring the lock so queued work cannot
             # cross the turn boundary and recreate a transport afterwards.
             self._check_turn_active(turn_id, clear_previous=True)
+            if current_window:
+                if self._turn_id != turn_id or not self._observation_id:
+                    return {}
+                params = {"observation_id": self._observation_id}
             transport = await self._ensure_transport()
             if self._turn_id and self._turn_id != turn_id:
                 clear_clip(self._turn_id)
@@ -157,7 +170,9 @@ class ComputerUseClient:
                 clear_clip(turn_id)
             native_params = self._native_params(method, params)
             request_attempts = (
-                _REQUEST_ATTEMPTS if method in _READ_ONLY_METHODS else 1
+                _REQUEST_ATTEMPTS
+                if method in _READ_ONLY_METHODS and not current_window
+                else 1
             )
             for request_attempt in range(request_attempts):
                 try:
@@ -237,15 +252,19 @@ class ComputerUseClient:
     ) -> dict[str, Any]:
         """Attach the current native observation without exposing its ID."""
         native_params = dict(params)
-        if method == "observe_window":
-            mode = os.environ.get("QWENPAW_CU_OBSERVATION", "screenshot")
-            if mode == "video" and sys.platform == "darwin":
+        if method == "observe_window" or method in _OBSERVED_METHODS:
+            if window_video_enabled():
                 native_params["visual_mode"] = "video"
-            elif mode != "screenshot":
+            elif (
+                method == "observe_window"
+                and os.environ.get("QWENPAW_CU_OBSERVATION", "screenshot")
+                != "screenshot"
+            ):
                 self._observation_id = None
                 raise ComputerUseProtocolError(
                     "video_unavailable",
-                    "QWENPAW_CU_OBSERVATION must be screenshot, or video on macOS.",
+                    "QWENPAW_CU_OBSERVATION must be screenshot or, on macOS, "
+                    "video.",
                 )
         if method not in _OBSERVED_METHODS:
             return native_params
@@ -268,29 +287,32 @@ class ComputerUseClient:
         public_result = dict(result)
         observation_id = public_result.pop("observation_id", None)
         b64 = public_result.pop("video_b64", None)
-        if video:
-            visual = public_result.get("visual")
-            target = (
-                visual.get("screenshot_id")
-                if isinstance(visual, dict)
-                else None
-            )
+        visual = public_result.get("visual")
+        target = (
+            visual.get("screenshot_id")
+            if isinstance(visual, dict)
+            and visual.get("kind") == "video"
+            and visual.get("available") is True
+            else None
+        )
+        if video and (method == "observe_window" or target or b64):
             if (
-                not self._turn_id
-                or not observation_id
-                or not isinstance(target, str)
-                or not target
-                or not isinstance(b64, str)
-                or not b64
-                or visual.get("kind") != "video"
-                or visual.get("available") is not True
-                or public_result.get("screenshots")
+                self._turn_id
+                and observation_id
+                and isinstance(target, str)
+                and target
+                and isinstance(b64, str)
+                and b64
+                and not public_result.get("screenshots")
             ):
+                put_clip(self._turn_id, target, b64)
+            elif method == "observe_window":
                 raise ComputerUseProtocolError(
                     "video_unavailable",
                     "The native helper did not return a usable window video.",
                 )
-            put_clip(self._turn_id, target, b64)
+            else:
+                public_result["visual"] = {"available": False}
         if method == "observe_window" or method in _OBSERVED_METHODS:
             self._observation_id = (
                 observation_id

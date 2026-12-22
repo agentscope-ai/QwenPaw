@@ -10,7 +10,6 @@
 //! Helpers used by more than one leaf live here, so the leaves depend on this
 //! module rather than on each other.
 
-use accessibility_sys::{AXError, AXUIElementRef};
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::number::CFNumber;
@@ -32,7 +31,7 @@ mod accessibility_tree;
 mod capture;
 mod input;
 mod permissions;
-pub(super) mod video;
+pub(super) use crate::desktop_media as video;
 mod window;
 
 pub(super) use accessibility_tree::{
@@ -197,14 +196,6 @@ fn host_control_round_trip(
         )
     })?;
     Ok(response)
-}
-
-// Private ApplicationServices API mapping an accessibility window element to
-// its CoreGraphics window id. It is the reliable way to match a CGWindowID
-// (the id carried by the shared protocol) to the app's AX window subtree.
-#[link(name = "ApplicationServices", kind = "framework")]
-extern "C" {
-    fn _AXUIElementGetWindow(element: AXUIElementRef, out: *mut u32) -> AXError;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]

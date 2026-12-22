@@ -52,6 +52,7 @@ pub(super) type NativeElement = super::platform_macos::AxElement;
 // Raw window captures are 32bpp bitmaps; re-encode them as JPEG so a
 // single screenshot costs hundreds of kilobytes instead of tens of
 // megabytes once it is base64-encoded into the response payload.
+#[cfg(target_os = "windows")]
 pub(super) const SCREENSHOT_JPEG_QUALITY: f32 = 0.8;
 
 // Cap the longest edge of a delivered screenshot. High-resolution
@@ -59,6 +60,7 @@ pub(super) const SCREENSHOT_JPEG_QUALITY: f32 = 0.8;
 // base64 payloads that inflate the response and the model's image cost.
 // Downscaling to a bounded edge keeps the payload small while leaving
 // enough detail for reading on-screen text and controls.
+#[cfg(target_os = "windows")]
 pub(super) const SCREENSHOT_MAX_EDGE: u32 = 1600;
 
 // Only the Windows capture path decodes raw bitmaps.

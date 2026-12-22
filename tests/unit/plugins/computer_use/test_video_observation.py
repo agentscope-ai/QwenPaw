@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Exercise B through the real Computer Use client and DashScope formatter."""
+"""Exercise video feedback through the Computer Use and model APIs."""
 
 import base64
 import json
@@ -19,11 +19,10 @@ from qwenpaw.providers.dashscope_provider import DashScopeProvider
 
 
 @pytest.mark.asyncio
-async def test_video_observation_sends_only_the_current_clip(monkeypatch):
+async def test_automatic_feedback_sends_only_the_current_clip(monkeypatch):
     fixture_dir = Path(__file__).parents[3] / "fixtures" / "pawlive"
-    clips = [(fixture_dir / f"order-{i}.mp4").read_bytes() for i in (1, 2)]
+    clips = [(fixture_dir / f"order-{i}.mp4").read_bytes() for i in (1, 2, 1)]
     encoded = [base64.b64encode(clip).decode("ascii") for clip in clips]
-    replies = iter(encoded)
     native_methods = []
     requests = []
 
@@ -32,23 +31,40 @@ async def test_video_observation_sends_only_the_current_clip(monkeypatch):
         native_methods.append(method)
         if method == "end_turn":
             return {"ok": True, "result": {}}
-        assert method == "observe_window"
-        assert message["params"] == {"window_id": "28", "visual_mode": "video"}
-        target = f"frame-{len(native_methods)}"
-        return {
-            "ok": True,
-            "result": {
-                "observation_id": target,
-                "window": {"id": "28"},
-                "visual": {
+        index = len(native_methods)
+        selector = (
+            {"window_id": "28"}
+            if index == 1
+            else {"observation_id": f"observation-{index - 1}"}
+        )
+        if method == "click":
+            selector.update(
+                screenshot_id=f"frame-{index - 1}",
+                x=20,
+                y=30,
+                count=1,
+                button="left",
+            )
+        assert message["params"] == {**selector, "visual_mode": "video"}
+        result = {
+            "observation_id": f"observation-{index}",
+            "window": {"id": "28"},
+            "screenshots": [],
+        }
+        if method == "click":
+            result["dispatched"] = True
+        if index <= len(encoded):
+            result.update(
+                visual={
                     "available": True,
                     "kind": "video",
-                    "screenshot_id": target,
+                    "screenshot_id": f"frame-{index}",
                 },
-                "screenshots": [],
-                "video_b64": next(replies),
-            },
-        }
+                video_b64=encoded[index - 1],
+            )
+        else:
+            result["visual"] = {"available": False}
+        return {"ok": True, "result": result}
 
     async def intercept(_client, request, **_kwargs):
         requests.append(json.loads(request.content)["messages"])
@@ -84,11 +100,15 @@ async def test_video_observation_sends_only_the_current_clip(monkeypatch):
         Msg(name="user", role="user", content=[TextBlock(text="Observe.")]),
     ]
     try:
-        for i, clip in enumerate(clips, 1):
-            chunk = await dispatch.computer_use(
-                action="observe_window",
-                window_id="28",
-            )
+        await dispatch.computer_use(action="wait", wait_ms=0)
+        assert not native_methods
+        actions = (
+            {"action": "select_window", "window_id": "28"},
+            {"action": "click", "screenshot_id": "frame-1", "x": 20, "y": 30},
+            {"action": "wait", "wait_ms": 0},
+        )
+        for i, (args, clip) in enumerate(zip(actions, clips), 1):
+            chunk = await dispatch.computer_use(**args)
             assert all(isinstance(b, TextBlock) for b in chunk.content)
             tool_data = json.loads(chunk.content[0].text)
             assert (
@@ -119,10 +139,25 @@ async def test_video_observation_sends_only_the_current_clip(monkeypatch):
             assert _videos(requests[-1]) == [clip]
             assert all(video not in str(history) for video in encoded)
 
+        assert native_methods == ["observe_window", "click", "observe_window"]
         formatter.max_bytes = len(clips[-1]) - 1
         with pytest.raises(ModelFormatterError, match="video"):
             await model(messages=history)
-        assert len(requests) == 2
+        assert len(requests) == 3
+
+        # Missing video must preserve the receipt and clear the older clip.
+        chunk = await dispatch.computer_use(
+            action="click",
+            screenshot_id="frame-3",
+            x=20,
+            y=30,
+        )
+        tool_data = json.loads(chunk.content[0].text)
+        assert tool_data["ok"] and tool_data["dispatched"]
+        assert not tool_data["visual"]["available"]
+        result = await model(messages=history)
+        await result.aclose()
+        assert _videos(requests[-1]) == []
 
         await client.end_turn()
         assert native_methods[-1] == "end_turn"

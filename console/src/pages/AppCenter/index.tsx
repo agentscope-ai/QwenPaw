@@ -37,6 +37,7 @@ import { pawappApi } from "../../api/modules/pawapp";
 import type { InstallPluginResult } from "../../api/modules/plugin";
 import { useRoutes } from "../../plugins/registry/hooks";
 import { PawAppAccessGate } from "../../plugins/PawAppAccessGate";
+import { tryOpenPawLive } from "../../tauri/openPawLive";
 import {
   loadPawApp,
   PawAppStartingError,
@@ -205,6 +206,7 @@ export default function AppCenterPage() {
   const handleAppClick = async (app: AppCardData) => {
     const target = appTarget(app);
     try {
+      if (await tryOpenPawLive(app.id)) return;
       await loadPawApp(app.id, target);
     } catch (error) {
       if (!(error instanceof PawAppStartingError)) {

@@ -21,7 +21,9 @@ use super::super::state::{
     accessibility_revision, element_line, truncate_document_text, Observation, PendingAction,
     WindowInfo, ACCESSIBILITY_MAX_ELEMENTS,
 };
-use super::{_AXUIElementGetWindow, target_is_frontmost, transient_surface_points};
+use super::{target_is_frontmost, transient_surface_points};
+pub(super) use crate::desktop_ax::find_ax_window;
+use crate::desktop_ax::ax_window_number;
 
 const AX_CONFIRM_ACTION: &str = "AXConfirm";
 const AX_OPEN_ACTION: &str = "AXOpen";
@@ -843,28 +845,6 @@ fn ax_url(element: &AXUIElement) -> Option<String> {
     Some(value.downcast::<CFURL>()?.get_string().to_string())
 }
 
-pub(super) fn find_ax_window(app: &AXUIElement, target: u32) -> Option<AXUIElement> {
-    find_ax_window_in(app, target, 0)
-}
-
-/// Sheets are nested below their owning window in many macOS applications,
-/// while ordinary windows are immediate application children. Search both
-/// shapes so a standard save/open sheet can be observed and acted on directly.
-fn find_ax_window_in(element: &AXUIElement, target: u32, depth: usize) -> Option<AXUIElement> {
-    if depth > 12 {
-        return None;
-    }
-    let mut id: u32 = 0;
-    let status = unsafe { _AXUIElementGetWindow(element.as_concrete_TypeRef(), &mut id) };
-    if status == 0 && id == target {
-        return Some(element.clone());
-    }
-    let children = element.attribute(&AXAttribute::children()).ok()?;
-    children
-        .iter()
-        .find_map(|child| find_ax_window_in(&child, target, depth + 1))
-}
-
 pub(super) fn focused_window_id(app: &AXUIElement) -> Option<u32> {
     let focused = ax_element(app, "AXFocusedWindow")?;
     owning_window_id(&focused)
@@ -878,9 +858,7 @@ fn main_window_id(app: &AXUIElement) -> Option<u32> {
 fn owning_window_id(element: &AXUIElement) -> Option<u32> {
     let mut current = element.clone();
     for _ in 0..64 {
-        let mut id = 0;
-        if unsafe { _AXUIElementGetWindow(current.as_concrete_TypeRef(), &mut id) } == 0 && id != 0
-        {
+        if let Some(id) = ax_window_number(&current) {
             return Some(id);
         }
         let parent = current.attribute(&AXAttribute::parent()).ok()?;

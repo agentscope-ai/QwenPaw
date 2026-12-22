@@ -345,7 +345,16 @@ def _extract_session_and_payload(request_data: Union[AgentRequest, dict]):
         rc = getattr(request_data, "request_context", None)
     else:
         rc = request_data.get("request_context")
-    if isinstance(rc, dict) and rc:
+    rc = dict(rc) if isinstance(rc, dict) else {}
+    rc.pop("turn_allowed_tools", None)
+    _, user_text = _extract_placeholder_name(content_parts)
+    if channel_id == "console" and re.match(
+        r"^\s*只(?:使用|用)\s*PawLive\s*[,，:：。]",
+        user_text,
+        re.IGNORECASE,
+    ):
+        rc["turn_allowed_tools"] = ["pawlive"]
+    if rc:
         meta["request_context"] = rc
 
     native_payload = {

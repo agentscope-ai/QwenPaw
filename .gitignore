@@ -164,3 +164,6 @@ tmp/
 
 # Local Harness acceptance reports and raw measurements
 /docs/research/harness-*
+
+# Local PawLive runs contain captured desktop content
+/pawlive-runs/
