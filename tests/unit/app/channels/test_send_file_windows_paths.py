@@ -519,17 +519,28 @@ async def test_image_freezing_preserves_trailing_space_raw_path(
     finally:
         spaced.unlink(missing_ok=True)
 
-    # Verify POSIX raw paths also preserve trailing spaces without stripping.
+    # Verify POSIX raw paths preserve all literal whitespace (space/tab/LF/CR).
     monkeypatch.setattr(
         channel_utils_mod,
         f"os",
         SimpleNamespace(name=f"posix"),
     )
-    posix_raw = f"/tmp/photo.png "
-    assert file_url_to_local_path(posix_raw) == posix_raw
-    resolved = image_freezing_mod._local_path_from_url(posix_raw)
-    assert resolved is not None
-    assert resolved.as_posix() == posix_raw
+    monkeypatch.setattr(channel_utils_mod, f"url2pathname", unquote)
+    for posix_raw in (
+        f"/tmp/photo.png ",
+        f"/tmp/photo.png\t",
+        f"/tmp/photo.png\n",
+        f"/tmp/photo.png\r",
+        f" photo.png",
+    ):
+        assert file_url_to_local_path(posix_raw) == posix_raw
+        resolved = image_freezing_mod._local_path_from_url(posix_raw)
+        assert resolved is not None
+        assert resolved.as_posix() == posix_raw
+    assert file_url_to_local_path(f"  \t\n  ") is None
+    assert file_url_to_local_path(f"  file:///tmp/photo.png  ") == (
+        f"/tmp/photo.png"
+    )
 
 
 @pytest.mark.parametrize(
@@ -574,6 +585,67 @@ async def test_history_overflow_expiry_does_not_abort_image_freezing(
     assert _images(wire) == [good_bytes]
 
     # Cleanup must also treat overflow expiry as corrupt state, not crash.
+    await cleanup_outbound_media(workspace)
+
+
+async def test_history_overlong_state_filename_survives_enametoolong(
+    tmp_path,
+    workspace,
+    formatter,
+    monkeypatch,
+):
+    """Overlong .state.json filename degrades cleanly on ENAMETOOLONG."""
+    bad_src = tmp_path / f"bad.png"
+    good_src = tmp_path / f"good.png"
+    good_bytes = _solid_png_bytes((40, 200, 80))
+    bad_src.write_bytes(_solid_png_bytes((200, 40, 40)))
+    good_src.write_bytes(good_bytes)
+
+    bad_payload = _local(await _prepare(bad_src))
+    good_block = await _prepare(good_src)
+    bad_dir = bad_payload.parent
+    state_file = bad_dir.parent / f".state.json"
+    overlong_name = f"x" * 300 + f".png"
+    state_file.write_text(
+        json.dumps(
+            {
+                f"schema": f"qwenpaw.outbound-media.v1",
+                f"name": overlong_name,
+                f"pending": [],
+                f"expires_at": 9999999999,
+            },
+        ),
+        encoding=f"utf-8",
+    )
+
+    orig_is_symlink = Path.is_symlink
+    orig_is_file = Path.is_file
+
+    def _guard_symlink(self):
+        if len(self.name.encode(f"utf-8")) > 255:
+            raise OSError(errno.ENAMETOOLONG, f"File name too long", str(self))
+        return orig_is_symlink(self)
+
+    def _guard_is_file(self):
+        if len(self.name.encode(f"utf-8")) > 255:
+            raise OSError(errno.ENAMETOOLONG, f"File name too long", str(self))
+        return orig_is_file(self)
+
+    monkeypatch.setattr(Path, f"is_symlink", _guard_symlink)
+    monkeypatch.setattr(Path, f"is_file", _guard_is_file)
+
+    bad_dir_block = _block(_path_to_file_url(str(bad_dir)))
+    msgs = _history(bad_dir_block, good_block)
+
+    assert await freeze_local_images_async(msgs) == 2
+    out_blocks = msgs[1].content[1].output
+    assert isinstance(out_blocks[0], TextBlock)
+    assert f"Image unavailable" in out_blocks[0].text
+    assert isinstance(out_blocks[1], DataBlock)
+    assert base64.b64decode(out_blocks[1].source.data) == good_bytes
+
+    wire = await formatter.format(msgs)
+    assert _images(wire) == [good_bytes]
     await cleanup_outbound_media(workspace)
 
 

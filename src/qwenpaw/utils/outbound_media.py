@@ -106,19 +106,20 @@ def resolve_history_media(path: str) -> str:
         entry.parent.name != f"outbound"
         or entry.parent.parent.name != f"media"
         or not re.fullmatch(r"[0-9a-f]{32}", entry.name)
-        or not candidate.is_dir()
     ):
         return path
-    if os.name == f"nt":
-        entry = Path(to_windows_extended_path(str(entry)))
     try:
+        if not candidate.is_dir():
+            return path
+        if os.name == f"nt":
+            entry = Path(to_windows_extended_path(str(entry)))
         state = _read_state(entry)
+        payload = entry / f"data" / state[f"name"]
+        if payload.parent.is_symlink() or payload.is_symlink():
+            return path
+        return str(payload) if payload.is_file() else path
     except (OSError, ValueError, KeyError, TypeError):
         return path
-    payload = entry / f"data" / state[f"name"]
-    if payload.parent.is_symlink() or payload.is_symlink():
-        return path
-    return str(payload) if payload.is_file() else path
 
 
 def _remove(directory: Path, name: str) -> None:

@@ -430,20 +430,15 @@ def file_url_to_local_path(url: str) -> Optional[str]:
     """
     if not url or not isinstance(url, str):
         return None
-    left_trimmed = url.lstrip()
-    if not left_trimmed:
+    stripped = url.strip()
+    if not stripped:
         return None
-    if left_trimmed.startswith((f"\\\\?\\", f"//?/")):
-        s = left_trimmed.rstrip(f"\r\n\t")
-        s = strip_windows_verbatim_prefix(s, preserve_long_paths=True)
-    elif not left_trimmed.lower().startswith(
-        (f"file:", f"http:", f"https:"),
-    ):
-        s = left_trimmed.rstrip(f"\r\n\t")
-        s = normalize_windows_verbatim_file_url(s)
+    if stripped.lower().startswith((f"file:", f"http:", f"https:")):
+        s = normalize_windows_verbatim_file_url(stripped)
+    elif url.startswith((f"\\\\?\\", f"//?/")):
+        s = strip_windows_verbatim_prefix(url, preserve_long_paths=True)
     else:
-        s = left_trimmed.strip()
-        s = normalize_windows_verbatim_file_url(s)
+        s = normalize_windows_verbatim_file_url(url)
     if not s:
         return None
     parsed = urlparse(s)
