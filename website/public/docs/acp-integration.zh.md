@@ -1,11 +1,22 @@
 # ACP 集成
 
-QwenPaw 对 **ACP（Agent Client Protocol）** 提供两种互补的支持方式：
+QwenPaw 支持三种 **ACP（Agent Client Protocol）** 用法。
 
-1. **QwenPaw 将 ACP 作为 Tool 使用**：QwenPaw 连接外部 ACP runner，并将其作为委托协作能力使用
-2. **QwenPaw 作为 ACP Server**：外部客户端通过 ACP 连接到 QwenPaw
+- **聊天接管**。用户从聊天输入框选择 ACP Harness，由选中的程序直接回答。
+- **工具委派**。QwenPaw 主持对话，按需将任务交给外部 ACP 程序。
+- **ACP Server**。外部客户端通过 ACP 连接到 QwenPaw。
 
-本页会同时介绍这两种模式，以及各自适合的使用场景。
+## 在聊天中选择 ACP Harness
+
+1. 在运行 QwenPaw 的设备上安装并登录支持 ACP v1 标准输入输出通信的程序。安装并启用 **MCP** 和 **ACP Harness** 插件。
+2. 打开 **设置 → 全局设置 → Harness → ACP**，点击 **添加 ACP Harness**。
+3. 以 OpenCode 为例，显示名称填 `OpenCode`，命令填 `opencode`，启动参数填 `acp`。多个参数每行填一个。仅配置可信的本地程序，密钥请保存在程序自己的登录环境中。
+4. 保存后点击 **检测连接**。检测会启动程序，尝试建立并关闭一个空会话，不发送聊天消息。连接成功仅表示程序能建立会话。
+5. 返回聊天，打开输入框的 Harness 选择器，选择 **OpenCode**。重复以上配置可添加其他实例。也可以从选择器中的 **管理 ACP** 返回配置页面。
+
+这里的配置由设备上的智能体共用。修改实例会影响已选择它的聊天，接入另一个程序时请新增实例。删除实例会保留聊天记录，相关聊天需要改选其他 Harness。**设置 → 智能体配置 → ACP** 中的委派工具单独配置。
+
+通用插件目前支持文本。每轮都会新建 ACP 会话，由 QwenPaw 在预算内附上此前的公开聊天记录。长对话中的部分原文可能省略。
 
 ---
 

@@ -1,11 +1,22 @@
 # ACP Integration
 
-QwenPaw supports **ACP (Agent Client Protocol)** in two complementary ways:
+QwenPaw supports three uses of **ACP (Agent Client Protocol)**.
 
-1. **QwenPaw using ACP as a Tool**: QwenPaw connects to external ACP runners and uses them as delegated collaborators
-2. **QwenPaw as an ACP Server**: external clients connect to QwenPaw over ACP
+- **Chat Harness**. Choose a local ACP program to answer directly in chat.
+- **Tool delegation**. QwenPaw manages the conversation and delegates tasks to external ACP programs.
+- **ACP Server**. External clients connect to QwenPaw over ACP.
 
-This page explains both modes and the scenarios each one fits best.
+## Choose an ACP Harness in chat
+
+1. Install an ACP v1 program that communicates over standard input and output. Sign in on the device running QwenPaw. Install and enable the **MCP** and **ACP Harness** plugins.
+2. Open **Settings → Global settings → Harness → ACP** and click **Add ACP Harness**.
+3. For OpenCode, enter `OpenCode` as the display name, `opencode` as the command and `acp` as the argument. Enter one argument per line. Use trusted local programs and keep credentials in the program's own authentication settings.
+4. Save and click **Test connection**. This starts the program and attempts to open and close an empty session without sending a message. Success confirms session setup only.
+5. Open the Harness picker in the chat composer and choose **OpenCode**. Repeat to add more instances. **Manage ACP** in the picker takes you back to this panel.
+
+Agents on the device share the list. Edits affect chats using that instance. Add a separate instance for a different program. Deleting an instance keeps the chat history. Choose another Harness to continue. Delegation tools under **Settings → Agent configuration → ACP** have independent settings.
+
+The generic plugin accepts text. It opens a fresh ACP session for each turn and includes prior public conversation within a size budget. Some earlier text may be omitted in long chats.
 
 ---
 

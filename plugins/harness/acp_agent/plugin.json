@@ -1,0 +1,19 @@
+{
+  "id": "qwenpaw-harness-acp",
+  "name": "ACP Harness",
+  "version": "1.2.0",
+  "description": "Configure local ACP agents as separate chat harnesses.",
+  "author": "QwenPaw Team",
+  "type": "general",
+  "entry": {"backend": "main.py", "frontend": "frontend/dist/index.js"},
+  "sdk": {"version": "1.5.0", "capabilities": ["harnesses"]},
+  "meta": {"harnesses": [{"id": "acp", "label": "ACP", "manages_instances": true}]},
+  "pack_exclude": [
+    "tests",
+    "frontend/src",
+    "frontend/package.json",
+    "frontend/package-lock.json",
+    "frontend/tsconfig.json",
+    "frontend/vite.config.ts"
+  ]
+}
