@@ -2216,7 +2216,7 @@ class TranscriptStore:
                 is not None
             )
 
-    def apply_steers(self, *, session_id, turn_id, messages, **_):
+    def apply_steers(self, *, session_id, turn_id, messages, **_) -> None:
         """Commit the batch and its Console retry keys in one transaction."""
         with self._transaction():
             for message, ordinal, input_id in messages:

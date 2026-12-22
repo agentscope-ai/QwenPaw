@@ -80,7 +80,7 @@ class TranscriptRecorder:
 
     @property
     def ready(self) -> bool:
-        return self._started and not self._degraded and self._store is not None
+        return self._started and not self._degraded
 
     @property
     def finished(self) -> bool:
@@ -102,7 +102,7 @@ class TranscriptRecorder:
 
     async def apply_steers(self, messages: list[Message]) -> None:
         """Assign transcript positions and commit the batch before publication."""
-        if not self.ready:
+        if self._store is None or not self.ready:
             raise RuntimeError("transcript_unavailable")
         batch = []
         for message in messages:
