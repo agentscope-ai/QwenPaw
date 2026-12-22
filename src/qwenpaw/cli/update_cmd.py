@@ -602,10 +602,27 @@ def run_update_worker(plan_path: str | Path) -> int:
     try:
         for command in commands:
             if command[1:3] == ["-m", "pip"]:
-                if not require_pip(command[0]):
-                    raise RuntimeError(
-                        "pip is missing from the update environment",
+                if require_pip(command[0]):
+                    continue
+                install = plan.get("install") or {}
+                if (
+                    command is commands[0]
+                    and install.get("environment_kind") == "virtualenv"
+                    and install.get("installer", "").lower().startswith("uv")
+                    and command[0] == install.get("python_executable")
+                    and command[0] == sys.executable
+                    and sys.prefix != sys.base_prefix
+                ):
+                    click.echo("[qwenpaw] Seeding pip in the uv environment")
+                    subprocess.run(
+                        [command[0], "-I", "-m", "ensurepip", "--upgrade"],
+                        check=True,
                     )
+                    if require_pip(command[0]):
+                        continue
+                raise RuntimeError(
+                    "pip is missing from the update environment",
+                )
             elif command[1:3] == ["pip", "install"]:
                 require_uv(command[0])
         for command in commands:

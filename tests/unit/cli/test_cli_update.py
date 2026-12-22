@@ -1138,3 +1138,42 @@ def test_update_worker_runs_upgrade_before_channel_preparation(
     output = capsys.readouterr().out
     assert output.index("upgraded") < output.index("prepared")
     assert "Update completed successfully" in output
+
+
+@pytest.mark.parametrize("rechecked", [True, False])
+def test_uv_venv_bootstraps_missing_pip_then_rechecks(
+    tmp_path,
+    monkeypatch,
+    rechecked,
+):
+    from unittest.mock import MagicMock, Mock
+
+    from qwenpaw.cli import update_cmd
+
+    plan_path = tmp_path / "plan.json"
+    command = [sys.executable, "-m", "pip", "install", "qwenpaw"]
+    _write_plan(plan_path, command=command)
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    plan["install"] = {
+        "installer": "uv",
+        "environment_kind": "virtualenv",
+        "python_executable": sys.executable,
+    }
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+    check = Mock(side_effect=[False, rechecked])
+    bootstrap = Mock()
+    launch = MagicMock()
+    proc = launch.return_value.__enter__.return_value
+    proc.stdout = []
+    proc.wait.return_value = 0
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(update_cmd, "require_pip", check)
+    monkeypatch.setattr(update_cmd.subprocess, "run", bootstrap)
+    monkeypatch.setattr(update_cmd.subprocess, "Popen", launch)
+    assert run_update_worker(plan_path) == (0 if rechecked else 1)
+    bootstrap.assert_called_once_with(
+        [sys.executable, "-I", "-m", "ensurepip", "--upgrade"],
+        check=True,
+    )
+    assert check.call_count == 2
+    assert launch.call_count == int(rechecked)
