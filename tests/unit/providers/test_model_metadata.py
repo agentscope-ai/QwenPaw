@@ -636,6 +636,10 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         (f"aliyun-tokenplan-intl", f"qwen4-max"),
         (f"aliyun-tokenplan-intl", f"deepseek-v4.1-flash-1214"),
         (f"aliyun-tokenplan-intl", f"kimi-k3.1-pro"),
+        (f"aliyun-codingplan", f"qwen3.5-plus"),
+        (f"aliyun-codingplan", f"kimi-k2.5"),
+        (f"aliyun-codingplan-intl", f"qwen3.5-plus"),
+        (f"aliyun-codingplan-intl", f"kimi-k2.5"),
         (f"dashscope", f"qwen4-max"),
         (f"dashscope", f"qwen4-35b-a3b"),
         (f"dashscope", f"qwen3.8-flash"),
@@ -644,6 +648,10 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         (f"dashscope", f"glm-5.4"),
         (f"dashscope", f"kimi-k3.1-pro"),
         (f"dashscope", f"kimi/kimi-k3.1-pro-highspeed"),
+        (f"dashscope", f"kimi/kimi-k3.1-pro"),
+        (f"dashscope", f"MiniMax/MiniMax-M3"),
+        (f"dashscope", f"ZHIPU/GLM-5.4"),
+        (f"dashscope", f"vanchin/deepseek-v4.1-flash-1214"),
         (f"dashscope", f"stepfun/step-5"),
         (f"dashscope", f"antdigital/ling-3.2-air"),
         (f"openai", f"gpt-6.3-astra-healthcare"),
@@ -693,6 +701,10 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         == before[(f"aliyun-tokenplan", f"glm-5.4")]
     )
     assert before[(f"aliyun-tokenplan", f"kimi-k3.1-pro")][5] is False
+    assert before[(f"aliyun-codingplan", f"qwen3.5-plus")][5] is True
+    assert before[(f"aliyun-codingplan", f"kimi-k2.5")][5] is True
+    assert before[(f"dashscope", f"MiniMax/MiniMax-M3")][3] is None
+    assert before[(f"dashscope", f"kimi/kimi-k3.1-pro")][5] is False
     assert before[(f"openai", f"gpt-6.3-astra-healthcare")][7] is False
     assert before[(f"openai-response", f"gpt-6.3-astra-healthcare")][7] is True
 
@@ -773,6 +785,18 @@ def test_remote_update_preserves_documented_capabilities_consistency(
                 },
             },
         },
+        f"alibaba-coding-plan-cn": {
+            f"models": {
+                f"qwen3.5-plus": corrupt_row_with_input,
+                f"kimi-k2.5": corrupt_row_with_input,
+            },
+        },
+        f"alibaba-coding-plan": {
+            f"models": {
+                f"qwen3.5-plus": corrupt_row_with_input,
+                f"kimi-k2.5": corrupt_row_with_input,
+            },
+        },
         f"alibaba-cn": {
             f"models": {
                 f"qwen4-max": corrupt_row_with_input,
@@ -795,6 +819,14 @@ def test_remote_update_preserves_documented_capabilities_consistency(
                     f"modalities": {f"input": [f"text", f"video"]},
                     f"limit": {f"context": 262_144},
                 },
+                f"kimi/kimi-k3.1-pro": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text", f"video"]},
+                    f"limit": {f"context": 262_144},
+                },
+                f"MiniMax/MiniMax-M3": corrupt_row,
+                f"ZHIPU/GLM-5.4": corrupt_row,
+                f"vanchin/deepseek-v4.1-flash-1214": corrupt_row,
                 f"stepfun/step-5": corrupt_row,
                 f"antdigital/ling-3.2-air": corrupt_row,
             },

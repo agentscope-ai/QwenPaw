@@ -44,6 +44,36 @@
           "reference": "https://help.aliyun.com/zh/model-studio/coding-plan",
           "updated_at": "2026-12-21",
           "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -78,6 +108,36 @@
           "reference": "https://help.aliyun.com/zh/model-studio/coding-plan",
           "updated_at": "2026-12-21",
           "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-6-plus",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-6-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-6-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-6-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-6-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-6-plus",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -112,6 +172,36 @@
           "reference": "https://help.aliyun.com/zh/model-studio/coding-plan",
           "updated_at": "2026-12-21",
           "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-5-plus",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-5-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-5-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-5-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-5-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-5-plus",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -146,6 +236,11 @@
           "reference": "https://help.aliyun.com/zh/model-studio/coding-plan",
           "updated_at": "2026-12-21",
           "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/coding-plan",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -180,6 +275,26 @@
           "reference": "https://help.aliyun.com/zh/model-studio/coding-plan",
           "updated_at": "2026-12-21",
           "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m2-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m2-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m2-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m2-5",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -198,7 +313,7 @@
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
-      "max_output_length": 32768,
+      "max_output_length": 16384,
       "max_output_length_source": "catalog",
       "billing": "paid",
       "supports_tool_calling": true,
@@ -214,6 +329,36 @@
           "reference": "https://help.aliyun.com/zh/model-studio/coding-plan",
           "updated_at": "2026-12-21",
           "note": "Aliyun Coding Plan docs do not declare an independent input token limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k2-5",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k2-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k2-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k2-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k2-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k2-5",
+          "updated_at": "2026-12-22"
         }
       }
     }
