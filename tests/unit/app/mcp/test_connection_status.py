@@ -116,6 +116,19 @@ async def test_late_failure_cannot_replace_new_status(workspace, monkeypatch):
     )
 
 
+async def test_superseded_reload_never_starts(workspace):
+    manager = workspace.driver_manager
+    manager.reload_driver = AsyncMock(return_value=None)
+    config = MCPConfigService(workspace)._driver_config
+    await config.reload_driver_best_effort("GitHub")
+    old = workspace.driver_connections["GitHub"]
+    await config.reload_driver_best_effort("GitHub")
+    await asyncio.gather(*config._reload_tasks)
+    manager.reload_driver.assert_awaited_once_with("GitHub")
+    assert old.finished.is_set()
+    assert workspace.driver_connections == {}
+
+
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
@@ -143,6 +156,7 @@ async def test_failed_close_does_not_block_later_refresh(workspace):
     runtime._runtime = AsyncMock(return_value=manager)
     card = await MCPConfigService(workspace).load_card("GitHub")
     card.enabled = False
+    await runtime.card_store.save(card)
     with pytest.raises(RuntimeError, match="shutdown"):
         await runtime._refresh(card)
     card.enabled = True

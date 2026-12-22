@@ -626,10 +626,9 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
                 if self._manager:
                     await self._manager.close_driver(card.name)
 
-    async def _refresh(self, card, *, ensure=True, reload=False):
+    async def _refresh(self, card, *, ensure=True, reload=False, owner=None):
         async with self._operation(card.protocol):
             connections = self._workspace.driver_connections
-            previous = connections.get(card.name)
             if self._configured(card):
                 self._monitoring.add(card.protocol)
                 await self._reconcile_watcher()
@@ -645,30 +644,54 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
             if card.enabled:
                 manager = await self._runtime(card.protocol, ensure=ensure)
                 if reload:
+                    if connections.get(card.name) is not owner:
+                        return None
                     return await manager.reload_driver(card.name)
                 if manager.is_preparing(card):
                     return replace(self._info(card), status="connecting")
                 attempt = DriverConnection(self._workspace, card.name)
                 return await attempt.run(manager.refresh_driver(card.name))
-            if self._manager:
-                closing = asyncio.Event()
-                self._disabling[card.name] = closing
-                try:
-                    await self._manager.close_driver(card.name)
-                finally:
-                    self._disabling.pop(card.name)
-                    closing.set()
-            if previous and connections.get(card.name) is previous:
-                connections.pop(card.name)
-            return self._info(card)
+            return await self._disable(card, owner)
+
+    async def _disable(self, card, owner):
+        connections = self._workspace.driver_connections
+        if connections.get(card.name) is not owner:
+            return None
+        if self._manager:
+            closing = asyncio.Event()
+            self._disabling[card.name] = closing
+            try:
+                # A watcher can see no attempt both before and after a
+                # newer connection succeeds. Recheck while reloads wait.
+                if owner is None:
+                    latest = await self.card_store.load(
+                        card.name,
+                        protocol=card.protocol,
+                    )
+                    if latest.enabled or card.name in connections:
+                        return None
+                await self._manager.close_driver(card.name)
+            finally:
+                self._disabling.pop(card.name)
+                closing.set()
+        if owner is not None and connections.get(card.name) is owner:
+            connections.pop(card.name)
+        return self._info(card)
 
     async def reload_driver(self, name):
-        return await self._refresh(await self._load(name), reload=True)
+        connections = self._workspace.driver_connections
+        owner = connections.get(name)
+        card = await self._load(name)
+        if connections.get(name) is not owner:
+            return None
+        return await self._refresh(card, reload=True, owner=owner)
 
     async def refresh_driver(self, name):
+        owner = self._workspace.driver_connections.get(name)
         card = await self._load(name)
         return await self._refresh(
             card,
+            owner=owner,
             ensure=self._ensure_protocol is not None
             and self._configured(card),
         )

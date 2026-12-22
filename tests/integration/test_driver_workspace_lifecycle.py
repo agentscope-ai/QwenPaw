@@ -78,15 +78,11 @@ async def test_driver_manager_uses_per_workspace_storage(
     assert await _active_driver_names(manager_two) == ["driver-two"]
 
 
-@pytest.mark.integration
-@pytest.mark.asyncio
-@pytest.mark.p1
-@pytest.mark.parametrize("delay_reload", [False, True])
-async def test_reenable_during_mcp_shutdown(
+@pytest.fixture
+async def echo_service(
     monkeypatch: pytest.MonkeyPatch,
     mcp_runtime_host,
-    delay_reload: bool,
-) -> None:
+):
     # pylint: disable=protected-access
     patch_mcp_runtime_clients(monkeypatch)
     workspace = mcp_runtime_host._workspaces["test"]
@@ -101,6 +97,108 @@ async def test_reenable_during_mcp_shutdown(
     )
     await asyncio.gather(*service._driver_config._reload_tasks)
     await runtime.watcher.stop()
+    return workspace, runtime, service
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.p1
+@pytest.mark.parametrize("stage", ["loading", "connecting", "active"])
+async def test_reenable_during_disabled_card_read(
+    monkeypatch: pytest.MonkeyPatch,
+    echo_service,
+    stage: str,
+) -> None:
+    # pylint: disable=protected-access
+    workspace, runtime, service = echo_service
+    disabled_read = asyncio.Event()
+    resume_disable = asyncio.Event()
+    new_ready = asyncio.Event()
+    resume_enable = asyncio.Event()
+    original_load = runtime._load
+
+    async def load(name):
+        card = await original_load(name)
+        if not card.enabled:
+            disabled_read.set()
+            await resume_disable.wait()
+        elif stage == "loading":
+            new_ready.set()
+            await resume_enable.wait()
+        return card
+
+    async def connect(client, **_kwargs):
+        if stage == "connecting":
+            new_ready.set()
+            await resume_enable.wait()
+        client.is_connected = True
+
+    monkeypatch.setattr(runtime, "_load", load)
+    monkeypatch.setattr(FakeStdIOClient, "connect", connect)
+    try:
+        await service.toggle_client("echo")
+        await asyncio.wait_for(disabled_read.wait(), 5)
+        old = workspace.driver_connections["echo"]
+        await service.toggle_client("echo")
+        new = workspace.driver_connections["echo"]
+        ready = new.finished if stage == "active" else new_ready
+        await asyncio.wait_for(ready.wait(), 5)
+        resume_disable.set()
+        await asyncio.wait_for(old.finished.wait(), 5)
+        if stage != "active":
+            assert workspace.driver_connections.get("echo") is new
+            assert not new.finished.is_set()
+            (info,) = await service.list_clients()
+            assert info.connection_status == "connecting"
+    finally:
+        resume_disable.set()
+        resume_enable.set()
+        await asyncio.gather(*service._driver_config._reload_tasks)
+
+    (info,) = await service.list_clients()
+    assert (info.enabled, info.connection_status, info.connection_error) == (
+        True,
+        "active",
+        None,
+    )
+    assert [c.is_connected for c in FakeStdIOClient.instances] == [False, True]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.p1
+async def test_stale_watcher_disable_after_completed_reload(
+    echo_service,
+) -> None:
+    # pylint: disable=protected-access
+    workspace, runtime, service = echo_service
+    card = await service.load_card("echo")
+    card.enabled = False
+    await runtime.card_store.save(card)
+    stale = await runtime._load("echo")
+    assert workspace.driver_connections == {}
+
+    await service.toggle_client("echo")
+    await asyncio.gather(*service._driver_config._reload_tasks)
+    assert workspace.driver_connections == {}
+    assert runtime.is_driver_active("echo")
+
+    await runtime._refresh(stale)
+    assert runtime.is_driver_active("echo")
+    assert [c.is_connected for c in FakeStdIOClient.instances] == [False, True]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.p1
+@pytest.mark.parametrize("delay_reload", [False, True])
+async def test_reenable_during_mcp_shutdown(
+    monkeypatch: pytest.MonkeyPatch,
+    echo_service,
+    delay_reload: bool,
+) -> None:
+    # pylint: disable=protected-access
+    workspace, runtime, service = echo_service
     closing = asyncio.Event()
     release_close = asyncio.Event()
     loading = asyncio.Event()

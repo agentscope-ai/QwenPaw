@@ -134,9 +134,15 @@ class DriverConfigService:
             return
         attempt = DriverConnection(self._workspace, name)
 
+        async def reload_if_current():
+            # A newer save can win before this background task first runs.
+            if self._workspace.driver_connections.get(name) is not attempt:
+                return None
+            return await manager.reload_driver(name)
+
         async def reload_background() -> None:
             try:
-                result = await attempt.run(manager.reload_driver(name))
+                result = await attempt.run(reload_if_current())
                 logger.info(
                     "Driver %r reload finished (status=%s)",
                     name,
