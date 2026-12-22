@@ -1175,6 +1175,26 @@ def _build_skill_metadata_from_post(
     }
 
 
+def _parse_skill_metadata(content: str, skill_md: Path) -> dict[str, Any]:
+    """Keep malformed skills readable without logging YAML source snippets."""
+    try:
+        return dict(frontmatter.loads(content).metadata)
+    except Exception as exc:
+        mark = getattr(exc, "problem_mark", None)
+        location = (
+            f" at YAML line {mark.line + 1}, column {mark.column + 1}"
+            if mark is not None
+            else ""
+        )
+        logger.warning(
+            "Failed to parse frontmatter in %s (%s%s). Using fallback values.",
+            single_line_log_value(skill_md),
+            type(exc).__name__,
+            location,
+        )
+        return {}
+
+
 def read_skill_content_and_metadata_from_dir(
     skill_name: str,
     skill_dir: Path,
@@ -1187,10 +1207,7 @@ def read_skill_content_and_metadata_from_dir(
         return None
     try:
         content = read_text_file_with_encoding_fallback(skill_md)
-        try:
-            post = dict(frontmatter.loads(content).metadata)
-        except Exception:
-            post = {"name": skill_name, "description": ""}
+        post = _parse_skill_metadata(content, skill_md)
         metadata = _build_skill_metadata_from_post(
             skill_name,
             skill_dir,
@@ -1355,17 +1372,9 @@ def read_skill_from_dir(skill_dir: Path, source: str) -> SkillInfo | None:
 
     try:
         content = read_text_file_with_encoding_fallback(skill_md)
-        description = ""
-        emoji = ""
-        post: Any = {}
-        try:
-            post = frontmatter.loads(content)
-            description = str(post.get("description", "") or "")
-
-            # Extract emoji from metadata.qwenpaw.emoji
-            emoji = _extract_emoji_from_metadata(post.get("metadata", {}))
-        except Exception:
-            pass
+        post = _parse_skill_metadata(content, skill_md)
+        description = str(post.get("description", "") or "")
+        emoji = _extract_emoji_from_metadata(post.get("metadata", {}))
 
         references = {}
         scripts = {}

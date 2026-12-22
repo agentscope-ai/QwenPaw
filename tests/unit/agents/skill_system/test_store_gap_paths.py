@@ -39,6 +39,8 @@ from qwenpaw.agents.skill_system.store import (
     normalize_skill_dir_name,
     parse_skill_requirements,
     read_pool_skill_automation,
+    read_skill_content_and_metadata_from_dir,
+    read_skill_from_dir,
     read_skill_frontmatter_from_dir,
     render_skill_md,
     safe_skill_dir,
@@ -142,6 +144,42 @@ class TestWorkspaceSkillsDir:
 
 
 class TestReadSkillFrontmatter:
+    @pytest.mark.parametrize("reader", ["metadata", "detail"])
+    def test_bad_yaml_warns_and_preserves_content(
+        self,
+        tmp_path,
+        caplog,
+        reader,
+    ):
+        skill = tmp_path / "demo"
+        skill.mkdir()
+        content = (
+            "---\nname: demo\ndescription: private-value: invalid\n---\nBody"
+        )
+        path = skill / "SKILL.md"
+        path.write_text(content, encoding="utf-8")
+
+        if reader == "metadata":
+            body, metadata = read_skill_content_and_metadata_from_dir(
+                "demo",
+                skill,
+                source="customized",
+            )
+            assert body == content
+            assert metadata["description"] == ""
+        else:
+            info = read_skill_from_dir(skill, source="customized")
+            assert info.content == content
+            assert info.description == ""
+
+        assert len(caplog.records) == 1
+        warning = caplog.records[0]
+        assert warning.levelname == "WARNING"
+        assert str(path) in warning.message
+        assert "frontmatter" in warning.message
+        assert "YAML line 3, column 27" in warning.message
+        assert "private-value" not in warning.message
+
     def test_reads_yaml_header(self, tmp_path):
         skill = tmp_path / "demo"
         skill.mkdir()
