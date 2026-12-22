@@ -417,6 +417,38 @@ function EmptyResponseFork({ data }: { data: IAgentScopeRuntimeResponse }) {
   ) : null;
 }
 
+function ProviderError({
+  error,
+}: {
+  error: {
+    code: string;
+    reason?: unknown;
+    request_id?: unknown;
+    reset_at?: unknown;
+  };
+}) {
+  const { t } = useTranslation();
+  if (error.code === "harness_provider_quota") {
+    const message = [
+      typeof error.reset_at === "string" &&
+        t("chat.providerQuotaReset", { time: error.reset_at }),
+      t("chat.providerQuotaNextStep"),
+    ]
+      .filter(Boolean)
+      .join(" ");
+    return <ResponseError data={{ code: t("chat.providerQuota"), message }} />;
+  }
+  const message = [
+    error.reason === "reasoning_extraction" && t("chat.providerReasoningFlag"),
+    t("chat.providerRefusalNextStep"),
+    typeof error.request_id === "string" &&
+      t("chat.providerRequestId", { id: error.request_id }),
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return <ResponseError data={{ code: t("chat.providerRefusal"), message }} />;
+}
+
 function DefaultHostResponseCard({
   data,
   messageId,
@@ -580,7 +612,12 @@ function DefaultHostResponseCard({
           <span>{t("chat.outputTruncated")}</span>
         </div>
       ) : null}
-      {data.error ? <ResponseError data={data.error} /> : null}
+      {data.error?.code === "harness_provider_refusal" ||
+      data.error?.code === "harness_provider_quota" ? (
+        <ProviderError error={data.error} />
+      ) : data.error ? (
+        <ResponseError data={data.error} />
+      ) : null}
       {data.status === "canceled" && !messages.length && !data.error ? (
         <Bubble.Interrupted
           title={t(

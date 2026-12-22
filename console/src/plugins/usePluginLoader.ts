@@ -972,6 +972,7 @@ function watchChanges(): void {
         if (!row.plugin_id) continue;
         if (row.status !== "available") unloadPluginRuntime(row.plugin_id);
         else if (
+          !row.instance_of &&
           !harnessRegistry.getSettings(row.id) &&
           !pendingEnsure.has(row.plugin_id) &&
           !loadingPlugins.has(row.plugin_id)

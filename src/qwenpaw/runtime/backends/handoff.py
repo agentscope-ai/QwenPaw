@@ -4,10 +4,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    from ...app.chats.harness_history import HandoffForm
+    from ...app.chats.harness_history import HandoffDocument, HandoffForm
 
 # Error codes that chats store for a turn whose provider declined the request
 # or would not bill it. Saved chats hold them, so they must not be renamed.
@@ -22,9 +22,23 @@ NOT_HANDED_OVER = (PROVIDER_REFUSAL, PROVIDER_QUOTA)
 class Handoff:
     prefix: str = ""
     messages: tuple[tuple[str, str], ...] = ()
+    document: HandoffDocument | None = None
 
     def dispatch_facts(self) -> dict:
         """Record intent before any native write, including an uncertain one."""
+        doc = self.document
+        if doc is not None:
+            if doc.path is not None:
+                assert doc.file_identity is not None
+                return {
+                    "handoff_delivery": "file",
+                    "handoff_sha256": doc.sha256,
+                    "handoff_file": [doc.path.name, *doc.file_identity],
+                }
+            return {
+                "handoff_delivery": "document",
+                "handoff_sha256": doc.sha256,
+            }
         inline = "inline" if self.prefix else None
         return {"handoff_delivery": "native" if self.messages else inline}
 
@@ -33,7 +47,7 @@ def build_handoff(
     store,
     identity,
     *,
-    form: HandoffForm,
+    form: HandoffForm | Literal["document"],
     after_turn,
     budget=None,
     recall_tool=None,
@@ -44,6 +58,13 @@ def build_handoff(
     if store is None or after_turn is None:
         return Handoff()
     limit = HANDOFF_BUDGET_BYTES if budget is None else budget
+    if form == "document":
+        document = store.handoff_document(
+            **identity,
+            after_turn=after_turn,
+            budget=limit,
+        )
+        return Handoff(document=document)
     # Keep room for a reference even at the native compact threshold. A budget
     # of 0 is a full window, and does not mean that nothing is handed over.
     quoted = store.public_handoff(

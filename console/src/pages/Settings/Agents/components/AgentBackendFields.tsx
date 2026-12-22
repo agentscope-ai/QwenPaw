@@ -5,7 +5,10 @@ import { Blocks, Check } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { HarnessIcon } from "@/features/harness/HarnessIcon";
 import { harnessSettingsPath } from "@/features/harness/navigation";
-import { findHarnessModel } from "@/features/harness/modelCatalog";
+import {
+  findHarnessModel,
+  harnessModelChoices,
+} from "@/features/harness/modelCatalog";
 import { Link } from "react-router-dom";
 
 import {
@@ -61,7 +64,7 @@ function AgentModelFields({
           value={model ? selected?.id ?? model : undefined}
           placeholder={t("agent.backend.reasoningModelDefault")}
           onOpenChange={load}
-          options={models.map((row) => ({
+          options={harnessModelChoices(models).map((row) => ({
             value: row.id,
             label:
               row === recommended
@@ -112,7 +115,7 @@ export function AgentBackendFields({ form, open }: AgentBackendFieldsProps) {
   const [showPlugins, setShowPlugins] = useState(false);
   const otherSettings = Form.useWatch("other_backend_settings", form) ?? {};
   const panelId = useId();
-  const rows = useSyncExternalStore(
+  const catalog = useSyncExternalStore(
     harnessRegistry.subscribe,
     harnessRegistry.getSnapshot,
     harnessRegistry.getSnapshot,
@@ -121,6 +124,7 @@ export function AgentBackendFields({ form, open }: AgentBackendFieldsProps) {
     if (open) void refreshHarnessCatalog().catch(() => {});
     else setShowPlugins(false);
   }, [open]);
+  const rows = catalog.filter((row) => !row.settings_only);
   const selected = rows.find((row) => row.id === backend);
   // Chats choose these themselves on a Harness that can be switched. Keep the
   // fields for one that cannot, and for a default saved by an older version.
@@ -247,7 +251,7 @@ export function AgentBackendFields({ form, open }: AgentBackendFieldsProps) {
             to={
               backend === "qwenpaw"
                 ? "/settings/harness"
-                : harnessSettingsPath(backend)
+                : harnessSettingsPath(selected?.instance_of ?? backend)
             }
             target="_blank"
             rel="noopener noreferrer"
@@ -262,9 +266,11 @@ export function AgentBackendFields({ form, open }: AgentBackendFieldsProps) {
           )}
           {backend !== "qwenpaw" && selected?.status === "available" && (
             <div key={selected.id}>
-              <p className={styles.inspectionNote}>
-                {t("harnessSettings.override")}
-              </p>
+              {!selected.instance_of && (
+                <p className={styles.inspectionNote}>
+                  {t("harnessSettings.override")}
+                </p>
+              )}
               {selected.config_fields.length > 0 ? (
                 <SchemaSettings
                   {...settingsProps}

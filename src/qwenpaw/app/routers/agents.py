@@ -437,7 +437,7 @@ def _get_available_third_party_provider(
 ) -> dict[str, Any]:
     """Require a live SDK contribution when selecting a new backend."""
     row = _backend_metadata(backend) if snapshot is None else snapshot
-    if row["status"] != "available":
+    if row["status"] != "available" or row.get("settings_only"):
         raise HTTPException(
             status_code=409,
             detail={

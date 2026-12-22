@@ -2,6 +2,7 @@
 # pylint: disable=protected-access
 """History is sent to a Harness only to close a gap in what it has seen."""
 
+import hashlib
 import json
 import sqlite3
 from contextlib import asynccontextmanager
@@ -25,10 +26,14 @@ from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.app.chats.session import DatabaseSession, SafeJSONSession
 from qwenpaw.app.chats.transcript import TranscriptStore
+from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
 from qwenpaw.hooks.session.session_hook import SessionLoadHook
+from qwenpaw.plugins._harness_http import _console_capabilities
 from qwenpaw.plugins.errors import SDKError
 from qwenpaw.plugins.harnesses import (
+    HarnessAttachment,
+    HarnessAttachmentKind,
     HarnessCallContext,
     HarnessCapabilities,
     HarnessCommand,
@@ -76,10 +81,10 @@ def make_chat(tmp_path):
     chat.catalog.close()
 
 
-def managed(**capabilities):
+def managed(verified_resume=True, **capabilities):
     return HarnessCapabilities(
         session_handoff=True,
-        verified_resume=True,
+        verified_resume=verified_resume,
         **capabilities,
     )
 
@@ -159,6 +164,7 @@ class Backend:
 
     async def run_turn(self, context, request):
         assert request.prepared is self.open_turn is not None
+        self.request = request
         self.prompts.append(request.prompt)
         self.cwd = context.cwd
         for event in self.reply:
@@ -172,13 +178,16 @@ async def deliver(
     *,
     harness="codex",
     transport=None,
+    verified_resume=True,
     **arguments,
 ):
     """Run the host's prepared-turn path and return what the plugin received."""
     runtime = object.__new__(BackendExecution)
     runtime._store, runtime._recall_mcp = chat.catalog, None
     transport = transport or ("native" if backend else "inline")
-    spec = SimpleNamespace(capabilities=managed(handoff_transport=transport))
+    spec = SimpleNamespace(
+        capabilities=managed(verified_resume, handoff_transport=transport),
+    )
     runtime._entry = lambda _: SimpleNamespace(spec=spec)
     backend = backend or Backend()
     events = [
@@ -658,7 +667,10 @@ async def test_what_a_provider_declined_is_not_handed_to_another_harness(
         )
     assert json.loads(saved)["code"] == stored
     prompt = await deliver(chat, "Q3", harness="claude-agent")
-    assert "A1" in prompt and "Not confirmed finished: turn 2." in prompt
+    assert "A1" in prompt
+    assert ("Not confirmed finished: turn 2." in prompt) is (
+        failure != "provider_quota"
+    )
     assert ("Q2" in prompt) is handed_over
 
 
@@ -2259,6 +2271,51 @@ async def test_a_copy_that_lost_its_clear_record_still_hides_what_was_cleared(
     assert "Q2-kept" in handed and "cleared" not in handed and again
 
 
+async def test_fresh_session_after_restart_gets_prior_same_harness_turn(
+    chat,
+    tmp_path,
+):
+    chat.write("t1", "fresh", "Use release B", "The rollback file is ready")
+    chat.catalog.close()
+    chat.catalog = TranscriptCatalog(tmp_path)
+    assert gap(chat, "fresh") is None
+    received = await deliver(
+        chat,
+        "continue",
+        harness="fresh",
+        verified_resume=False,
+    )
+    assert received.count("Use release B") == 1
+    assert received.count("The rollback file is ready") == 1
+    assert "recall_history" not in received
+    assert received.endswith("</system-info>\n\ncontinue")
+
+
+def test_a_harness_without_an_attachment_channel_is_told_where_files_are(
+    tmp_path,
+):
+    stored = tmp_path / "media" / ("a" * 32 + "_spec.txt")
+    picture = tmp_path / "media" / ("b" * 32 + "_图.png")
+    files = (
+        HarnessAttachment(HarnessAttachmentKind.FILE, stored, "spec.txt"),
+        # Without a display name, the stored name loses its random prefix.
+        HarnessAttachment(HarnessAttachmentKind.IMAGE, picture, picture.name),
+    )
+    notes = (
+        f'User uploaded a file "spec.txt", downloaded to {stored}\n'
+        f'User uploaded a file "图.png", downloaded to {picture}'
+    )
+    # A message that is only files still says something.
+    for text, expected in (("看附件", "看附件\n" + notes), ("", notes)):
+        named = BackendExecution._name_uploads(HarnessRunRequest(text, files))
+        assert named.prompt == expected and named.attachments == ()
+    for native, paths in ((True, False), (False, True), (False, False)):
+        shown = _console_capabilities(
+            managed(attachments=native, attachment_paths=paths),
+        )
+        assert shown["attachments"] is (native or paths)
+
+
 async def test_commands_record_native_facts_without_closing_the_gap(
     chat,
     tmp_path,
@@ -2591,8 +2648,168 @@ def test_an_interrupted_injection_is_remembered_until_the_thread_catches_up(
 def test_transport_is_explicit_and_requires_handoff():
     for match, capabilities in (
         ("transport", dict(session_handoff=True, handoff_transport="invalid")),
-        ("verified_resume", dict(session_handoff=True)),
         ("session_handoff", dict(handoff_transport="native")),
+        ("session_handoff", dict(handoff_transport="document")),
     ):
         with pytest.raises(SDKError, match=match):
             HarnessCapabilities(**capabilities)
+
+
+@pytest.mark.parametrize("transport", ["inline", "native", "document"])
+async def test_each_transport_carries_the_gap_in_its_own_channel(
+    chat,
+    transport,
+):
+    chat.write("one", "third-party", "seen-question", "seen-answer")
+    chat.write("two", "qwenpaw", "missed-question", "missed-answer")
+    # A size callback alone does not opt in to another transport.
+    backend = Backend(budget=AsyncMock(return_value=65536))
+    prompt = await deliver(
+        chat,
+        "continue",
+        backend,
+        harness="third-party",
+        transport=transport,
+    )
+    content = {
+        "inline": prompt.removesuffix("continue"),
+        "native": "".join(text for gap in backend.injected for _, text in gap),
+        "document": backend.request.history,
+    }
+    assert prompt.endswith("continue") and not backend.request.history_path
+    assert [name for name, text in content.items() if text] == [transport]
+    assert "seen-" not in content[transport]
+    assert content[transport].count("missed-question") == 1
+    assert content[transport].count("missed-answer") == 1
+
+
+async def test_document_delivers_the_whole_gap_or_a_private_file(
+    chat,
+    tmp_path,
+):
+    async def send(limit, **options):
+        backend = Backend(budget=AsyncMock(return_value=limit))
+        options = {"harness": "claude-agent", **options}
+        prompt = await deliver(
+            chat,
+            "只改标题",
+            backend,
+            transport="document",
+            **options,
+        )
+        assert prompt == "只改标题"
+        return backend
+
+    chat.write("old", "claude-agent", "seen", "already delivered")
+    original = "首行\n" + "纸" * 60000 + "\n最后一行"
+    secret = 'Q1 {"access_token":"MUST_NOT_LEAK"}'
+    chat.write("a", "codex", secret, original)
+    chat.write("b", "qwenpaw", "Q2", "A2")
+    start = gap(chat, "claude-agent")
+    backend = await send(300000)
+    backend.budget.assert_awaited_once_with("只改标题")
+    history = backend.request.history
+    assert backend.request.history_path is None and "seen" not in history
+    assert "MUST_NOT_LEAK" not in history and "[secret redacted]" in history
+    assert original in history and history.endswith("第3轮·助手：A2\n")
+    assert not list(tmp_path.rglob("*.handoff-*.txt"))
+
+    raw = history.encode()
+    request = (await send(len(raw) - 1)).request
+    file = request.history_path
+    assert file.parent == tmp_path / "transcripts"
+    assert file.read_bytes() == raw and not file.stat().st_mode & 0o222
+    assert "首行" not in request.history and "2～3" in request.history
+    assert str(file) in request.history
+    exact = chat.handoff_document(budget=len(raw), after_turn=start)
+    assert exact.path is None
+    assert exact.sha256 == hashlib.sha256(raw).hexdigest()
+    chat.write("caught-up", "claude-agent", "Q3", "A3")
+    backend = await send(0)
+    backend.budget.assert_not_awaited()
+    assert not backend.request.history
+
+    # The snapshot follows its chat through deletion, restore and reset.
+    staged = chat.stage_session_deletion()
+    assert not file.exists()
+    chat.catalog.restore_staged_session_deletion(staged)
+    assert file.read_bytes() == raw
+    chat.write_runtime_state(state={}, reset_context=True)
+    assert not file.exists()
+    assert chat.handoff_document(budget=1, after_turn=0) is None
+    chat.write("fresh", "codex", "new question", "new answer")
+    fresh = chat.handoff_document(budget=1, after_turn=0)
+    assert "首行" not in fresh.path.read_text(encoding="utf-8")
+    assert chat.delete_session() and not fresh.path.exists()
+
+
+async def test_snapshot_grants_follow_only_the_verified_thread(chat, tmp_path):
+    def grants(harness="claude-agent"):
+        return chat.resume(harness).history_files
+
+    def finish(turn, thread, account="account", project="/project"):
+        place = {"namespace": account, "cwd": project}
+        chat.bind(turn, "claude-agent", turn, thread=thread, **place)
+        chat.end(turn, "completed")
+
+    chat.write("a", "codex", "earlier", "answer")
+    chat.begin("t", "claude-agent", claim_delivery=True)
+    backend = Backend(budget=AsyncMock(return_value=0))
+    await deliver(
+        chat,
+        "continue",
+        backend,
+        harness="claude-agent",
+        transport="document",
+        turn_id="t",
+    )
+    path = backend.request.history_path
+    info = path.lstat()
+    expected = {str(path): (info.st_dev, info.st_ino, info.st_ctime_ns)}
+    finish("t", "thread-1")
+    chat.catalog.close()
+    chat.catalog = TranscriptCatalog(tmp_path)
+    assert grants() == expected and not grants("codex")
+    chat.begin("next", "claude-agent")
+    finish("next", "thread-1")
+    assert grants() == expected
+    for turn, *owner in (
+        ("moved", "thread-1", "account", "/different"),
+        ("logout", "thread-1", "other", "/project"),
+        ("new", "thread-2", "account", "/project"),
+    ):
+        chat.begin(turn, "claude-agent")
+        finish(turn, *owner)
+        assert not grants()
+    chat.write_runtime_state(state={}, reset_context=True)
+    assert not grants() and not path.exists()
+
+
+def test_retry_cleans_only_the_staged_chat_snapshot(chat):
+    chat.write("q", "codex", "question", "answer")
+    snap = chat.handoff_document(budget=0, after_turn=0)
+    storage_id = chat.storage_id_for()
+    staged = chat.stage_session_deletion()
+    leftover = dict(staged.files)[snap.path]
+    assert leftover.exists()
+    chat.catalog.restore_staged_session_deletion(staged)
+    assert chat.delete_session()
+    # A failed unlink left just the archive after removing the staged DB.
+    leftover.write_text("leftover", encoding="utf-8")
+    other = leftover.with_name(".deleting-other.db.handoff-test.txt")
+    other.write_text("other", encoding="utf-8")
+    target = {**CHAT, "storage_id": storage_id}
+    chat.catalog.cleanup_deletion_target(target)
+    assert not leftover.exists() and other.exists()
+
+
+def test_handoff_document_excludes_replaced_and_refused_turns(chat):
+    chat.write("old", "codex", "Q1", "discard this")
+    answer = said("kept", "assistant")
+    chat.write("new", "codex", answer, replaces_turn_id="old")
+    chat.begin("rejected", "codex", "excluded", dispatch={})
+    error = {"code": "harness_provider_refusal"}
+    chat.end("rejected", "failed", error=error)
+    archive = chat.handoff_document(budget=0, after_turn=0)
+    text = archive.path.read_text(encoding="utf-8")
+    assert text == "第2轮·助手：kept\n"

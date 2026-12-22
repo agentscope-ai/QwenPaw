@@ -90,7 +90,10 @@ export default function PluginManagerPage() {
   const active = installed && installed.enabled && isPluginActive(installed);
   const harnesses = active
     ? catalog.filter(
-        (row) => row.plugin_id === installed.id && row.status === "available",
+        (row) =>
+          !row.instance_of &&
+          row.plugin_id === installed.id &&
+          row.status === "available",
       )
     : [];
   useEffect(() => {
@@ -257,7 +260,12 @@ export default function PluginManagerPage() {
                     state={state}
                     to={harnessSettingsPath(row.id)}
                   >
-                    {t("harnessSettings.checkConnection", { name: row.label })}
+                    {t(
+                      row.settings_only
+                        ? "harnessSettings.manageInstances"
+                        : "harnessSettings.checkConnection",
+                      { name: row.label },
+                    )}
                   </Link>
                 ))
               ) : (

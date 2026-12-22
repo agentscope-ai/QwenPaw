@@ -6,8 +6,21 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal, get_args
+
+from ...runtime.backends.handoff import PROVIDER_QUOTA
+
+# A quota denial before any reply or tool call leaves no work to verify.
+# Apply the same rule to the delivery notice, gap preview and handoff packet.
+# The dispatch record itself still guards against duplicate sends.
+QUOTA_WITHOUT_OUTPUT_SQL = (
+    f"(json_extract(t.error_json, '$.code') IS '{PROVIDER_QUOTA}' "
+    "AND NOT EXISTS (SELECT 1 FROM transcript_messages output "
+    "WHERE output.session_id=t.session_id AND output.turn_id=t.turn_id "
+    "AND output.role!='user'))"
+)
 
 # What is recorded of a turn on its way to a Harness, once for each phase.
 DeliveryPhase = Literal[
@@ -121,6 +134,10 @@ class HarnessResumeState:
     injection_unconfirmed: bool = False
     # The account that the bound thread is known to have run under last.
     account: str | None = None
+    history_files: dict[str, tuple[int, int, int]] = field(
+        default_factory=dict,
+        repr=False,
+    )
 
     @property
     def handoff_after(self) -> int | None:
@@ -184,6 +201,7 @@ def read_harness_resume_state(
     session_id: str,
     harness: str,
     storage_id: str,
+    store_path: Path,
 ) -> HarnessResumeState:
     cutoff = db.execute(CLEAR_SEQ).fetchone()[0]
     # Only completed turns establish prior use. Dispatched failures also
@@ -232,6 +250,7 @@ def read_harness_resume_state(
                       t.status IN ('failed', 'cancelled')
                       AND t.replaces_turn_id IS NULL
                       AND d.seq IS NOT NULL
+                      AND NOT {QUOTA_WITHOUT_OUTPUT_SQL}
                   )
               )
               -- A turn that is taken up from a correction still stands. The
@@ -462,8 +481,14 @@ def read_harness_resume_state(
             and covered
             and required <= max(covered, receipt_turn),
         )
+    history_files = (
+        _history_files(db, session_id, harness, cutoff, binding, store_path)
+        if thread_id and not diverged
+        else {}
+    )
     return HarnessResumeState(
         binding=binding,
+        history_files=history_files,
         legacy_codex=legacy_codex,
         legacy_fork_parent=legacy_fork_parent,
         receipt=receipt,
@@ -506,3 +531,44 @@ def read_harness_resume_state(
         if thread_id
         else None,
     )
+
+
+def _history_files(db, session_id, harness, cutoff, binding, store_path):
+    """Only snapshots delivered to the exact verified thread may be read."""
+    thread_id = binding["external_session_id"]
+    history_files = {}
+    snapshots = db.execute(
+        "SELECT json_extract(e.payload_json,'$.handoff_file') "
+        "FROM event_log e JOIN transcript_turns t ON e.turn_id=t.turn_id "
+        "WHERE e.event_type='harness.dispatch' AND e.seq>? "
+        "AND t.session_id=? AND (t.status='completed' OR "
+        "(t.status='cancelled' AND EXISTS (SELECT 1 FROM event_log i "
+        f"WHERE i.idempotency_key={delivery_key_sql('t.turn_id', 'interrupted')}))) "
+        "AND json_extract(e.payload_json,'$.handoff_delivery')='file' "
+        "AND json_type(e.payload_json,'$.handoff_file')='array' "
+        "AND json_extract(e.payload_json,'$.harness')=? "
+        "AND json_extract(e.payload_json,'$.thread_id')=? "
+        "AND json_extract(e.payload_json,'$.namespace')=? "
+        "AND json_extract(e.payload_json,'$.cwd')=?",
+        (
+            cutoff,
+            session_id,
+            harness,
+            thread_id,
+            binding.get("namespace"),
+            binding.get("cwd"),
+        ),
+    )
+    for (snapshot,) in snapshots:
+        record = json.loads(snapshot)
+        if len(record) != 4 or not isinstance(record[0], str):
+            continue
+        name, device, inode, ctime = record
+        if (
+            Path(name).name == name
+            and name.startswith(store_path.name + ".handoff-")
+            and name.endswith(".txt")
+        ):
+            path = store_path.absolute().with_name(name)
+            history_files[str(path)] = (device, inode, ctime)
+    return history_files

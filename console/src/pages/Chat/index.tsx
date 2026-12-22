@@ -67,7 +67,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Alert, Button, Modal, Result, Tooltip } from "antd";
+import { Alert, Button, Modal, Radio, Result, Tooltip } from "antd";
 import { flushSync } from "react-dom";
 import { useAppMessage } from "../../hooks/useAppMessage";
 import { useIsMobile } from "../../hooks/useIsMobile";
@@ -1284,15 +1284,24 @@ export default function ChatPage() {
   });
   const approvalDefault =
     selectedAgentInfo?.backend_approval_defaults?.[selectedAgentBackend];
-  const serverApproval = displayedApproval(
-    backendView,
-    selectedAgentBackend,
-    backendCapabilities?.approval_presets ?? [],
-    approvalDefault,
-  );
+  const nativeModes =
+    useSessionControls && backendRow?.capabilities.session_modes === true;
+  const sessionMode = backendView.settings[selectedAgentBackend]?.session_mode;
+  const modeLabel = sessionMode
+    ? sessionMode.name || t("harnessSettings.managedMode")
+    : t("harnessSettings.selectMode");
+  const serverApproval = nativeModes
+    ? sessionMode?.id ?? "unavailable"
+    : displayedApproval(
+        backendView,
+        selectedAgentBackend,
+        backendCapabilities?.approval_presets ?? [],
+        approvalDefault,
+      );
   // Read again at each send: the older choice lives in browser storage.
   const approvalHold = useMemoizedFn(() => {
     if (!sessionControls) return undefined;
+    if (nativeModes) return sessionMode ? undefined : "choose";
     // Whether the chat keeps its own permission. With no catalog row, a
     // permission from the server or from the Agent's defaults says that it
     // does. Until one of them answers this is not known, and a send waits.
@@ -5964,13 +5973,19 @@ export default function ChatPage() {
       }
       void updateBackend({
         backend_id: target,
+        ...(choice.sessionMode && {
+          settings: { session_mode: choice.sessionMode },
+        }),
+        ...(target === selectedAgentBackend && {
+          preferences_only: true as const,
+        }),
         expected_switch: choice.expected_switch,
       });
     },
   );
   // A click in the picker. During a reply it only names the next Harness, or
   // takes that back.
-  const chooseBackend = useMemoizedFn(
+  const scheduleBackend = useMemoizedFn(
     (target: string, choice?: HarnessChoice) => {
       const source = selectedAgentBackend;
       if (turnRunning)
@@ -5979,7 +5994,108 @@ export default function ChatPage() {
             ? undefined
             : { visit: queueVisit, source, target, choice },
         );
-      else if (target !== source) selectBackend(target, choice);
+      else if (target !== source || choice?.sessionMode)
+        selectBackend(target, choice);
+    },
+  );
+  // Listing the picker never starts an ACP process. Only an explicit
+  // choice may open an empty session to ask for its current modes.
+  const chooseBackend = useMemoizedFn(
+    async (target: string, preview?: HarnessChoice) => {
+      const row = backendCatalog.find((item) => item.id === target);
+      if (
+        !row?.capabilities.session_modes ||
+        (turnRunning && target === selectedAgentBackend)
+      )
+        return scheduleBackend(target, preview);
+      const visit = queueVisit;
+      const plan = await previewBackend(
+        selectedAgent,
+        harnessChatId,
+        backendView,
+        selectedAgentBackend,
+        target,
+        true,
+      ).catch(() => undefined);
+      if (visit !== queueVisitRef.current) return;
+      const modes = plan?.session_modes;
+      if (!plan || !modes?.length) {
+        message.warning(t("harnessSettings.modesUnavailable"));
+        return;
+      }
+      if (
+        preview &&
+        preview.expected_switch.target_approval !==
+          plan.expected_switch.target_approval
+      ) {
+        message.warning(t("harnessSettings.permissionChanged"));
+        void refreshSelection();
+        return;
+      }
+      const targetName = row.label;
+      const prior = modes.find(
+        (item) => item.id === plan.expected_switch.target_approval,
+      );
+      let choice = prior ?? modes.find((item) => item.is_default) ?? modes[0];
+      const managed = modes.length === 1 && !choice.name;
+      Modal.confirm({
+        title: managed
+          ? t("harnessSettings.managedMode")
+          : t("harnessSettings.chooseMode", { name: targetName }),
+        content: (
+          <>
+            <p>
+              {t(
+                managed
+                  ? "harnessSettings.managedHint"
+                  : "harnessSettings.modeHint",
+                { name: targetName },
+              )}
+            </p>
+            {!managed && (
+              <Radio.Group
+                style={{
+                  display: "grid",
+                  gap: 10,
+                  maxHeight: "40vh",
+                  overflowY: "auto",
+                  overflowWrap: "anywhere",
+                }}
+                defaultValue={choice.id}
+                onChange={(event) => {
+                  choice =
+                    modes.find((item) => item.id === event.target.value) ??
+                    choice;
+                }}
+              >
+                {modes.map((item) => (
+                  <Radio key={item.id} value={item.id}>
+                    {item.name}
+                    {item.is_default &&
+                      " · " + t("harnessSettings.modeDefault")}
+                    {item.description && (
+                      <div>
+                        <small>{item.description}</small>
+                      </div>
+                    )}
+                  </Radio>
+                ))}
+              </Radio.Group>
+            )}
+          </>
+        ),
+        okText: t(
+          target === selectedAgentBackend
+            ? "common.confirm"
+            : "harnessSettings.switchHarnessConfirmed",
+        ),
+        cancelText: t("common.cancel"),
+        onOk: () => {
+          if (visit !== queueVisitRef.current) return;
+          const { id, name, mode } = choice;
+          scheduleBackend(target, { ...plan, sessionMode: { id, name, mode } });
+        },
+      });
     },
   );
   useEffect(() => {
@@ -7003,8 +7119,26 @@ export default function ChatPage() {
                     />
                   </ComposerResponsiveItem>
                 )}
-              {effectiveApproval === "unavailable" &&
-              !(useSessionControls && approvalPresets.length) ? (
+              {nativeModes ? (
+                <ComposerResponsiveItem id="approval">
+                  <Button
+                    size="small"
+                    disabled={
+                      settingsLocked || waitingForApproval || turnRunning
+                    }
+                    onClick={() => void chooseBackend(selectedAgentBackend)}
+                    title={modeLabel}
+                    style={{ maxWidth: 200 }}
+                  >
+                    <span
+                      style={{ overflow: "hidden", textOverflow: "ellipsis" }}
+                    >
+                      {modeLabel}
+                    </span>
+                  </Button>
+                </ComposerResponsiveItem>
+              ) : effectiveApproval === "unavailable" &&
+                !(useSessionControls && approvalPresets.length) ? (
                 <ComposerResponsiveItem id="approval">
                   <Button
                     size="small"
@@ -7630,6 +7764,8 @@ export default function ChatPage() {
     backendCatalog,
     previewChoice,
     chooseBackend,
+    nativeModes,
+    modeLabel,
     waitingForApproval,
     turnRunning,
     queueVisit,

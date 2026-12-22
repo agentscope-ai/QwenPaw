@@ -394,6 +394,16 @@ _MEMBER_VERSIONS = {
         ("session_handoff", "1.4.0"),
         ("verified_resume", "1.4.0"),
         ("handoff_transport", "1.4.0"),
+        ("attachment_paths", "1.5.0"),
+        ("session_modes", "1.5.0"),
+    ),
+    "qwenpaw.plugins.harnesses.HarnessStatus": (
+        ("requires_authentication", "1.5.0"),
+        ("session_modes", "1.5.0"),
+    ),
+    "qwenpaw.plugins.harnesses.HarnessSpec": (("instance_of", "1.5.0"),),
+    "qwenpaw.plugins.harnesses.HarnessThreadBinding": (
+        ("history_files", "1.5.0"),
     ),
     "qwenpaw.plugins.harnesses.HarnessApprovalPreset": (
         ("mode", "1.4.0"),
@@ -406,6 +416,8 @@ _MEMBER_VERSIONS = {
     "qwenpaw.plugins.harnesses.HarnessRunRequest": (
         ("prepared", "1.4.0"),
         ("on_interrupt", "1.4.0"),
+        ("history", "1.5.0"),
+        ("history_path", "1.5.0"),
     ),
     "qwenpaw.plugins.harnesses.HarnessEventKind": (
         ("INPUT_ACCEPTED", "1.4.0"),
@@ -512,7 +524,7 @@ class CheckReport:
     runtime_checked: bool = False
     package_hash: str = ""
     sdk_version: str = SDK_VERSION
-    rules_version: str = "1.4.0"
+    rules_version: str = "1.5.0"
     checked_at: str = ""
     plugin_id: str = ""
     declared_sdk_version: str = ""
