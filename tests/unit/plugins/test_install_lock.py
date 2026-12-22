@@ -1155,6 +1155,27 @@ m._close_readers()
         assert str(root.resolve()) not in maintenance._READERS
 
 
+@pytest.mark.skipif(not _WINDOWS, reason="Windows path length limits")
+def test_reader_lease_under_long_state_root(tmp_path, monkeypatch):
+    from qwenpaw.plugins import dependency_maintenance as maintenance
+
+    site = tmp_path / "site-packages"
+    site.mkdir()
+    # The state directory is valid, but appending the environment identity,
+    # reader directory and lease filename exceeds the legacy MAX_PATH limit.
+    state = tmp_path / ("s" * max(1, 144 - len(str(tmp_path)) - 1))
+    monkeypatch.setattr(maintenance, "_STATE_ROOT", state)
+    monkeypatch.setattr(maintenance, "_READER_SCOPE", "")
+
+    with maintenance.scoped_environment_readers([site]):
+        assert maintenance.live_readers([site]) == [
+            {"pid": os.getpid(), "site": str(site)},
+        ]
+
+    assert not list(maintenance._readers_dir(site).glob("*.lease"))
+    assert not maintenance.live_readers([site])
+
+
 @_POSIX_FLOCK
 def test_scoped_reader_custody_across_process_exit(tmp_path, monkeypatch):
     """Scoped readers exclude host maintenance until normal or abrupt exit."""
