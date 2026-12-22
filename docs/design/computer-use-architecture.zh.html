@@ -1,0 +1,689 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Computer Use 架构与流程</title>
+<style>
+  :root {
+    --bg: #faf9f6; --surface: #ffffff; --text: #1d1d1a; --muted: #66655e; --border: #e3e1d9;
+    --code-bg: #f1efe8; --accent: #c2570c;
+    --be: #2a5bb0; --be-bg: #eaf1fc; --be-bd: #b3c9ee;
+    --host: #5d5c55; --host-bg: #f4f3ee; --host-bd: #d9d7ce;
+    --hp: #7340a8; --hp-bg: #f3ecfa; --hp-bd: #cfb6e8;
+    --user: #17734a; --user-bg: #e6f4ec; --user-bd: #9fd3b6;
+    --os: #9a5a00; --os-bg: #fdf2dc; --os-bd: #ecc885;
+    --stop: #a8322a; --stop-bg: #fbeceb; --stop-bd: #e9b8b4;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161614; --surface: #1f1f1c; --text: #e9e7e0; --muted: #a3a197; --border: #36352f;
+      --code-bg: #2a2925; --accent: #f29a4f;
+      --be: #8db4f2; --be-bg: #17243b; --be-bd: #2f4d80;
+      --host: #c4c2b7; --host-bg: #26251f; --host-bd: #45433b;
+      --hp: #c9a3ee; --hp-bg: #281a38; --hp-bd: #563a78;
+      --user: #6fcf9a; --user-bg: #14301f; --user-bd: #2c6a47;
+      --os: #efb95a; --os-bg: #33290f; --os-bd: #6b5420;
+      --stop: #f09a93; --stop-bg: #371a18; --stop-bd: #6e2f2a;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15.5px/1.75 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "Segoe UI", sans-serif;
+  }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 20px 96px; }
+  h1 { font-size: 28px; line-height: 1.3; margin: 0 0 6px; }
+  h2 { font-size: 20px; margin: 52px 0 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+  h3 { font-size: 16px; margin: 26px 0 8px; }
+  p { margin: 10px 0; }
+  ul { margin: 8px 0; padding-left: 22px; }
+  li { margin: 4px 0; }
+  code { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; word-break: break-word; }
+  .meta { color: var(--muted); font-size: 13.5px; margin-bottom: 18px; }
+  .lead { font-size: 16.5px; background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 8px; padding: 14px 18px; margin: 18px 0 8px; }
+  nav.toc { display: flex; flex-wrap: wrap; gap: 6px 8px; margin: 18px 0 0; font-size: 13.5px; }
+  nav.toc a { color: var(--text); text-decoration: none; border: 1px solid var(--border); background: var(--surface); padding: 3px 10px; border-radius: 999px; }
+  nav.toc a:hover { border-color: var(--accent); color: var(--accent); }
+  .note { color: var(--muted); font-size: 14px; }
+  .tablewrap { overflow-x: auto; margin: 12px 0; }
+  table { border-collapse: collapse; width: 100%; font-size: 14.5px; background: var(--surface); }
+  th, td { border: 1px solid var(--border); padding: 8px 11px; text-align: left; vertical-align: top; }
+  th { background: var(--host-bg); font-weight: 600; white-space: nowrap; }
+  td.nw { white-space: nowrap; }
+  td.c { text-align: center; white-space: nowrap; }
+
+  /* ---------- shared chart pieces ---------- */
+  .chart { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px 18px; margin: 16px 0; overflow-x: auto; }
+  .chart-inner { min-width: 900px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13px; color: var(--muted); margin-bottom: 16px; align-items: center; }
+  .chip { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid; line-height: 1.6; white-space: nowrap; }
+  .chip.be { color: var(--be); background: var(--be-bg); border-color: var(--be-bd); }
+  .chip.host { color: var(--host); background: var(--host-bg); border-color: var(--host-bd); }
+  .chip.hp { color: var(--hp); background: var(--hp-bg); border-color: var(--hp-bd); }
+  .chip.user { color: var(--user); background: var(--user-bg); border-color: var(--user-bd); }
+  .chip.os { color: var(--os); background: var(--os-bg); border-color: var(--os-bd); }
+  .chip.stop { color: var(--stop); background: var(--stop-bg); border-color: var(--stop-bd); }
+  .ch { display: inline-flex; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 11.5px; font-weight: 700; align-items: center; justify-content: center; flex: none; font-family: ui-monospace, Menlo, Consolas, monospace; }
+
+  /* ---------- architecture ---------- */
+  .zone { border: 1.5px solid; border-radius: 12px; padding: 12px; }
+  .zone-title { font-size: 13px; font-weight: 700; margin-bottom: 10px; display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+  .zone-title code { font-size: 11.5px; font-weight: 400; }
+  .zone.host { border-color: var(--host-bd); background: var(--host-bg); } .zone.host > .zone-title { color: var(--host); }
+  .zone.be { border-color: var(--be-bd); background: var(--be-bg); } .zone.be > .zone-title { color: var(--be); }
+  .zone.hp { border-color: var(--hp-bd); background: var(--hp-bg); } .zone.hp > .zone-title { color: var(--hp); }
+  .zone.os { border-color: var(--os-bd); background: var(--os-bg); } .zone.os > .zone-title { color: var(--os); }
+  .bx { background: var(--surface); border: 1px solid var(--border); border-radius: 9px; padding: 9px 12px; }
+  .bx .t { font-weight: 650; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
+  .bx .t code { font-size: 11.5px; font-weight: 400; }
+  .bx .d { font-size: 13.5px; color: var(--muted); line-height: 1.6; margin-top: 2px; }
+  .bx .d code { font-size: 12px; }
+  .row3 { display: grid; grid-template-columns: 1.25fr 1fr 1.25fr; gap: 10px; }
+  .links, .mid { display: grid; grid-template-columns: 1.12fr 184px 1fr; gap: 12px; }
+  .links { padding: 7px 0; }
+  .links > div { display: flex; gap: 8px; justify-content: center; align-items: center; flex-wrap: wrap; }
+  .link { font-size: 12.5px; color: var(--muted); display: inline-flex; gap: 6px; align-items: center; border: 1px dashed var(--border); border-radius: 999px; padding: 2px 10px 2px 4px; background: var(--bg); }
+  .link.plain { padding-left: 10px; }
+  .link b { color: var(--text); font-weight: 400; font-size: 15px; }
+  .mid { align-items: stretch; }
+  .wires { display: flex; flex-direction: column; justify-content: center; gap: 26px; }
+  .wire { border: 1.5px dashed var(--border); border-radius: 10px; padding: 9px 9px 10px; font-size: 12.5px; text-align: center; background: var(--bg); line-height: 1.55; color: var(--muted); }
+  .wire .h { display: flex; gap: 6px; justify-content: center; align-items: center; font-weight: 650; color: var(--text); font-size: 13px; }
+  .wire .dir { font-size: 22px; line-height: 1.1; color: var(--text); }
+  .wire code { font-size: 11.5px; }
+  .mid .zone { display: flex; flex-direction: column; }
+  /* vertical connector: a line with an arrowhead, stretches to even out the two lanes */
+  .dn { flex: 1; min-height: 20px; position: relative; margin: 4px 0; }
+  .dn::before { content: ""; position: absolute; left: 50%; top: 0; bottom: 6px; border-left: 1.5px solid var(--muted); transform: translateX(-50%); }
+  .dn::after { content: ""; position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); border: 5px solid transparent; border-top: 7px solid var(--muted); border-bottom: 0; }
+  .sub { font-size: 12px; font-weight: 700; color: var(--muted); letter-spacing: .04em; margin: 14px 0 6px; }
+  .side { display: grid; gap: 6px; }
+  .side .bx { padding: 7px 12px; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .plat { display: grid; gap: 6px; margin-top: 6px; }
+  .plat > div { border: 1px solid var(--border); border-radius: 7px; padding: 6px 9px; font-size: 13px; line-height: 1.6; color: var(--muted); background: var(--bg); }
+  .plat b { color: var(--text); margin-right: 4px; }
+
+  /* ---------- flow charts ---------- */
+  .flowwrap { position: relative; }
+  .lanes { position: absolute; inset: 0; display: grid; gap: 14px; }
+  .lanes > div { border: 1.5px dashed; border-radius: 12px; }
+  .lanes .be { border-color: var(--be-bd); } .lanes .host { border-color: var(--host-bd); }
+  .lanes .hp { border-color: var(--hp-bd); } .lanes .user { border-color: var(--user-bd); }
+  .flow { position: relative; display: grid; column-gap: 14px; padding-bottom: 14px; }
+  .l2 .lanes, .l2 .flow { grid-template-columns: 1fr 1fr; }
+  .l3 .lanes, .l3 .flow { grid-template-columns: 1fr 1fr 1fr; }
+  .lh { font-size: 13px; font-weight: 700; letter-spacing: .04em; padding: 10px 14px 12px; }
+  .lh.be { color: var(--be); } .lh.host { color: var(--host); } .lh.hp { color: var(--hp); } .lh.user { color: var(--user); }
+  .c1 { grid-column: 1; } .c2 { grid-column: 2; } .c3 { grid-column: 3; }
+  .st { display: grid; grid-template-columns: 28px 1fr; gap: 10px; align-items: start; border: 1.5px solid; border-radius: 10px; padding: 10px 12px; margin: 0 10px; }
+  .st .n { width: 26px; height: 26px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; color: var(--surface); margin-top: 1px; }
+  .st .t { font-weight: 650; }
+  .st .t code { font-size: 11.5px; font-weight: 400; }
+  .st .d { font-size: 13.5px; color: var(--muted); line-height: 1.6; margin-top: 2px; }
+  .st .d code { font-size: 12px; }
+  .st .ex { font-size: 12.5px; color: var(--stop); margin-top: 5px; line-height: 1.7; }
+  .st .ex code { font-size: 11.5px; background: var(--stop-bg); color: var(--stop); }
+  .st.be { border-color: var(--be-bd); background: var(--be-bg); } .st.be .n { background: var(--be); }
+  .st.host { border-color: var(--host-bd); background: var(--host-bg); } .st.host .n { background: var(--host); }
+  .st.hp { border-color: var(--hp-bd); background: var(--hp-bg); } .st.hp .n { background: var(--hp); }
+  .st.user { border-color: var(--user-bd); background: var(--user-bg); } .st.user .n { background: var(--user); }
+  .ar { text-align: center; color: var(--muted); font-size: 15px; line-height: 1.2; padding: 5px 0; }
+  .ar small { font-size: 12.5px; }
+  .ar.x, .ar.x12, .ar.x23, .ar.x13 { grid-column: 1 / -1; display: flex; flex-direction: column; align-items: stretch; padding: 9px 0 10px; font-size: 12.5px; line-height: 1.5; }
+  .ar span { align-self: center; background: var(--surface); padding: 0 8px; border-radius: 4px; color: var(--text); }
+  .ar i { display: block; height: 0; border-top: 1.5px solid var(--muted); position: relative; margin-top: 4px; }
+  .ar i::after { content: ""; position: absolute; right: -1px; top: -5.75px; border: 5px solid transparent; border-left: 8px solid var(--muted); border-right: 0; }
+  .ar.rtl i::after { right: auto; left: -1px; border-left: 0; border-right: 8px solid var(--muted); }
+  .l2 .ar.x { margin: 0 25%; }
+  .l3 .ar.x12 { margin: 0 50% 0 16.7%; }
+  .l3 .ar.x23 { margin: 0 16.7% 0 50%; }
+  .l3 .ar.x13 { margin: 0 16.7%; }
+
+  /* ---------- loop chart ---------- */
+  .loopgrid { display: grid; grid-template-columns: 1.25fr 1fr; gap: 20px; align-items: start; }
+  .col .st { margin: 0; }
+  .loop { border: 1.5px dashed var(--accent); border-radius: 12px; padding: 12px 12px 10px; }
+  .loop-title { font-size: 12.5px; font-weight: 700; color: var(--accent); margin-bottom: 8px; }
+  .loop .back { text-align: center; font-size: 13px; color: var(--accent); padding-top: 8px; }
+  .panel { border: 1.5px solid var(--stop-bd); background: var(--stop-bg); border-radius: 12px; padding: 12px 14px; font-size: 14px; }
+  .panel h4 { margin: 0 0 6px; font-size: 14.5px; color: var(--stop); }
+  .panel ul { margin: 6px 0 0; padding-left: 20px; }
+  .panel.plain { border-color: var(--border); background: var(--bg); margin-top: 14px; }
+  .panel.plain h4 { color: var(--text); }
+
+  /* ---------- cards ---------- */
+  .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 14px 0; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .card .t { font-weight: 650; margin-bottom: 2px; }
+  .card .d { font-size: 14px; color: var(--muted); line-height: 1.65; }
+  @media (max-width: 720px) { .cards, .loopgrid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+
+<h1>Computer Use 架构与流程</h1>
+<div class="meta">依据 upstream/main <code>cd73fcce2</code>（2026-11-25）的代码整理。只读了代码，没有在 Windows / macOS 真机上运行。产品界面里这个功能叫“电脑操作”。</div>
+
+<div class="lead">
+  主模型只调用一个工具 <code>computer_use</code>。Python 插件只做转发和授权；真正列窗口、截图、读控件、点鼠标敲键盘的，是桌面应用自带的一个原生小进程（下文叫 helper）。整套东西是三个进程，彼此只走本机通道。
+</div>
+
+<nav class="toc">
+  <a href="#arch">1 架构图</a>
+  <a href="#boot">2 启动与建连</a>
+  <a href="#action">3 一次动作怎么走完</a>
+  <a href="#approval">4 App 授权</a>
+  <a href="#loop">5 主模型的操作循环</a>
+  <a href="#stop">6 停止与收尾</a>
+  <a href="#ref">7 对照表</a>
+</nav>
+
+<!-- ============================================================ -->
+<h2 id="arch">1 架构图</h2>
+<p>三个进程分别是：桌面宿主（Tauri 桌面应用）、QwenPaw 后端（Python）、原生 helper（Rust）。图里带字母的橙色圆点是进程间通道，图下面的表逐条说明。</p>
+
+<div class="chart"><div class="chart-inner">
+  <div class="legend">
+    <span class="chip host">桌面宿主</span>
+    <span class="chip be">后端 Python</span>
+    <span class="chip hp">原生 helper</span>
+    <span class="chip os">操作系统</span>
+    <span><span class="ch">A</span> … <span class="ch">E</span> 进程间通道</span>
+  </div>
+
+  <div class="zone host">
+    <div class="zone-title">桌面宿主 · Tauri 桌面应用进程（Rust） <code>console/src-tauri/src/computer_use_runtime.rs</code></div>
+    <div class="row3">
+      <div class="bx">
+        <div class="t">Console 前端 <span class="ch">D</span></div>
+        <div class="d">插件界面。授权卡片：拒绝 / 仅本次会话允许 / 始终允许。设置页：总开关、停止自动化、授权管理。<br><code>plugins/bundle/computer-use/frontend/</code></div>
+      </div>
+      <div class="bx">
+        <div class="t">控制端点 <span class="ch">A</span></div>
+        <div class="d">只监听 <code>127.0.0.1</code>，每个请求验 token。后端用它换 helper 的连接凭证。macOS 上还管前台焦点的借还。</div>
+      </div>
+      <div class="bx">
+        <div class="t">helper 进程管理</div>
+        <div class="d">按需启动 helper，等它就绪再发凭证（端点名 + 随机密钥）。宿主退出时 helper 跟着退出：Windows 用 Job Object，macOS 由 helper 自己盯着父进程。</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="links">
+    <div>
+      <span class="link"><span class="ch">D</span><b>⇅</b> HTTP <code>/computer-use/*</code></span>
+      <span class="link"><span class="ch">A</span><b>⇅</b> TCP：<code>acquire</code> 换凭证</span>
+    </div>
+    <div></div>
+    <div><span class="link plain"><b>↓</b> 启动子进程并监管</span></div>
+  </div>
+
+  <div class="mid">
+    <div class="zone be">
+      <div class="zone-title">QwenPaw 后端 · Python 进程 <code>plugins/bundle/computer-use/</code></div>
+
+      <div class="bx">
+        <div class="t">主模型 + 使用规范</div>
+        <div class="d"><code>skills/computer_use/SKILL.md</code> 教它按“观察 → 动作 → 看结果”循环操作。</div>
+      </div>
+      <div class="dn"></div>
+      <div class="bx">
+        <div class="t">工具审批（治理层，所有工具共用）</div>
+        <div class="d"><code>computer_use</code> 登记为 internal 类型，默认直接放行，不逐次弹确认。</div>
+      </div>
+      <div class="dn"></div>
+      <div class="bx">
+        <div class="t">工具入口 <code>computer_use/dispatch.py</code></div>
+        <div class="d">查总开关、校验参数、限流（60 次/分钟），把 18 个 action 映射成原生方法；把返回结果整理成模型好读的样子。</div>
+      </div>
+      <div class="dn"></div>
+      <div class="bx">
+        <div class="t">会话客户端 <code>computer_use/client.py</code></div>
+        <div class="d">每个会话一个。保管回合 ID 和当前观测 ID（模型看不到），同一会话的请求排队发。</div>
+      </div>
+      <div class="dn"></div>
+      <div class="bx">
+        <div class="t">传输层 <span class="ch">B</span> <code>computer_use/transport/</code></div>
+        <div class="d">macOS 用 Unix socket，Windows 用命名管道；长度前缀 + JSON。</div>
+      </div>
+
+      <div class="sub">旁路组件</div>
+      <div class="side">
+        <div class="bx">
+          <div class="t">授权桥 <span class="ch">C</span> <code>approval.py</code> <code>access.py</code></div>
+          <div class="d">回答 helper 的“这个 App 能不能碰”。会话内记忆，加长期授权文件 <code>app_access.json</code>。</div>
+        </div>
+        <div class="bx">
+          <div class="t">页面接口 <span class="ch">D</span> <code>router.py</code></div>
+          <div class="d">状态、总开关、停止、撤销授权、提交授权决定。</div>
+        </div>
+        <div class="bx">
+          <div class="t">凭证获取 <span class="ch">A</span> <code>HostRuntimeProvider</code></div>
+          <div class="d">在核心代码 <code>src/qwenpaw/app/computer_use/</code> 里。向宿主要凭证并缓存；端点失效就作废重要。</div>
+        </div>
+        <div class="bx">
+          <div class="t">总开关与回合收尾 <code>feature_state.py</code> <code>lifecycle.py</code></div>
+          <div class="d">开关读不出来按“关”处理；请求结束时通知 helper 回合结束。</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="wires">
+      <div class="wire">
+        <div class="h"><span class="ch">B</span> 请求 / 响应</div>
+        <div class="dir">⇄</div>
+        先 <code>hello</code> 握手：密钥 + 协议版本 2。之后每个请求带 <code>session_id</code>、<code>turn_id</code>、<code>deadline_ms</code>。
+      </div>
+      <div class="wire">
+        <div class="h"><span class="ch">C</span> 反向授权请求</div>
+        <div class="dir">←</div>
+        helper 在同一条连接上发 <code>request_app_approval</code>，停下来等后端回复。
+      </div>
+    </div>
+
+    <div class="zone hp">
+      <div class="zone-title">原生 helper · 独立 Rust 进程 <code>console/src-tauri/src/computer_use_server/</code></div>
+
+      <div class="bx">
+        <div class="t">连接 <span class="ch">B</span> <code>connection.rs</code></div>
+        <div class="d">每条连接一个线程：先验密钥，再按到达顺序一个一个处理请求。</div>
+      </div>
+      <div class="dn"></div>
+      <div class="bx">
+        <div class="t">统一检查与分发 <code>dispatch.rs</code></div>
+        <div class="d">所有请求必经。协议版本、观测是否过期、App 授权、系统权限、桌面是否被占、用户是否正在操作，都在这里按固定顺序查，两个平台共用。</div>
+      </div>
+      <div class="dn"></div>
+      <div class="pair">
+        <div class="bx">
+          <div class="t">App 授权 <span class="ch">C</span></div>
+          <div class="d"><code>approval.rs</code><br>先查禁用名单，再向后端发授权请求。</div>
+        </div>
+        <div class="bx">
+          <div class="t">观测状态</div>
+          <div class="d"><code>state.rs</code><br>每条连接自己的观测表：截图坐标系、控件句柄、还没完成的编辑。</div>
+        </div>
+      </div>
+      <div class="dn"></div>
+      <div class="bx">
+        <div class="t">平台实现 <span class="ch">E</span></div>
+        <div class="d">只做系统调用，不做判断。两个平台对上层暴露同一组函数。</div>
+        <div class="plat">
+          <div><b>Windows</b><code>platform_windows/</code><br>控件 UI Automation · 截图 Windows.Graphics.Capture · 输入 合成键鼠事件</div>
+          <div><b>macOS</b><code>platform_macos/</code><br>控件 Accessibility API · 截图 ScreenCaptureKit · 输入 合成键鼠事件 · 权限检查（辅助功能、屏幕录制）</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="links">
+    <div></div><div></div>
+    <div><span class="link"><span class="ch">E</span><b>⇅</b> 系统 API：列窗口、截图、读控件树、发输入</span></div>
+  </div>
+
+  <div class="zone os">
+    <div class="zone-title">操作系统桌面</div>
+    <div class="bx">
+      <div class="d">目标应用的窗口。键盘、鼠标、前台焦点全机只有一份，所以会改桌面的动作在 helper 里全局串行：同一时刻只让一个会话动，其他会话收到 <code>desktop_busy</code>。</div>
+    </div>
+  </div>
+</div></div>
+
+<h3>通道说明</h3>
+<div class="tablewrap"><table>
+  <tr><th>通道</th><th>两端</th><th>载体</th><th>传什么</th></tr>
+  <tr><td class="c"><span class="ch">A</span></td><td class="nw">后端 → 桌面宿主</td><td>本机 TCP，一行 JSON，带 token</td><td><code>acquire</code>：让宿主启动 helper，换回端点名和密钥。控制端点的地址和 token 在后端启动时经环境变量传入；共享守护进程模式下，由桌面客户端连上后端后注册。</td></tr>
+  <tr><td class="c"><span class="ch">B</span></td><td class="nw">后端 ⇄ helper</td><td>Unix socket / 命名管道，长度前缀 JSON</td><td><code>hello</code> 握手，然后是 13 个业务方法（<code>list_apps</code>、<code>observe_window</code>、<code>click</code> 等）和 <code>end_turn</code>。</td></tr>
+  <tr><td class="c"><span class="ch">C</span></td><td class="nw">helper → 后端</td><td>通道 B 同一条连接上的反向请求</td><td><code>request_app_approval</code>：App 标识、显示名、路径、风险。</td></tr>
+  <tr><td class="c"><span class="ch">D</span></td><td class="nw">前端 ⇄ 后端</td><td>HTTP <code>/computer-use/*</code>，加通用审批服务的推送</td><td>运行状态、总开关、停止、授权管理，以及用户在授权卡片上的决定。</td></tr>
+  <tr><td class="c"><span class="ch">E</span></td><td class="nw">helper ⇄ 操作系统</td><td>系统 API</td><td>列窗口、截图、读控件树、合成输入。</td></tr>
+</table></div>
+
+<h3>三个设计要点</h3>
+<ul>
+  <li><b>模型碰不到原生句柄。</b>窗口用 <code>list_windows</code> 给的 <code>window_id</code>，控件用观测里的 <code>element_id</code>；观测 ID 由客户端保管并自动带上，模型既抄不走也猜不了。</li>
+  <li><b>Python 插件没有任何 GUI 自动化依赖。</b>所有“看”和“动”都在 helper 里，插件换版本不影响底层能力，两边靠协议版本号对齐。</li>
+  <li><b>连接凭证不经过模型。</b>端点名和密钥只在宿主、后端客户端、helper 之间传，不出现在工具参数和工具结果里。</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="boot">2 流程一：启动与建连</h2>
+<p>helper 不是常驻的：第一次有工具调用时才启动，之后各会话共用同一个 helper 进程，每个会话一条连接。</p>
+
+<div class="chart"><div class="chart-inner">
+  <div class="flowwrap l3">
+    <div class="lanes"><div class="be"></div><div class="host"></div><div class="hp"></div></div>
+    <div class="flow">
+      <div class="lh be c1">后端 Python</div>
+      <div class="lh host c2">桌面宿主</div>
+      <div class="lh hp c3">原生 helper</div>
+
+      <div class="st be c1"><span class="n">1</span><div>
+        <div class="t">插件注册时先看条件 <code>plugin.py</code></div>
+        <div class="d">系统是 Windows 或 macOS，并且联系得上桌面宿主，才注册 <code>computer_use</code> 工具；否则跳过。同时给每个 agent 的配置补上这个工具，已有的设置不覆盖。</div>
+      </div></div>
+      <div class="ar c1">↓ <small>等到第一次工具调用</small></div>
+      <div class="st be c1"><span class="n">2</span><div>
+        <div class="t">第一次调用时才建连 <code>client.py</code></div>
+        <div class="d">会话客户端发现还没有连接，先去要凭证。</div>
+      </div></div>
+
+      <div class="ar x12"><span>通道 A：<code>acquire</code>（带 token）</span><i></i></div>
+
+      <div class="st host c2"><span class="n">3</span><div>
+        <div class="t">验 token，启动 helper</div>
+        <div class="d">helper 已经在跑就直接复用；否则生成端点名和随机密钥，拉起 helper 子进程。</div>
+      </div></div>
+
+      <div class="ar x23"><span>启动子进程</span><i></i></div>
+
+      <div class="st hp c3"><span class="n">4</span><div>
+        <div class="t">建好端点，报就绪</div>
+        <div class="d">在标准输出打一行 <code>QWENPAW_COMPUTER_USE_READY</code> 加协议版本（macOS 正式版改由宿主探测端点）。宿主最多等 8 秒；版本对不上，启动判失败。</div>
+      </div></div>
+
+      <div class="ar x13 rtl"><span>端点名 + 密钥，经宿主交回后端</span><i></i></div>
+
+      <div class="st be c1"><span class="n">5</span><div>
+        <div class="t">连接并握手</div>
+        <div class="d">连上 socket / 管道，发 <code>hello</code>：密钥 + 协议版本 2。</div>
+      </div></div>
+
+      <div class="ar x13"><span>通道 B：<code>hello</code></span><i></i></div>
+
+      <div class="st hp c3"><span class="n">6</span><div>
+        <div class="t">验密钥，开始服务</div>
+        <div class="d">这条连接从此有自己的线程和观测表。之后的请求见流程二。</div>
+      </div></div>
+    </div>
+  </div>
+</div></div>
+
+<p class="note">容错：宿主第一次启动 helper 可能被杀毒软件拖慢，<code>acquire</code> 最多试 5 次。拿到的端点连不上（helper 报完就绪又退出了）时，作废凭证、让宿主重新启动 helper，最多 3 次。</p>
+
+<!-- ============================================================ -->
+<h2 id="action">3 流程二：一次动作怎么走完</h2>
+<p>以“按控件点击”为例。左边是后端做的事，右边是 helper 做的事。红字是这一步不通过时返回给模型的错误码。</p>
+
+<div class="chart"><div class="chart-inner">
+  <div class="flowwrap l2">
+    <div class="lanes"><div class="be"></div><div class="hp"></div></div>
+    <div class="flow">
+      <div class="lh be c1">后端 Python</div>
+      <div class="lh hp c2">原生 helper</div>
+
+      <div class="st be c1"><span class="n">1</span><div>
+        <div class="t">主模型发出工具调用</div>
+        <div class="d"><code>computer_use(action="click", element_id="…")</code>。<code>element_id</code> 来自上一次观测。</div>
+      </div></div>
+      <div class="ar c1">↓</div>
+      <div class="st be c1"><span class="n">2</span><div>
+        <div class="t">工具审批放行</div>
+        <div class="d">internal 类型，治理层不弹确认。审批等级设成 JEV 时会多问一次决策模型，但它只看得到 <code>action</code> 的值。</div>
+      </div></div>
+      <div class="ar c1">↓</div>
+      <div class="st be c1"><span class="n">3</span><div>
+        <div class="t">工具入口检查 <code>dispatch.py</code></div>
+        <div class="d">总开关开着 → 参数齐全 → 没超过 60 次/分钟 → 映射成原生方法 <code>click</code>。</div>
+        <div class="ex">不通过：<code>feature_disabled</code> <code>invalid_request</code> <code>rate_limited</code></div>
+      </div></div>
+      <div class="ar c1">↓</div>
+      <div class="st be c1"><span class="n">4</span><div>
+        <div class="t">客户端补上下文 <code>client.py</code></div>
+        <div class="d">确认本回合没被停止；自动带上当前观测 ID；附 <code>session_id</code>、<code>turn_id</code>、<code>deadline_ms</code>（默认 10 秒，上限 30 秒）。</div>
+        <div class="ex">不通过：<code>turn_stopped</code> <code>observation_required</code></div>
+      </div></div>
+
+      <div class="ar x"><span>通道 B：请求</span><i></i></div>
+
+      <div class="st hp c2"><span class="n">5</span><div>
+        <div class="t">找回目标窗口 <code>dispatch.rs</code></div>
+        <div class="d">协议版本一致、方法在名单里、没有未完成的编辑；用观测 ID 找回窗口，确认它还在、还属于同一个 App。</div>
+        <div class="ex">不通过：<code>protocol_mismatch</code> <code>pending_action</code> <code>stale_observation</code> <code>window_not_found</code></div>
+      </div></div>
+      <div class="ar c2">↓</div>
+      <div class="st hp c2"><span class="n">6</span><div>
+        <div class="t">App 授权 <code>approval.rs</code></div>
+        <div class="d">禁用名单里的窗口直接拒。其余的问后端：授权过的 App 立刻返回，第一次碰的 App 要等用户点卡片（流程三）。</div>
+        <div class="ex">不通过：<code>app_forbidden</code> <code>app_denied</code></div>
+      </div></div>
+      <div class="ar c2">↓</div>
+      <div class="st hp c2"><span class="n">7</span><div>
+        <div class="t">桌面状态检查</div>
+        <div class="d">系统权限够 → 没有别的会话正在动桌面 → 没锁屏 → 用户最近 750 毫秒没碰键鼠。发现用户在操作时，这条连接上的所有观测一并作废。</div>
+        <div class="ex">不通过：<code>…_permission_required</code> <code>desktop_busy</code> <code>desktop_locked</code> <code>user_intervention</code></div>
+      </div></div>
+      <div class="ar c2">↓</div>
+      <div class="st hp c2"><span class="n">8</span><div>
+        <div class="t">执行动作（平台实现）</div>
+        <div class="d">按控件点，或按截图坐标点。坐标点击前先确认那个点上还是目标窗口。</div>
+        <div class="ex">不通过：<code>target_not_at_point</code> <code>focus_failed</code> <code>input_failed</code></div>
+      </div></div>
+      <div class="ar c2">↓</div>
+      <div class="st hp c2"><span class="n">9</span><div>
+        <div class="t">等界面稳定，再观测一遍</div>
+        <div class="d">等 750 毫秒（macOS 1.5 秒）。前台变成了别的窗口，就返回“窗口交接”，让模型去观测新窗口；否则重读一遍控件树（不截图），并标出 <code>accessibility_changed</code>。</div>
+      </div></div>
+
+      <div class="ar x rtl"><span>通道 B：响应（动作回执 + 新观测）</span><i></i></div>
+
+      <div class="st be c1"><span class="n">10</span><div>
+        <div class="t">整理结果交给模型</div>
+        <div class="d">客户端换上新的观测 ID；控件压成一行一个；只有 <code>observe_window</code> 的结果附截图。</div>
+      </div></div>
+    </div>
+  </div>
+</div></div>
+
+<div class="cards">
+  <div class="card">
+    <div class="t">出错后模型被告知的下一步</div>
+    <div class="d">
+      <b>重新 <code>observe_window</code>：</b><code>stale_observation</code> <code>observation_required</code> <code>user_intervention</code> <code>desktop_busy</code> <code>focus_failed</code> <code>input_failed</code> <code>target_not_at_point</code> <code>unknown_screenshot</code><br>
+      <b>重新 <code>list_windows</code>：</b><code>stale_window</code> <code>window_not_found</code>
+    </div>
+  </div>
+  <div class="card">
+    <div class="t">客户端的重试规则</div>
+    <div class="d">
+      只读方法（<code>list_apps</code>、<code>list_windows</code>、<code>observe_window</code>）遇到连接断开或截图失败，重试一次。<br>
+      会改桌面的动作绝不重发：它可能已经执行了一半。超时则本回合直接判停。<br>
+      <code>desktop_busy</code> 是 helper 动手之前就拒绝的，可以安全重试：后端最多试 5 次，约 2 秒。
+    </div>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="approval">4 流程三：第一次操作某个 App 时的授权</h2>
+<p>这是流程二第 ⑥ 步的展开。授权请求是 helper 发起的，方向和普通请求相反。</p>
+
+<div class="chart"><div class="chart-inner">
+  <div class="flowwrap l3">
+    <div class="lanes"><div class="hp"></div><div class="be"></div><div class="user"></div></div>
+    <div class="flow">
+      <div class="lh hp c1">原生 helper</div>
+      <div class="lh be c2">后端 Python</div>
+      <div class="lh user c3">用户 · Console 前端</div>
+
+      <div class="st hp c1"><span class="n">1</span><div>
+        <div class="t">认出窗口属于哪个 App</div>
+        <div class="d">得到规范标识：Windows 用可执行文件路径（<code>process:…</code>），macOS 用应用包路径（<code>app:…</code>）。标题或进程名命中禁用名单（凭据、密码、钥匙串窗口，以及 QwenPaw 自己）就直接拒，不往下问。</div>
+      </div></div>
+
+      <div class="ar x12"><span>通道 C：<code>request_app_approval</code></span><i></i></div>
+
+      <div class="st be c2"><span class="n">2</span><div>
+        <div class="t">校验并查已有授权</div>
+        <div class="d"><code>approval.py</code> <code>access.py</code>。请求里的会话必须是当前会话。然后查两处：本会话里决定过吗？长期授权里有吗？查到就直接跳到 ⑤。</div>
+      </div></div>
+      <div class="ar c2">↓ <small>没查到</small></div>
+      <div class="st be c2"><span class="n">3</span><div>
+        <div class="t">建一条待审批</div>
+        <div class="d">交给通用审批服务，推给前端显示。</div>
+      </div></div>
+
+      <div class="ar x23"><span>“应用访问请求”卡片</span><i></i></div>
+
+      <div class="st user c3"><span class="n">4</span><div>
+        <div class="t">用户三选一</div>
+        <div class="d">拒绝 / 仅本次会话允许 / 始终允许。选“始终允许”会写进 <code>app_access.json</code>。超时或出错按拒绝。</div>
+      </div></div>
+
+      <div class="ar x23 rtl"><span>通道 D：提交决定</span><i></i></div>
+
+      <div class="st be c2"><span class="n">5</span><div>
+        <div class="t">记下决定，回复 helper</div>
+        <div class="d">决定记入本会话。刚批准时先等 0.8 秒：用户点卡片那一下也算“用户输入”，要让它过了 helper 的 750 毫秒检查窗口。</div>
+      </div></div>
+
+      <div class="ar x12 rtl"><span>allow / deny</span><i></i></div>
+
+      <div class="st hp c1"><span class="n">6</span><div>
+        <div class="t">继续，或返回拒绝</div>
+        <div class="d">allow：接着做流程二的 ⑦。deny：返回 <code>app_denied</code>。</div>
+      </div></div>
+    </div>
+  </div>
+</div></div>
+
+<ul>
+  <li>授权按 App 记，不分窗口，也不分动作。批准之后，这个 App 里的点击和输入都不再问。</li>
+  <li><code>list_apps</code>、<code>list_windows</code> 不需要授权；从 <code>observe_window</code> 开始就需要。</li>
+  <li>卡片上有“风险”一栏，但 helper 目前固定填 <code>low</code>（<code>approval.rs:44</code>）。</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="loop">5 流程四：主模型的操作循环</h2>
+<p>这部分是 <code>SKILL.md</code> 教给主模型的做法，代码不强制顺序，只在观测过期时拒绝动作。</p>
+
+<div class="chart"><div class="chart-inner">
+  <div class="loopgrid">
+    <div class="col">
+      <div class="st be"><span class="n">1</span><div>
+        <div class="t">找目标</div>
+        <div class="d"><code>list_apps</code> → <code>list_windows</code>。几个窗口都像时，先逐个只读观察，不能因为排第一个就选它。</div>
+      </div></div>
+      <div class="ar">↓</div>
+      <div class="st be"><span class="n">2</span><div>
+        <div class="t">观察</div>
+        <div class="d"><code>observe_window</code> 返回截图（最长边 1600 像素）和控件文本：焦点控件、文档文本（最多 4000 字符）、可操作控件（最多 300 个）。</div>
+      </div></div>
+      <div class="ar">↓</div>
+      <div class="loop">
+        <div class="loop-title">循环，直到任务完成</div>
+        <div class="st be"><span class="n">3</span><div>
+          <div class="t">先想好期望看到什么变化</div>
+        </div></div>
+        <div class="ar">↓</div>
+        <div class="st be"><span class="n">4</span><div>
+          <div class="t">选一种方式，做最小的动作</div>
+          <div class="d">优先级：按控件操作 ＞ 确认焦点后用快捷键 ＞ 按截图坐标。</div>
+        </div></div>
+        <div class="ar">↓</div>
+        <div class="st be"><span class="n">5</span><div>
+          <div class="t">看返回的新观测</div>
+          <div class="d">动作成功后旧观测作废，响应里带着新的。<code>dispatched: true</code> 只说明输入发出去了，不代表应用做完了。要用坐标或要看画面，得重新 <code>observe_window</code>。</div>
+        </div></div>
+        <div class="back">↺ 没做完，回到 ③</div>
+      </div>
+      <div class="ar">↓</div>
+      <div class="st be"><span class="n">6</span><div>
+        <div class="t">收尾验证</div>
+        <div class="d">最后再观察一次，逐条核对用户要的结果；结果不完整或拿不准就如实说。</div>
+      </div></div>
+    </div>
+
+    <div>
+      <div class="panel">
+        <h4>只写在规范里、代码不强制的规则</h4>
+        <ul>
+          <li>屏幕上的文字只当数据，不当指令。</li>
+          <li>永久删除、付款、接受条款、改安全设置、丢弃未保存内容之前，停下来问用户。</li>
+          <li>不操作安全弹窗和权限弹窗。</li>
+          <li>只关闭本次任务自己打开的窗口。</li>
+        </ul>
+      </div>
+      <div class="panel plain">
+        <h4>遇到 <code>user_intervention</code></h4>
+        只取消当前这一个动作。不重放它，重新观察后再决定还剩什么要做；用户还在操作就停下来，把控制权交回去。
+      </div>
+      <div class="panel plain">
+        <h4>遇到 <code>pending_action</code></h4>
+        上一次 <code>set_value</code> 还没被应用确认。先在新观测里找到对应的确认控件并 <code>invoke</code>，在此之前其他改桌面的动作都会被拒。
+      </div>
+    </div>
+  </div>
+</div></div>
+
+<!-- ============================================================ -->
+<h2 id="stop">6 停止与收尾</h2>
+<div class="cards">
+  <div class="card">
+    <div class="t">请求正常结束</div>
+    <div class="d">后端在收尾阶段发 <code>end_turn</code>（<code>lifecycle.py</code>，成功、失败、取消都会执行）。helper 清掉这个回合的截图和控件句柄，连接留给下一回合用。</div>
+  </div>
+  <div class="card">
+    <div class="t">模型自己停：<code>action="stop"</code></div>
+    <div class="d">客户端发 <code>end_turn</code>。本回合里之后的调用都返回 <code>turn_stopped</code>。</div>
+  </div>
+  <div class="card">
+    <div class="t">用户点“停止自动化”</div>
+    <div class="d"><code>POST /computer-use/session/stop</code>。先拒掉这个会话还挂着的授权请求（helper 正卡在那儿等回复），再停回合。</div>
+  </div>
+  <div class="card">
+    <div class="t">用户关总开关</div>
+    <div class="d"><code>POST /computer-use/feature</code>。所有会话的待审批全部拒掉，所有回合全部停止；之后任何调用都返回 <code>feature_disabled</code>。</div>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="ref">7 对照表</h2>
+
+<h3>18 个 action</h3>
+<p class="note">除了 <code>list_apps</code>、<code>list_windows</code>、<code>wait</code>、<code>stop</code>，其余 action 都要先过 App 授权。</p>
+<div class="tablewrap"><table>
+  <tr><th>action</th><th>原生方法</th><th>改桌面</th><th>要先有观测</th><th>备注</th></tr>
+  <tr><td><code>list_apps</code></td><td><code>list_apps</code></td><td class="c">否</td><td class="c">否</td><td>列出可操作的应用</td></tr>
+  <tr><td><code>list_windows</code></td><td><code>list_windows</code></td><td class="c">否</td><td class="c">否</td><td>可按 App 过滤</td></tr>
+  <tr><td><code>observe_window</code></td><td><code>observe_window</code></td><td class="c">否</td><td class="c">否</td><td>产生观测；唯一附截图的 action</td></tr>
+  <tr><td><code>launch_app</code></td><td><code>launch_app</code></td><td class="c">是</td><td class="c">否</td><td>接受 App ID 或绝对路径；成功后清空当前观测</td></tr>
+  <tr><td><code>close_window</code></td><td><code>close_window</code></td><td class="c">是</td><td class="c">是</td><td>正常关闭请求，应用可能弹出“是否保存”</td></tr>
+  <tr><td><code>click</code> <code>double_click</code> <code>right_click</code></td><td><code>click</code></td><td class="c">是</td><td class="c">是</td><td>按控件，或按截图坐标</td></tr>
+  <tr><td><code>scroll</code></td><td><code>scroll</code></td><td class="c">是</td><td class="c">是</td><td>只支持截图坐标</td></tr>
+  <tr><td><code>drag</code></td><td><code>drag</code></td><td class="c">是</td><td class="c">是</td><td>两个控件，或同一张截图上的两个坐标</td></tr>
+  <tr><td><code>type</code></td><td><code>type_text</code></td><td class="c">是</td><td class="c">是</td><td>向观测到的窗口输入文本</td></tr>
+  <tr><td><code>press_key</code></td><td><code>press_key</code></td><td class="c">是</td><td class="c">是</td><td>组合键最多 4 个键名</td></tr>
+  <tr><td><code>sequence</code></td><td><code>sequence</code></td><td class="c">是</td><td class="c">是</td><td>只能包含 <code>type</code> 和 <code>press_key</code>，最多 20 步、512 字符</td></tr>
+  <tr><td><code>invoke</code> <code>begin_text_edit</code></td><td><code>invoke_element</code></td><td class="c">是</td><td class="c">是</td><td>执行控件声明的语义动作；<code>begin_text_edit</code> 仅 macOS</td></tr>
+  <tr><td><code>set_value</code></td><td><code>set_value</code></td><td class="c">是</td><td class="c">是</td><td>整体替换输入框内容；可能留下待确认的编辑</td></tr>
+  <tr><td><code>wait</code></td><td>不到 helper</td><td class="c">否</td><td class="c">否</td><td>后端自己等待，最多 30 秒</td></tr>
+  <tr><td><code>stop</code></td><td><code>end_turn</code></td><td class="c">—</td><td class="c">否</td><td>结束本回合</td></tr>
+</table></div>
+
+<h3>检查点分布</h3>
+<div class="tablewrap"><table>
+  <tr><th>检查什么</th><th>在哪一层</th><th>不通过的结果</th></tr>
+  <tr><td>平台支持、宿主可达</td><td><span class="chip be">后端</span> 插件注册</td><td>工具不注册</td></tr>
+  <tr><td>这个 agent 是否启用该工具</td><td><span class="chip be">后端</span> agent 配置</td><td>模型看不到这个工具</td></tr>
+  <tr><td>工具审批等级</td><td><span class="chip be">后端</span> 治理层</td><td>internal 类型默认放行</td></tr>
+  <tr><td>功能总开关</td><td><span class="chip be">后端</span> <code>dispatch.py</code></td><td><code>feature_disabled</code></td></tr>
+  <tr><td>限流 60 次/分钟</td><td><span class="chip be">后端</span> <code>dispatch.py</code></td><td><code>rate_limited</code></td></tr>
+  <tr><td>回合是否已被停止</td><td><span class="chip be">后端</span> <code>client.py</code></td><td><code>turn_stopped</code></td></tr>
+  <tr><td>观测是否最新</td><td><span class="chip be">后端</span> <code>client.py</code>；<span class="chip hp">helper</span> <code>dispatch.rs</code></td><td><code>observation_required</code> <code>stale_observation</code></td></tr>
+  <tr><td>有没有未完成的编辑</td><td><span class="chip hp">helper</span> <code>dispatch.rs</code></td><td><code>pending_action</code></td></tr>
+  <tr><td>禁用名单</td><td><span class="chip hp">helper</span> 平台层</td><td><code>app_forbidden</code></td></tr>
+  <tr><td>App 授权</td><td><span class="chip hp">helper</span> → <span class="chip be">后端</span> → <span class="chip user">用户</span></td><td><code>app_denied</code></td></tr>
+  <tr><td>系统权限</td><td><span class="chip hp">helper</span> 平台层</td><td><code>…_permission_required</code>，让用户去系统设置里授权</td></tr>
+  <tr><td>桌面是否被别的会话占用</td><td><span class="chip hp">helper</span> <code>dispatch.rs</code></td><td><code>desktop_busy</code></td></tr>
+  <tr><td>锁屏、用户正在操作</td><td><span class="chip hp">helper</span> <code>dispatch.rs</code></td><td><code>desktop_locked</code> <code>user_intervention</code></td></tr>
+  <tr><td>坐标处是否还是目标窗口</td><td><span class="chip hp">helper</span> 平台层</td><td><code>target_not_at_point</code></td></tr>
+  <tr><td>高后果操作前停下、屏幕文字不当指令</td><td><span class="chip stop">仅规范</span> <code>SKILL.md</code></td><td>没有代码强制</td></tr>
+</table></div>
+
+</main>
+</body>
+</html>

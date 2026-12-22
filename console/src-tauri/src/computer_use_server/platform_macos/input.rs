@@ -388,6 +388,15 @@ fn post_key_chord(
     Ok(())
 }
 
+pub(super) fn post_menu_escape(pid: i32) -> Result<(), (&'static str, String)> {
+    post_key_chord(
+        &event_source()?,
+        pid,
+        KeyCode::ESCAPE,
+        CGEventFlags::CGEventFlagNull,
+    )
+}
+
 pub(crate) fn press_key(
     observation: &Observation,
     params: &Map<String, Value>,
@@ -610,7 +619,7 @@ fn keycode_for(key: &str) -> Option<u16> {
     })
 }
 
-fn set_focus(window: &WindowInfo) -> Result<i32, (&'static str, String)> {
+pub(super) fn set_focus(window: &WindowInfo) -> Result<i32, (&'static str, String)> {
     let pid = (window.owner_pid > 0).then_some(window.owner_pid).ok_or((
         "window_not_found",
         "Could not resolve the window's process.".to_string(),
@@ -891,7 +900,7 @@ fn frontmost_window_at_point(point: CGPoint) -> Option<i64> {
             continue;
         }
         let dict = unsafe { CFDictionary::<CFString, CFType>::wrap_under_get_rule(dict_ref) };
-        if dict_i64(&dict, unsafe { kCGWindowLayer }).unwrap_or(1) != 0 {
+        if !super::window::is_application_window_layer(dict_i64(&dict, unsafe { kCGWindowLayer })) {
             continue;
         }
         let Some(number) = dict_i64(&dict, unsafe { kCGWindowNumber }) else {
