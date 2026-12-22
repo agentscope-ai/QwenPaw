@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
@@ -49,6 +50,26 @@ def _tool_configs(configs: dict | None = None):
 # ---------------------------------------------------------------------------
 # Image backend selection and concurrency
 # ---------------------------------------------------------------------------
+
+
+def test_image_tool_allows_clearing_key_to_use_environment(
+    monkeypatch,
+) -> None:
+    manifest = Path(__file__).resolve().parents[3] / "plugin.json"
+    tools = json.loads(manifest.read_text(encoding="utf-8"))["meta"]["tools"]
+    name = config.CREATOR_IMAGE_CONFIG_TOOL
+    tool = next(item for item in tools if item["name"] == name)
+    key = next(f for f in tool["config_fields"] if f["name"] == "api_key")
+    assert key["type"] == "password"
+    assert not key["required"]
+
+    _patch_user_config(monkeypatch, {})
+    monkeypatch.delenv("OPENAI_IMAGE_API_KEY", raising=False)
+    monkeypatch.setenv("IMAGE_API_KEY", "env-key")
+    with _tool_configs({name: {"api_key": ""}}):
+        assert OpenAIImageModel.from_config().api_key == "env-key"
+    with _tool_configs({name: {"api_key": "tool-key"}}):
+        assert OpenAIImageModel.from_config().api_key == "tool-key"
 
 
 def test_generic_qwen_image_env_selects_dashscope_and_is_consumed(

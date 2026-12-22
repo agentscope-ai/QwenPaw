@@ -276,9 +276,9 @@
             "name": "api_key",
             "label": "Image API Key",
             "type": "password",
-            "required": true,
+            "required": false,
             "placeholder": "sk-...",
-            "help": "Used only by Creator image workflows. Environment fallback: IMAGE_API_KEY."
+            "help": "Leave blank to use the saved Creator image key or an environment variable such as IMAGE_API_KEY."
           },
           {
             "name": "base_url",
