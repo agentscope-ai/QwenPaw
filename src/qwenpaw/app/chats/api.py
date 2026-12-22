@@ -538,6 +538,23 @@ async def _delete_chats(workspace, mgr, chat_ids: list[str]) -> bool:
                                         "failed",
                                         exc_info=True,
                                     )
+                    release = getattr(workspace, "release_session", None)
+                    if release is not None:
+                        sessions = {chat.session_id for chat in targets}
+                        sessions.difference_update(
+                            chat.session_id
+                            for chat in catalog
+                            if chat.id not in chat_ids
+                        )
+                        for session_id in sessions:
+                            try:
+                                await release(session_id)
+                            except Exception:
+                                logger.warning(
+                                    "Failed to release session %s",
+                                    session_id,
+                                    exc_info=True,
+                                )
                     if operation_id is not None and not cleanup_pending:
                         try:
                             await run_sync_io(

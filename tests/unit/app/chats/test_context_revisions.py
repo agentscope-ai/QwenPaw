@@ -199,6 +199,7 @@ async def test_real_session_hook_commits_context_with_terminal(
         request=request,
         workspace=SimpleNamespace(session=session),
         agent=SimpleNamespace(state_dict=lambda: {"summary": "saved"}),
+        agent_config=SimpleNamespace(session_persistence=True),
         session_id="session",
         mode_state={},
         extras={},

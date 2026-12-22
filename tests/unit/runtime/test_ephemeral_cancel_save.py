@@ -24,6 +24,7 @@ async def test_ephemeral_cancel_does_not_create_hidden_session(flag) -> None:
         ),
         agent=SimpleNamespace(state_dict=lambda: {"state": {}}),
         workspace=SimpleNamespace(session=FailIfSaved()),
+        agent_config=SimpleNamespace(session_persistence=True),
     )
     runtime = Runtime(workspace=object(), app_services=None)
 

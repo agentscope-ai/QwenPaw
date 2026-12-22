@@ -466,7 +466,11 @@ async def test_stream_attachments_history_restore_and_clear(host, tmp_path):
     )
 
 
-async def test_ephemeral_fork_backend_skips_persistence(tmp_path):
+@pytest.mark.parametrize("ephemeral_source", ["metadata", "config"])
+async def test_ephemeral_fork_backend_skips_persistence(
+    tmp_path,
+    ephemeral_source,
+):
     from qwenpaw.agents.acp.meta import ACP_EPHEMERAL_META_KEY
     from qwenpaw.config.config import load_agent_config, save_agent_config
 
@@ -495,9 +499,11 @@ async def test_ephemeral_fork_backend_skips_persistence(tmp_path):
         workspace = await test_host._workspace("one")
         config = load_agent_config("one")
         config.backend = "codex"
+        config.session_persistence = ephemeral_source != "config"
         save_agent_config("one", config)
         incoming = request("temporary", session="temporary")
-        incoming.request_context = {ACP_EPHEMERAL_META_KEY: True}
+        if ephemeral_source == "metadata":
+            incoming.request_context = {ACP_EPHEMERAL_META_KEY: True}
         events = [event async for event in workspace.stream_query(incoming)]
         assert events[-1].status == "completed"
         assert not workspace.transcript_store.has_session(
@@ -814,6 +820,7 @@ async def test_console_exposes_unavailable_and_busy_failures(
             return_value=SimpleNamespace(
                 backend="codex",
                 backend_settings={"binary": "two"},
+                session_persistence=True,
             ),
         ),
     )

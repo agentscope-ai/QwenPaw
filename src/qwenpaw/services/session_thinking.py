@@ -158,7 +158,7 @@ def session_preference(
     return ThinkingPreference.model_validate(raw) if raw is not None else None
 
 
-def _with_session_model(config, selected, *, source: str | None = None):
+def with_session_model(config, selected, *, source: str | None = None):
     """Keep agent reasoning defaults attached to the agent's own model."""
     if selected is None:
         return config
@@ -255,7 +255,7 @@ async def thinking_view(
         if config.active_model
         else f"global"
     )
-    config = await run_sync_io(_with_session_model, config, model_override)
+    config = await run_sync_io(with_session_model, config, model_override)
     inherited = ThinkingPreference(
         level=config.thinking_level,
         budget_tokens=config.thinking_budget,
@@ -354,11 +354,11 @@ async def thinking_view(
     }
 
 
-async def get_session_chat(ctx, *, chat=None):
+async def get_session_chat(ctx, *, chat=None, use_parent=True):
     """Find settings for runtime/control contexts or an already loaded chat.
 
-    Spawned subagents use the parent conversation even when the current
-    chat is supplied, as it is for background title generation.
+    Spawned subagents inherit their parent's model settings. Directory
+    resolution uses the child's own chat and explicitly inherited paths.
     """
     workspace = getattr(ctx, f"workspace", None)
     manager = getattr(workspace, f"chat_manager", None)
@@ -380,7 +380,7 @@ async def get_session_chat(ctx, *, chat=None):
         or (values.get("meta") or {}).get("request_context")
         or {}
     )
-    spawned = request_context.get(f"_spawn_subagent")
+    spawned = use_parent and request_context.get("_spawn_subagent")
     if chat is not None and not spawned:
         return chat
     session_id = getattr(ctx, f"session_id", None) or getattr(
@@ -417,45 +417,49 @@ async def get_session_chat(ctx, *, chat=None):
     return await manager.get_chat(chat_id) if chat_id else None
 
 
+async def chat_thinking_overrides(config, meta=None) -> dict:
+    """Read saved thinking settings for the model selected for this turn."""
+    if not meta:
+        return {}
+
+    def selected_key():
+        manager = ProviderManager.get_instance()
+        is_hub = hub_mode()
+        slot = config.active_model
+        if slot is None:
+            slot = global_default_model_slot(manager, is_hub=is_hub)
+        elif not config.active_model_source() and not (
+            is_hub and slot.provider_id == PROVIDER_ID
+        ):
+            provider = manager.get_provider(slot.provider_id)
+            if provider is not None and not provider.enabled:
+                slot, _ = resolve_disabled_provider_fallback(
+                    manager,
+                    is_hub=is_hub,
+                    hub_provider_id=PROVIDER_ID,
+                )
+        return f"{slot.provider_id}:{slot.model}" if slot else f""
+
+    model_key = await run_sync_io(selected_key)
+    preference = session_preference(meta, model_key)
+    if preference is None or preference.level == "inherit":
+        return {}
+    return {
+        "thinking_level": preference.level,
+        "thinking_budget": preference.budget_tokens,
+    }
+
+
 async def apply_chat_model_settings(config, meta=None, *, model_override=None):
     """Resolve thinking for the final model: request > session > defaults."""
     selected, source = select_chat_model(meta, model_override=model_override)
     config = await run_sync_io(
-        lambda: _with_session_model(config, selected, source=source),
+        lambda: with_session_model(config, selected, source=source),
     )
-    if meta:
-
-        def selected_key():
-            manager = ProviderManager.get_instance()
-            is_hub = hub_mode()
-            slot = config.active_model
-            if slot is None:
-                slot = global_default_model_slot(manager, is_hub=is_hub)
-            elif selected is None and not (
-                is_hub and slot.provider_id == PROVIDER_ID
-            ):
-                provider = manager.get_provider(slot.provider_id)
-                if provider is not None and not provider.enabled:
-                    slot, _ = resolve_disabled_provider_fallback(
-                        manager,
-                        is_hub=is_hub,
-                        hub_provider_id=PROVIDER_ID,
-                    )
-            return f"{slot.provider_id}:{slot.model}" if slot else f""
-
-        model_key = await run_sync_io(selected_key)
-        preference = session_preference(meta, model_key)
-    else:
-        preference = None
-    if preference is None or preference.level == f"inherit":
+    thinking = await chat_thinking_overrides(config, meta)
+    if not thinking:
         return config
-    return config.model_copy(
-        update={
-            f"thinking_level": preference.level,
-            f"thinking_budget": preference.budget_tokens,
-        },
-        deep=True,
-    )
+    return config.model_copy(update=thinking, deep=True)
 
 
 async def apply_session_thinking(ctx, config):

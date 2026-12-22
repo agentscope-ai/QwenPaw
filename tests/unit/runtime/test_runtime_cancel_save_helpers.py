@@ -24,6 +24,7 @@ from agentscope.message import (
 )
 from agentscope.state import AgentState
 
+from qwenpaw.config.config import AgentProfileConfig
 from qwenpaw.runtime.hooks import HookRegistry
 from qwenpaw.runtime.runtime import Runtime
 from qwenpaw.schemas import AgentRequest, AgentResponse, RunStatus
@@ -77,6 +78,7 @@ async def test_cancel_save_failure_propagates() -> None:
         request=request,
         error=asyncio.CancelledError(),
         agent=agent,
+        agent_config=SimpleNamespace(session_persistence=True),
         workspace=SimpleNamespace(session=BrokenSession()),
         session_id="session",
         extras={},
@@ -93,6 +95,9 @@ async def test_completed_close_does_not_run_cancel_save(monkeypatch) -> None:
         def __init__(self) -> None:
             self.save_count = 0
 
+        async def load_session_state(self, **_kwargs) -> None:
+            pass
+
         async def save_session_state(self, **_kwargs) -> None:
             self.save_count += 1
 
@@ -108,6 +113,7 @@ async def test_completed_close_does_not_run_cancel_save(monkeypatch) -> None:
         session=session,
         plugins=SimpleNamespace(
             hook_registry=hooks,
+            session_modes={},
             modes=[],
             slash_command_registry=SimpleNamespace(dispatch=dispatch),
         ),
@@ -138,6 +144,10 @@ async def test_completed_close_does_not_run_cancel_save(monkeypatch) -> None:
             if False:  # pylint: disable=using-constant-test
                 yield
 
+    monkeypatch.setattr(
+        "qwenpaw.services.session_config.load_persisted_agent_config",
+        lambda agent_id: AgentProfileConfig(id=agent_id, name="Test"),
+    )
     monkeypatch.setattr("qwenpaw.runtime.runtime.AgentBuilder", Builder)
     monkeypatch.setattr("qwenpaw.runtime.runtime.AgentExecutor", Executor)
     runtime = Runtime(workspace=workspace, app_services=None)

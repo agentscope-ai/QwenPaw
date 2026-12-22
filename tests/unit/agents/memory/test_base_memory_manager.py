@@ -3,12 +3,16 @@
 """Tests for BaseMemoryManager abstract base class."""
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from agentscope.message import Msg, TextBlock, ToolResultState
 from agentscope.tool import ToolChunk
 
+from qwenpaw.config.config import AgentProfileConfig
+from qwenpaw.config.context import current_runtime_parameters
+from qwenpaw.config.runtime import RuntimeParameters
 from qwenpaw.agents.memory import base_memory_manager
 from qwenpaw.constant import AUTO_MEMORY_SEARCH_BLOCK_IDS_KEY
 
@@ -173,6 +177,11 @@ class TestBaseMemoryManagerSubmitAutoMemory:
 
     async def test_worker_does_not_retain_the_submitting_turn(self, manager):
         from contextvars import ContextVar
+        from qwenpaw.plugins._identity import (
+            bind_request_runtime,
+            bound_runtime,
+            from_runtime,
+        )
         from qwenpaw.plugins.sdk import _RunStreams
         from qwenpaw.runtime.provider_turn import ProviderTurn
         from qwenpaw.runtime.turn_context import (
@@ -182,11 +191,23 @@ class TestBaseMemoryManagerSubmitAutoMemory:
 
         workspace = ContextVar("test_workspace")
         released = asyncio.Event()
+        runtime = SimpleNamespace(
+            workspace=SimpleNamespace(agent_id="agent"),
+            agent_id="agent",
+            session_id="session",
+            request=SimpleNamespace(user_id="user", channel="console"),
+        )
+        identity = from_runtime(runtime)
+        parameters = RuntimeParameters(
+            profile=AgentProfileConfig(id="agent", name="Test"),
+        )
 
         async def auto_memory(**_kwargs):
             await released.wait()
             assert current_provider_turn.get() is None
             assert current_run_streams.get() is None
+            assert bound_runtime(identity) is None
+            assert current_runtime_parameters.get() is None
             return workspace.get()
 
         manager.auto_memory = auto_memory
@@ -195,7 +216,12 @@ class TestBaseMemoryManagerSubmitAutoMemory:
         owner_token = current_run_streams.set(owned)
         token = workspace.set("agent")
         try:
-            with turn.bind():
+            with (
+                turn.bind(),
+                bind_request_runtime(runtime),
+                parameters.scope(),
+            ):
+                assert bound_runtime(identity) is runtime
                 manager.submit_auto_memory([])
         finally:
             workspace.reset(token)
