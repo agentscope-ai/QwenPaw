@@ -1,6 +1,6 @@
 /**
  * Renders a row of Ant Design Tags summarising what a backup covers:
- * agent count, global config, skill pool, and secrets (highlighted in orange).
+ * agent count, skipped conversation history, global config, skill pool, and secrets.
  * Used in the BackupTable scope column and potentially elsewhere.
  */
 import { Tag } from "antd";
@@ -24,6 +24,9 @@ export default function ScopeTags({ scope, agentCount, compact }: Props) {
           {t("backup.agents", { count: agentCount })}
         </Tag>
       ) : null}
+      {scope.include_agents && scope.include_session_history === false && (
+        <Tag className={tagClass}>{t("backup.sessionHistoryOmitted")}</Tag>
+      )}
       {scope.include_global_config && (
         <Tag className={tagClass}>{t("backup.globalConfig")}</Tag>
       )}

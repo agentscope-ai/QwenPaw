@@ -213,6 +213,29 @@ describe("RestoreBackupModal", () => {
       expect(document.querySelector('input[value="full"]')).toBeChecked();
     });
     expect(screen.getByText("backup.restoreFullWarning")).toBeInTheDocument();
+    expect(
+      screen.queryByText("backup.restoreWithoutSessionHistoryWarning"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("warns about replacing existing history when the backup omits it", async () => {
+    const user = userEvent.setup();
+    renderModal(
+      makeBackup({
+        scope: {
+          ...makeBackup().scope,
+          include_session_history: false,
+          include_secrets: false,
+        },
+      }),
+    );
+    expect(
+      await screen.findByText("backup.restoreWithoutSessionHistoryWarning"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "exclude-agents" }));
+    expect(
+      screen.queryByText("backup.restoreWithoutSessionHistoryWarning"),
+    ).not.toBeInTheDocument();
   });
 
   it("defaults to custom mode and disables full for partial backups", async () => {

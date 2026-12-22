@@ -37,41 +37,42 @@ def history_agent_config_bytes(
     return content
 
 
+def _light_context_config(agent_json: Path) -> dict:
+    """Read path settings without migrating or rewriting live config."""
+    if agent_json.is_file():
+        try:
+            data = json.loads(agent_json.read_text(encoding="utf-8"))
+            config = data.get("running", {}).get("light_context_config", {})
+            if isinstance(config, dict):
+                return config
+        except (AttributeError, UnicodeError, json.JSONDecodeError, OSError):
+            logger.warning(
+                "Could not read history settings from %s",
+                agent_json,
+            )
+    return {}
+
+
 def configured_history_db_path(
     workspace: Path,
     *,
     config_path: Path | None = None,
 ) -> Path:
-    """Return the configured history path without side effects.
-
-    Backup code must not call the normal agent-config loader because that
-    loader can migrate or rewrite configuration. Invalid or missing config
-    falls back to the runtime default.
-    """
-    filename = DEFAULT_HISTORY_DB_FILENAME
+    """Return the configured history path without side effects."""
     workspace = workspace.expanduser().resolve()
-    agent_json = (
-        config_path if config_path is not None else workspace / "agent.json"
-    )
-    if agent_json.is_file():
-        try:
-            data = json.loads(agent_json.read_text(encoding="utf-8"))
-            configured = (
-                data.get("running", {})
-                .get("light_context_config", {})
-                .get("scroll_config", {})
-                .get("db_filename")
-            )
-            if isinstance(configured, str) and configured.strip():
-                filename = configured
-        except (AttributeError, json.JSONDecodeError, OSError):
-            logger.warning(
-                "Could not read history DB path from %s; using %s",
-                agent_json,
-                filename,
-            )
-
+    config = _light_context_config(config_path or workspace / "agent.json")
+    scroll = config.get("scroll_config")
+    filename = scroll.get("db_filename") if isinstance(scroll, dict) else None
+    if not isinstance(filename, str) or not filename.strip():
+        filename = DEFAULT_HISTORY_DB_FILENAME
     return resolve_history_db_path(workspace, filename)
+
+
+def configured_dialog_path(workspace: Path, config_path: Path) -> Path:
+    """Return the directory used for offloaded conversation messages."""
+    value = _light_context_config(config_path).get("dialog_path", "dialog")
+    directory = value if isinstance(value, str) else "dialog"
+    return (workspace / directory).resolve()
 
 
 def archive_history_db_filename(workspace: Path, db_path: Path) -> str:
