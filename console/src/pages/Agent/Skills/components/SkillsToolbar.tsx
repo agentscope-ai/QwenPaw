@@ -10,6 +10,7 @@ import { SkillFilterDropdown } from "./SkillFilterDropdown";
 import styles from "../index.module.less";
 
 interface SkillsToolbarProps {
+  extra?: React.ReactNode;
   searchQuery: string;
   onSearchChange: (value: string) => void;
   searchTags: string[];
@@ -22,6 +23,7 @@ interface SkillsToolbarProps {
 }
 
 export function SkillsToolbar({
+  extra,
   searchQuery,
   onSearchChange,
   searchTags,
@@ -78,6 +80,7 @@ export function SkillsToolbar({
         />
       </div>
       <div className={styles.toolbarRight}>
+        {extra}
         <div className={styles.viewToggle}>
           <button
             className={`${styles.viewToggleBtn} ${

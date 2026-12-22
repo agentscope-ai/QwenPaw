@@ -1473,6 +1473,11 @@
     "name": "技能名称"
   },
   "skillPool": {
+    "sort": "技能排序",
+    "nameAsc": "名称升序",
+    "nameDesc": "名称降序",
+    "newest": "最近更新优先",
+    "oldest": "最早更新优先",
     "description": "共享本地技能池，包含内置技能和工作区上传。ClawHub 或 LobeHub 等外部导入为独立功能。",
     "broadcast": "广播到智能体",
     "broadcastHint": "将技能广播给选定的智能体",

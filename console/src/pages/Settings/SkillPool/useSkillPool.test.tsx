@@ -2753,3 +2753,29 @@ describe("useSkillPool — handleDelete edge cases", () => {
     expect(apiMocks.deleteSkillPoolSkill).toHaveBeenCalledWith("builtin-skill");
   });
 });
+
+describe("skill pool sort order", () => {
+  it("keeps unknown dates last, resolves ties by name and remembers the order", async () => {
+    const skills = [
+      { name: "Bravo", last_updated: "2026-03-05" },
+      { name: "Alpha" },
+      { name: "Charlie", last_updated: "2026-01-02" },
+      { name: "Delta", last_updated: "2026-03-05" },
+    ];
+    const { result, unmount } = await renderAndLoad({ skills });
+    const names = () => result.current.sortedSkills.map((s) => s.name);
+    expect(names()).toEqual(["Alpha", "Bravo", "Charlie", "Delta"]);
+    act(() => result.current.setSortOrder("updated-desc"));
+    expect(names()).toEqual(["Bravo", "Delta", "Charlie", "Alpha"]);
+    act(() => result.current.setSortOrder("updated-asc"));
+    expect(names()).toEqual(["Charlie", "Bravo", "Delta", "Alpha"]);
+    act(() => result.current.setSortOrder("name-desc"));
+    expect(names()).toEqual(["Delta", "Charlie", "Bravo", "Alpha"]);
+    act(() => result.current.setSearchQuery("ha"));
+    expect(names()).toEqual(["Charlie", "Alpha"]);
+    unmount();
+    const second = await renderAndLoad({ skills });
+    expect(second.result.current.sortOrder).toBe("name-desc");
+    act(() => second.result.current.setSortOrder("name-asc"));
+  });
+});

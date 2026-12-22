@@ -51,6 +51,8 @@ $QWENPAW_WORKING_DIR/                      # Default ~/.qwenpaw
 
 ### Skill Pool
 
+Use the sort menu next to the view controls to order skills by name or last update in either direction. Skills with no valid update date appear last when sorting by date. This browser remembers your choice after a reload.
+
 The pool is where built-ins and reusable shared skills live. Pool entries are
 **not executed directly** by a workspace. To use one, you must broadcast it to
 a workspace first.

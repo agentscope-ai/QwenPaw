@@ -143,6 +143,24 @@ function writeBuiltinNoticeAcknowledgement(fingerprint: string): void {
   }
 }
 
+const sortKey = "qwenpaw.skillPool.sort";
+type SortOrder = "name-asc" | "name-desc" | "updated-asc" | "updated-desc";
+
+function readSortOrder(): SortOrder {
+  try {
+    const value = localStorage.getItem(sortKey);
+    if (
+      value === "name-desc" ||
+      value === "updated-asc" ||
+      value === "updated-desc"
+    )
+      return value;
+  } catch {
+    // Storage can be blocked in an embedded console.
+  }
+  return "name-asc";
+}
+
 export function useSkillPool() {
   const { t, i18n } = useTranslation();
   const [downloadState, setDownloadState] = useState<PoolDownloadState | null>(
@@ -205,10 +223,27 @@ export function useSkillPool() {
     ? "zh"
     : "en";
 
-  const sortedSkills = useMemo(
-    () => filteredSkills.slice().sort((a, b) => a.name.localeCompare(b.name)),
-    [filteredSkills],
-  );
+  const [sortOrder, setOrder] = useState<SortOrder>(readSortOrder);
+  const setSortOrder = (value: SortOrder) => {
+    setOrder(value);
+    try {
+      localStorage.setItem(sortKey, value);
+    } catch {
+      // Keep the current view usable without persistence.
+    }
+  };
+  const sortedSkills = useMemo(() => {
+    const direction = sortOrder.endsWith("-desc") ? -1 : 1;
+    return filteredSkills.slice().sort((a, b) => {
+      const nameOrder = a.name.localeCompare(b.name);
+      if (sortOrder.startsWith("name-")) return direction * nameOrder;
+      const left = Date.parse(a.last_updated ?? "");
+      const right = Date.parse(b.last_updated ?? "");
+      if (Number.isNaN(left) !== Number.isNaN(right))
+        return Number.isNaN(left) ? 1 : -1;
+      return direction * (left - right) || nameOrder;
+    });
+  }, [filteredSkills, sortOrder]);
   const hasUnseenBuiltinNotice = useMemo(
     () =>
       Boolean(
@@ -1345,6 +1380,8 @@ export function useSkillPool() {
     loading,
     skills,
     sortedSkills,
+    sortOrder,
+    setSortOrder,
     workspaces,
     mode,
     activeSkill,
