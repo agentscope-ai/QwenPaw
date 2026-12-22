@@ -98,6 +98,18 @@ async def sync_runs(
     return runs.report()
 
 
+def _platform_origin() -> str | None:
+    parsed = urlsplit(
+        EnvVarLoader.get_str(
+            "QWENPAW_PLATFORM_URL",
+            "https://platform.agentscope.io",
+        ).strip(),
+    )
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+
+
 def _same_origin(request: Request) -> None:
     origin = request.headers.get("origin")
     expected = urlsplit(str(request.base_url))
@@ -107,10 +119,14 @@ def _same_origin(request: Request) -> None:
         and is_loopback_host(expected.hostname or "")
     ):
         return
-    if origin is not None and origin != (
-        f"{expected.scheme}://{expected.netloc}"
-    ):
-        raise HTTPException(status_code=403, detail="Invalid request origin")
+    if origin is None:
+        return
+    if origin == f"{expected.scheme}://{expected.netloc}":
+        return
+    platform_origin = _platform_origin()
+    if platform_origin is not None and origin.lower() == platform_origin:
+        return
+    raise HTTPException(status_code=403, detail="Invalid request origin")
 
 
 def _error(exc: Exception) -> HTTPException:

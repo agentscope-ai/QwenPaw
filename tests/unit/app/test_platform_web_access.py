@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from websockets.asyncio.server import serve
 from websockets.exceptions import InvalidProxyStatus
 
@@ -395,6 +395,73 @@ async def test_platform_login_callback_under_mount(tmp_path, mount):
     nonce = urlsplit(redirect_uri).path.split("/")[-1]
     assert connection.account.accepts_callback(nonce)
     assert redirect_uri == f"{origin}{mount}/callback/{nonce}"
+
+
+def _origin_request(origin: str | None) -> Request:
+    headers = [(b"origin", origin.encode())] if origin is not None else []
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/remote-access/platform/mobile",
+            "raw_path": b"/api/remote-access/platform/mobile",
+            "query_string": b"",
+            "headers": headers,
+            "scheme": "http",
+            "server": ("127.0.0.1", 8088),
+            "client": ("127.0.0.1", 12345),
+            "root_path": "",
+        }
+    )
+
+
+def test_same_origin_allows_configured_platform_origin(monkeypatch):
+    monkeypatch.setenv("QWENPAW_PLATFORM_URL", "https://platform.agentscope.io")
+    remote_access._same_origin(
+        _origin_request("https://platform.agentscope.io"),
+    )
+
+
+def test_same_origin_defaults_to_production_platform_origin(monkeypatch):
+    monkeypatch.delenv("QWENPAW_PLATFORM_URL", raising=False)
+    remote_access._same_origin(
+        _origin_request("https://platform.agentscope.io"),
+    )
+
+
+def test_same_origin_uses_only_configured_platform_origin(monkeypatch):
+    monkeypatch.setenv(
+        "QWENPAW_PLATFORM_URL",
+        "https://platform.example.test/console",
+    )
+    remote_access._same_origin(
+        _origin_request("https://platform.example.test"),
+    )
+    for origin in (
+        "https://platform.agentscope.io",
+        "https://platform.example.test.evil.test",
+        "https://platform.example.test:444",
+        "https://other.test",
+    ):
+        with pytest.raises(HTTPException) as error:
+            remote_access._same_origin(_origin_request(origin))
+        assert error.value.status_code == 403
+        assert error.value.detail == "Invalid request origin"
+
+
+def test_same_origin_keeps_local_same_origin_and_missing_origin(monkeypatch):
+    monkeypatch.setenv("QWENPAW_PLATFORM_URL", "https://platform.agentscope.io")
+    remote_access._same_origin(_origin_request("http://127.0.0.1:8088"))
+    remote_access._same_origin(_origin_request(None))
+
+
+def test_same_origin_rejects_invalid_platform_url(monkeypatch):
+    monkeypatch.setenv("QWENPAW_PLATFORM_URL", "   ")
+    with pytest.raises(HTTPException) as error:
+        remote_access._same_origin(
+            _origin_request("https://platform.agentscope.io"),
+        )
+    assert error.value.status_code == 403
 
 
 @pytest.mark.asyncio
