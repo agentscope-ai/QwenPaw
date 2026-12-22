@@ -56,7 +56,11 @@ from ...config.config import (
     AgentMailPushConfig,
     AgentMailPushRule,
 )
-from ...utils.io_utils import run_sync_io, write_json_atomic
+from ...utils.io_utils import (
+    run_async_to_completion,
+    run_sync_io,
+    write_json_atomic,
+)
 from ..channels.schema import DEFAULT_CHANNEL
 from ..inbox_store import append_event as append_inbox_event
 from ..inbox_execution import InboxExecutionTrace, stream_inbox_query
@@ -1003,7 +1007,7 @@ async def wake_agent_for_mail(
                 "automatically unless mail processing is paused."
             )
         if report_failure or review:
-            await append_inbox_event(
+            notice = append_inbox_event(
                 agent_id=agent_id,
                 source_type="mail",
                 source_id=_MAIL_SOURCE_ID,
@@ -1014,6 +1018,11 @@ async def wake_agent_for_mail(
                 body=body,
                 payload=payload,
             )
+            if review:
+                # Tool side effects rule out replay. Finish the review notice before shutdown.
+                await run_async_to_completion(notice)
+            else:
+                await notice
         if cancelled:
             raise
         return False

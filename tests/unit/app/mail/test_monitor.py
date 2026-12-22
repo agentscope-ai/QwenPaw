@@ -1850,9 +1850,11 @@ async def test_approved_uids_replay_once_and_restart_does_not_repeat(
     assert handled == [101, 102]
 
 
+@pytest.mark.parametrize("stop_during_review", [False, True])
 async def test_approved_replay_stops_after_possible_side_effect(
     tmp_path,
     recorder,
+    stop_during_review,
 ):
     service, workspace = _service(tmp_path, mode="rules_only")
     store = service._mail_acl_store
@@ -1883,9 +1885,23 @@ async def test_approved_replay_stops_after_possible_side_effect(
 
     workspace.stream_query = partial
     service._loop = asyncio.get_running_loop()
-    assert service.schedule_approved_replay()
-    await asyncio.wait_for(service._approved_replay_task, timeout=2)
+
+    async def write_review(**event):
+        if stop_during_review:
+            service._approved_replay_task.cancel()
+            await asyncio.sleep(0)  # Deliver cancellation before the write.
+        return await recorder(**event)
+
+    with patch("qwenpaw.app.mail.monitor.append_inbox_event", write_review):
+        assert service.schedule_approved_replay()
+        replay = service._approved_replay_task
+        if stop_during_review:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(replay, timeout=2)
+        else:
+            await asyncio.wait_for(replay, timeout=2)
     assert calls == ["sent"]
+    assert len(recorder.events) == 1
     assert recorder.events[-1]["status"] == "error"
     assert recorder.events[-1]["payload"]["delivery_status"] == "needs_review"
     assert not store.get_approved_replay("test-agent")
