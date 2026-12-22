@@ -1075,7 +1075,23 @@ class HttpAutoClient(_HttpClientBase):
             impl = self._require_impl()
         return await impl.list_tools()
 
-    async def call_tool(self, name: str, arguments: dict | None = None):
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict | None = None,
+        *,
+        request: Any = None,
+    ):
         async with self._lifecycle_lock:
             impl = self._require_impl()
+        if request is not None:
+            from .mcp_stateful_client import HttpStatefulClient
+
+            if isinstance(impl, HttpStatefulClient):
+                return await HttpStatefulClient.call_tool(
+                    impl,
+                    name,
+                    arguments,
+                    request=request,
+                )
         return await impl.call_tool(name, arguments)

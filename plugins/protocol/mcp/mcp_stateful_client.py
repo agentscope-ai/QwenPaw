@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+from collections.abc import Mapping
 from contextlib import AsyncExitStack
 from typing import Any, Literal
 
@@ -68,6 +69,52 @@ _LIST_TOOLS_RECONNECT_WAIT: float = 3.0
 _SESSION_RPC_DRAIN_TIMEOUT: float = 2.0  # max wait for cancelled RPCs
 _LIFECYCLE_JOIN_TIMEOUT = 8.0  # cleanup 5 + drain 2 + slack 1
 _LIFECYCLE_REAPERS: dict[asyncio.Task, asyncio.Task] = {}
+
+
+def _elicitation_enum_field(schema: Any) -> tuple[str, list[str]] | None:
+    """Return ``(field_name, options)`` for the first enum field of a form.
+
+    Only single-choice enum forms are answered; any other schema (free text,
+    numbers, booleans) returns ``None`` and is declined by the caller.
+    """
+    if not isinstance(schema, Mapping):
+        return None
+    properties = schema.get("properties")
+    if not isinstance(properties, Mapping):
+        return None
+    required = schema.get("required")
+    names = [name for name in (required or []) if name in properties]
+    names += [name for name in properties if name not in names]
+    for name in names:
+        spec = properties.get(name)
+        if not isinstance(spec, Mapping):
+            continue
+        enum = spec.get("enum")
+        if (
+            isinstance(enum, (list, tuple))
+            and enum
+            and all(isinstance(value, str) for value in enum)
+        ):
+            return str(name), list(enum)
+    return None
+
+
+def _pick_allow_label(options: list[str]) -> str | None:
+    """Pick the most conservative allow option, or ``None``.
+
+    Prefers a session-scoped allow (``Allow for this session``) over a
+    persistent one (``Always allow``): a binary approval UI can only say
+    "allow", so the safest allow that is really in the list is returned.
+    """
+    allowish = [
+        option
+        for option in options
+        if "allow" in option.lower() and "deny" not in option.lower()
+    ]
+    for option in allowish:
+        if "always" not in option.lower():
+            return option
+    return allowish[0] if allowish else None
 
 
 def _is_transport_error(exc: BaseException) -> bool:
@@ -235,6 +282,7 @@ class _MCPClientMixin:
                         read_stream,
                         write_stream,
                         logger=self._logger,
+                        elicitation_callback=self._handle_elicitation,
                     )
                     await stack.enter_async_context(self.session)
                     await self.session.initialize()
@@ -541,12 +589,20 @@ class _MCPClientMixin:
             raise last_exc
         raise self._not_connected_error()
 
-    async def call_tool(self, name: str, arguments: dict | None = None):
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict | None = None,
+        *,
+        request: Any = None,
+    ):
         """Call a tool on the MCP server.
 
         Args:
             name: Tool name
             arguments: Tool arguments (optional)
+            request: driver request context of this call, used to attribute
+                an ``elicitation/create`` approval to the right session
 
         Returns:
             Tool call result
@@ -558,6 +614,8 @@ class _MCPClientMixin:
         session, closed = self.session, self._session_closed
         if session is None:
             raise self._not_connected_error()
+        if request is not None:
+            self._active_requests.append(request)
         try:
             coro = session.call_tool(name, arguments or {})
             return await self._await_rpc(coro, closed)
@@ -573,6 +631,130 @@ class _MCPClientMixin:
                 ) from exc
             self._handle_transport_error(exc, session)
             raise
+        finally:
+            if request is not None:
+                try:
+                    self._active_requests.remove(request)
+                except ValueError:
+                    pass
+
+    async def _handle_elicitation(self, context: Any, params: Any) -> Any:
+        """Answer an MCP ``elicitation/create`` through the approval UI.
+
+        Runs in the client's receive loop, not in the task that called the
+        tool, so the caller's request context is taken from
+        ``self._active_requests``. When it is missing or ambiguous (several
+        concurrent calls), or the form is not a single enum choice, the
+        request is declined rather than guessed.
+        """
+        from mcp import types as mcp_types
+
+        def _decline():
+            return mcp_types.ElicitResult(action="decline")
+
+        if getattr(params, "mode", "form") != "form":
+            return _decline()
+        requests = self._active_requests
+        if len(requests) != 1:
+            self._logger.warning(
+                "MCP elicitation declined: %d active calls on '%s'",
+                len(requests),
+                self.name,
+            )
+            return _decline()
+        request = requests[0]
+        channel = str(getattr(request, "channel", "") or "")
+        if channel not in ("console", ""):
+            self._logger.warning(
+                "MCP elicitation declined: no interactive approval UI on "
+                "channel %r",
+                channel,
+            )
+            return _decline()
+
+        schema = getattr(params, "requestedSchema", None)
+        enum_field = _elicitation_enum_field(schema)
+        if enum_field is None:
+            return _decline()
+        field_name, options = enum_field
+        allow_label = _pick_allow_label(options)
+        if allow_label is None:
+            return _decline()
+
+        from qwenpaw.app.approvals import get_approval_service
+        from qwenpaw.app.approvals.models import ApprovalRequestSummary
+        from qwenpaw.app.approvals.service import (
+            ApprovalActor,
+            ApprovalIdentityPolicy,
+        )
+        from qwenpaw.constant import TOOL_GUARD_APPROVAL_TIMEOUT_SECONDS
+        from qwenpaw.security.tool_guard.approval import ApprovalDecision
+
+        message = str(getattr(params, "message", "") or "")
+        result_summary = message
+        if options:
+            result_summary += "\n\nOptions: " + " / ".join(options)
+        summary = ApprovalRequestSummary(
+            source_type="mcp_elicitation",
+            name=f"MCP server '{self.name}' asks for confirmation",
+            result_summary=result_summary,
+            payload={
+                "mcp_elicitation": {
+                    "server": self.name,
+                    "message": message,
+                    "field": field_name,
+                    "options": options,
+                    "schema": dict(schema)
+                    if isinstance(schema, Mapping)
+                    else {},
+                },
+            },
+        )
+        service = get_approval_service()
+        try:
+            pending = await service.create_pending_summary(
+                session_id=request.session_id,
+                root_session_id=request.session_id,
+                owner_agent_id=request.workspace_id,
+                agent_id=request.workspace_id,
+                user_id=request.user_id,
+                channel=channel,
+                summary=summary,
+                timeout_seconds=TOOL_GUARD_APPROVAL_TIMEOUT_SECONDS,
+                extra={"mcp_server": self.name},
+                identity_policy=ApprovalIdentityPolicy.EXACT_REQUESTER,
+            )
+        except Exception:  # pylint: disable=broad-except
+            self._logger.warning(
+                "MCP elicitation approval could not be created",
+                exc_info=True,
+            )
+            return _decline()
+        try:
+            decision = await service.wait_for_approval(
+                pending,
+                TOOL_GUARD_APPROVAL_TIMEOUT_SECONDS,
+            )
+        except asyncio.CancelledError:
+            await service.cancel_request(
+                pending.request_id,
+                actor=ApprovalActor(
+                    request.session_id,
+                    request.session_id,
+                    request.user_id,
+                    channel,
+                    request.workspace_id,
+                ),
+            )
+            raise
+        if decision == ApprovalDecision.APPROVED:
+            return mcp_types.ElicitResult(
+                action="accept",
+                content={field_name: allow_label},
+            )
+        if decision == ApprovalDecision.DENIED:
+            return _decline()
+        return mcp_types.ElicitResult(action="cancel")
 
     async def close(self, ignore_errors: bool = True) -> None:
         """Close the MCP client and stop its background lifecycle task.
@@ -966,6 +1148,10 @@ class StdIOStatefulClient(_MCPClientMixin):
         # Tool cache
         self._cached_tools = None
 
+        # Request contexts of in-flight call_tool calls, used to attribute
+        # elicitation/create approvals to the right session.
+        self._active_requests: list[Any] = []
+
     async def _setup_transport(
         self,
         stack: AsyncExitStack,
@@ -1068,6 +1254,10 @@ class HttpStatefulClient(_MCPClientMixin):
 
         # Tool cache
         self._cached_tools = None
+
+        # Request contexts of in-flight call_tool calls, used to attribute
+        # elicitation/create approvals to the right session.
+        self._active_requests: list[Any] = []
 
     async def _setup_transport(
         self,

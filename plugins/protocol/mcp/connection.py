@@ -255,7 +255,11 @@ class MCPConnection:
     async def invoke(self, name, arguments, request):
         request.check_cancelled()
         return call_result(
-            await self._client.call_tool(name, plain(arguments)),
+            await self._client.call_tool(
+                name,
+                plain(arguments),
+                request=request,
+            ),
         )
 
     async def close(self):

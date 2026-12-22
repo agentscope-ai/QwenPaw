@@ -43,7 +43,13 @@ class FakeStdIOClient:
     async def list_tools(self) -> list[Tool]:
         return [Tool("echo"), Tool("get_secret_status")]
 
-    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        request: Any = None,
+    ) -> Any:
         self.calls.append((name, arguments))
         if name == "get_secret_status":
             return {
@@ -68,7 +74,13 @@ class FakeHttpClient(FakeStdIOClient):
     async def list_tools(self) -> list[Tool]:
         return [Tool("echo_http"), Tool("inspect_headers"), Tool("oauth_echo")]
 
-    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+    async def call_tool(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        request: Any = None,
+    ) -> Any:
         self.calls.append((name, arguments))
         if name == "inspect_headers":
             return {
