@@ -316,7 +316,10 @@ async def test_cancelled_empty_response_keeps_interruption_semantics():
     ("tool_count", "concurrent"),
     [(1, True), (2, True), (1, False)],
 )
-@pytest.mark.parametrize("reason", [CancelReason.USER, CancelReason.TIMEOUT])
+@pytest.mark.parametrize(
+    "reason",
+    [CancelReason.USER, CancelReason.TIMEOUT, CancelReason.TASK_TIMEOUT],
+)
 async def test_cancelled_tool_turn_does_not_restart_calls(
     tool_count,
     concurrent,

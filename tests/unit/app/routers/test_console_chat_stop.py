@@ -91,10 +91,19 @@ async def test_stop_uuid_cancels_tools_before_chat_run(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reason_value", "expected_reason"),
+    [
+        ("timeout", CancelReason.TIMEOUT),
+        ("task_timeout", CancelReason.TASK_TIMEOUT),
+    ],
+)
 async def test_internal_timeout_stop_preserves_reason(
     app,
     stop_workspace,
     coordinator,
+    reason_value,
+    expected_reason,
 ) -> None:
     chat = SimpleNamespace(id="chat-uuid", session_id="runtime-session")
     stop_workspace.chat_manager.get_chat = AsyncMock(return_value=chat)
@@ -108,7 +117,7 @@ async def test_internal_timeout_stop_preserves_reason(
             "/api/console/chat/stop",
             params={
                 "chat_id": "chat-uuid",
-                "cancel_reason": "timeout",
+                "cancel_reason": reason_value,
             },
         )
 
@@ -117,11 +126,11 @@ async def test_internal_timeout_stop_preserves_reason(
         "runtime-session",
         chat_id="chat-uuid",
         agent_id="agent-a",
-        reason=CancelReason.TIMEOUT,
+        reason=expected_reason,
     )
     stop_workspace.task_tracker.request_stop.assert_awaited_once_with(
         "chat-uuid",
-        reason="timeout",
+        reason=reason_value,
     )
 
 
