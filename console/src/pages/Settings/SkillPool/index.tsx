@@ -21,6 +21,7 @@ import {
   PoolSkillCard,
   PoolSkillListItem,
   PoolSkillDrawer,
+  SkillPoolSortDropdown,
 } from "./components";
 import { getBuiltinNoticeLines } from "./builtinNotice";
 import { useSkillPool } from "./useSkillPool";
@@ -190,6 +191,12 @@ function SkillPoolPage() {
               onFilterOpenChange={pool.setFilterOpen}
               viewMode={pool.viewMode}
               onViewModeChange={pool.setViewMode}
+              extraActions={
+                <SkillPoolSortDropdown
+                  sort={pool.sort}
+                  onChange={pool.handleSortChange}
+                />
+              }
             />
           )}
 

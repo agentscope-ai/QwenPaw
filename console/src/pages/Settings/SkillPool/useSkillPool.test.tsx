@@ -2753,3 +2753,110 @@ describe("useSkillPool — handleDelete edge cases", () => {
     expect(apiMocks.deleteSkillPoolSkill).toHaveBeenCalledWith("builtin-skill");
   });
 });
+
+// ---------------------------------------------------------------------------
+// Sorting
+// ---------------------------------------------------------------------------
+describe("useSkillPool — sorting", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMocks.listSkillPoolSkills.mockResolvedValue([]);
+    apiMocks.listSkillWorkspaces.mockResolvedValue([]);
+    apiMocks.getPoolBuiltinNotice.mockResolvedValue({
+      has_updates: false,
+      fingerprint: "",
+      total_changes: 0,
+    });
+    apiMocks.getBlockedHistory.mockResolvedValue([]);
+    apiMocks.getSkillScanner.mockResolvedValue({});
+    parseErrorDetailMock.mockReturnValue(null);
+    hoisted.handleScanErrorMock.mockReturnValue(false);
+    hoisted.checkScanWarningsMock.mockResolvedValue(undefined);
+  });
+
+  it("sorts by name, toggles direction, and keeps the chosen sort across filtering", async () => {
+    const { result } = await renderAndLoad({
+      skills: [
+        {
+          name: "beta",
+          last_updated: "2026-01-01T00:00:00Z",
+        },
+        {
+          name: "alpha",
+          last_updated: "2026-03-01T00:00:00Z",
+        },
+      ],
+    });
+
+    expect(result.current.sort).toEqual({
+      field: "name",
+      direction: "asc",
+    });
+    expect(result.current.sortedSkills.map((skill) => skill.name)).toEqual([
+      "alpha",
+      "beta",
+    ]);
+
+    act(() => {
+      result.current.handleSortChange("name");
+    });
+    expect(result.current.sortedSkills.map((skill) => skill.name)).toEqual([
+      "beta",
+      "alpha",
+    ]);
+
+    act(() => {
+      result.current.handleSortChange("last_updated");
+    });
+    expect(result.current.sort).toEqual({
+      field: "last_updated",
+      direction: "desc",
+    });
+    expect(result.current.sortedSkills.map((skill) => skill.name)).toEqual([
+      "alpha",
+      "beta",
+    ]);
+
+    act(() => {
+      result.current.setSearchQuery("beta");
+    });
+    expect(result.current.sort).toEqual({
+      field: "last_updated",
+      direction: "desc",
+    });
+    expect(result.current.sortedSkills.map((skill) => skill.name)).toEqual([
+      "beta",
+    ]);
+  });
+
+  it("toggles updated sorting to oldest first", async () => {
+    const { result } = await renderAndLoad({
+      skills: [
+        {
+          name: "old",
+          last_updated: "2026-01-01T00:00:00Z",
+        },
+        {
+          name: "new",
+          last_updated: "2026-03-01T00:00:00Z",
+        },
+      ],
+    });
+
+    act(() => {
+      result.current.handleSortChange("last_updated");
+    });
+    act(() => {
+      result.current.handleSortChange("last_updated");
+    });
+
+    expect(result.current.sort).toEqual({
+      field: "last_updated",
+      direction: "asc",
+    });
+    expect(result.current.sortedSkills.map((skill) => skill.name)).toEqual([
+      "old",
+      "new",
+    ]);
+  });
+});

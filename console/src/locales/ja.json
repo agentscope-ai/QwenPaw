@@ -951,6 +951,11 @@
     "name": "スキル名"
   },
   "skillPool": {
+    "sortBy": "並び替え",
+    "sortName": "名前",
+    "sortUpdated": "更新日時",
+    "sortAscending": "昇順",
+    "sortDescending": "降順",
     "description": "ビルトインスキルとワークスペースアップロード用の共有ローカルスキルプール。ClawHub や LobeHub などの外部インポートは別機能です。",
     "broadcast": "ブロードキャスト",
     "broadcastHint": "スキルプールのスキルを全てまたは選択したワークスペースにブロードキャスト",

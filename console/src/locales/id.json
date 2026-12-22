@@ -1864,6 +1864,11 @@
     "name": "Nama keterampilan"
   },
   "skillPool": {
+    "sortBy": "Urutkan",
+    "sortName": "Nama",
+    "sortUpdated": "Terakhir diperbarui",
+    "sortAscending": "Menaik",
+    "sortDescending": "Menurun",
     "statusRemoved": "Skill bawaan terdahulu",
     "statusRemovedHint": "Versi aplikasi yang lebih baru tidak lagi menyertakan skill ini. Salinan yang sudah Anda instal tetap disimpan.",
     "statusConflict": "Versi tidak dapat dibandingkan",

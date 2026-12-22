@@ -4231,6 +4231,11 @@
     "name": "Tên kỹ năng"
   },
   "skillPool": {
+    "sortBy": "Sắp xếp",
+    "sortName": "Tên",
+    "sortUpdated": "Cập nhật gần đây",
+    "sortAscending": "Tăng dần",
+    "sortDescending": "Giảm dần",
     "statusRemoved": "Kỹ năng tích hợp cũ",
     "statusRemovedHint": "Các phiên bản mới của ứng dụng không còn cung cấp kỹ năng này. Bản sao bạn đã cài đặt vẫn được giữ lại.",
     "statusConflict": "Không thể so sánh phiên bản",
