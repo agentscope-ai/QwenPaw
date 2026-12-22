@@ -384,3 +384,56 @@ async def test_strict_metadata_uses_evaluated_level(
     assert display["is_generalized"] is True
     expected_level = policy_level if f1_active else "strict"
     assert governor.policy.execution_level == expected_level
+
+
+@pytest.mark.asyncio
+async def test_edit_permission_only_relaxes_builtin_project_writes(
+    tmp_path,
+    monkeypatch,
+):
+    from qwenpaw.agents.tools.file_io import edit_file, write_file
+    from qwenpaw.runtime.tool_guard import GuardedFunctionTool
+
+    project = tmp_path / "project"
+    project.mkdir()
+    outside = tmp_path / "private"
+    outside.write_text("unchanged")
+    (project / "alias").symlink_to(outside)
+    (project / "link").hardlink_to(outside)
+    governor = ResourceGovernor(
+        str(project),
+        governance_dir=str(tmp_path / "governance"),
+    )
+    governor._policy = GovernancePolicy(execution_level="smart")
+    monkeypatch.setattr(governor, "audit", lambda *_: None)
+    prompt = AsyncMock()
+    for module in ("governance.tool_adapter", "runtime.tool_guard"):
+        monkeypatch.setattr(f"qwenpaw.{module}._ask_user_approval", prompt)
+
+    async def impostor(file_path: str):
+        raise AssertionError("Do not execute the tool")
+
+    impostor.__name__ = "write_file"
+    token = config_context.current_project_dir.set(project)
+    try:
+        for tool_cls, options in (
+            (tool_adapter.PolicyGuardedTool, {"governor": governor}),
+            (GuardedFunctionTool, {}),
+        ):
+            options["request_context"] = {"approval_level": "EDITS"}
+            for func, path, ask in (
+                (write_file, "plan.txt", False),
+                (edit_file, str(project / "plan.txt"), False),
+                (write_file, "../private", True),
+                (write_file, "alias", True),
+                (edit_file, "link", True),
+                (impostor, "plan.txt", True),
+            ):
+                prompt.reset_mock()
+                tool = tool_cls(func, **options)
+                result = await tool.check_permissions({"file_path": path})
+                assert bool(prompt.await_count) == ask, (tool_cls, func, path)
+                assert ask or result.behavior.value == "allow"
+                assert governor.policy.execution_level == "smart"
+    finally:
+        config_context.current_project_dir.reset(token)

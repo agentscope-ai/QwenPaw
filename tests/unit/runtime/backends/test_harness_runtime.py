@@ -35,7 +35,9 @@ class Backend:
 
     async def status(self, context):
         self.calls.append(context)
-        return HarnessStatus(installed=True, authenticated=True)
+        return HarnessStatus(
+            installed=True, authenticated=True, runtime_path=self.settings.get("binary")
+        )
 
     async def run_turn(self, context, request):
         self.calls.append(context)
@@ -44,7 +46,10 @@ class Backend:
         if request.prompt == "approval":
             self.decisions[context.user_id] = await context.request_approval(
                 HarnessApprovalSummary(
-                    "shell", "Confirm", parameters={"user_id": "forged"}
+                    "shell", "Confirm",
+                    description='{"access_token":"not-public"}',
+                    parameters={"user_id": "forged", "target": "promo.md",
+                                "display": {"tool_source": "forged"}}
                 ),
                 timeout=5,
             )
@@ -100,6 +105,7 @@ class Plugin:
             "codex", "Codex", create,
             HarnessCapabilities(external_history=True),
             instance_settings_keys=("binary",),
+            config_fields=({"name": "binary", "type": "text", "label": "Binary"},),
         ))
 
 plugin = Plugin()
@@ -466,6 +472,30 @@ async def test_stream_attachments_history_restore_and_clear(host, tmp_path):
     )
 
 
+async def test_harness_uses_chat_project_for_console_turn(host, tmp_path):
+    from qwenpaw.config.config import load_agent_config, save_agent_config
+
+    workspace = await host._workspace("one")
+    config = load_agent_config("one")
+    config.backend = "codex"
+    save_agent_config("one", config)
+    manager = workspace.chat_manager
+    chat = await manager.get_or_create_chat("same", "alice", "console")
+    project = tmp_path / "selected-project"
+    project.mkdir()
+    await manager.set_session_project_dirs(chat.id, [{"path": str(project)}])
+
+    events = [event async for event in workspace.stream_query(request())]
+    assert events[-1].status == "completed"
+    [call] = plugin(host).created[0].calls
+    assert call.cwd == project
+
+    project.rmdir()
+    with pytest.raises(ValueError, match="Project directory unavailable"):
+        await anext(workspace.stream_query(request()))
+    assert len(plugin(host).created[0].calls) == 1
+
+
 async def test_ephemeral_fork_backend_skips_persistence(tmp_path):
     from qwenpaw.agents.acp.meta import ACP_EPHEMERAL_META_KEY
     from qwenpaw.config.config import load_agent_config, save_agent_config
@@ -506,6 +536,25 @@ async def test_ephemeral_fork_backend_skips_persistence(tmp_path):
             channel="console",
         )
         assert len(plugin(test_host).created[0].calls) == 1
+
+
+async def test_switching_capability_requires_preparation_before_first_send(
+    tmp_path,
+):
+    from qwenpaw.plugins.errors import SDKError
+
+    root = package(tmp_path)
+    switching = "session_handoff=True, verified_resume=True"
+    (root / "main.py").write_text(
+        SOURCE.replace("external_history=True", switching),
+    )
+    async with PluginTestHost(tmp_path / "host") as host:
+        assert (await host.install(root)).ok
+        workspace = await host._workspace("test")
+        with pytest.raises(SDKError, match=r"requires prepare_turn\(\)"):
+            await workspace.backend_runtime.call("codex", "status")
+        [instance] = plugin(host).created
+        assert instance.closed and not instance.calls
 
 
 @pytest.mark.parametrize("close_fails", [False, True])
@@ -702,6 +751,14 @@ async def test_concurrent_approvals_and_capabilities_keep_identity(host):
             (row.agent_id, row.user_id, row.channel): row for row in pending
         }
         assert set(pending) == set(identities)
+        from qwenpaw.app.approvals.display import approval_display_fields
+
+        for item in pending.values():
+            fields = approval_display_fields(item)
+            assert fields["tool_source"] == "Codex"
+            assert fields["exact_target"] == "promo.md"
+            assert fields["approval_behavior"] == "once"
+            assert "not-public" not in item.result_summary
         backends = {
             backend.context.workspace_id: backend
             for backend in plugin(host).created
@@ -880,6 +937,48 @@ async def test_console_exposes_unavailable_and_busy_failures(
         task_runtime.clear()
 
 
+@pytest.mark.parametrize("reason", ["user", "timeout", "shutdown", None])
+async def test_only_explicit_user_stop_records_interrupt(
+    host,
+    monkeypatch,
+    reason,
+):
+    from qwenpaw._session_signals import TRANSCRIPT_TURN_ID_CONTEXT_KEY
+
+    runtime = (await host._workspace("one")).backend_runtime
+    record = Mock()
+    store = SimpleNamespace(record_delivery=record)
+    monkeypatch.setattr(runtime, "_store", store)
+    ready = asyncio.Event()
+
+    async def producer(*args, on_interrupt):
+        try:
+            ready.set()
+            await asyncio.Event().wait()
+            yield  # pragma: no cover
+        finally:
+            on_interrupt("stopped-input")
+
+    monkeypatch.setattr(runtime, "_produce", producer)
+    incoming = request()
+    incoming.request_context = {TRANSCRIPT_TURN_ID_CONTEXT_KEY: "current"}
+    task = asyncio.create_task(anext(runtime.stream("codex", incoming)))
+    await asyncio.wait_for(ready.wait(), 2)
+    task.cancel(reason)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert record.call_count == (reason == "user")
+    if reason == "user":
+        assert record.call_args.kwargs == {
+            "session_id": "same",
+            "user_id": "alice",
+            "channel": "console",
+            "turn_id": "current",
+            "phase": "interrupted",
+            "data": {"harness": "codex", "receipt": "stopped-input"},
+        }
+
+
 async def test_cancel_releases_busy_owner_and_next_turn_runs(host):
     from qwenpaw.plugins import PluginBusyError
 
@@ -1042,3 +1141,51 @@ async def test_pawport_requires_plugin_before_scan_then_reads_history(
         "old question",
         "old answer",
     ]
+
+
+async def test_device_settings_across_agents_and_busy_turn(host):
+    from qwenpaw.config.utils import load_config
+
+    async def send(method, body=None, route="device-settings", agent=None):
+        return await host.request(
+            method,
+            "/api/harnesses/codex/" + route,
+            headers={"X-Agent-Id": agent} if agent else {},
+            json=None if body is None else {"settings": body},
+        )
+
+    plugin_id = "qwenpaw-harness-codex"
+    other = {"other": {"custom": 2}}
+    vendor = {"nested": 1}
+    await host.update_config(
+        plugin_id,
+        {"vendor_option": vendor, "harness_defaults": other},
+    )
+    device = {"binary": "/device/example"}
+    assert (await send("PATCH", device)).status == 200
+    for agent, override in (("one", {}), ("two", {"binary": "/agent/cli"})):
+        runtime = (await host._workspace(agent)).backend_runtime
+        response = await send("GET", agent=agent)
+        assert response.json()["settings"] == device
+        status = await send("POST", {}, "status", agent)
+        assert status.json()["runtime_path"] == "/device/example"
+        events = await collect(runtime, settings=override)
+        assert events[-1].status == "completed"
+        assert runtime._instances["codex"].settings == (override or device)
+    assert (await send("PATCH", {"model": "x"})).status == 422
+    task = asyncio.create_task(collect(runtime, "hold", settings=override))
+    backend = runtime._instances["codex"].backend
+    backend.entered.clear()
+    try:
+        await asyncio.wait_for(backend.entered.wait(), 5)
+        assert (await send("PATCH", {"binary": None})).status == 409
+        assert not task.done()
+    finally:
+        backend.release.set()
+        await task
+    assert (await send("PATCH", {"binary": None})).status == 200
+    assert (await send("GET")).json()["settings"] == {}
+
+    saved = load_config().plugins[plugin_id]
+    assert saved["vendor_option"] == vendor and saved["enabled"]
+    assert saved["harness_defaults"]["other"] == other["other"]

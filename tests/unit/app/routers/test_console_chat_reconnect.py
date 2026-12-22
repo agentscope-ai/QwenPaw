@@ -38,6 +38,8 @@ from qwenpaw.schemas import AgentRequest, Message, Role, TextContent
 @pytest.fixture
 def console_workspace(workspace_mock):
     """Workspace with a console channel, chat manager, and empty tracker."""
+    workspace_mock.config.backend = "qwenpaw"
+    workspace_mock.chat_harness = AsyncMock(return_value="qwenpaw")
     console_channel = MagicMock(name="ConsoleChannel")
     console_channel.resolve_session_id = MagicMock(
         return_value="console:default",
@@ -60,6 +62,7 @@ def console_workspace(workspace_mock):
     chat = MagicMock(name="ChatSpec")
     chat.id = "chat-1"
     chat.name = "New Chat"
+    chat.meta = {}
     workspace_mock.chat_manager = MagicMock(name="ChatManager")
     workspace_mock.chat_manager.can_start_run = AsyncMock(return_value=True)
     workspace_mock.chat_manager.get_or_create_chat = AsyncMock(

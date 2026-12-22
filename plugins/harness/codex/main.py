@@ -33,6 +33,9 @@ class Plugin:
                     tool_stream=True,
                     session_resume=True,
                     fork_mode="turn",
+                    session_handoff=True,
+                    verified_resume=True,
+                    handoff_transport="native",
                     attachments=True,
                     qwenpaw_skills_projection=True,
                     qwenpaw_mcp_projection=True,
@@ -61,13 +64,39 @@ class Plugin:
                     approval_presets=(
                         HarnessApprovalPreset(
                             "ask",
-                            "Ask before changes",
+                            "Workspace write · ask to elevate",
                             "Allow workspace changes and ask before "
                             "elevated actions.",
                             {
                                 "sandbox": "workspace-write",
                                 "approval_policy": "on-request",
+                                "approvals_reviewer": "user",
                             },
+                            mode="workspace-ask",
+                            is_default=True,
+                        ),
+                        HarnessApprovalPreset(
+                            "supervised",
+                            "Supervised",
+                            "Ask before edits and untrusted commands.",
+                            {
+                                "sandbox": "read-only",
+                                "approval_policy": "untrusted",
+                                "approvals_reviewer": "user",
+                            },
+                            mode="ask",
+                        ),
+                        HarnessApprovalPreset(
+                            "auto",
+                            "Auto",
+                            "Allow workspace edits and let Codex review "
+                            "requests for additional permissions.",
+                            {
+                                "sandbox": "workspace-write",
+                                "approval_policy": "on-request",
+                                "approvals_reviewer": "auto_review",
+                            },
+                            mode="auto",
                         ),
                         HarnessApprovalPreset(
                             "read-only",
@@ -76,7 +105,9 @@ class Plugin:
                             {
                                 "sandbox": "read-only",
                                 "approval_policy": "on-request",
+                                "approvals_reviewer": "user",
                             },
+                            mode="read-only",
                         ),
                         HarnessApprovalPreset(
                             "workspace",
@@ -85,7 +116,9 @@ class Plugin:
                             {
                                 "sandbox": "workspace-write",
                                 "approval_policy": "never",
+                                "approvals_reviewer": "user",
                             },
+                            mode="workspace",
                         ),
                         HarnessApprovalPreset(
                             "full-access",
@@ -95,7 +128,9 @@ class Plugin:
                             {
                                 "sandbox": "danger-full-access",
                                 "approval_policy": "never",
+                                "approvals_reviewer": "user",
                             },
+                            mode="full-access",
                         ),
                     ),
                 ),
@@ -104,7 +139,7 @@ class Plugin:
                         "name": "binary",
                         "type": "text",
                         "label": "Codex executable",
-                        "help": "Optional standalone Codex CLI path.",
+                        "help": "Defaults to a local Codex CLI, then the SDK.",
                     },
                 ),
                 description=(

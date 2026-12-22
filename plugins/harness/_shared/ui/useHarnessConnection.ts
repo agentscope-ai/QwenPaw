@@ -48,6 +48,8 @@ export function useHarnessConnection({
   const active = React.useRef(false);
   const epoch = React.useRef(0);
   const generation = React.useRef(0);
+  const binary = value.binary ?? "";
+  const lastBinary = React.useRef(binary);
   const operations = React.useRef<Partial<Record<Scope, Operation>>>({});
 
   const current = React.useCallback((scope: Scope, operation: Operation) => {
@@ -168,7 +170,10 @@ export function useHarnessConnection({
     try {
       await load("check", operation);
     } catch (cause) {
-      if (current("check", operation)) setError(errorMessage(cause));
+      if (current("check", operation)) {
+        setStatus(null);
+        setError(errorMessage(cause));
+      }
     } finally {
       if (current("check", operation)) {
         setChecking(false);
@@ -191,6 +196,17 @@ export function useHarnessConnection({
       cancel("connection");
     };
   }, [open, backendId, agentId, check, cancel]);
+
+  React.useEffect(() => {
+    if (lastBinary.current === binary) return;
+    lastBinary.current = binary;
+    cancel("connection");
+    cancel("check");
+    setStatus(null);
+    setError("");
+    setChecking(false);
+    setConnecting(false);
+  }, [binary, cancel]);
 
   const connect = async () => {
     const operation = begin("connection");
@@ -239,6 +255,7 @@ export function useHarnessConnection({
       operation.deadline = setTimeout(() => {
         if (!current("connection", operation)) return;
         setConnecting(false);
+        setError(latest.current.text.unconfirmed);
         cancel("connection");
       }, 120000);
     } catch (cause) {
@@ -289,6 +306,10 @@ export function useHarnessConnection({
     error,
     check,
     connect,
+    cancelLogin: () => {
+      cancel("connection");
+      setConnecting(false);
+    },
     disconnect,
     copyPath,
   };

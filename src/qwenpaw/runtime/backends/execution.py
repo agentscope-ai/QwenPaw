@@ -11,12 +11,13 @@ import inspect
 import json
 import logging
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from agentscope.state import AgentState
 
@@ -38,14 +39,47 @@ from ...plugins.harnesses import (
     HarnessHistoryItem,
     HarnessOperationNotSupportedError,
     HarnessRunRequest,
+    HarnessThreadBinding,
 )
 from ...plugins.storage import PluginStorage
 from ...schemas import AgentResponse, ContentType, MessageType, RunStatus
 from ...utils.io_utils import run_async_to_completion, run_sync_io
+from ..console_turn_state import REGENERATE_FROM
+from .handoff import build_handoff
 from .session import HarnessSessionBridge
 from .streaming import TextStream, ToolStream
 
+if TYPE_CHECKING:
+    from ...app.chats.harness_session import HarnessResumeState
+
 logger = logging.getLogger(__name__)
+
+
+class HarnessResumeError(SDKError):
+    """A saved native conversation needs attention before another input."""
+
+    def __init__(
+        self,
+        harness,
+        reason,
+        *,
+        replacement=None,
+        action=None,
+        previous_project=None,
+    ):
+        super().__init__(reason)
+        self.replacement = replacement
+        self._detail = {
+            "code": "harness_resume_unverified",
+            "harness": harness,
+            "message": reason,
+            "action": action,
+            "previous_project": previous_project,
+            "replacement": replacement,
+        }
+
+    def detail(self):
+        return {key: value for key, value in self._detail.items() if value}
 
 
 @dataclass
@@ -85,6 +119,7 @@ class BackendExecution:
             HarnessSessionBridge(session) if session is not None else None
         )
         self._resolver = None
+        self._recall_mcp = None
         self._closed = False
 
     def _entry(self, backend_id):
@@ -97,6 +132,311 @@ class BackendExecution:
                 f"backend_unavailable: Backend {backend_id!r}: {exc}",
             ) from exc
         return entry
+
+    def approval_capabilities(self, backend_id):
+        if backend_id == "qwenpaw":
+            return None
+        descriptor = self._registry.describe(backend_id)
+        if descriptor and descriptor.status == "available":
+            return descriptor.capabilities
+        return None
+
+    def approval_preset_settings(self, backend_id, requested):
+        """Resolve user controls to a preset declared by the installed plugin."""
+        entry = self._entry(backend_id)
+        for preset in entry.spec.capabilities.approval_presets:
+            if requested == preset.id or requested == preset.settings:
+                return deepcopy(preset.settings)
+        raise SDKError("Unknown approval preset for this backend")
+
+    def require_session_handoff(self, backend_id):
+        entry = self._entry(backend_id)
+        if not entry.spec.capabilities.session_handoff:
+            raise HarnessOperationNotSupportedError(
+                f"Backend {backend_id!r} does not support switching within a chat",
+            )
+
+        return entry.spec.capabilities
+
+    async def _resume_state(self, harness, identity):
+        return await run_sync_io(
+            self._store.harness_resume_state,
+            harness=harness,
+            **identity,
+        )
+
+    async def _record_delivery(self, identity, turn_id, phase, **data):
+        await run_sync_io(
+            self._store.record_delivery,
+            **identity,
+            turn_id=turn_id,
+            phase=phase,
+            data=data,
+        )
+
+    async def resume_binding(
+        self,
+        harness,
+        identity,
+        *,
+        cwd=None,
+        state: HarnessResumeState | None = None,
+        verify_live=False,
+        allow_legacy=False,
+    ):
+        """Check persisted ownership before launching a CLI or recording input."""
+        if self._store is None:
+            return None
+        descriptor = self._registry.describe(harness)
+        if descriptor is None or descriptor.status != "available":
+            raise SDKError(
+                f"backend_unavailable: Install or enable {harness!r} before continuing this chat.",
+            )
+        managed = bool(
+            descriptor.capabilities
+            and descriptor.capabilities.session_handoff,
+        )
+        # Older official Codex packages already created native bindings,
+        # before the SDK could attest their account and working directory.
+        if not managed and harness != "codex":
+            return None
+        if state is None:
+            state = await self._resume_state(harness, identity)
+        consent = None
+        if managed and cwd is not None and state.revision:
+            consent = {"revision": state.revision, "project": str(cwd)}
+        refuse = partial(HarnessResumeError, harness, replacement=consent)
+        if state.replacement and managed:
+            if state.replacement["cwd"] != str(cwd):
+                raise refuse(
+                    "The project changed since you chose a new thread.",
+                )
+            return None
+
+        binding = state.binding or {}
+        thread_id = binding.get("external_session_id")
+        if not managed and (state.has_history or thread_id):
+            raise refuse(
+                "Update the Harness plugin to continue this chat.",
+                action="update_plugin",
+            )
+        if not thread_id:
+            if state.has_history and not (managed and state.first_visit):
+                raise refuse("No original thread is recorded for this chat.")
+            return None
+        # JSON imports carry only a thread ID. Match the imported turn on
+        # explicit admission, never when opening the chat or reading history.
+        if (
+            allow_legacy
+            and managed
+            and harness == "codex"
+            and not binding.get("namespace")
+            and not binding.get("cwd")
+            and not state.receipt
+            and not state.diverged
+        ):
+            from ...app.chats.provider_migration import (
+                recover_codex_boundaries,
+            )
+
+            try:
+                await recover_codex_boundaries(self._store, identity, self)
+            except (SDKError, OSError, ValueError, RuntimeError) as exc:
+                raise refuse(
+                    "The original Codex turn could not be verified.",
+                ) from exc
+            state = await self._resume_state(harness, identity)
+            if state.binding != binding or state.replacement:
+                raise refuse("The chat changed. Try again.", replacement=None)
+        namespace = binding.get("namespace")
+        saved_cwd = binding.get("cwd")
+        legacy = bool(allow_legacy and managed and state.legacy_codex)
+        if legacy:
+            cwd = self._workspace_dir
+        elif (
+            not namespace
+            or not saved_cwd
+            or namespace.startswith("unidentified-")
+        ):
+            raise refuse(
+                "This chat has no verified record of its original account and project.",
+            )
+        if saved_cwd and cwd is not None and Path(saved_cwd) != Path(cwd):
+            raise refuse(
+                "The selected project differs from the saved thread's project.",
+                previous_project=saved_cwd,
+            )
+        if state.diverged:
+            raise refuse(
+                "The native thread contains turns outside the active chat history.",
+                action=(
+                    "replace_diverged_thread"
+                    if state.superseded
+                    else "replace_incomplete_thread"
+                ),
+            )
+        thread = HarnessThreadBinding(
+            namespace,
+            thread_id,
+            state.receipt,
+            legacy=legacy,
+            legacy_fork_parent=state.legacy_fork_parent if legacy else None,
+            interrupted=state.interrupted,
+        )
+        if verify_live:
+            try:
+                await self.call(
+                    harness,
+                    "verify_thread",
+                    **identity,
+                    cwd=cwd,
+                    binding=thread,
+                )
+            except (SDKError, OSError, ValueError, RuntimeError) as exc:
+                raise refuse(
+                    "The Harness could not verify the account, project and active branch.",
+                ) from exc
+        return thread
+
+    async def _run_prepared(
+        self,
+        harness,
+        backend,
+        context,
+        request,
+        replacement=None,
+        after_turn=None,
+        turn_id=None,
+        regenerating=False,
+        allow_injection=True,
+    ):
+        async with AsyncExitStack() as stack:
+            refuse = partial(HarnessResumeError, harness)
+            identity = dict(
+                session_id=context.session_id,
+                user_id=context.user_id,
+                channel=context.channel,
+            )
+            binding = context.thread_binding
+            if binding and binding.legacy:
+                context = replace(context, cwd=self._workspace_dir)
+            capabilities = self._entry(harness).spec.capabilities
+            if capabilities.qwenpaw_mcp_projection:
+                from .recall_mcp import RecallMCP
+
+                from ...app.chats.harness_history import chat_record_reader
+
+                if self._recall_mcp is None:
+                    self._recall_mcp = RecallMCP()
+                read = chat_record_reader(self._store, **identity)
+                context = await stack.enter_async_context(
+                    self._recall_mcp.bind(context, read),
+                )
+            if regenerating:
+                # A resumed native thread could recall the discarded answer
+                # even when the host has removed every public reference to it.
+                context = replace(context, thread_binding=None)
+                after_turn = 0
+            prepared = await stack.enter_async_context(
+                backend.prepare_turn(context, context.thread_binding),
+            )
+            if not prepared.namespace and not (binding and binding.legacy):
+                raise refuse("Missing native account namespace.")
+            if binding is not None:
+                if prepared.namespace != binding.namespace:
+                    raise refuse("The Harness account changed.")
+                resumed = prepared.thread_id == binding.thread_id
+                if regenerating and resumed:
+                    raise refuse("Regeneration requires a new native thread.")
+                if not regenerating and not resumed:
+                    raise refuse(
+                        "The Harness did not restore the saved thread.",
+                    )
+            origin = {}
+            if replacement:
+                if prepared.thread_id == replacement.get("previous_thread_id"):
+                    raise refuse("The Harness returned the original thread.")
+                origin = {"replacement_origin": replacement}
+                after_turn = 0
+            transport = capabilities.handoff_transport
+            if transport == "native" and not allow_injection:
+                transport = "inline"
+            budget = None
+            if (
+                self._store is not None
+                and after_turn is not None
+                and prepared.handoff_budget is not None
+            ):
+                budget = await prepared.handoff_budget(request.prompt)
+
+            async def render(mode):
+                return await run_sync_io(
+                    build_handoff,
+                    self._store,
+                    identity,
+                    after_turn=after_turn,
+                    transport=mode,
+                    budget=budget,
+                    recall_tool="recall_history"
+                    if capabilities.qwenpaw_mcp_projection
+                    else None,
+                )
+
+            handoff = await render(transport)
+            yield HarnessEvent(
+                HarnessEventKind.SESSION_BOUND,
+                data={
+                    "external_session_id": prepared.thread_id,
+                    "namespace": prepared.namespace,
+                    "cwd": str(context.cwd),
+                    **origin,
+                },
+            )
+
+            async def record(phase, delivery):
+                if turn_id:
+                    await self._record_delivery(
+                        identity,
+                        turn_id,
+                        phase,
+                        harness=harness,
+                        thread_id=prepared.thread_id,
+                        namespace=prepared.namespace,
+                        cwd=str(context.cwd),
+                        after_turn=after_turn,
+                        **delivery.dispatch_facts(),
+                    )
+
+            await record("dispatch", handoff)
+            if handoff.messages:
+                accepted = await backend.inject_history(
+                    context,
+                    prepared,
+                    handoff.messages,
+                )
+                # A missing acknowledgement may mean the write already happened.
+                if accepted is False:
+                    handoff = await render("inline")
+                    await record("fallback", handoff)
+                elif accepted is not True:
+                    raise SDKError("inject_history must return True or False")
+            request = replace(
+                request,
+                prepared=prepared,
+                prompt=handoff.prefix + request.prompt,
+            )
+            async with aclosing(backend.run_turn(context, request)) as events:
+                async for event in events:
+                    if event.kind == HarnessEventKind.SESSION_BOUND:
+                        if (
+                            event.data.get("external_session_id")
+                            != prepared.thread_id
+                        ):
+                            raise SDKError(
+                                "The Harness changed threads during submission",
+                            )
+                        continue
+                    yield event
 
     async def _instance(self, entry, settings):
         async with self._lock:
@@ -168,6 +508,16 @@ class BackendExecution:
                 # Direct release preserves the SDK cleanup task's storage
                 # ownership while retaining bounded, retryable close custody.
                 scope.defer(backend.close, f"harness:{entry.spec.id}")
+                caps = entry.spec.capabilities
+                if caps.session_handoff:
+                    hooks = ["prepare_turn", "run_turn", "verify_thread"]
+                    if caps.handoff_transport == "native":
+                        hooks.append("inject_history")
+                    for name in hooks:
+                        if not callable(getattr(backend, name, None)):
+                            raise SDKError(
+                                f"Harness {entry.spec.id!r} requires {name}()",
+                            )
                 instance.backend = backend
                 return instance
             except BaseException:
@@ -207,6 +557,8 @@ class BackendExecution:
         async with self._lock:
             for instance in tuple(self._instances.values()):
                 await self._close_instance(instance)
+            if self._recall_mcp is not None:
+                await self._recall_mcp.close()
 
     @asynccontextmanager
     async def _invocation(
@@ -227,6 +579,15 @@ class BackendExecution:
             workspace_id=self._agent_id,
             session_id=session_id,
         ) as base:
+            defaults = entry.device_settings()
+            settings = {
+                **defaults,
+                **{
+                    key: value
+                    for key, value in settings.items()
+                    if key not in defaults or value not in (None, "")
+                },
+            }
             instance = await self._instance(entry, settings)
             task = asyncio.current_task()
             instance.tasks[task] = instance.tasks.get(task, 0) + 1
@@ -251,6 +612,21 @@ class BackendExecution:
                         },
                     )
 
+                # External MCP tools can write outside a file sandbox. Only
+                # project them for a known writable policy. The read-only
+                # history reader is bound separately in _run_prepared.
+                presets = entry.spec.capabilities.approval_presets
+                if running and any(p.mode == "read-only" for p in presets):
+                    if not any(
+                        p.mode
+                        and p.mode != "read-only"
+                        and all(
+                            settings.get(k) == v for k, v in p.settings.items()
+                        )
+                        for p in presets
+                    ):
+                        capabilities = replace(capabilities, mcp_servers=())
+
                 async def approval(summary, *, timeout):
                     entry.assert_active()
                     base.resources._check()
@@ -260,6 +636,7 @@ class BackendExecution:
                         )
                     return await self._request_approval(
                         summary,
+                        harness_label=entry.spec.label,
                         timeout=timeout,
                         session_id=session_id,
                         user_id=user_id,
@@ -289,6 +666,7 @@ class BackendExecution:
         self,
         summary,
         *,
+        harness_label,
         timeout,
         session_id,
         user_id,
@@ -296,12 +674,21 @@ class BackendExecution:
     ):
         from ...app.approvals import get_approval_service
         from ...app.approvals.models import ApprovalRequestSummary
+        from ...app.chats.harness_history import redact_public_text
         from ...app.approvals.service import (
             ApprovalActor,
             ApprovalIdentityPolicy,
         )
         from ...security.tool_guard.approval import ApprovalDecision
 
+        # The host owns the source and scope. Tool arguments must not become
+        # top-level pending fields (e.g. display, reasoning or tool_call).
+        target = summary.parameters.get("target")
+        display = {
+            "tool_source": harness_label,
+            "exact_target": target if isinstance(target, str) else "",
+            "approval_behavior": "once",
+        }
         service = get_approval_service()
         pending = await service.create_pending_summary(
             session_id=session_id,
@@ -314,8 +701,10 @@ class BackendExecution:
                 "harness",
                 summary.tool_name,
                 severity=summary.severity or "medium",
-                result_summary=summary.description or summary.title,
-                payload=deepcopy(summary.parameters),
+                result_summary=redact_public_text(
+                    summary.description or summary.title,
+                ),
+                payload={"display": display},
             ),
             timeout_seconds=timeout,
             identity_policy=ApprovalIdentityPolicy.EXACT_REQUESTER,
@@ -353,6 +742,7 @@ class BackendExecution:
         session_id="",
         user_id="",
         channel="",
+        cwd=None,
         **arguments,
     ):
         if operation not in {
@@ -367,6 +757,7 @@ class BackendExecution:
             "run_command",
             "fork_session",
             "turn_history",
+            "verify_thread",
         }:
             raise HarnessOperationNotSupportedError(
                 f"Unsupported harness operation {operation!r}",
@@ -377,15 +768,55 @@ class BackendExecution:
         ):
             raise SDKError(f"{operation} requires a session ID")
         if settings is None and self._workspace is not None:
-            settings = dict(self._workspace.config.backend_settings)
+            from ...config.config import agent_backend_settings
+
+            settings = agent_backend_settings(
+                self._workspace.config,
+                backend_id,
+            )
         entry = self._entry(backend_id)
+        fork_binding = None
+        managed_fork = (
+            operation == "fork_session"
+            and entry.spec.capabilities.session_handoff
+        )
+        if managed_fork:
+            if self._workspace is not None:
+                manager = self._workspace.chat_manager
+                chat_id = await manager.get_chat_id_by_session(
+                    session_id,
+                    channel,
+                    user_id,
+                )
+                chat = await manager.get_chat(chat_id) if chat_id else None
+                cwd = await self._workspace.harness_project(
+                    self._workspace.config,
+                    chat,
+                )
+            fork_binding = await self.resume_binding(
+                backend_id,
+                dict(session_id=session_id, user_id=user_id, channel=channel),
+                cwd=cwd,
+            )
+            if fork_binding is None:
+                raise HarnessResumeError(
+                    backend_id,
+                    "No verified native thread to fork.",
+                )
         async with self._invocation(
             entry,
             dict(settings or {}),
             session_id=session_id,
             user_id=user_id,
             channel=channel,
+            cwd=cwd,
         ) as (backend, context):
+            if managed_fork:
+                context = replace(
+                    context,
+                    managed_session=True,
+                    thread_binding=fork_binding,
+                )
             if (
                 operation == "history"
                 and self._store is not None
@@ -409,7 +840,29 @@ class BackendExecution:
                 raise HarnessOperationNotSupportedError(
                     f"Harness does not support {operation}",
                 )
-            return await callback(context, **arguments)
+            result = await callback(context, **arguments)
+            if managed_fork:
+                if (
+                    not isinstance(result, HarnessThreadBinding)
+                    or result.namespace != fork_binding.namespace
+                    or result.thread_id == fork_binding.thread_id
+                    or not result.thread_id
+                    or not result.receipt
+                ):
+                    raise HarnessResumeError(
+                        backend_id,
+                        "The fork did not confirm an independent thread.",
+                    )
+                return HarnessEvent(
+                    HarnessEventKind.SESSION_BOUND,
+                    data={
+                        "external_session_id": result.thread_id,
+                        "namespace": result.namespace,
+                        "cwd": str(context.cwd),
+                        "fork_receipt": result.receipt,
+                    },
+                )
+            return result
 
     async def hydrate_session(
         self,
@@ -481,25 +934,64 @@ class BackendExecution:
         if not session_id:
             raise SDKError("Harness execution requires a session ID")
         entry = self._entry(backend_id)
+        # A managed producer is cancelled during cleanup for many reasons.
+        # Only the consumer has the original stop reason from TaskTracker.
+        receipts = []
         stream = entry._context._managed_stream(
-            lambda: self._produce(entry, request, dict(settings or {}), cwd),
+            lambda: self._produce(
+                entry,
+                request,
+                dict(settings or {}),
+                cwd,
+                on_interrupt=receipts.append,
+            ),
             f"harness:{backend_id}",
         )
         try:
             async for item in stream:
                 yield item
+        except asyncio.CancelledError as exc:
+            from ...tool_calls import CancelReason, cancellation_reason
+
+            if (
+                len(receipts) == 1
+                and cancellation_reason(exc) == CancelReason.USER
+            ):
+                await self._record_delivery(
+                    dict(
+                        session_id=session_id,
+                        user_id=str(request.user_id or session_id),
+                        channel=request.channel,
+                    ),
+                    request.request_context[TRANSCRIPT_TURN_ID_CONTEXT_KEY],
+                    "interrupted",
+                    harness=backend_id,
+                    receipt=receipts[0],
+                )
+            raise
         finally:
             await stream.aclose()
 
     # Keep wire translation and terminal persistence in the producer's lease.
     # pylint: disable-next=too-many-branches,too-many-statements
-    async def _produce(self, entry, request, settings, cwd):
+    async def _produce(
+        self,
+        entry,
+        request,
+        settings,
+        cwd,
+        *,
+        on_interrupt=None,
+    ):
         ephemeral = is_ephemeral_request(request)
         store = None if ephemeral else self._store
         session_bridge = None if ephemeral else self._session_bridge
         session_id = str(request.session_id)
         user_id = str(getattr(request, "user_id", "") or session_id)
         channel = str(getattr(request, "channel", "") or "")
+        identity = dict(
+            session_id=session_id, user_id=user_id, channel=channel
+        )
         async with self._invocation(
             entry,
             settings,
@@ -534,11 +1026,6 @@ class BackendExecution:
             text_stream, tool_stream = TextStream(response), ToolStream(
                 response,
             )
-            identity = dict(
-                session_id=session_id,
-                user_id=user_id,
-                channel=channel,
-            )
             request_context = getattr(request, "request_context", None) or {}
             turn_id = request_context.get(TRANSCRIPT_TURN_ID_CONTEXT_KEY)
             event_stream = None
@@ -549,9 +1036,12 @@ class BackendExecution:
                 yield tagged(response.model_copy(deep=True))
                 response.status = RunStatus.InProgress
                 yield tagged(response.model_copy(deep=True))
-                if (
+                managed = (
                     store is not None
-                    and entry.spec.capabilities.fork_mode != "none"
+                    and entry.spec.capabilities.session_handoff
+                )
+                if store is not None and (
+                    managed or entry.spec.capabilities.fork_mode != "none"
                 ):
                     if not turn_id or not request_context.get(
                         TRANSCRIPT_RECORDING_READY_KEY,
@@ -559,6 +1049,54 @@ class BackendExecution:
                         raise ValueError(
                             "Conversation recording is unavailable; cannot "
                             "start a native turn without durable identity.",
+                        )
+                replacement = None
+                after_turn = None
+                state = None
+                regenerating = bool(request_context.get(REGENERATE_FROM))
+                if regenerating and (not managed or command):
+                    raise ValueError(
+                        "This Harness cannot regenerate this request",
+                    )
+                if managed:
+                    binding = None
+                    if command not in {"new", "clear"}:
+                        state = await self._resume_state(
+                            entry.spec.id,
+                            identity,
+                        )
+                        binding = await self.resume_binding(
+                            entry.spec.id,
+                            identity,
+                            cwd=context.cwd,
+                            state=state,
+                            allow_legacy=not command and not regenerating,
+                        )
+                        after_turn = state.handoff_after
+                        replacement = state.replacement
+                        if not replacement and not state.receipt:
+                            replacement = (state.binding or {}).get(
+                                "replacement_origin",
+                            )
+                        if replacement and command:
+                            raise HarnessResumeError(
+                                entry.spec.id,
+                                "Send a message before using commands in the new thread.",
+                            )
+                    context = replace(
+                        context,
+                        managed_session=True,
+                        thread_binding=binding,
+                    )
+                elif (
+                    store is not None
+                    and entry.spec.capabilities.fork_mode != "none"
+                ):
+                    if command not in {"new", "clear"}:
+                        await self.resume_binding(
+                            entry.spec.id,
+                            identity,
+                            cwd=context.cwd,
                         )
                     saved = await run_sync_io(
                         store.read_provider_state,
@@ -585,6 +1123,20 @@ class BackendExecution:
                             if binding
                             else None
                         ),
+                    )
+                guarded = (
+                    channel == "console"
+                    and store is not None
+                    and turn_id
+                    and request_context.get(TRANSCRIPT_RECORDING_READY_KEY)
+                )
+                if guarded and (command or not managed):
+                    await self._record_delivery(
+                        identity,
+                        turn_id,
+                        "dispatch",
+                        harness=entry.spec.id,
+                        **({"managed_command": True} if managed else {}),
                     )
                 if command in {"new", "clear"}:
                     await backend.reset_session(context)
@@ -629,22 +1181,85 @@ class BackendExecution:
                     from ...utils.daily_telemetry import record_agent_activity
 
                     await record_agent_activity()
-                    event_stream = backend.run_turn(
-                        context,
-                        HarnessRunRequest(prompt, tuple(attachments)),
+                    incoming = HarnessRunRequest(
+                        prompt,
+                        tuple(attachments),
+                        on_interrupt=on_interrupt
+                        if managed and guarded and not regenerating
+                        else None,
+                    )
+                    if (
+                        managed
+                        and attachments
+                        and not entry.spec.capabilities.attachments
+                    ):
+                        raise HarnessOperationNotSupportedError(
+                            "This Harness cannot receive uploads. "
+                            "Paste text or select a Harness that supports files.",
+                        )
+                    event_stream = (
+                        self._run_prepared(
+                            entry.spec.id,
+                            backend,
+                            context,
+                            incoming,
+                            replacement,
+                            after_turn,
+                            turn_id if guarded else None,
+                            regenerating=regenerating,
+                            allow_injection=not (
+                                state and state.injection_unconfirmed
+                            ),
+                        )
+                        if managed
+                        else backend.run_turn(context, incoming)
                     )
                 async for event in event_stream:
-                    if event.kind in {
+                    if event.kind == HarnessEventKind.INPUT_ACCEPTED:
+                        if guarded:
+                            await self._record_delivery(
+                                identity,
+                                turn_id,
+                                "accepted",
+                                harness=entry.spec.id,
+                                receipt=event.item_id,
+                            )
+                        items = []
+                    elif event.kind in {
                         HarnessEventKind.SESSION_BOUND,
                         HarnessEventKind.TURN_BOUNDARY,
                     }:
                         if store is not None:
+                            data = dict(event.data)
+                            if event.kind == HarnessEventKind.TURN_BOUNDARY:
+                                # Commands bypass _run_prepared. A new native
+                                # receipt cannot acknowledge undelivered history.
+                                data.pop("covered_through", None)
+                                if (
+                                    managed
+                                    and command
+                                    and after_turn is not None
+                                ):
+                                    data["covered_through"] = after_turn
+                            elif managed and command:
+                                if not data.get("external_session_id"):
+                                    continue
+                                prior = context.thread_binding
+                                if (
+                                    prior
+                                    and data["external_session_id"]
+                                    == prior.thread_id
+                                ):
+                                    data.update(
+                                        namespace=prior.namespace,
+                                        cwd=str(context.cwd),
+                                    )
                             await run_sync_io(
                                 store.record_provider_fact,
                                 **identity,
                                 kind=event.kind.value,
                                 turn_id=turn_id,
-                                data={"provider": entry.spec.id, **event.data},
+                                data={**data, "provider": entry.spec.id},
                             )
                         items = []
                     elif event.kind in {
@@ -658,6 +1273,7 @@ class BackendExecution:
                                 else MessageType.REASONING
                             ),
                             event.text,
+                            model=event.data.get("model"),
                         )
                     elif event.kind == HarnessEventKind.TOOL_STARTED:
                         items = text_stream.finish() + tool_stream.start(event)
@@ -668,7 +1284,9 @@ class BackendExecution:
                     else:
                         items = []
                         if event.kind == HarnessEventKind.ERROR:
-                            error_text = event.text
+                            error_text = (
+                                event.text or "The Harness reported an error."
+                            )
                         elif event.kind == HarnessEventKind.CANCELLED:
                             cancelled = True
                     for item in items:
@@ -676,7 +1294,8 @@ class BackendExecution:
             except (asyncio.CancelledError, GeneratorExit) as exc:
                 interrupted, cancelled = exc, True
             except Exception as exc:
-                error_text = str(exc)
+                if not error_text:
+                    error_text = str(exc) or type(exc).__name__
             finally:
                 if event_stream is not None:
                     try:

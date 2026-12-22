@@ -18,11 +18,30 @@ from ..._session_signals import (
     TURN_COMMIT_KEY,
 )
 from .._state_utils import StateProxy
+from ..console_turn_state import CLIENT_ID
 from ...schemas import AgentResponse, Message, MessageType
 from ...plugins.harnesses import HarnessHistoryItem, HarnessHistoryKind
 from ...utils.io_utils import run_sync_io
 
 _HISTORY_BATCH_SIZE = 16
+
+
+async def resolve_chat_harness(agent_backend, chat, transcript_store):
+    """Prefer this chat's choice, then its legacy binding, then the agent."""
+    if chat and chat.channel == "console":
+        runtime = (chat.meta or {}).get("runtime_context") or {}
+        if runtime.get("backend"):
+            return runtime["backend"]
+        if not runtime.get("backend_initialized") and transcript_store:
+            legacy = await run_sync_io(
+                transcript_store.legacy_harness,
+                session_id=chat.session_id,
+                user_id=chat.user_id,
+                channel=chat.channel,
+            )
+            if legacy:
+                return legacy
+    return agent_backend
 
 
 class HarnessSessionBridge:
@@ -192,14 +211,19 @@ class HarnessSessionBridge:
             blocks = cls._content_blocks(getattr(item, "content", None))
             if not blocks:
                 continue
-            messages.append(
-                cls._msg_dump(
-                    name=role,
-                    role=role,
-                    content=blocks,
-                    backend=backend,
-                ),
+            # Native regeneration validates the last question by identity
+            # before filtering out copies of external turns.
+            receipt = (getattr(item, "metadata", None) or {}).get(CLIENT_ID)
+            message = cls._msg_dump(
+                name=role,
+                role=role,
+                content=blocks,
+                backend=backend,
+                extra={CLIENT_ID: receipt} if receipt else None,
             )
+            if getattr(item, "id", None):
+                message["id"] = item.id
+            messages.append(message)
         return messages
 
     async def _materialize_history(

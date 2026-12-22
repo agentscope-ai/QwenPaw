@@ -7,7 +7,6 @@ import {
   ExternalLink,
   LogOut,
   Network,
-  RefreshCw,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
@@ -21,6 +20,8 @@ export interface HarnessStatus {
   installed: boolean;
   authenticated: boolean;
   runtime_path?: string | null;
+  runtime_source?: string | null;
+  runtime_version?: string | null;
   error?: string | null;
   account?: { type?: string; email?: string; username?: string } | null;
   capabilities?: {
@@ -31,12 +32,15 @@ export interface HarnessStatus {
 }
 
 export interface HarnessText {
-  hint: string;
+  checking: string;
+  cancel: string;
+  unconfirmed: string;
   account: string;
   binary: string;
   binaryHelp: string;
   binaryPlaceholder: string;
   detected: string;
+  runtimeSources?: Record<string, string>;
   notFound: string;
   authHint: string;
   notSupported: string;
@@ -87,6 +91,7 @@ export function Settings({
     error,
     check,
     connect,
+    cancelLogin,
     disconnect,
     copyPath,
   } = useHarnessConnection({ value, open, backendId, text, loginMode });
@@ -99,10 +104,8 @@ export function Settings({
     : kind === "chatgpt"
     ? text.chatGptAuthenticated
     : text.cliAuthenticated.replace("{{type}}", providerName);
-  return (
-    <div className={`harness-settings harness-${backendId}-settings`}>
-      <style>{settingsCss}</style>
-      <p className="providerHint">{text.hint}</p>
+  const runtime = (
+    <>
       <div className="binaryField">
         <label className="binaryLabel" htmlFor={binaryId}>
           {text.binary}
@@ -130,41 +133,35 @@ export function Settings({
               binary: event.target.value.trim() || undefined,
             })
           }
-          suffix={
-            <Button
-              type="text"
-              size="small"
-              aria-label={text.detect}
-              icon={
-                <RefreshCw size={14} aria-hidden="true" focusable="false" />
-              }
-              loading={checking}
-              onClick={() => void check()}
-            >
-              <span className="detectLabel">{text.detect}</span>
-            </Button>
-          }
         />
       </div>
-      {status?.runtime_path && (
+      {status?.installed && (
         <div className="binaryStatus detected">
           <strong className="binaryStatusLabel">
             <Check size={14} aria-hidden="true" focusable="false" />
             {text.detected}
+            {status.runtime_version && ` ${status.runtime_version}`}
+            {status.runtime_source &&
+              text.runtimeSources?.[status.runtime_source] &&
+              ` · ${text.runtimeSources[status.runtime_source]}`}
           </strong>{" "}
-          <Tooltip title={status.runtime_path}>
-            <code className="binaryPath">{status.runtime_path}</code>
-          </Tooltip>{" "}
-          <Tooltip title={text.copy}>
-            <button
-              className="copyPathButton"
-              type="button"
-              aria-label={text.copy}
-              onClick={() => void copyPath(status.runtime_path!)}
-            >
-              <Copy size={13} aria-hidden="true" focusable="false" />
-            </button>
-          </Tooltip>
+          {status.runtime_path && (
+            <>
+              <Tooltip title={status.runtime_path}>
+                <code className="binaryPath">{status.runtime_path}</code>
+              </Tooltip>{" "}
+              <Tooltip title={text.copy}>
+                <button
+                  className="copyPathButton"
+                  type="button"
+                  aria-label={text.copy}
+                  onClick={() => void copyPath(status.runtime_path!)}
+                >
+                  <Copy size={13} aria-hidden="true" focusable="false" />
+                </button>
+              </Tooltip>
+            </>
+          )}
         </div>
       )}
       {!checking && status && !status.installed && (
@@ -173,6 +170,11 @@ export function Settings({
           {text.notFound}
         </p>
       )}
+    </>
+  );
+  return (
+    <div className={`harness-settings harness-${backendId}-settings`}>
+      <style>{settingsCss}</style>
       <div className="accountRow">
         <div className="accountState">
           <strong className="accountLabel">{text.account}</strong>
@@ -188,10 +190,24 @@ export function Settings({
             )}
             {status?.authenticated
               ? `${account}${identity ? ` · ${identity}` : ""}`
+              : checking
+              ? text.checking
+              : error || !status
+              ? text.unconfirmed
+              : !status.installed
+              ? text.notFound
               : text.notConnected}
           </span>
         </div>
         <div className="accountAction">
+          <Button
+            loading={checking}
+            disabled={connecting}
+            onClick={() => void check()}
+          >
+            {text.detect}
+          </Button>
+          {connecting && <Button onClick={cancelLogin}>{text.cancel}</Button>}
           {!status?.authenticated && (
             <Button
               icon={
@@ -217,6 +233,13 @@ export function Settings({
       {!status?.authenticated && status?.installed && (
         <p className="authHint">{text.authHint}</p>
       )}
+      <details
+        className="runtimeDetails"
+        open={(status && !status.installed) || error ? true : undefined}
+      >
+        <summary>{text.binary}</summary>
+        {runtime}
+      </details>
       {status?.authenticated && (
         <p className="chatSettingsHint">{text.chatSettingsHint}</p>
       )}

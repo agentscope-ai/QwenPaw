@@ -26,6 +26,11 @@ from .context_revisions import (
     read_revision_state,
     record_revision,
 )
+from .harness_session import (
+    CLEAR_SEQ,
+    HarnessResumeState,
+    read_harness_resume_state,
+)
 from .event_schema import advance_projection_watermark
 from .event_store import ConversationEventStore, EventDraft
 from .transcript_blocks import (
@@ -256,13 +261,34 @@ class TranscriptStore(SteerStoreMixin):
             (session_id,),
         ).fetchone()[0]
 
-    def read_provider_state(self, *, session_id: str) -> dict[str, Any]:
+    def read_provider_state(
+        self,
+        *,
+        session_id: str,
+        user_id=None,
+        channel=None,
+    ) -> dict[str, Any]:
         """Read external identities directly from immutable provider facts."""
         with self._read_connection() as connection:
+            connection.execute("BEGIN")
+            session = self._session_row(session_id, connection)
+            if session is None:
+                return {
+                    "binding": None,
+                    "boundaries": {},
+                    "has_history": False,
+                }
+            if user_id is not None and channel is not None:
+                self._assert_identity(
+                    session,
+                    user_id=user_id,
+                    channel=channel,
+                )
             rows = connection.execute(
                 "SELECT event_type, turn_id, payload_json FROM event_log "
                 "WHERE event_type IN "
                 "('provider.session_bound', 'provider.turn_boundary') "
+                "OR (event_type='turn.started' AND json_extract(payload_json,'$.harness') IS NOT NULL) "
                 "ORDER BY seq",
             ).fetchall()
             completed = {
@@ -297,17 +323,111 @@ class TranscriptStore(SteerStoreMixin):
                 )
         binding = None
         boundaries = {}
+        turn_harnesses = {}
         for row in rows:
             payload = json.loads(row["payload_json"])
             if row["event_type"] == "provider.session_bound":
                 binding = payload
+            elif row["event_type"] == "turn.started":
+                turn_harnesses[str(row["turn_id"])] = payload["harness"]
             elif row["turn_id"] in completed:
                 boundaries[str(row["turn_id"])] = payload
         return {
             "binding": binding,
+            "turn_harnesses": turn_harnesses,
             "boundaries": boundaries,
             "has_history": has_history,
         }
+
+    def harness_resume_state(
+        self,
+        *,
+        session_id: str,
+        harness: str,
+    ) -> HarnessResumeState:
+        """Read the current generation without changing historical fork facts."""
+        return self._read_snapshot(
+            read_harness_resume_state,
+            session_id=session_id,
+            harness=harness,
+            storage_id=self._storage_id,
+        )
+
+    def legacy_harness(self, *, session_id):
+        """Identify a unique current-generation binding without opening the provider."""
+        with self._read_connection() as db:
+            rows = db.execute(
+                "WITH current AS (SELECT * FROM event_log "
+                f"WHERE seq>({CLEAR_SEQ})), "
+                "bindings AS (SELECT json_extract(payload_json,'$.provider') AS harness, "
+                "json_extract(payload_json,'$.external_session_id') AS thread, "
+                "row_number() OVER (PARTITION BY "
+                "json_extract(payload_json,'$.provider') "
+                "ORDER BY seq DESC) AS position "
+                "FROM current WHERE event_type='provider.session_bound') "
+                "SELECT harness,thread FROM bindings WHERE position=1 "
+                "AND EXISTS (SELECT 1 FROM transcript_sessions WHERE session_id=?) "
+                "AND (SELECT json_extract(payload_json,'$.harness') FROM current "
+                "WHERE event_type='turn.started' ORDER BY seq LIMIT 1) IS NULL",
+                (session_id,),
+            )
+            active = [row[0] for row in rows if row[1] and row[0]]
+            return active[0] if len(active) == 1 else None
+
+    def authorize_harness_replacement(
+        self,
+        *,
+        session_id,
+        harness,
+        revision,
+        cwd,
+    ):
+        """Record consent against the exact history reviewed, without dispatch."""
+        with self._transaction():
+            state = read_harness_resume_state(
+                self._conn,
+                session_id,
+                harness,
+                self._storage_id,
+            )
+            if state.revision != revision:
+                raise ValueError("The chat changed. Review the thread again.")
+            if self._conn.execute(
+                "SELECT 1 FROM transcript_turns WHERE session_id=? AND status='running'",
+                (session_id,),
+            ).fetchone():
+                raise ValueError("Wait for the current turn to finish.")
+            old = state.binding or {}
+            self._append_fact(
+                event_type="harness.replacement_requested",
+                payload={
+                    "harness": harness,
+                    "revision": revision,
+                    "cwd": cwd,
+                    "previous_thread_id": old.get("external_session_id"),
+                },
+                idempotency_key=f"harness:replace:{revision}:{cwd}",
+                recorded_at=_utc_now(),
+            )
+
+    def public_handoff(self, **arguments):
+        from .harness_history import public_handoff
+
+        return self._read_snapshot(public_handoff, **arguments)
+
+    def read_public_history(self, **arguments):
+        from .harness_history import read_public_history
+
+        return self._read_snapshot(
+            read_public_history,
+            storage_id=self._storage_id,
+            **arguments,
+        )
+
+    def _read_snapshot(self, reader, **arguments):
+        with self._read_connection() as db:
+            db.execute("BEGIN")
+            return reader(db, **arguments)
 
     def read_legacy_turn_blocks(self, *, session_id: str) -> dict:
         """Read completed imported turns for exact provider matching."""
@@ -361,6 +481,113 @@ class TranscriptStore(SteerStoreMixin):
                 ),
                 recorded_at=_utc_now(),
                 turn_id=turn_id,
+            )
+
+    def delivery_status(self, *, session_id: str, turn_id: str) -> str | None:
+        """Classify a repeated submission from durable facts in this chat."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT t.status, "
+                "EXISTS(SELECT 1 FROM event_log WHERE idempotency_key=?), "
+                "EXISTS(SELECT 1 FROM event_log WHERE idempotency_key=?) "
+                "FROM transcript_turns t WHERE session_id=? AND turn_id=?",
+                (
+                    f"delivery:{turn_id}:prepared",
+                    f"delivery:{turn_id}:dispatch",
+                    session_id,
+                    turn_id,
+                ),
+            ).fetchone()
+            if row is None:
+                return None
+            status, prepared, dispatched = row
+            if status == "completed":
+                return "completed"
+            if status == "running":
+                return "in_progress"
+            if prepared and not dispatched:
+                return "not_sent"
+            return "unknown"
+
+    def latest_delivery_notice(self, *, session_id: str) -> str | None:
+        with self._lock:
+            turn = self._conn.execute(
+                "SELECT turn_id FROM (SELECT * FROM transcript_turns "
+                "WHERE session_id=? ORDER BY turn_seq DESC LIMIT 1) t "
+                "WHERE status IN ('cancelled','failed') AND EXISTS("
+                "SELECT 1 FROM event_log WHERE idempotency_key="
+                "'delivery:'||t.turn_id||':prepared')",
+                (session_id,),
+            ).fetchone()
+            return turn and self.delivery_status(
+                session_id=session_id,
+                turn_id=turn["turn_id"],
+            )
+
+    def record_delivery(
+        self,
+        *,
+        session_id: str,
+        turn_id: str,
+        phase: str,
+        data: dict,
+    ) -> None:
+        """Keep the initial dispatch intent, any fallback and the native receipt."""
+        if phase not in {"dispatch", "fallback", "accepted", "interrupted"}:
+            raise ValueError("invalid delivery phase")
+        with self._transaction():
+            if (
+                self.delivery_status(session_id=session_id, turn_id=turn_id)
+                != "in_progress"
+            ):
+                raise ValueError("submission no longer running")
+            facts = {
+                row["event_type"]: json.loads(row["payload_json"])
+                for row in self._conn.execute(
+                    "SELECT event_type, payload_json FROM event_log "
+                    "WHERE turn_id=? AND event_type IN "
+                    "('harness.dispatch','harness.accepted','provider.turn_boundary')",
+                    (turn_id,),
+                )
+            }
+            sent = facts.get("harness.dispatch", {})
+            if phase == "dispatch" and "harness.dispatch" in facts:
+                raise ValueError("submission already dispatched")
+            if phase == "fallback" and (
+                sent.get("handoff_delivery"),
+                sent.get("thread_id"),
+            ) != ("native", data.get("thread_id")):
+                raise ValueError(
+                    "fallback requires a native dispatch on this thread",
+                )
+            if phase == "interrupted":
+                # Derive the thread from our own dispatch. The CLI may stop
+                # before streaming an acceptance event (notably on first input).
+                accepted = facts.get("harness.accepted", {})
+                boundary = facts.get("provider.turn_boundary", {})
+                thread = sent.get("thread_id")
+                receipt = data.get("receipt")
+                if (
+                    not thread
+                    or not isinstance(receipt, str)
+                    or not receipt
+                    or sent.get("harness") != data.get("harness")
+                    or accepted.get("receipt", receipt) != receipt
+                    or boundary.get("boundary_id", receipt) != receipt
+                    or boundary.get("external_session_id", thread) != thread
+                ):
+                    return
+                data = {
+                    "provider": sent["harness"],
+                    "external_session_id": thread,
+                    "boundary_id": receipt,
+                }
+            self._append_fact(
+                event_type=f"harness.{phase}",
+                idempotency_key=f"delivery:{turn_id}:{phase}",
+                recorded_at=_utc_now(),
+                turn_id=turn_id,
+                payload=data,
             )
 
     def _append_session_fact(
@@ -1436,6 +1663,12 @@ class TranscriptStore(SteerStoreMixin):
     ) -> None:
         """Copy one materialized turn as new append-only target facts."""
         source_turn_id = str(turn["turn_id"])
+        origin = source.execute(
+            "SELECT json_extract(payload_json, '$.harness') FROM event_log "
+            "WHERE turn_id=? AND event_type='turn.started' ORDER BY seq DESC LIMIT 1",
+            (source_turn_id,),
+        ).fetchone()
+        harness = origin[0] if origin else None
         recorded_start = self._conn.execute(
             "SELECT 1 FROM event_log WHERE idempotency_key = ?",
             (f"turn:{source_turn_id}:started",),
@@ -1445,6 +1678,7 @@ class TranscriptStore(SteerStoreMixin):
             user_id=target_user_id,
             channel=target_channel,
             turn_id=source_turn_id,
+            harness=harness,
             replaces_turn_id=turn["replaces_turn_id"],
             created_at=str(turn["created_at"]),
         )
@@ -1461,6 +1695,7 @@ class TranscriptStore(SteerStoreMixin):
                         "created_at": str(turn["created_at"]),
                         "replaces_turn_id": turn["replaces_turn_id"],
                         "turn_seq": restored_turn[0],
+                        **({"harness": harness} if harness else {}),
                     },
                     idempotency_key=f"restore:turn:{uuid4().hex}",
                     recorded_at=_utc_now(),
@@ -2113,7 +2348,9 @@ class TranscriptStore(SteerStoreMixin):
         channel: str,
         turn_id: str,
         replaces_turn_id: str | None = None,
+        harness: str | None = None,
         created_at: str | None = None,
+        claim_delivery: bool = False,
     ) -> None:
         """Create a running turn if it does not already exist."""
         timestamp = created_at or _utc_now()
@@ -2152,6 +2389,8 @@ class TranscriptStore(SteerStoreMixin):
                 (session_id, turn_id),
             ).fetchone()
             if existing is not None:
+                if claim_delivery:
+                    raise ValueError("submission already recorded")
                 if existing["replaces_turn_id"] != replaces_turn_id:
                     raise ValueError("transcript replacement target mismatch")
                 original_timestamp = str(existing["created_at"])
@@ -2161,6 +2400,7 @@ class TranscriptStore(SteerStoreMixin):
                         "created_at": original_timestamp,
                         "replaces_turn_id": replaces_turn_id,
                         "turn_seq": int(existing["turn_seq"]),
+                        **({"harness": harness} if harness else {}),
                     },
                     idempotency_key=f"turn:{turn_id}:started",
                     recorded_at=original_timestamp,
@@ -2176,8 +2416,25 @@ class TranscriptStore(SteerStoreMixin):
                 ).fetchone()
                 if replacement is None:
                     raise ValueError("replacement transcript turn not found")
+                if claim_delivery:
+                    latest = self._latest_regenerable_user(
+                        self._conn,
+                        session_id,
+                    )
+                    if latest is None or latest["turn_id"] != replaces_turn_id:
+                        raise ValueError(
+                            "The regeneration target is no longer the last turn",
+                        )
 
             turn_seq = int(session["next_turn_seq"])
+            if claim_delivery:
+                self._append_fact(
+                    event_type="harness.prepared",
+                    idempotency_key=f"delivery:{turn_id}:prepared",
+                    recorded_at=timestamp,
+                    turn_id=turn_id,
+                    payload={"harness": harness},
+                )
             self._conn.execute(
                 "INSERT INTO transcript_turns("
                 "session_id, turn_seq, turn_id, status, "
@@ -2197,6 +2454,7 @@ class TranscriptStore(SteerStoreMixin):
                     "created_at": timestamp,
                     "replaces_turn_id": replaces_turn_id,
                     "turn_seq": turn_seq,
+                    **({"harness": harness} if harness else {}),
                 },
                 idempotency_key=f"turn:{turn_id}:started",
                 recorded_at=timestamp,
@@ -2233,12 +2491,30 @@ class TranscriptStore(SteerStoreMixin):
         blocks = message.model_dump(mode="json")["content"]
         with self._transaction():
             turn = self._conn.execute(
-                "SELECT 1 FROM transcript_turns "
+                "SELECT replaces_turn_id FROM transcript_turns "
                 "WHERE session_id = ? AND turn_id = ?",
                 (session_id, turn_id),
             ).fetchone()
             if turn is None:
                 raise ValueError("transcript turn does not exist")
+            if role == "user" and ordinal == 0 and turn["replaces_turn_id"]:
+                # Keep the question's display time across repeated regenerations.
+                # The new submission and its answer retain their own timestamps.
+                original = self._conn.execute(
+                    "SELECT COALESCE(json_extract(envelope_json, "
+                    "'$.metadata.timestamp'), created_at) "
+                    "FROM transcript_messages WHERE session_id=? AND "
+                    "turn_id=? AND role='user' ORDER BY ordinal DESC LIMIT 1",
+                    (session_id, turn["replaces_turn_id"]),
+                ).fetchone()
+                if original:
+                    metadata = dict(
+                        message.metadata or {},
+                        timestamp=original[0],
+                    )
+                    payload = message_envelope(
+                        message.model_copy(update={"metadata": metadata}),
+                    )
             existing = self._conn.execute(
                 "SELECT turn_id, ordinal, role, envelope_json, "
                 "client_message_id, created_at, finished_at "
@@ -2788,6 +3064,9 @@ class TranscriptStore(SteerStoreMixin):
                 "(SELECT COUNT(*) FROM transcript_blocks b "
                 "WHERE b.session_id = m.session_id "
                 "AND b.message_id = m.message_id) AS content_total, "
+                "(SELECT json_extract(e.payload_json, '$.harness') "
+                "FROM event_log e WHERE e.turn_id = t.turn_id "
+                "AND e.event_type = 'turn.started' LIMIT 1) AS turn_harness, "
                 "m.created_at AS message_created_at, "
                 "m.finished_at AS message_finished_at, m.ordinal, "
                 "t.turn_id, t.turn_seq, t.status AS turn_status, "
@@ -2824,6 +3103,38 @@ class TranscriptStore(SteerStoreMixin):
                 snapshot_turn_seq=snapshot_turn_seq,
                 snapshot_event_seq=snapshot_event_seq,
             )
+
+    def regeneration_input(self, *, session_id, user_id, channel, turn_id):
+        """Read the original input, including attachments, in one snapshot."""
+        with self._read_connection() as db:
+            db.execute("BEGIN")
+            session = self._session_row(session_id, db)
+            if session is None:
+                return None
+            self._assert_identity(
+                session,
+                user_id=user_id,
+                channel=channel,
+                storage_id=self._storage_id,
+            )
+            last = self._latest_regenerable_user(db, session_id)
+            if not last or last["turn_id"] != turn_id:
+                return None
+            row = db.execute(
+                "SELECT payload_json FROM transcript_message_payloads "
+                "WHERE session_id=? AND message_id=?",
+                (session_id, last["message_id"]),
+            ).fetchone()
+            if not row:
+                return None
+            message = Message.model_validate_json(row["payload_json"])
+            return {
+                "message_id": message.id,
+                "client_message_id": last["client_message_id"],
+                "content": [
+                    part.model_dump(mode="json") for part in message.content
+                ],
+            }
 
     def get_user_message_text(
         self,
@@ -3021,6 +3332,20 @@ class TranscriptStore(SteerStoreMixin):
                 offset += len(text)
         return "".join(preview)
 
+    @staticmethod
+    def _latest_regenerable_user(connection, session_id):
+        return connection.execute(
+            "SELECT t.turn_id,m.message_id,m.client_message_id, "
+            "json_extract(m.envelope_json,'$.metadata.original_id') AS original_id "
+            "FROM transcript_turns t JOIN transcript_messages m USING(session_id,turn_id) "
+            "JOIN event_log e ON e.turn_id=t.turn_id AND e.event_type='turn.started' "
+            "WHERE t.session_id=? AND m.role='user' AND m.superseded_at IS NULL "
+            "AND json_extract(m.envelope_json,'$.metadata.input_kind') IS NOT 'steer' "
+            f"AND e.seq>({CLEAR_SEQ}) "
+            "ORDER BY t.turn_seq DESC,m.ordinal DESC LIMIT 1",
+            (session_id,),
+        ).fetchone()
+
     def find_turn_for_message(
         self,
         *,
@@ -3030,28 +3355,23 @@ class TranscriptStore(SteerStoreMixin):
         message_id: str | None = None,
         client_message_id: str | None = None,
     ) -> str | None:
-        """Resolve a regeneration target to its transcript turn."""
+        """Resolve only the current generation's last visible user message."""
         del user_id, channel
         if not message_id and not client_message_id:
             return None
         with self._read_connection() as connection:
-            if message_id:
-                row = connection.execute(
-                    "SELECT turn_id FROM transcript_messages "
-                    "WHERE session_id = ? AND message_id = ?",
-                    (session_id, message_id),
-                ).fetchone()
-                if row is not None:
-                    return str(row["turn_id"])
-            if client_message_id:
-                row = connection.execute(
-                    "SELECT turn_id FROM transcript_messages "
-                    "WHERE session_id = ? AND client_message_id = ? "
-                    "ORDER BY created_at DESC LIMIT 1",
-                    (session_id, client_message_id),
-                ).fetchone()
-                if row is not None:
-                    return str(row["turn_id"])
+            row = self._latest_regenerable_user(connection, session_id)
+            if row and (
+                (
+                    message_id
+                    and message_id in (row["message_id"], row["original_id"])
+                )
+                or (
+                    client_message_id
+                    and client_message_id == row["client_message_id"]
+                )
+            ):
+                return str(row["turn_id"])
         return None
 
     def close(self) -> None:

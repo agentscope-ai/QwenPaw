@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from collections.abc import AsyncIterator
 from typing import Any, Awaitable, Callable
 
@@ -33,6 +34,24 @@ ServerRequestHandler = Callable[
 class CodexAppServerError(SDKError):
     """Raised when the Codex app-server cannot satisfy a request."""
 
+    def __init__(self, message: str, *, rpc_code: int | None = None):
+        super().__init__(message)
+        self.rpc_code = rpc_code
+
+
+class _Notifications(asyncio.Queue):
+    """Ordered frames for one reader, ended by the connection's error.
+
+    Unbounded, so a slow reader neither loses frames nor delays RPC replies.
+    """
+
+    async def get(self) -> dict[str, Any]:
+        message = await super().get()
+        if isinstance(message, CodexAppServerError):
+            self.put_nowait(message)
+            raise CodexAppServerError(str(message))
+        return message
+
 
 class CodexAppServerClient:
     """Own one Codex app-server subprocess and correlate JSON-RPC calls."""
@@ -45,18 +64,29 @@ class CodexAppServerClient:
     ) -> None:
         self._binary = binary
         self._resolution: CodexBinaryResolution | None = None
+        self.runtime_version: str | None = None
         self._config_overrides = config_overrides
         self._runtime_environment = dict(environment or {})
         self._process: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task[None] | None = None
         self._stderr_task: asyncio.Task[None] | None = None
         self._pending: dict[int, asyncio.Future[Any]] = {}
-        self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._subscribers: set[_Notifications] = set()
         self._server_tasks: set[asyncio.Task] = set()
         self._request_id = 0
+        self.thread_usage: dict[str, dict] = {}
         self._write_lock = asyncio.Lock()
         self._start_lock = asyncio.Lock()
         self._server_request_handler: ServerRequestHandler | None = None
+
+    @property
+    def connected(self) -> bool:
+        return (
+            self._process is not None
+            and self._process.returncode is None
+            and self._reader_task is not None
+            and not self._reader_task.done()
+        )
 
     @property
     def installed(self) -> bool:
@@ -70,6 +100,9 @@ class CodexAppServerClient:
 
     async def resolve(self) -> CodexBinaryResolution | None:
         """Perform bounded discovery only at an actual operation boundary."""
+        if self.connected:
+            return self._resolution
+        self.runtime_version = None
         self._resolution = await run_io(
             resolve_codex_binary_info,
             self._binary,
@@ -98,6 +131,10 @@ class CodexAppServerClient:
                         for override in self._config_overrides
                         for item in ("-c", override)
                     ],
+                    # The host schedules each chat turn. A native Goal can
+                    # otherwise submit further work without a host request.
+                    "-c",
+                    "features.goals=false",
                     "--listen",
                     "stdio://",
                     stdin=asyncio.subprocess.PIPE,
@@ -117,7 +154,7 @@ class CodexAppServerClient:
                     ) from exc
                 self._reader_task = asyncio.create_task(self._read_stdout())
                 self._stderr_task = asyncio.create_task(self._read_stderr())
-                await self.request(
+                info = await self.request(
                     "initialize",
                     {
                         "clientInfo": {
@@ -127,6 +164,11 @@ class CodexAppServerClient:
                         },
                     },
                 )
+                # The handshake identifies the CLI actually serving this
+                # connection. Do not launch a second binary to get its version.
+                agent = (info or {}).get("userAgent", "")
+                version = re.search(r"/(\d+\.\d+\.\d+[\w.+-]*)", agent or "")
+                self.runtime_version = version[1] if version else None
                 await self.notify("initialized", {})
             except BaseException:
                 if (
@@ -166,10 +208,12 @@ class CodexAppServerClient:
         self,
         method: str,
         params: dict[str, Any] | None = None,
+        *,
+        start_if_needed: bool = True,
     ) -> Any:
         """Send a request and await its correlated response."""
-        if self._process is None or self._process.returncode is not None:
-            if method == "initialize":
+        if not self.connected:
+            if not start_if_needed or method == "initialize":
                 raise CodexAppServerError("Codex app-server is not running")
             await self.start()
         self._request_id += 1
@@ -199,21 +243,20 @@ class CodexAppServerClient:
 
     async def notifications(self) -> AsyncIterator[dict[str, Any]]:
         """Yield notifications for one temporary subscriber."""
-        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=1000)
-        self._subscribers.add(queue)
+        queue = self.subscribe()
         try:
             while True:
                 yield await queue.get()
         finally:
-            self._subscribers.discard(queue)
+            self.unsubscribe(queue)
 
-    def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
-        """Register and return a bounded notification queue."""
-        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=1000)
+    def subscribe(self) -> _Notifications:
+        """Register and return a notification queue."""
+        queue = _Notifications()
         self._subscribers.add(queue)
         return queue
 
-    def unsubscribe(self, queue: asyncio.Queue[dict[str, Any]]) -> None:
+    def unsubscribe(self, queue: _Notifications) -> None:
         """Remove a notification queue."""
         self._subscribers.discard(queue)
 
@@ -249,6 +292,8 @@ class CodexAppServerClient:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._reader_task = self._stderr_task = None
         self._server_tasks.clear()
+        for queue in tuple(self._subscribers):
+            queue.put_nowait(CodexAppServerError("Codex app-server stopped"))
         self._subscribers.clear()
         self._fail_pending(CodexAppServerError("Codex app-server stopped"))
         self._pending.clear()
@@ -283,6 +328,8 @@ class CodexAppServerClient:
             )
         finally:
             self._fail_pending(error)
+            for queue in tuple(self._subscribers):
+                queue.put_nowait(error)
 
     async def _read_stderr(self) -> None:
         process = self._process
@@ -299,8 +346,14 @@ class CodexAppServerClient:
             if future is None or future.done():
                 return
             if "error" in message:
-                detail = message["error"].get("message", "Unknown error")
-                future.set_exception(CodexAppServerError(f"{detail}"))
+                error = message["error"]
+                detail = error.get("message", "Unknown error")
+                future.set_exception(
+                    CodexAppServerError(
+                        str(detail),
+                        rpc_code=error.get("code"),
+                    ),
+                )
             else:
                 future.set_result(message.get("result"))
             return
@@ -309,11 +362,14 @@ class CodexAppServerClient:
             self._server_tasks.add(task)
             task.add_done_callback(self._server_request_done)
             return
+        # A resume can report usage before the turn starts subscribing.
+        if message.get("method") == "thread/tokenUsage/updated":
+            params = message.get("params") or {}
+            thread, usage = params.get("threadId"), params.get("tokenUsage")
+            if isinstance(thread, str) and isinstance(usage, dict):
+                self.thread_usage[thread] = usage
         for queue in tuple(self._subscribers):
-            try:
-                queue.put_nowait(message)
-            except asyncio.QueueFull:
-                logger.warning("Dropped Codex notification for slow client")
+            queue.put_nowait(message)
 
     def _server_request_done(self, task):
         self._server_tasks.discard(task)

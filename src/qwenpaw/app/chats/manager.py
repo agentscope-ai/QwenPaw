@@ -595,6 +595,71 @@ class ChatManager:  # pylint: disable=too-many-public-methods
             await self._repo.upsert_chat(updated)
             return updated
 
+    async def set_session_backend(
+        self,
+        chat_id: str,
+        backend: str | None,
+        *,
+        preferences=None,
+        draft_settings=None,
+        approval_mode=...,
+        preferences_only=False,
+        if_unset=False,
+    ):
+        """Persist this chat's routing override without changing other settings."""
+        async with self._lock:
+            existing = await self._repo.get_chat(chat_id)
+            if existing is None:
+                return None
+            meta = dict(existing.meta or {})
+            runtime = dict(meta.get("runtime_context") or {})
+            by_backend = {
+                name: dict(values)
+                for name, values in (
+                    runtime.get("harness_settings") or {}
+                ).items()
+            }
+            if if_unset and (
+                runtime.get("backend")
+                or runtime.get("backend_initialized")
+                or by_backend
+            ):
+                return existing
+            if not preferences_only:
+                runtime.update(backend=backend, backend_initialized=True)
+            if approval_mode is not ...:
+                # A chat has one permission choice, even across providers.
+                runtime["harness_approval"] = approval_mode
+                for values in by_backend.values():
+                    values.pop("approval_preset", None)
+            updates = dict(draft_settings or {})
+            if backend and preferences:
+                updates[backend] = preferences
+            for name, changes in updates.items():
+                by_backend.setdefault(name, {}).update(changes)
+            runtime["harness_settings"] = {
+                name: chosen
+                for name, values in by_backend.items()
+                if (
+                    chosen := {
+                        k: v for k, v in values.items() if v is not None
+                    }
+                )
+            }
+            # A cleared choice is removed, not stored as an empty one.
+            for key in ("backend", "harness_approval", "harness_settings"):
+                if not runtime.get(key):
+                    runtime.pop(key, None)
+            meta["runtime_context"] = runtime
+            updated = existing.model_copy(
+                update={
+                    "meta": meta,
+                    "updated_at": datetime.now(timezone.utc),
+                },
+            )
+            await self._repo.upsert_chat(updated)
+            return updated
+
     async def set_session_model(self, chat_id: str, model: dict | None):
         """Persist a model override without changing agent defaults."""
         async with self._lock:

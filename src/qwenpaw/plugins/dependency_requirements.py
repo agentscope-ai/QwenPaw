@@ -49,10 +49,37 @@ def resolve_optional_dependencies(groups, requires) -> tuple[str, ...]:
 
 def host_requirements(manifest) -> tuple[str, ...]:
     """Select packages for declared host contributions during installation."""
+    groups = manifest.registration_dependency_groups
+    if (
+        manifest.id == "qwenpaw-harness-codex"
+        and "codex_cli" in manifest.optional_dependencies
+    ):
+        from .harness_migration import needs_codex_cli
+
+        if needs_codex_cli():
+            groups = (*groups, "codex_cli")
     return resolve_optional_dependencies(
         manifest.optional_dependencies,
-        manifest.registration_dependency_groups,
+        groups,
     )
+
+
+def harness_runtime_notice(loader, source_path):
+    """Review the extracted manifest without loading the incoming plugin."""
+    from packaging.requirements import Requirement
+
+    from .dependency_gate import is_requirement_satisfied
+
+    _, manifest = loader.read_source_manifest(source_path)
+    if manifest.id == "qwenpaw-harness-codex":
+        for value in host_requirements(manifest):
+            requirement = Requirement(value)
+            if (
+                requirement.name == "openai-codex"
+                and not is_requirement_satisfied(requirement)
+            ):
+                return "codex"
+    return None
 
 
 @contextmanager

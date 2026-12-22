@@ -33,9 +33,6 @@
 .harness-settings .helpIcon:hover {
   color: var(--abf-accent);
 }
-.harness-settings .detectLabel {
-  margin-left: 2px;
-}
 .harness-settings .binaryStatus {
   display: flex;
   min-width: 0;
@@ -203,15 +200,6 @@
 .harness-settings .accountAction {
   flex: 0 0 auto;
 }
-.harness-settings .providerHint {
-  margin: 0 0 12px;
-  color: var(--abf-text-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-
-
-
 .harness-settings .binaryField > .ant-input-affix-wrapper {
   width: 100%;
 }
@@ -254,8 +242,12 @@
     margin-left: auto;
   }
 }
-@media (max-width: 420px) {
-  .harness-settings .detectLabel {
-    display: none;
-  }
+
+.harness-settings .runtimeDetails {
+  margin-top: 1rem;
+}
+.harness-settings .runtimeDetails > summary {
+  cursor: pointer;
+  padding-block: .5rem;
+  font-weight: 600;
 }

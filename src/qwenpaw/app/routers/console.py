@@ -44,6 +44,12 @@ from ...utils.logging import LOG_FILE_PATH, sanitize_log_value
 from ..agent_context import get_agent_for_request
 from ..approvals.display import approval_display_fields
 from ..chats.models import ChatUpdate
+from ..chats.transcript_recorder import (
+    regeneration_target_ids,
+    submission_turn_id,
+)
+from ...runtime.console_turn_state import REGENERATE_FROM
+from ...constant import QWENPAW_CLIENT_MESSAGE_ID_KEY
 from ..chats.title_generator import generate_and_update_title
 from ..replay_snapshot import ReplayPrefix
 from ..task_tracker import REPLAY_END_SSE, RunUnavailableError
@@ -563,7 +569,11 @@ async def _persist_pending_model_settings(workspace, chat, request_context):
             selected = ModelSlotConfig.model_validate(pending_model)
         except ValueError as exc:
             raise HTTPException(422, f"Invalid session model") from exc
-        view = await thinking_view(workspace, model_override=selected)
+        view = await thinking_view(
+            workspace,
+            model_override=selected,
+            chat=chat,
+        )
         if view[f"model"] is None:
             raise HTTPException(422, f"Model provider is unavailable")
         chat = await workspace.chat_manager.set_session_model(
@@ -583,6 +593,7 @@ async def _persist_pending_model_settings(workspace, chat, request_context):
             workspace,
             preference,
             session_model(chat.meta),
+            chat=chat,
         )
         if preference.level != f"inherit" and view[f"reason"] is not None:
             raise HTTPException(422, f"Invalid session thinking setting")
@@ -776,6 +787,55 @@ def _extract_session_and_payload(request_data: Union[AgentRequest, dict]):
     return native_payload
 
 
+async def _check_previous_submission(workspace, chat, payload) -> None:
+    context = payload["meta"].get("request_context") or {}
+    metadata = payload.get("message_metadata") or {}
+    turn_id = submission_turn_id(
+        context,
+        metadata.get(QWENPAW_CLIENT_MESSAGE_ID_KEY),
+    )
+    target = context.get(REGENERATE_FROM)
+    if (not turn_id and not target) or workspace.transcript_store is None:
+        return
+    identity = dict(
+        session_id=chat.session_id,
+        user_id=chat.user_id,
+        channel=chat.channel,
+    )
+    if target:
+        await workspace.session.ensure_legacy_migrated(**identity)
+    status = None
+    if turn_id:
+        status = await run_sync_io(
+            workspace.transcript_store.delivery_status,
+            **identity,
+            turn_id=turn_id,
+        )
+    if status:
+        messages = {
+            "unknown": "Delivery is unconfirmed. Check the tool result before starting a new request.",
+            "in_progress": "This submission is already in progress.",
+            "completed": "This submission has already completed.",
+            "not_sent": "This submission stopped before dispatch. You can regenerate it from the chat.",
+        }
+        raise HTTPException(
+            409,
+            detail={
+                "code": "harness_delivery_" + status,
+                "message": messages[status],
+            },
+        )
+    if target and not await run_sync_io(
+        workspace.transcript_store.find_turn_for_message,
+        **identity,
+        **regeneration_target_ids(target),
+    ):
+        raise HTTPException(
+            409,
+            "The regeneration target is no longer the last turn",
+        )
+
+
 def _is_reconnect_request(request_data: Union[AgentRequest, dict]) -> bool:
     """Return whether the chat request asks to attach to a running stream.
 
@@ -935,6 +995,58 @@ async def post_console_chat(
             # history. Returning a JSON null here left the chat blank.
             return _empty_sse_response()
     else:
+        from ..chats.api import (
+            SessionBackendUpdate,
+            check_harness_admission,
+            check_harness_selection,
+            save_session_backend,
+        )
+
+        await _check_previous_submission(workspace, chat, native_payload)
+        request_context = native_payload["meta"].get("request_context") or {}
+        pending_backend = request_context.pop("session_backend", None)
+        runtime = chat.meta.get("runtime_context") or {}
+        if pending_backend is not None and not (
+            runtime.get("backend") or runtime.get("backend_initialized")
+        ):
+            try:
+                choice = SessionBackendUpdate.model_validate(pending_backend)
+            except ValueError as exc:
+                raise HTTPException(
+                    422,
+                    "Invalid session backend selection",
+                ) from exc
+            chat = await save_session_backend(
+                workspace,
+                chat,
+                choice,
+                if_unset=True,
+            )
+        # Console previews a normal send before releasing the draft. Recheck
+        # selection, permissions and the persisted binding here. prepare_turn
+        # always verifies the actual account and branch before dispatch. Other
+        # callers, commands and regeneration may skip that normal resume path.
+        expected = request_context.get("expected_session_backend")
+        admission = await check_harness_admission(
+            workspace,
+            chat,
+            expected=expected,
+            expected_approval=request_context.get("expected_approval"),
+            verify_live=(
+                not expected
+                or not first_text
+                or first_text.lstrip().startswith("/")
+                or bool(request_context.get(REGENERATE_FROM))
+            ),
+        )
+        if admission["issue"]:
+            raise HTTPException(409, detail=admission["issue"])
+        if admission.get("effective_approval"):
+            # A narrower decision at admission becomes the limit for this
+            # dispatch, even if settings change again before registration.
+            request_context["expected_approval"] = admission[
+                "effective_approval"
+            ]
         # The web UI allocates a Chat UUID before its first message. Give
         # that explicit placeholder the same first-turn naming behavior as
         # get_or_create_chat, without overwriting a user's renamed Chat.
@@ -959,6 +1071,21 @@ async def post_console_chat(
         # ContextVarsSetupHook (from the chat meta persisted above);
         # the router no longer pre-resolves or injects them.
 
+        async def can_start():
+            if not await workspace.chat_manager.can_start_run(chat.id):
+                return False
+            if "expected_approval" in request_context:
+                current = await workspace.chat_manager.get_chat(chat.id)
+                if current is None:
+                    return False
+                await check_harness_selection(
+                    workspace,
+                    current,
+                    expected=request_context.get("expected_session_backend"),
+                    expected_approval=request_context["expected_approval"],
+                )
+            return True
+
         try:
             queue, is_new_run = await tracker.attach_or_start(
                 chat.id,
@@ -966,9 +1093,7 @@ async def post_console_chat(
                 console_channel.stream_one,
                 owner=workspace,
                 on_finished=workspace.chat_manager.mark_chat_finished,
-                can_start=lambda: workspace.chat_manager.can_start_run(
-                    chat.id,
-                ),
+                can_start=can_start,
                 preempt_notification=True,
             )
         except RunUnavailableError as exc:
@@ -1648,6 +1773,7 @@ async def post_console_chat_task(
         name=name,
         **_chat_registration_fields(native_payload),
     )
+    await _check_previous_submission(workspace, chat, native_payload)
     chat = await _persist_pending_project_dirs(
         workspace,
         chat,

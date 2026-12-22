@@ -42,6 +42,31 @@ def _spec(
     )
 
 
+async def test_first_turn_validates_model_for_selected_harness(monkeypatch):
+    settings = {"codex": {"model": "agent-model"}}
+    config = SimpleNamespace(
+        backend="qwenpaw", other_backend_settings=settings
+    )
+    monkeypatch.setattr(
+        "qwenpaw.config.config.load_agent_config_async",
+        AsyncMock(return_value=config),
+    )
+    model = SimpleNamespace(id="chat-model", reasoning_efforts=("low",))
+    supported = SimpleNamespace(model_selection=True, reasoning_effort=True)
+    runtime = SimpleNamespace(
+        require_session_handoff=lambda _: supported,
+        call=AsyncMock(return_value=[model]),
+    )
+    preferences = {"model": "chat-model", "reasoning_effort": "low"}
+    catalog = await chats_api._backend_preference_catalog(
+        SimpleNamespace(agent_id="agent-x", backend_runtime=runtime),
+        "codex",
+        preferences,
+    )
+    chats_api._check_preferred_model(catalog, preferences)
+    assert catalog[1] == "agent-model"
+
+
 def _mgr(**overrides) -> SimpleNamespace:
     """ChatManager stand-in exposing only what the routes await.
 
