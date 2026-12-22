@@ -51,6 +51,8 @@ export function RerankerModelCenter() {
   // only come from a completed probe of the current service.
   const verifiedReranker =
     testedReranker && testedReranker.verifiedAt > 0 ? testedReranker : null;
+  const savedPrecision = latestPrecision(history);
+  const savedRollingPrecision = rollingPrecision(history);
 
   const savedConfigKey =
     persistedRerankerConfig?.agentId === agentId
@@ -224,82 +226,65 @@ export function RerankerModelCenter() {
             <Target size={14} aria-hidden="true" />
             {t("agentConfig.rerankerPrecisionLabel")}
           </span>
-          {verifiedReranker && testedRerankerIsCurrent ? (
+          {savedPrecision !== null ? (
             <>
-              {verifiedReranker.precision !== null ? (
-                <>
-                  <strong className={styles.embeddingStatusValueVerified}>
-                    {verifiedReranker.correctCount}/{verifiedReranker.total} ={" "}
-                    {Math.round(verifiedReranker.precision * 100)}%
-                  </strong>
-                  {verifiedReranker.incompleteCount ? (
-                    <small>
-                      {t("agentConfig.rerankerPrecisionIncomplete", {
-                        count: verifiedReranker.incompleteCount,
-                      })}
-                    </small>
-                  ) : null}
-                  {history.some((entry) => entry.precision !== null) && (
-                    <small>
-                      {t("agentConfig.rerankerPrecisionRolling", {
-                        avg: Math.round(rollingPrecision(history) * 100),
-                      })}
-                    </small>
-                  )}
-                </>
-              ) : (
-                <>
-                  <strong>—</strong>
-                  <small>
-                    {t(
-                      history.length > 0
-                        ? "agentConfig.rerankerPrecisionHistoryOnly"
-                        : "agentConfig.rerankerPrecisionHint",
-                    )}
-                  </small>
-                  {verifiedReranker.incompleteCount ? (
-                    <small>
-                      {t("agentConfig.rerankerPrecisionIncomplete", {
-                        count: verifiedReranker.incompleteCount,
-                      })}
-                    </small>
-                  ) : null}
-                </>
+              <strong className={styles.embeddingStatusValueVerified}>
+                {latestPrecision(history) !== null
+                  ? `${Math.round(latestPrecision(history)! * 100)}%`
+                  : "—"}
+              </strong>
+              {savedRollingPrecision !== null && (
+                <small>
+                  {t("agentConfig.rerankerPrecisionRolling", {
+                    avg: Math.round(savedRollingPrecision * 100),
+                  })}
+                </small>
               )}
-              <PrecisionSparkline history={history} />
-            </>
-          ) : history.length > 0 || historyError ? (
-            <>
-              <strong>—</strong>
-              <small>
-                {historyError ?? t("agentConfig.rerankerPrecisionHistoryOnly")}
-              </small>
-              <PrecisionSparkline history={history} />
             </>
           ) : (
             <>
               <strong>—</strong>
-              <small>{t("agentConfig.rerankerPrecisionHint")}</small>
+              <small>
+                {historyError ?? t("agentConfig.rerankerPrecisionHint")}
+              </small>
             </>
           )}
+          {verifiedReranker && testedRerankerIsCurrent ? (
+            <small>
+              {verifiedReranker.correctCount}/{verifiedReranker.total}
+            </small>
+          ) : null}
+          <PrecisionSparkline history={history} />
         </div>
       </div>
     </section>
   );
 }
 
-function rollingPrecision(history: RerankerHistoryRecord[]): number {
+function finitePrecision(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function rollingPrecision(history: RerankerHistoryRecord[]): number | null {
   const values = history
-    .map((entry) => entry.precision)
+    .map((entry) => finitePrecision(entry.precision))
     .filter((value): value is number => value !== null);
-  if (values.length === 0) return 0;
+  if (values.length === 0) return null;
   const recent = values.slice(-10);
   return recent.reduce((sum, value) => sum + value, 0) / recent.length;
 }
 
+function latestPrecision(history: RerankerHistoryRecord[]): number | null {
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const value = finitePrecision(history[index].precision);
+    if (value !== null) return value;
+  }
+  return null;
+}
+
 function PrecisionSparkline({ history }: { history: RerankerHistoryRecord[] }) {
   const values = history
-    .map((entry) => entry.precision)
+    .map((entry) => finitePrecision(entry.precision))
     .filter((value): value is number => value !== null);
   if (values.length < 2) return null;
   const width = 120;

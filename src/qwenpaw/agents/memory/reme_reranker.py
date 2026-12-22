@@ -13,7 +13,9 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+import httpcore
 import httpx
+from httpx._transports.default import map_httpcore_exceptions
 from httpx._utils import URLPattern, get_environment_proxies
 
 from ...config.config import (
@@ -38,6 +40,65 @@ def normalize_reranker_base_url(base_url: str) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, ""))
 
 
+def validate_reranker_base_url(base_url: str) -> str:
+    """Validate URL syntax without resolving or contacting the service."""
+    try:
+        base = normalize_reranker_base_url(base_url)
+        parsed = urlsplit(base)
+        parsed.port
+    except (UnicodeError, ValueError) as exc:
+        raise ValueError("Reranker base URL is invalid") from exc
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Reranker base URL must use HTTP or HTTPS")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("Reranker base URL must not contain credentials")
+    return base
+
+
+def is_reranker_configured(config: RerankerConfig) -> bool:
+    """Whether the runtime service fields are populated and enabled."""
+    return bool(
+        config.enabled
+        and config.base_url.strip()
+        and config.model_name.strip()
+        and config.api_key.strip()
+    )
+
+
+def _reranker_payload(
+    config: RerankerConfig, query: str, documents: list[str],
+) -> dict[str, Any]:
+    return {
+        "model": normalize_reranker_model_name(config.model_name),
+        "query": query,
+        "documents": documents,
+    }
+
+
+def _reranker_headers(config: RerankerConfig) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {config.api_key}",
+        "Content-Type": "application/json",
+    }
+
+
+def _reranker_results(data: Any, n_docs: int) -> list[dict[str, Any]]:
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list) or not results:
+        raise ValueError("Reranker service returned an unexpected response format")
+    indices = [item.get("index") if isinstance(item, dict) else None for item in results]
+    if (
+        any(not isinstance(index, int) or isinstance(index, bool) for index in indices)
+        or sorted(indices) != list(range(n_docs))
+    ):
+        raise ValueError("Reranker service returned invalid document indices")
+    for item in results:
+        score = item.get("relevance_score")
+        if isinstance(score, (int, float)) and not math.isfinite(score):
+            raise ValueError("Reranker service returned non-finite relevance scores")
+    return results
+
+
 def reranker_endpoint_url(base_url: str) -> str:
     """Build the endpoint URL shared by runtime requests and probes."""
     parsed = urlsplit(normalize_reranker_base_url(base_url))
@@ -59,12 +120,8 @@ async def load_reranker_config(agent_id: str) -> RerankerConfig | None:
             "reranker_config",
             None,
         )
-        if (
-            config is not None
-            and config.enabled
-            and config.model_name
-            and config.api_key.strip()
-        ):
+        if config is not None and is_reranker_configured(config):
+            validate_reranker_base_url(config.base_url)
             return config
     except Exception:
         logger.warning("[rerank] failed to load config", exc_info=True)
@@ -90,30 +147,25 @@ async def call_reranker_api(
     if not model_name:
         logger.warning("[rerank] model_name not configured")
         return None
-    url = reranker_endpoint_url(config.base_url)
-    payload = {
-        "model": model_name,
-        "query": query,
-        "documents": documents,
-    }
+    try:
+        url = reranker_endpoint_url(
+            validate_reranker_base_url(config.base_url),
+        )
+    except ValueError as exc:
+        logger.warning("[rerank] invalid base_url: %s", exc)
+        return None
     try:
         async with httpx.AsyncClient(timeout=config.timeout) as client:
             response = await client.post(
                 url,
-                headers={
-                    "Authorization": f"Bearer {config.api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
+                headers=_reranker_headers(config),
+                json=_reranker_payload(config, query, documents),
             )
             response.raise_for_status()
             data = response.json()
-        if "results" not in data:
-            logger.warning("[rerank] unexpected response format: %s", data)
-            return None
         scored = [
             (item["index"], item.get("relevance_score", 0.0))
-            for item in data["results"]
+            for item in _reranker_results(data, len(documents))
         ]
         scored.sort(key=lambda item: item[1], reverse=True)
         ordered = [index for index, _score in scored]
@@ -287,12 +339,13 @@ def _extract_scores(
 
 @dataclass(frozen=True)
 class _ResolvedTarget:
-    """A validated probe target, pinned to one resolved address."""
+    """A validated probe target, pinned to resolved addresses."""
 
     request_url: str
     host_header: str
     sni_hostname: str
     secure: bool
+    address: str
 
 
 async def _validate_reranker_base_url(
@@ -314,24 +367,16 @@ async def _validate_reranker_base_url(
     caller the server already treats as trusted can probe a local endpoint —
     there is no extra configuration switch.
 
-    The returned targets pin the request to one of the validated addresses
-    (with ``Host`` header and TLS SNI preserved), so a hostname cannot
-    re-resolve to a different address between validation and the request.
-    One target is returned per validated address, letting the probe fall back
-    when a dual-stack hostname has only one family listening.
+    The returned targets keep the configured hostname in the request URL, Host
+    header and TLS SNI while carrying the validated address separately for the
+    transport. One target is returned per validated address so the probe can
+    fall back when a dual-stack hostname has only one family listening.
     """
-    base = normalize_reranker_base_url(base_url)
-    if not base:
+    if not base_url.strip():
         raise ValueError("Reranker base URL is required")
-    try:
-        parsed = urlsplit(base)
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    except (UnicodeError, ValueError) as exc:
-        raise ValueError("Reranker base URL is invalid") from exc
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError("Reranker base URL must use HTTP or HTTPS")
-    if parsed.username is not None or parsed.password is not None:
-        raise ValueError("Reranker base URL must not contain credentials")
+    base = validate_reranker_base_url(base_url)
+    parsed = urlsplit(base)
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
 
     host = parsed.hostname.rstrip(".")
     if host.lower() == "localhost" and not allow_private:
@@ -398,28 +443,110 @@ async def _validate_reranker_base_url(
     request_query = urlsplit(reranker_endpoint_url(base)).query
     targets: list[_ResolvedTarget] = []
     for value in addresses:
-        address = ipaddress.ip_address(value)
-        if address.version == 6:
-            netloc = f"[{value}]"
-        else:
-            netloc = value
-        if parsed.port is not None:
-            netloc = f"{netloc}:{parsed.port}"
         targets.append(
             _ResolvedTarget(
                 request_url=urlunsplit(
-                    (parsed.scheme, netloc, request_path, request_query, ""),
+                    (parsed.scheme, parsed.netloc, request_path, request_query, ""),
                 ),
-                # Credentials were rejected above, so netloc is host[:port].
                 host_header=parsed.netloc,
                 sni_hostname=sni_hostname,
                 secure=parsed.scheme == "https",
+                address=value,
             ),
         )
     return targets
 
 
-def _probe_transport(base_url: str) -> httpx.AsyncHTTPTransport:
+class _PinnedAsyncNetworkBackend(httpcore.AsyncNetworkBackend):
+    def __init__(self, address: str, proxy: httpcore.Proxy | None):
+        from httpcore._backends.auto import AutoBackend
+
+        self._backend = AutoBackend()
+        self._address = address
+        self._proxy_host = (
+            proxy.url.host.decode("ascii") if proxy is not None else None
+        )
+        self._proxy_port = proxy.url.port if proxy is not None else None
+
+    async def connect_tcp(self, host, port, **kwargs):
+        if host == self._proxy_host and port == self._proxy_port:
+            return await self._backend.connect_tcp(host, port, **kwargs)
+        return await self._backend.connect_tcp(
+            self._address,
+            port,
+            **kwargs,
+        )
+
+    async def connect_unix_socket(self, path, **kwargs):
+        return await self._backend.connect_unix_socket(path, **kwargs)
+
+    async def sleep(self, seconds):
+        return await self._backend.sleep(seconds)
+
+
+class _PinnedAsyncHTTPTransport(httpx.AsyncBaseTransport):
+    def __init__(self, *, address: str, proxy: str | None):
+        from httpx._config import create_ssl_context
+
+        proxy_model = httpx.Proxy(url=proxy) if proxy else None
+        network_backend = _PinnedAsyncNetworkBackend(address, proxy_model)
+        ssl_context = create_ssl_context(trust_env=True)
+        if proxy_model is None:
+            self._pool = httpcore.AsyncConnectionPool(
+                ssl_context=ssl_context,
+                network_backend=network_backend,
+            )
+        else:
+            self._pool = httpcore.AsyncHTTPProxy(
+                proxy_url=httpcore.URL(
+                    scheme=proxy_model.url.raw_scheme,
+                    host=proxy_model.url.raw_host,
+                    port=proxy_model.url.port,
+                    target=proxy_model.url.raw_path,
+                ),
+                proxy_auth=proxy_model.raw_auth,
+                proxy_headers=proxy_model.headers.raw,
+                ssl_context=ssl_context,
+                proxy_ssl_context=proxy_model.ssl_context,
+                network_backend=network_backend,
+            )
+
+    async def handle_async_request(self, request):
+        core_request = httpcore.Request(
+            method=request.method,
+            url=httpcore.URL(
+                scheme=request.url.raw_scheme,
+                host=request.url.raw_host,
+                port=request.url.port,
+                target=request.url.raw_path,
+            ),
+            headers=request.headers.raw,
+            content=request.stream,
+            extensions=request.extensions,
+        )
+        try:
+            with map_httpcore_exceptions():
+                response = await self._pool.handle_async_request(core_request)
+                body = await response.aread()
+        finally:
+            if "response" in locals():
+                await response.aclose()
+        return httpx.Response(
+            status_code=response.status,
+            headers=response.headers,
+            content=body,
+            request=request,
+        )
+
+    async def aclose(self):
+        await self._pool.aclose()
+
+
+def _probe_transport(
+    base_url: str,
+    *,
+    pinned_address: str | None = None,
+) -> httpx.AsyncBaseTransport:
     origin = httpx.URL(base_url.strip())
     proxy = None
     for pattern, candidate in sorted(
@@ -429,9 +556,11 @@ def _probe_transport(base_url: str) -> httpx.AsyncHTTPTransport:
         if pattern.matches(origin):
             proxy = candidate
             break
-    # An explicit transport prevents reselecting environment proxies using the
-    # pinned IP, while retaining HTTPX's environment-based TLS configuration.
-    return httpx.AsyncHTTPTransport(proxy=proxy)
+    parsed = urlsplit(base_url.strip())
+    return _PinnedAsyncHTTPTransport(
+        address=pinned_address or parsed.hostname,
+        proxy=proxy,
+    )
 
 
 async def test_reranker_model(
@@ -464,18 +593,18 @@ async def test_reranker_model(
             if not config.api_key or not config.api_key.strip():
                 raise ValueError("Reranker API key is not configured")
 
-            async with httpx.AsyncClient(
-                timeout=timeout,
-                transport=_probe_transport(config.base_url),
-            ) as client:
-
-                async def _probe(target: _ResolvedTarget) -> None:
-                    nonlocal correct_count
+            async def _probe(target: _ResolvedTarget) -> None:
+                nonlocal correct_count
+                transport = _probe_transport(
+                    config.base_url,
+                    pinned_address=target.address,
+                )
+                async with httpx.AsyncClient(
+                    timeout=timeout,
+                    transport=transport,
+                ) as client:
                     headers = {
-                        "Authorization": f"Bearer {config.api_key}",
-                        "Content-Type": "application/json",
-                        # The request dials the validated address; the Host
-                        # header and TLS SNI keep the configured origin.
+                        **_reranker_headers(config),
                         "Host": target.host_header,
                     }
                     extensions = (
@@ -484,11 +613,7 @@ async def test_reranker_model(
                         else None
                     )
                     for query, documents, expected_index in _TEST_SUITE:
-                        payload = {
-                            "model": config.model_name.strip(),
-                            "query": query,
-                            "documents": documents,
-                        }
+                        payload = _reranker_payload(config, query, documents)
                         # codeql[py/partial-ssrf] pinned to a validated address
                         response = await client.post(
                             target.request_url,
@@ -498,41 +623,7 @@ async def test_reranker_model(
                         )
                         response.raise_for_status()
                         data = response.json()
-                        results = (
-                            data.get("results")
-                            if isinstance(data, dict)
-                            else None
-                        )
-                        if not isinstance(results, list) or not results:
-                            raise RuntimeError(
-                                "Reranker service returned an unexpected "
-                                "response format",
-                            )
-                        indices: list[int] = []
-                        for item in results:
-                            if not isinstance(item, dict):
-                                raise RuntimeError(
-                                    "Reranker service returned invalid "
-                                    "document indices",
-                                )
-                            index = item.get("index")
-                            if not isinstance(index, int) or isinstance(
-                                index,
-                                bool,
-                            ):
-                                raise RuntimeError(
-                                    "Reranker service returned invalid "
-                                    "document indices",
-                                )
-                            indices.append(index)
-                        # Same index contract as the runtime path: every
-                        # document exactly once. Duplicate indices must not be
-                        # scored as if they were distinct rankings.
-                        if sorted(indices) != list(range(len(documents))):
-                            raise RuntimeError(
-                                "Reranker service returned invalid document "
-                                "indices",
-                            )
+                        results = _reranker_results(data, len(documents))
                         scores, correct = _extract_scores(
                             results,
                             len(documents),
@@ -548,23 +639,21 @@ async def test_reranker_model(
                         if correct is True:
                             correct_count += 1
 
-                # A dual-stack hostname may resolve to a family the service
-                # does not listen on (commonly ::1 for an IPv4-only service).
-                # Retry the next validated address on connection failures,
-                # all within the same suite deadline.
-                last_connect_error: Exception | None = None
-                for target in targets:
-                    try:
-                        await _probe(target)
-                        break
-                    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-                        last_connect_error = exc
-                        cases.clear()
-                        correct_count = 0
-                else:
-                    raise last_connect_error or RuntimeError(
-                        "Reranker service connection failed",
-                    )
+            # A dual-stack hostname may resolve to a family the service does
+            # not listen on. Retry each validated address within the deadline.
+            last_connect_error: Exception | None = None
+            for target in targets:
+                try:
+                    await _probe(target)
+                    break
+                except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                    last_connect_error = exc
+                    cases.clear()
+                    correct_count = 0
+            else:
+                raise last_connect_error or RuntimeError(
+                    "Reranker service connection failed",
+                )
 
         incomplete_count = sum(1 for case in cases if case.correct is None)
         total = len(cases)

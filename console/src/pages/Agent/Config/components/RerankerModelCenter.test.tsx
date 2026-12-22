@@ -159,18 +159,11 @@ describe("RerankerModelCenter verification status", () => {
     expect(screen.queryByText("agentConfig.rerankerVerified")).toBeNull();
   });
 
-  it("shows history-only precision but not Verified when history exists", async () => {
+  it("shows saved precision without a current-session verification", async () => {
     mockHistory([historyRecord]);
-
     renderWithProviders(<Harness />);
-
-    await waitFor(() =>
-      expect(
-        screen.queryByText("agentConfig.rerankerPrecisionHistoryOnly"),
-      ).not.toBeNull(),
-    );
+    await waitFor(() => expect(screen.getByText("80%")).not.toBeNull());
     expect(screen.queryByText("agentConfig.rerankerVerified")).toBeNull();
-    expect(screen.queryByText("agentConfig.rerankerPrecisionHint")).toBeNull();
   });
 
   it("renders Verified for a completed probe of the current service", async () => {
@@ -238,11 +231,7 @@ describe("RerankerModelCenter verification status", () => {
       ],
     ).toBeUndefined();
     rerender(<Harness config={enabledConfig} />);
-    await waitFor(() =>
-      expect(
-        screen.queryByText("agentConfig.rerankerPrecisionHistoryOnly"),
-      ).not.toBeNull(),
-    );
+    await waitFor(() => expect(screen.getByText("80%")).not.toBeNull());
   });
 
   it.each(["", "   "])(
@@ -397,11 +386,7 @@ describe("RerankerModelCenter manual request identity", () => {
     mockHistory([historyRecord, secondRecord]);
 
     const { rerender, container } = renderWithProviders(<Harness />);
-    await waitFor(() =>
-      expect(
-        screen.queryByText("agentConfig.rerankerPrecisionHistoryOnly"),
-      ).not.toBeNull(),
-    );
+    await waitFor(() => expect(screen.getByText("100%")).not.toBeNull());
     expect(container.querySelector("svg polyline")).not.toBeNull();
 
     rerender(<Harness config={{ ...enabledConfig, model_name: "model-b" }} />);
@@ -435,19 +420,13 @@ describe("RerankerModelCenter manual request identity", () => {
     });
 
     const { container } = renderWithProviders(<Harness />);
-    await waitFor(() =>
-      expect(
-        screen.queryByText("agentConfig.rerankerPrecisionHistoryOnly"),
-      ).not.toBeNull(),
-    );
+    await waitFor(() => expect(screen.getByText("100%")).not.toBeNull());
     expect(container.querySelector("svg polyline")).not.toBeNull();
 
     await clickTest();
 
     await waitFor(() => expect(modalMocks.error).toHaveBeenCalledTimes(1));
-    expect(
-      screen.queryByText("agentConfig.rerankerPrecisionHistoryOnly"),
-    ).not.toBeNull();
+    expect(screen.getByText("100%")).not.toBeNull();
     expect(container.querySelector("svg polyline")).not.toBeNull();
   });
 

@@ -32,7 +32,7 @@ function canonicalTimeout(timeout: unknown): string {
 export function getRerankerConfigKey(config?: Partial<RerankerConfig>): string {
   if (!config) return "";
   return JSON.stringify([
-    config.base_url?.trim().replace(/\/+$/, "") || "",
+    config.base_url?.trim() || "",
     config.api_key || "",
     config.model_name?.trim() || "",
     canonicalTimeout(config.timeout),

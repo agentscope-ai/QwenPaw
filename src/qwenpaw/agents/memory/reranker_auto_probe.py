@@ -40,11 +40,6 @@ class RerankerProbeOutcome:
     history_error: str | None = None
 
 
-def clear_attempt_timestamps() -> None:
-    """Clear recorded scheduled-attempt timestamps (used in tests)."""
-    _LAST_ATTEMPT_TS.clear()
-
-
 def _format_history_error(exc: Exception, *, api_key: str = "") -> str:
     # Prefer OSError.strerror so server filesystem paths are not exposed to
     # HTTP clients while still surfacing why storage failed.
@@ -83,10 +78,13 @@ async def probe_and_record(
         reranker,
         allow_private=allow_private,
     )
-    fingerprint = service_fingerprint(reranker)
+    try:
+        fingerprint = service_fingerprint(reranker)
+    except ValueError:
+        fingerprint = ""
     history: list[RerankerHistoryRecord] | None = None
     history_error: str | None = None
-    if result.success:
+    if result.success and fingerprint:
         try:
             history = await append_record_async(
                 fingerprint,
@@ -134,7 +132,10 @@ async def probe_agent_reranker_if_due(
     if interval_hours <= 0:
         return None
 
-    fingerprint = service_fingerprint(reranker)
+    try:
+        fingerprint = service_fingerprint(reranker)
+    except ValueError:
+        return None
     current_time = time.time() if now is None else now
     history = await get_history_async(fingerprint, limit=1)
     last_history_ts = history[-1].ts / 1000.0 if history else 0.0

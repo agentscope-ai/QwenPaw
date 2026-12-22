@@ -28,9 +28,9 @@ _TEST_BASE_URL = "https://api.example.com/v1"
 
 @pytest.fixture(autouse=True)
 def _reset_attempt_timestamps() -> Iterator[None]:
-    module.clear_attempt_timestamps()
+    module._LAST_ATTEMPT_TS.clear()
     yield
-    module.clear_attempt_timestamps()
+    module._LAST_ATTEMPT_TS.clear()
 
 
 def _reranker(**overrides) -> RerankerConfig:

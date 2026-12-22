@@ -90,7 +90,7 @@ export interface ReMeLightMemoryConfig {
   auto_dream_inbox_push_enabled: boolean;
   daily_paper_inbox_push_enabled: boolean;
   auto_fin_inbox_push_enabled: boolean;
-  auto_memory_interval: number;
+  auto_memory_interval: number | null;
   auto_memory_include_images: boolean;
   auto_memory_generate_tags: boolean;
   dream_cron_enabled: boolean;

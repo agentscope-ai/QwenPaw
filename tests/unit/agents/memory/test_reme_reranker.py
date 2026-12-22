@@ -575,7 +575,7 @@ async def test_probe_pins_resolved_address_and_keeps_origin(monkeypatch):
 
     assert result.success is True
     assert result.correct_count == 5
-    assert posted[0]["url"] == "https://93.184.216.34/v1/rerank"
+    assert posted[0]["url"] == "https://reranker.example/v1/rerank"
     assert posted[0]["headers"]["Host"] == "reranker.example"
     assert posted[0]["extensions"] == {"sni_hostname": "reranker.example"}
 
@@ -601,7 +601,7 @@ async def test_probe_keeps_explicit_port_and_private_hostname(monkeypatch):
     )
 
     assert result.success is True
-    assert posted[0]["url"] == "http://10.0.0.5:8000/v1/rerank"
+    assert posted[0]["url"] == "http://reranker.lan:8000/v1/rerank"
     assert posted[0]["headers"]["Host"] == "reranker.lan:8000"
     # Plain HTTP needs no TLS SNI.
     assert posted[0]["extensions"] is None
@@ -670,8 +670,8 @@ async def test_probe_falls_back_to_next_validated_address(monkeypatch):
     assert result.success is True
     assert result.correct_count == 5
     urls = [entry["url"] for entry in posted]
-    assert urls[0] == "http://[::1]:8000/v1/rerank"
-    assert urls[1] == "http://127.0.0.1:8000/v1/rerank"
+    assert urls[0] == "http://reranker.lan:8000/v1/rerank"
+    assert urls[1] == "http://reranker.lan:8000/v1/rerank"
     assert len(urls) == 6  # one refused connect, then the five-case suite
 
 
@@ -704,6 +704,25 @@ def test_extract_scores_ignores_boolean_relevance_scores() -> None:
 
     assert scores is None
     assert correct is None
+
+
+@pytest.mark.asyncio
+async def test_probe_transport_preserves_hostname_for_connect_proxy(
+    monkeypatch,
+) -> None:
+    """The pinned transport keeps the configured origin for CONNECT TLS."""
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    transport = module._probe_transport(
+        "https://reranker.example/v1",
+        pinned_address="127.0.0.1",
+    )
+    connection = transport._pool.create_connection(
+        httpcore.Origin(b"https", b"reranker.example", 443),
+    )
+    assert connection._remote_origin.host == b"reranker.example"
+    assert transport._pool._network_backend._address == "127.0.0.1"
+    await transport.aclose()
 
 
 @pytest.mark.asyncio

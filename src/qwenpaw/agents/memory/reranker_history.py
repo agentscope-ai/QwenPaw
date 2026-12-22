@@ -27,6 +27,7 @@ from ...utils.io_utils import run_sync_io, write_json_atomic
 from .reme_reranker import (
     normalize_reranker_base_url,
     normalize_reranker_model_name,
+    validate_reranker_base_url,
 )
 
 logger = logging.getLogger(__name__)
@@ -144,7 +145,7 @@ def service_fingerprint(config: RerankerConfig) -> str:
     canonical_timeout]``, so changing any service field starts a new history
     series while the API key never appears in URLs, access logs, or disk files.
     """
-    base_url = normalize_reranker_base_url(config.base_url)
+    base_url = validate_reranker_base_url(config.base_url)
     model_name = normalize_reranker_model_name(config.model_name)
     canonical = json.dumps(
         [

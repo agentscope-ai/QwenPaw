@@ -52,8 +52,8 @@ describe("getRerankerConfigKey", () => {
     );
   });
 
-  it("ignores trailing slashes in the base URL", () => {
-    expect(getRerankerConfigKey(enabledConfig)).toBe(
+  it("keeps trailing slashes as part of the service identity", () => {
+    expect(getRerankerConfigKey(enabledConfig)).not.toBe(
       getRerankerConfigKey({
         ...enabledConfig,
         base_url: "https://api.siliconflow.cn/v1",

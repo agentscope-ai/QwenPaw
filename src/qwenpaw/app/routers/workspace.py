@@ -54,7 +54,11 @@ from ...agents.memory.embedding_model import (
     test_embedding_model,
 )
 from ...agents.memory.reranker_auto_probe import probe_and_record
-from ...agents.memory.reme_reranker import load_reranker_config
+from ...agents.memory.reme_reranker import (
+    is_reranker_configured,
+    load_reranker_config,
+    validate_reranker_base_url,
+)
 from ...agents.memory.reranker_history import (
     RerankerHistoryRecord,
     format_history_read_error,
@@ -1807,7 +1811,7 @@ def _reranker_probe_allows_private_targets(request: Request | None) -> bool:
 @router.get(
     "/reranker/history",
     response_model=RerankerHistoryResponse,
-    response_model_exclude_none=True,
+    response_model_exclude_none=False,
     summary="Get reranker verification history",
     description=(
         "Return recorded verification runs for the agent's saved reranker "
@@ -1827,12 +1831,20 @@ async def get_reranker_history(
     saved = await load_reranker_config(workspace.agent_id)
     if saved is None:
         return RerankerHistoryResponse(fingerprint="", history=[])
-    fingerprint = service_fingerprint(saved)
     snapshot = RerankerSavedConfigSnapshot(
         base_url=saved.base_url.strip(),
         model_name=saved.model_name.strip(),
         timeout=saved.timeout,
     )
+    try:
+        fingerprint = service_fingerprint(saved)
+    except ValueError as exc:
+        logger.warning("reranker history: invalid saved URL", exc_info=True)
+        return RerankerHistoryResponse(
+            fingerprint="",
+            history=[],
+            history_error=str(exc),
+        )
     try:
         history = await run_sync_io(get_history, fingerprint)
     except Exception as exc:
@@ -1853,10 +1865,35 @@ async def get_reranker_history(
     )
 
 
+def _reranker_revision(config: RerankerConfig) -> str | None:
+    if not is_reranker_configured(config):
+        return None
+    try:
+        validate_reranker_base_url(config.base_url)
+    except ValueError:
+        return None
+    return service_fingerprint(config)
+
+
+def _running_config_response(
+    agent_config: AgentProfileConfig,
+) -> AgentsRunningConfigResponse:
+    running = _mask_memory_backend_secrets(
+        agent_config.running or AgentsRunningConfig(),
+    )
+    running.approval_level = getattr(agent_config, "approval_level", "AUTO")
+    return AgentsRunningConfigResponse(
+        **running.model_dump(),
+        reranker_config_revision=_reranker_revision(
+            running.reme_light_memory_config.reranker_config,
+        ),
+    )
+
+
 @router.get(
     "/running-config",
     response_model=AgentsRunningConfigResponse,
-    response_model_exclude_none=True,
+    response_model_exclude_none=False,
     summary="Get agent running config",
     description="Get running configuration for active agent",
 )
@@ -1866,24 +1903,7 @@ async def get_agents_running_config(
     """Get agent running configuration."""
     workspace = await get_agent_for_request(request)
     agent_config = await run_sync_io(load_agent_config, workspace.agent_id)
-    source_running = agent_config.running or AgentsRunningConfig()
-    reranker = source_running.reme_light_memory_config.reranker_config
-    revision = (
-        service_fingerprint(reranker)
-        if (
-            reranker.enabled
-            and reranker.base_url.strip()
-            and reranker.model_name.strip()
-            and reranker.api_key.strip()
-        )
-        else None
-    )
-    running = _mask_memory_backend_secrets(source_running)
-    running.approval_level = getattr(agent_config, "approval_level", "AUTO")
-    return AgentsRunningConfigResponse(
-        **running.model_dump(),
-        reranker_config_revision=revision,
-    )
+    return _running_config_response(agent_config)
 
 
 def _mask_memory_backend_secrets(
@@ -2083,7 +2103,6 @@ async def _rollback_embedding_update(
 @router.put(
     "/running-config",
     response_model=AgentsRunningConfigResponse,
-    response_model_exclude_none=True,
     summary="Update agent running config",
     description="Update running configuration for active agent",
 )
@@ -2096,6 +2115,12 @@ async def put_agents_running_config(
     request: Request = None,
 ) -> AgentsRunningConfigResponse:
     """Update agent running configuration."""
+    reranker = running_config.reme_light_memory_config.reranker_config
+    if reranker.base_url.strip():
+        try:
+            validate_reranker_base_url(reranker.base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     workspace = await get_agent_for_request(request)
     memory_manager = workspace.memory_manager
     workspace_dir = getattr(workspace, "workspace_dir", ".")
@@ -2381,26 +2406,7 @@ async def put_agents_running_config(
             if not lease_handed_off:
                 selection_lease.release()
 
-    persisted_running = agent_config.running or running_config
-    persisted_reranker = (
-        persisted_running.reme_light_memory_config.reranker_config
-    )
-    revision = (
-        service_fingerprint(persisted_reranker)
-        if (
-            persisted_reranker.enabled
-            and persisted_reranker.base_url.strip()
-            and persisted_reranker.model_name.strip()
-            and persisted_reranker.api_key.strip()
-        )
-        else None
-    )
-    masked_running = _mask_memory_backend_secrets(persisted_running)
-    masked_running.approval_level = agent_config.approval_level
-    return AgentsRunningConfigResponse(
-        **masked_running.model_dump(),
-        reranker_config_revision=revision,
-    )
+    return _running_config_response(agent_config)
 
 
 @router.get(
