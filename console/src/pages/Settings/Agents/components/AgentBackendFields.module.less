@@ -585,3 +585,24 @@
 .providerCardDisabled {
   cursor: not-allowed;
 }
+
+.inspectionNote {
+  margin: 12px 0 0;
+  color: var(--abf-text-muted);
+  font-size: 12px;
+}
+.modelFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 12px;
+  margin-top: 12px;
+  :global(.ant-form-item) {
+    min-width: 0;
+    margin: 0;
+  }
+  small {
+    grid-column: 1/-1;
+    color: var(--app-text-secondary);
+    overflow-wrap: anywhere;
+  }
+}

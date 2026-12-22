@@ -14,6 +14,7 @@ packages = find_namespace_packages(
     "src",
     exclude=["qwenpaw.harnesses", "qwenpaw.harnesses.*"],
 )
+packages.append("qwenpaw.plugins.bundled.optional.codex")
 for package, directory in (
     ("qwenpawmail_mcp", "packages/qwenpawmail-mcp/src/qwenpawmail_mcp"),
     ("qwenpaw.plugins.bundled.hub", "plugins/hub"),

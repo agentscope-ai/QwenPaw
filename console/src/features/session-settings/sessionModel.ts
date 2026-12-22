@@ -63,13 +63,17 @@ export function withPendingModel(
     },
   };
 }
+function nativeModelPreviewUrl(model: SessionModel | null) {
+  return `/chats/thinking-default?${new URLSearchParams({
+    harness: "qwenpaw",
+    ...model,
+  })}`;
+}
+
 export function modelViewUrl(agent: string, scope: SessionModelScope) {
   if (scope.chatId)
     return `/chats/${encodeURIComponent(scope.chatId)}/thinking`;
-  const model = readPendingModel(agent, scope.sessionId);
-  return `/chats/thinking-default${
-    model ? `?${new URLSearchParams({ ...model })}` : ""
-  }`;
+  return nativeModelPreviewUrl(readPendingModel(agent, scope.sessionId));
 }
 function activeModels(view: ThinkingView): ActiveModelsInfo {
   return {
@@ -108,10 +112,9 @@ export async function loadSessionThinkingView(
     }
     return view;
   }
-  const preview = await request<ThinkingView>(
-    `/chats/thinking-default?${new URLSearchParams({ ...pending })}`,
-    { headers: { "X-Agent-Id": agent } },
-  );
+  const preview = await request<ThinkingView>(nativeModelPreviewUrl(pending), {
+    headers: { "X-Agent-Id": agent },
+  });
   return { ...preview, model_source: "session" };
 }
 
@@ -131,12 +134,9 @@ export async function saveSessionModel(
       clearPendingModel(agent, scope.sessionId);
       return loadSessionModel(agent, scope);
     }
-    const view = await request<ThinkingView>(
-      `/chats/thinking-default?${new URLSearchParams({ ...model })}`,
-      {
-        headers: { "X-Agent-Id": agent },
-      },
-    );
+    const view = await request<ThinkingView>(nativeModelPreviewUrl(model), {
+      headers: { "X-Agent-Id": agent },
+    });
     updatePendingSettings(agent, scope.sessionId, model);
     return activeModels(view);
   }

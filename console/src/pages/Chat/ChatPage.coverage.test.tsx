@@ -19,9 +19,18 @@ import { TurnForkAction } from "./TurnForkAction";
 import { LongTextPasteInput } from "./LongTextPaste";
 import { ChatRunLifecycle } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Execution/runLifecycle";
 import sessionApi from "./sessionApi";
-import { getSenderTextareaFromTarget } from "./utils";
+import { getActiveSenderTextarea, getSenderTextareaFromTarget } from "./utils";
 import { stopBackgroundQueue } from "./backgroundQueueRegistry";
 import { chatExtensions } from "@/plugins/registry/chatExtensions";
+import { harnessRegistry } from "@/plugins/harnesses";
+import { chatApi } from "@/api/modules/chat";
+import {
+  defaultBackendView,
+  pendingBackend,
+  saveBackend,
+  startBackendDraft,
+  type SessionBackendUpdate,
+} from "@/features/session-settings/sessionBackend";
 import { useSessionFilesDrawer } from "@/stores/filesSurfaceStore";
 import { useStoppedTurnsStore } from "./stoppedTurns";
 import { sessionSwitch } from "@/stores/sessionSwitchStore";
@@ -44,6 +53,9 @@ const {
   mockSetSessionMessages,
   mockGetApiUrl,
   mockSelectedAgent,
+  mockAgentBackend,
+  mockGetChatHarness,
+  mockGetHarnessAdmission,
   mockSetSelectedAgent,
   mockGetTranscriptionProviderType,
   mockCopyText,
@@ -76,6 +88,9 @@ const {
   mockSetSessionMessages: vi.fn(),
   mockGetApiUrl: vi.fn((p: string) => `http://localhost:3000${p}`),
   mockSelectedAgent: vi.fn(() => "default"),
+  mockAgentBackend: vi.fn(() => "qwenpaw"),
+  mockGetChatHarness: vi.fn(),
+  mockGetHarnessAdmission: vi.fn(),
   mockSetSelectedAgent: vi.fn(),
   mockGetTranscriptionProviderType: vi.fn(),
   mockCopyText: vi.fn().mockResolvedValue(undefined),
@@ -109,11 +124,10 @@ function storedUser(id: string) {
 // ---------------------------------------------------------------------------
 // Module mocks
 // ---------------------------------------------------------------------------
-vi.mock("../../hooks/useAppMessage", () => ({
-  useAppMessage: () => ({
-    message: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
-  }),
-}));
+vi.mock("../../hooks/useAppMessage", () => {
+  const message = { success: vi.fn(), error: vi.fn(), warning: vi.fn() };
+  return { useAppMessage: () => ({ message }) };
+});
 
 vi.mock("../../contexts/ApprovalContext", () => ({
   useApprovalContext: () => ({
@@ -173,6 +187,7 @@ vi.mock("@agentscope-ai/chat", () => ({
     return (
       <div data-testid="chat-ui">
         {props.options?.theme?.rightHeader}
+        {props.options?.sender?.beforeUI}
         {props.options?.sender?.prefix}
         {typeof actionAffix === "function"
           ? actionAffix({ loading: false })
@@ -229,6 +244,10 @@ vi.mock("@/api/modules/chat", () => ({
     uploadFile: mockUploadFile,
     filePreviewUrl: mockFilePreviewUrl,
     getChatStatus: mockGetChatStatus,
+    getChatHarness: mockGetChatHarness,
+    getHarnessAdmission: mockGetHarnessAdmission,
+    getRegenerationInput: vi.fn(),
+    authorizeHarnessReplacement: vi.fn(),
     stopChat: vi.fn(async () => ({ stopped: true })),
     forkChat: vi.fn(),
     forkCapability: vi.fn(async () => ({ can_fork: true })),
@@ -253,7 +272,10 @@ vi.mock("@/stores/agentStore", () => {
       return mockSelectedAgent();
     },
     setSelectedAgent: mockSetSelectedAgent,
-    agents: [{ id: "default", name: "Default", backend: "qwenpaw" }],
+    refreshAgents: vi.fn(async () => {}),
+    get agents() {
+      return [{ id: "default", name: "Default", backend: mockAgentBackend() }];
+    },
     setLastChatId: vi.fn(),
     getLastChatId: vi.fn(() => null),
     removeLastChatId: vi.fn(),
@@ -453,10 +475,10 @@ vi.mock("@/stores/messageQueueStore", async (importOriginal) => {
   };
 });
 
-vi.mock("@/utils/agentBackend", () => ({
+vi.mock("@/utils/agentBackend", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/utils/agentBackend")>()),
   requiresQwenPawModel: mockRequiresQwenPawModel,
   supportsAgentAttachments: vi.fn(() => true),
-  useBackendCapabilities: vi.fn(() => undefined),
 }));
 
 vi.mock("@/plugins/registry/useChatExtensions", () => ({
@@ -526,8 +548,23 @@ vi.mock("./components/BackendApprovalToggle", () => ({
   default: () => <div data-testid="harness-approval" />,
 }));
 
-vi.mock("./components/BackendModelSelector", () => ({
-  default: () => <div data-testid="harness-model" />,
+vi.mock("./ModelSelector/SessionModelPicker", () => ({
+  SessionModelPicker: ({
+    backendChoices,
+  }: {
+    backendChoices: React.ReactElement<{ onSelect: (backend: string) => void }>;
+  }) => (
+    <div data-testid="harness-model">
+      <button
+        data-testid="select-native"
+        onClick={() => backendChoices.props.onSelect("qwenpaw")}
+      />
+      <button
+        data-testid="select-claude"
+        onClick={() => backendChoices.props.onSelect("claude-agent")}
+      />
+    </div>
+  ),
 }));
 
 vi.mock("./replayFastForward", () => ({
@@ -661,6 +698,16 @@ describe("ChatPage coverage", () => {
     mockGetSessionMessages.mockReset().mockReturnValue([]);
     mockSetSessionMessages.mockReset();
     mockSelectedAgent.mockReturnValue("default");
+    mockAgentBackend.mockReturnValue("qwenpaw");
+    mockGetChatHarness.mockResolvedValue({
+      backend_id: null,
+      settings: {},
+      effective_harness: "qwenpaw",
+    });
+    mockGetHarnessAdmission.mockResolvedValue({
+      harness: "codex",
+      issue: null,
+    });
     mockFetchActiveLoopMode.mockClear();
     mockSessionProjectDirectory.mockClear();
     mockApprovalLevelToggle.mockClear();
@@ -744,6 +791,9 @@ describe("ChatPage coverage", () => {
     stopBackgroundQueue();
     chatExtensions.__resetForTests();
     vi.clearAllMocks();
+    vi.restoreAllMocks();
+    startBackendDraft("default");
+    act(() => harnessRegistry.syncCatalog([]));
   });
 
   it.each([false, true])(
@@ -908,6 +958,80 @@ describe("ChatPage coverage", () => {
     },
   );
 
+  async function openPage(path = "/chat/test-session") {
+    renderWithProviders(<ChatPage />, { initialEntries: [path] });
+    await screen.findByTestId("chat-ui");
+    await act(async () => {});
+  }
+  const harness = (
+    id: string,
+    capabilities: Record<string, unknown> = { session_handoff: true },
+    label = id,
+  ) => ({
+    id,
+    label,
+    plugin_id: id,
+    status: "available" as const,
+    capabilities,
+    config_fields: [],
+  });
+  const setupCodex = () => {
+    queueFeature.MESSAGE_QUEUE_ENABLED = false;
+    mockRequiresQwenPawModel.mockReturnValue(false);
+    mockGetChatHarness.mockResolvedValue({
+      backend_id: "codex",
+      effective_harness: "codex",
+      effective_approval: "read-only",
+      settings: {},
+    });
+    harnessRegistry.syncCatalog([harness("codex", undefined, "Codex")]);
+  };
+  const spyConfirm = () =>
+    vi
+      .spyOn(Modal, "confirm")
+      .mockReturnValue({ destroy: vi.fn(), update: vi.fn() });
+  function mockSwitchPreview(approvals: object, plan = {}) {
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      const { source, target } = JSON.parse(String(init?.body ?? "{}"));
+      return Response.json(
+        String(url).endsWith("/chats/harness/preview")
+          ? { ...plan, expected_switch: { source, target, ...approvals } }
+          : {
+              status: "idle",
+              backend_id: "claude-agent",
+              settings: {},
+              needs_handoff: true,
+            },
+      );
+    });
+  }
+  const draft = () => pendingBackend("default", "new");
+  const saveDraft = (update: SessionBackendUpdate) =>
+    saveBackend("default", "new", null, draft() ?? defaultBackendView, update);
+  const storedReply = (id: string, turn_id: string, data = {}) => ({
+    id,
+    role: "assistant" as const,
+    cards: [
+      {
+        code: "AgentScopeRuntimeResponseCard",
+        data: { ...data, metadata: { turn_id } },
+      },
+    ],
+  });
+  const history = (
+    messages: ReturnType<typeof storedReply>[],
+    generating = false,
+  ) => ({ id: "test-session", name: "Test session", generating, messages });
+  const originalInput = {
+    message_id: "original-message",
+    client_message_id: "original",
+    content: [{ type: "text", text: "original question" }],
+  };
+  const regenerateAction = () =>
+    capturedOptions.actions.list
+      .find((item: { key: string }) => item.key === "regenerate")
+      .render({ data: {} }).props;
+
   it("does not remount the chat SDK after delayed ownership acquisition", async () => {
     vi.mocked(fetch).mockResolvedValue({
       ok: true,
@@ -944,6 +1068,36 @@ describe("ChatPage coverage", () => {
     await screen.findByTestId("chat-ui");
     await act(async () => {});
     expect(capturedOptions).toBeTruthy();
+  });
+
+  it("does not resume a regeneration while the SDK is replacing the old reply", async () => {
+    vi.mocked(chatApi.getRegenerationInput).mockResolvedValueOnce({
+      ...originalInput,
+      effective_harness: "qwenpaw",
+    });
+    const intervals = vi.spyOn(window, "setInterval");
+    await openPage();
+    const poll = intervals.mock.calls.find(
+      ([, delay]) => delay === 5000,
+    )![0] as () => void;
+    vi.mocked(fetch).mockImplementation(async () =>
+      Response.json({ status: "idle" }),
+    );
+    const refresh = vi.mocked(sessionApi.refreshSession);
+    const replace = vi.fn(async () => {
+      // No SDK Run handle is registered for handleReplace. A running
+      // transcript would still contain both the original and its replacement.
+      mockGetChatStatus.mockResolvedValue({ status: "running" });
+      refresh
+        .mockClear()
+        .mockResolvedValueOnce(history([storedReply("original", "old")]));
+      await act(async () => poll());
+      mockGetChatStatus.mockResolvedValue({ status: "idle" });
+    });
+    await act(() => regenerateAction().onRegenerate("old", replace));
+    expect(replace).toHaveBeenCalledOnce();
+    expect(mockRuntimeResume).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledOnce();
   });
 
   it("does not reconnect over a direct send awaiting response headers", async () => {
@@ -2410,6 +2564,33 @@ describe("ChatPage coverage", () => {
     }
   });
 
+  it("reconciles an external stop even when no terminal event arrived", async () => {
+    setupCodex();
+    vi.mocked(fetch).mockImplementation(async () =>
+      Response.json({ status: "idle", messages: [] }),
+    );
+    await openPage();
+    const terminal = storedReply("stopped-reply", "stopped", {
+      status: "canceled",
+      output: [],
+    });
+    vi.mocked(sessionApi.refreshSession).mockResolvedValueOnce(
+      history([terminal]),
+    );
+    await act(() =>
+      capturedOptions.api.cancel({
+        session_id: "test-session",
+        chatSessionId: "test-session",
+      }),
+    );
+    await waitFor(() =>
+      expect(mockSetSessionMessages).toHaveBeenCalledWith(
+        "test-session",
+        expect.arrayContaining([expect.objectContaining(terminal)]),
+      ),
+    );
+  });
+
   it("marks the canceled session after switching to another session", async () => {
     const { chatApi } = await import("@/api/modules/chat");
     vi.mocked(sessionApi.getRealIdForSession).mockImplementation((id) =>
@@ -2558,7 +2739,7 @@ describe("ChatPage coverage", () => {
         session_id: "test-session",
         attachments,
       });
-      expect(resolve).toBeTypeOf("function");
+      await waitFor(() => expect(resolve).toBeTypeOf("function"));
       act(() => {
         const intent = sessionSwitch.begin({
           owner: { agentId: "default", generation: 1 },
@@ -2724,6 +2905,8 @@ describe("ChatPage coverage", () => {
       );
     expect(JSON.parse(String(post?.[1]?.body)).request_context).toEqual({
       captured: "keep on wire",
+      expected_session_backend: "qwenpaw",
+      expected_approval: "inherited",
       approval_level: expect.any(String),
       session_id: "test-session",
       user_id: "test-user",
@@ -4658,18 +4841,311 @@ describe("ChatPage coverage", () => {
     expect(capturedOptions?.theme?.rightHeader).toBeTruthy();
   });
 
-  // ── actions config ─────────────────────────────────────────────────────
-  it("actions keep host regenerate and hide SDK replace/right", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
-    });
-    await screen.findByTestId("chat-ui");
-    await act(async () => {});
+  it.each(["explicit", "inherited"])(
+    "preserves a draft with %s permissions until the user confirms a reset",
+    async (origin) => {
+      const confirm = spyConfirm();
+      mockRequiresQwenPawModel.mockReturnValue(false);
+      const read = {
+        id: "read",
+        mode: "read-only",
+        name: "Read only",
+        is_default: true,
+        settings: {},
+      };
+      const external = { session_handoff: true, approval_presets: [read] };
+      harnessRegistry.syncCatalog([
+        harness("codex", external),
+        harness("claude-agent", external),
+        harness("qwenpaw", {}),
+      ]);
+      const kept = {
+        chat_mode: "read-only",
+        source_approval: "read",
+        target_approval: "read",
+      };
+      mockSwitchPreview(kept);
+      // A draft following the Agent may still have a preset for its old default.
+      const inherited = origin === "inherited";
+      const previous = inherited ? "claude-agent" : "codex";
+      if (inherited) mockAgentBackend.mockReturnValue("codex");
+      await saveDraft({ backend_id: inherited ? null : "codex" });
+      await saveDraft({
+        backend_id: previous,
+        preferences_only: true,
+        approvalMode: "read-only",
+        settings: { approval_preset: "read", model: "test-model" },
+      });
+      await openPage("/chat");
+      fireEvent.click(screen.getByTestId("select-claude"));
+      await waitFor(() => expect(draft()?.backend_id).toBe("claude-agent"));
+      expect(confirm).not.toHaveBeenCalled();
+      mockSwitchPreview(
+        { ...kept, target_approval: null },
+        { reset: true, requires_confirmation: true },
+      );
+      fireEvent.click(screen.getByTestId("select-native"));
+      await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+      const [{ content, onOk }] = confirm.mock.calls[0];
+      renderWithProviders(<>{content}</>);
+      expect(
+        screen.getByText(
+          /When you return to claude-agent, the default will be “Read only”/,
+        ),
+      ).toBeInTheDocument();
+      expect(draft()).toMatchObject({
+        backend_id: "claude-agent",
+        approval_mode: "read-only",
+      });
+      await act(async () => onOk?.());
+      expect(draft()).toMatchObject({
+        backend_id: "qwenpaw",
+        approval_mode: null,
+      });
+      expect(draft()?.settings[previous]).toEqual({ model: "test-model" });
+      expect(mockRuntimeSubmit).not.toHaveBeenCalled();
+    },
+  );
 
-    expect(capturedOptions?.actions?.replace).toBe(false);
-    expect(capturedOptions?.actions?.right).toBe(false);
-    expect(capturedOptions?.actions?.list).toHaveLength(3);
+  it("keeps a read-only draft and its attachment before a chat ID exists", async () => {
+    queueFeature.MESSAGE_QUEUE_ENABLED = false;
+    mockSwitchPreview({
+      chat_mode: "read-only",
+      source_approval: "unavailable",
+      target_approval: null,
+    });
+    await saveDraft({
+      backend_id: "codex",
+      preferences_only: true,
+      approvalMode: "read-only",
+      settings: { approval_preset: "read-only" },
+    });
+    await openPage("/chat");
+    expect(screen.queryByTestId("approval-toggle")).toBeNull();
+    const file = { name: "notes.txt", url: "/media/notes.txt", status: "done" };
+    const input = { query: "review", attachments: [file] };
+    expect(await capturedOptions.sender.beforeSubmit(input)).toBe(false);
+    expect(input.attachments).toEqual([file]);
+    expect(draft()?.approval_mode).toBe("read-only");
+    expect(mockRuntimeSubmit).not.toHaveBeenCalled();
   });
+
+  it("keeps a next-turn choice local until idle, then requires permission consent", async () => {
+    const confirm = spyConfirm();
+    queueFeature.MESSAGE_QUEUE_ENABLED = false;
+    harnessRegistry.syncCatalog([
+      harness("claude-agent", undefined, "Claude Agent"),
+    ]);
+    mockSwitchPreview(
+      { chat_mode: null, source_approval: null, target_approval: null },
+      { requires_confirmation: true },
+    );
+    const writes = () =>
+      vi
+        .mocked(fetch)
+        .mock.calls.filter(([, init]) => init?.method === "PUT")
+        .map(([, init]) => JSON.parse(String(init?.body)));
+    const run = (state: "running" | "idle") =>
+      act(async () =>
+        useMessageQueueStore.getState().setRunState("test-session", state),
+      );
+    await openPage();
+    await run("running");
+    fireEvent.click(screen.getByTestId("select-claude"));
+    expect(
+      await capturedOptions.sender.beforeSubmit({ query: "next turn" }),
+    ).toBe(false);
+    expect(mockRuntimeSubmit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("select-native"));
+    await run("idle");
+    expect(confirm).not.toHaveBeenCalled();
+    await run("running");
+    fireEvent.click(screen.getByTestId("select-claude"));
+    expect(confirm).not.toHaveBeenCalled();
+    await run("idle");
+    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    expect(writes()).toEqual([]);
+    const notice =
+      /On your next turn, Claude Agent will receive additional chat context as needed/;
+    expect(screen.queryByText(notice)).toBeNull();
+    await act(async () => confirm.mock.calls[0][0].onOk?.());
+    expect(await screen.findByText(notice)).toBeVisible();
+    await run("running");
+    expect(screen.queryByText(notice)).toBeNull();
+    expect(writes()).toEqual([
+      expect.objectContaining({
+        backend_id: "claude-agent",
+        expected_switch: expect.objectContaining({
+          source: "qwenpaw",
+          target: "claude-agent",
+        }),
+      }),
+    ]);
+  });
+
+  it("keeps the draft on cancel and sends it once on project confirmation", async () => {
+    setupCodex();
+    const confirm = spyConfirm();
+    const issue = {
+      code: "harness_resume_unverified",
+      message: "changed",
+      previous_project: "/A",
+      replacement: { revision: "rev", project: "/B" },
+    };
+    mockGetHarnessAdmission.mockResolvedValue({ harness: "codex", issue });
+    renderWithProviders(
+      <div className="sender">
+        <textarea aria-label="composer" />
+      </div>,
+    );
+    await openPage();
+    const editor = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "composer",
+    });
+    vi.mocked(getActiveSenderTextarea).mockReturnValue(editor);
+    const submit = async (query: string) => {
+      fireEvent.input(editor, { target: { value: query } });
+      confirm.mockClear();
+      const result = capturedOptions.sender.beforeSubmit({
+        query,
+        session_id: "test-session",
+      });
+      await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+      return { result, dialog: confirm.mock.calls[0][0] };
+    };
+    const canceled = await submit("draft");
+    expect(canceled.dialog.title).toContain("Codex");
+    canceled.dialog.onCancel?.();
+    expect(await canceled.result).toBe(false);
+    expect(editor).toHaveValue("draft");
+    const stale = await submit("draft");
+    fireEvent.input(editor, { target: { value: "edited" } });
+    stale.dialog.onOk?.();
+    expect(await stale.result).toBe(false);
+    expect(chatApi.authorizeHarnessReplacement).not.toHaveBeenCalled();
+    const sent = await submit("edited");
+    sent.dialog.onOk?.();
+    expect(await sent.result).toMatchObject({ proceed: true, query: "edited" });
+    expect(chatApi.authorizeHarnessReplacement).toHaveBeenCalledOnce();
+    expect(mockRuntimeSubmit).not.toHaveBeenCalled();
+    vi.mocked(getActiveSenderTextarea).mockReturnValue(null);
+  });
+
+  it("confirms a replacement before touching the SDK, executes once and waits for committed history", async () => {
+    setupCodex();
+    const confirm = spyConfirm();
+    const issue = {
+      code: "harness_resume_unverified",
+      message: "changed",
+      replacement: { revision: "rev", project: "/project" },
+    };
+    mockGetHarnessAdmission.mockResolvedValue({ harness: "codex", issue });
+    vi.mocked(chatApi.getRegenerationInput).mockResolvedValueOnce({
+      ...originalInput,
+      effective_harness: "codex",
+    });
+    const sent: {
+      input: { content: unknown }[];
+      request_context: { delivery_id: string };
+    }[] = [];
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (String(url).endsWith("/console/chat")) {
+        sent.push(JSON.parse(String(options?.body)));
+        return new Response(null, { status: 200 });
+      }
+      return Response.json({ status: "idle", messages: [] });
+    });
+    await openPage();
+    const key = getDraftStorageKey("default", "test-session");
+    localStorage.setItem(key, "unrelated draft");
+    const { title, onRegenerate: run } = regenerateAction();
+    expect(title).toBe("Regenerate with Codex and replace this reply");
+    const replace = vi.fn(async () => {
+      await capturedOptions.api.fetch({
+        chatSessionId: "test-session",
+        submission: { source: "direct" },
+        input: [{ role: "user", content: "not the composer" }],
+      });
+    });
+    const canceled = run("old", replace);
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    confirm.mock.calls[0][0].onCancel?.();
+    await canceled;
+    expect(replace).not.toHaveBeenCalled();
+    expect(chatApi.authorizeHarnessReplacement).not.toHaveBeenCalled();
+    const refresh = vi.mocked(sessionApi.refreshSession);
+    refresh
+      .mockClear()
+      .mockResolvedValueOnce(history([], true))
+      .mockResolvedValueOnce(history([]))
+      .mockImplementation(async () =>
+        history([
+          storedReply(
+            "new",
+            "delivery_id:" + sent[0].request_context.delivery_id,
+          ),
+        ]),
+      );
+    const pending = run("old", replace);
+    await run("old", replace);
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+    expect(replace).not.toHaveBeenCalled();
+    await act(async () => {
+      confirm.mock.calls[1][0].onOk?.();
+      await pending;
+    });
+    expect(chatApi.authorizeHarnessReplacement).toHaveBeenCalledTimes(1);
+    expect(chatApi.getRegenerationInput).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].input[0].content).toEqual(originalInput.content);
+    expect(sent[0].request_context).toMatchObject({
+      expected_session_backend: "codex",
+      expected_approval: "read-only",
+      qwenpaw_regenerate_from: "original",
+      delivery_id: expect.any(String),
+    });
+    expect(refresh).toHaveBeenCalledTimes(3);
+    expect(mockSetSessionMessages.mock.lastCall?.[1]).toContainEqual(
+      expect.objectContaining({ id: "new" }),
+    );
+    expect(localStorage.getItem(key)).toBe("unrelated draft");
+  });
+
+  // ── actions config ─────────────────────────────────────────────────────
+  it.each([
+    { backend: "qwenpaw", handoff: false, legacyReplace: false },
+    { backend: "codex", handoff: true, legacyReplace: false },
+    { backend: "qoder", handoff: false, legacyReplace: true },
+  ])(
+    "shows the chat project directory and the correct approval and regenerate controls for $backend",
+    async ({ backend, handoff, legacyReplace }) => {
+      const native = backend === "qwenpaw";
+      mockAgentBackend.mockReturnValue(backend);
+      mockRequiresQwenPawModel.mockReturnValue(native);
+      const ask = { id: "ask", name: "Ask before changes", settings: {} };
+      harnessRegistry.syncCatalog([
+        harness(backend, {
+          session_handoff: handoff,
+          approval_presets: native ? [] : [ask],
+        }),
+      ]);
+      await openPage("/chat");
+      expect(screen.getByTestId("session-project-directory")).toBeVisible();
+      expect(screen.queryAllByTestId("approval-toggle")).toHaveLength(
+        native ? 1 : 0,
+      );
+      expect(screen.queryAllByTestId("harness-approval")).toHaveLength(
+        native ? 0 : 1,
+      );
+      const { list, replace, right } = capturedOptions.actions;
+      expect(replace).toBe(legacyReplace);
+      expect(right).toBe(false);
+      const keys = list.map((action: { key?: string }) => action.key);
+      expect(keys).toContain("fork");
+      expect(keys.includes("regenerate")).toBe(!legacyReplace);
+    },
+  );
 
   // ── customToolRenderConfig ─────────────────────────────────────────────
   it("customToolRenderConfig is defined", async () => {

@@ -33,6 +33,29 @@ function message(
 }
 
 describe("message display mode", () => {
+  it.each([
+    ["declined", false, "stepsDeclined"],
+    ["declined", true, "stepsReadOnly"],
+    ["failed", true, "stepsWithFailure"],
+  ] as const)(
+    "marks a %s command with read-only=%s even if its answer was delivered",
+    (status, readOnly, label) => {
+      expect(
+        getCollapsedStepPresentation(AgentScopeRuntimeRunStatus.Completed, [
+          message("probe", AgentScopeRuntimeMessageType.TOOL_CALL, undefined, [
+            { type: "data", data: { status: "failed" } },
+          ]),
+          message("result", AgentScopeRuntimeMessageType.TOOL_CALL, undefined, [
+            {
+              type: "data",
+              data: { name: "shell", status, read_only: readOnly },
+            },
+          ]),
+        ]),
+      ).toMatchObject({ status: "error", titleKey: `chat.${label}` });
+    },
+  );
+
   it("filters only reasoning messages when thinking is hidden", () => {
     const messages = [
       message("reasoning", AgentScopeRuntimeMessageType.REASONING),

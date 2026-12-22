@@ -64,6 +64,35 @@ describe("compact approval controls", () => {
     expect(localStorage.getItem("approval_level-created-chat")).toBe("SMART");
   });
 
+  it.each([
+    [false, "STRICT", "ask", "EDITS", /workspace-ask.name$/],
+    [true, "STRICT", "ask", "EDITS", /workspace-ask.name$/],
+    [false, undefined, "auto", "SMART", "SMART"],
+  ] as const)(
+    "shows and saves the chat permission instead of an old local override (mobile=%s, %s)",
+    async (mobile, selected, shown, saved, choice) => {
+      mockUseIsMobile.mockReturnValue(mobile);
+      if (selected) localStorage.setItem("approval_level-existing", "OFF");
+      const user = userEvent.setup();
+      const save = vi.fn();
+      const changed = vi.fn();
+      renderWithProviders(
+        <ApprovalLevelToggle
+          sessionId="existing"
+          runningConfigApprovalLevel="AUTO"
+          sessionControl={{ selected, save, disabled: false }}
+          onChange={changed}
+        />,
+      );
+      await user.click(
+        screen.getByText(`harnessSettings.permissions.${shown}.name`),
+      );
+      await user.click(await screen.findByText(choice));
+      expect(save).toHaveBeenCalledWith(saved);
+      expect(changed).toHaveBeenLastCalledWith(selected ?? null);
+    },
+  );
+
   it("renders only the QwenPaw approval icon", () => {
     const { container } = renderWithProviders(
       <ApprovalLevelToggle
@@ -79,6 +108,38 @@ describe("compact approval controls", () => {
     expect(trigger?.textContent).toBe("");
     expect(trigger?.querySelectorAll("svg")).toHaveLength(1);
   });
+
+  it.each([false, true])(
+    "explains chat scope before choosing a permission (mobile=%s)",
+    async (mobile) => {
+      mockUseIsMobile.mockReturnValue(mobile);
+      const user = userEvent.setup();
+      const save = vi.fn();
+      renderWithProviders(
+        <BackendApprovalToggle
+          backend="codex"
+          sessionId="test"
+          onChange={vi.fn()}
+          sessionControl={{ selected: "Read", save }}
+          presets={["Read", "Write"].map((name) => ({
+            id: name,
+            name,
+            description: `${name} files`,
+            settings: {},
+          }))}
+        />,
+      );
+      await user.click(screen.getByText("Read"));
+      // jsdom does not position Ant's animated portal. Check the menu
+      // content and exercise the selection in both the menu and drawer.
+      expect(
+        await screen.findByText("harnessSettings.permissionScope"),
+      ).toBeInTheDocument();
+      expect(save).not.toHaveBeenCalled();
+      await user.click(screen.getByText("Write"));
+      expect(save).toHaveBeenCalledWith("Write");
+    },
+  );
 
   it("renders only the harness approval icon", () => {
     const { container } = renderWithProviders(
@@ -265,7 +326,7 @@ describe("compact approval controls", () => {
     );
 
     const trigger = screen.getByRole("button", {
-      name: "agent.backend.approvalMode",
+      name: "agent.backend.approvalMode · Automatic approval",
     });
     await user.click(trigger);
 

@@ -8,8 +8,8 @@ import { describe, it, expect } from "vitest";
 import { LEVELS, normalizeLevel } from "./approval";
 
 describe("LEVELS", () => {
-  it("exposes the five levels in strictness order", () => {
-    expect(LEVELS).toEqual(["STRICT", "SMART", "JEV", "AUTO", "OFF"]);
+  it("lists the levels in the order the menu shows them", () => {
+    expect(LEVELS).toEqual(["STRICT", "EDITS", "AUTO", "SMART", "JEV", "OFF"]);
   });
 });
 

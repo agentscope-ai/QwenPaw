@@ -261,6 +261,36 @@ describe("frontend plugin loader", () => {
     expect(scripts[0]).toContain("active-harness/files/");
   });
 
+  it("refreshes the catalog from the server when another tab changes plugins", async () => {
+    const row = {
+      id: "claude-agent",
+      plugin_id: "qwenpaw-harness-claude-agent",
+      status: "available",
+    };
+    const none = { backends: [] };
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    for (const body of [[], none, { backends: [row] }, [], none])
+      fetchMock.mockResolvedValueOnce(jsonResponse(body));
+    await loadAllPlugins();
+    const signal = (key: string) =>
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue: "1" }));
+    signal("other-setting");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    signal("qwenpaw:plugins-changed");
+    await vi.waitFor(() =>
+      expect(harnessRegistry.getSnapshot()).toEqual([row]),
+    );
+    expect(fetchMock.mock.calls[2][0]).toContain("/agents/backends");
+
+    signal("qwenpaw:plugins-changed");
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(5));
+    expect(harnessRegistry.getSnapshot()).toEqual([]);
+    resetPawAppLoaderForTests();
+    signal("qwenpaw:plugins-changed");
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
   it("waits for discovery only on the explicit backend signal", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")

@@ -1290,6 +1290,17 @@
   },
   "chat": {
     "recoveryExhausted": "Koneksi ulang otomatis dihentikan setelah beberapa kegagalan. Muat ulang halaman untuk mencoba lagi.",
+    "harnessUnavailableTitle": "Plugin {{harness}} tidak tersedia",
+    "harnessUnavailableDescription": "Pasang atau aktifkan plugin di pasar plugin, lalu kembali ke percakapan ini. Draf dan riwayat Anda tersimpan.",
+    "harnessUpdateTitle": "Perbarui plugin {{harness}} untuk melanjutkan",
+    "harnessUpdateDescription": "Pasang ZIP plugin terbaru di pasar plugin, lalu kembali ke percakapan ini. Draf dan riwayat Anda tersimpan.",
+    "harnessOpenMarket": "Buka pasar plugin",
+    "harnessReplacementTitle": "Lanjutkan di utas {{harness}} baru?",
+    "harnessReplacementDescription": "Utas sebelumnya belum dapat diverifikasi. Utas baru di {{project}} akan menyertakan pesan yang terlihat di obrolan ini. Utas sebelumnya tetap tersimpan.",
+    "harnessReplacementAction": "Buat utas dan kirim",
+    "harnessDeliveryUnknown": "Hasil permintaan terakhir belum dapat dipastikan. Percobaan otomatis dihentikan. Periksa hasil alat atau berkas proyek sebelum mengirim ulang.",
+    "harnessDeliveryNotSent": "Permintaan terakhir terhenti sebelum dikirim. Anda dapat membuat ulang respons untuk pesan tersebut.",
+    "harnessResumeUnverified": "Utas {{harness}} asli belum dapat diverifikasi. Draf tetap tersimpan. Periksa akun Harness dan proyek percakapan ini.",
     "fork": "Buat cabang",
     "forkTitle": "Buat cabang dari giliran ini?",
     "forkDescription": "Percakapan mandiri yang baru akan mencakup giliran ini dan semua giliran sebelumnya.",
@@ -1537,7 +1548,7 @@
       "column": "Backend",
       "eyebrow": "Arsitektur agen",
       "typeTitle": "Pilih cara agen ini bekerja",
-      "typeDescription": "Jenis agen mengontrol setiap percakapan Chat, Coding, dan Channel.",
+      "typeDescription": "Setelah disimpan, pilihan ini berlaku untuk chat baru dan chat yang mengikuti setelan default agen ini.",
       "nativeTitle": "Agen native QwenPaw",
       "nativeBadge": "Native",
       "nativeDescription": "Menggunakan LLM, Skills, alat, memori, dan runtime QwenPaw yang telah Anda konfigurasi.",
@@ -3108,6 +3119,8 @@
     "description": "Instal, kelola, dan hapus plugin tanpa me-restart layanan.",
     "installed": "Plugin Terinstal",
     "noPlugins": "Belum ada plugin yang terinstal",
+    "codexCliNotice": "Codex CLI tidak ditemukan di perangkat ini. Lanjutkan untuk mengunduh dan menginstal versi yang ditentukan plugin, atau batalkan untuk menginstalnya sendiri.",
+    "preparingRuntime": "Menyiapkan {{runtime}}. Unduhan pertama mungkin memerlukan beberapa menit…",
     "installBtn": "Instal Plugin",
     "installTitle": "Instal Plugin",
     "dropPrimary": "Letakkan folder atau ZIP di sini",
@@ -3184,7 +3197,8 @@
         "cancel": "Keep enabled"
       }
     },
-    "kindProtocol": "Protokol"
+    "kindProtocol": "Protokol",
+    "kindHarness": "Harness"
   },
   "debug": {
     "title": "Debug",
@@ -5621,5 +5635,39 @@
   "authorBadges": {
     "official": "Resmi Platform",
     "resourceMaintainer": "Pemelihara Sumber Daya"
+  },
+  "harnessSettings": {
+    "returnSettings": "Kembali ke pengaturan Harness",
+    "continueSetup": "Lanjutkan pengaturan {{name}}",
+    "waitApproval": "Anda dapat beralih setelah persetujuan selesai.",
+    "waitTurn": "Anda dapat beralih setelah respons selesai.",
+    "installZip": "Instal dari ZIP",
+    "catalogEmpty": "Tidak ada plugin Harness resmi yang cocok. Anda dapat menginstal plugin dari berkas ZIP lokal.",
+    "unsavedProbe": "Hasil uji pengaturan yang belum disimpan",
+    "draftChanged": "Draf asal telah berubah.",
+    "checkConnection": "Periksa koneksi · {{name}}",
+    "nextTurn": "Pesan berikutnya ditangani oleh {{name}}",
+    "chatOnly": "Hanya percakapan ini",
+    "restore": "Pulihkan default agen ({{name}})",
+    "chooseForChat": "Pilih Harness untuk percakapan ini, saat ini {{name}}",
+    "unavailableModel": "{{name}} tidak tersedia lagi.",
+    "emptyModels": "Harness ini tidak menyediakan model.",
+    "defaultHarness": "Harness default",
+    "installedHarness": "Harness terpasang",
+    "busy": "Harness sedang memeriksa koneksi atau menjalankan tugas. Perubahan tetap ada di formulir. Simpan lagi setelah selesai.",
+    "native": "Hubungkan layanan dan pilih model untuk QwenPaw di pengaturan Model.",
+    "binary": "Lokasi program {{name}}",
+    "binaryHelp": "Kosongkan untuk memakai program bawaan.",
+    "title": "Harness",
+    "scope": "Atur lingkungan eksekusi dan akun untuk harness seperti Codex pada perangkat ini. Semua agen menggunakan pengaturan ini.",
+    "add": "Tambah plugin harness",
+    "override": "Pengaturan ini hanya berlaku untuk agen ini. Kosongkan untuk memakai bawaan harness.",
+    "empty": "Belum ada plugin harness yang terpasang. Tambahkan dari pasar plugin.",
+    "connection": "Status koneksi",
+    "signedIn": "Sudah masuk",
+    "cliLogin": "Program terdeteksi. Masuk melalui CLI pada perangkat yang menjalankan QwenPaw.",
+    "missing": "Program tidak terdeteksi",
+    "check": "Periksa lagi",
+    "saved": "Pengaturan perangkat disimpan"
   }
 }

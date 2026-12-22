@@ -16,6 +16,7 @@ import { TurnForkAction } from "./TurnForkAction";
 import { getApiUrl } from "../../api/config";
 import { contentToRequestParts, type CopyableResponse } from "./utils";
 import * as assistantMarkdown from "./AssistantMarkdown";
+import { harnessRegistry } from "@/plugins/harnesses";
 import { ChatScalar, ChatList } from "../../plugins/registry/slotKeys";
 import {
   setAssistantMessageDisplayPreference,
@@ -86,7 +87,13 @@ vi.mock("@agentscope-ai/chat/lib/Bubble", () => ({
     ),
     {
       Spin: () => <span>loading</span>,
-      Interrupted: () => <span>interrupted</span>,
+      Interrupted: ({ title, desc }: { title?: string; desc?: string }) => (
+        <>
+          <span>interrupted</span>
+          <span>{title}</span>
+          <span>{desc}</span>
+        </>
+      ),
     },
   ),
 }));
@@ -254,6 +261,38 @@ describe("response rendering continuity", () => {
   function card(data: ReturnType<typeof response>, id = "continuity-response") {
     return provider(<HostResponseCard id={id} data={data as never} />);
   }
+
+  it.each([false, true])(
+    "shows the recorded responder and its missing fork support (history=%s)",
+    (history) => {
+      vi.spyOn(harnessRegistry, "getSnapshot").mockReturnValue([
+        {
+          id: "claude-agent",
+          label: "Claude Agent",
+          plugin_id: "claude-agent",
+          status: "available",
+          capabilities: { fork_mode: "none" },
+          config_fields: [],
+        },
+      ]);
+      const data = response(history, "completed");
+      Object.assign(data.output[0].metadata, {
+        qwenpaw_transcript_position: {
+          turn_id: data.metadata.turn_id,
+          harness: "claude-agent",
+        },
+        model_name: "test-receipt-model",
+      });
+      const view = render(card(data));
+      expect(screen.getByText("Claude Agent").tagName).toBe("STRONG");
+      expect(screen.getByTitle("chat.replyForkUnsupported")).toHaveTextContent(
+        /Claude Agent.*test-receipt-model/,
+      );
+      expect(screen.queryByText("chat.noFork")).not.toBeInTheDocument();
+      view.rerender(card(response(history, "completed")));
+      expect(screen.queryByText("Claude Agent")).not.toBeInTheDocument();
+    },
+  );
 
   it.each([
     [false, "completed"],

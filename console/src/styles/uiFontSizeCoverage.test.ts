@@ -73,9 +73,6 @@ const hostBubbleStyles = readSource("src/pages/Chat/HostBubbles.module.less");
 const approvalStyles = readSource(
   "src/pages/Chat/components/ApprovalToggle.module.less",
 );
-const harnessModelStyles = readSource(
-  "src/pages/Chat/components/BackendModelSelector.module.less",
-);
 const agentStatusStyles = readSource(
   "src/components/AgentStatusIndicator/index.module.less",
 );
@@ -529,7 +526,7 @@ describe("console font-size coverage", () => {
       "width: var(--app-icon-box)",
     );
 
-    const harnessTrigger = readRule(harnessModelStyles, ".trigger");
+    const harnessTrigger = readRule(thinkingStyles, ".trigger");
     expect(harnessTrigger).toContain("var(--app-icon-button)");
     expect(harnessTrigger).toContain("width: var(--app-icon-sm)");
 
@@ -595,7 +592,7 @@ describe("console font-size coverage", () => {
     expect(anchorRule).toContain("> *");
     expect(triggerRule).toContain("max-width: 100%");
     expect(triggerRule).toContain("min-width: 0");
-    expect(triggerRule).toContain("flex: 1 1 auto");
+    expect(triggerRule).toContain("flex: 1 1 0");
     expect(chatStyles).toMatch(
       /\[class\$="-sender-actions-list-length"\][\s\S]*?flex:\s*0 0 auto/,
     );

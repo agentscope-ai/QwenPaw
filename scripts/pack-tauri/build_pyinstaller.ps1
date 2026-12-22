@@ -172,6 +172,10 @@ New-Item -ItemType Directory -Force -Path $DESKTOP_WHEELS | Out-Null
 # channel. The pin keeps every environment in the known-good state.
 # Reuse published wheels; build source-only dependencies once for both the
 # frozen host and readable runtime, using the canonical Python ABI.
+& npm --prefix plugins/harness/codex/frontend install --include=dev --no-save --package-lock=false "$REPO_ROOT/src/qwenpaw/plugins/frontend"
+Assert-LastExit "Codex plugin frontend dependencies failed"
+& npm --prefix plugins/harness/codex/frontend run build
+Assert-LastExit "Codex plugin frontend build failed"
 & $PYTHON_BIN -m pip wheel --prefer-binary --wheel-dir $DESKTOP_WHEELS `
     ".[full]" "setuptools<82" wheel `
     -r (Join-Path $REPO_ROOT "scripts\pack-tauri\native-host-requirements.txt")

@@ -50,6 +50,28 @@ describe("plugin module", () => {
     vi.clearAllMocks();
   });
 
+  it("forwards runtime review choices for installs, uploads and repairs", async () => {
+    const detail = {
+      code: "HARNESS_RUNTIME_CONFIRMATION_REQUIRED",
+      runtime: "codex",
+    };
+    global.fetch = vi.fn(async () =>
+      mockResponse({ ok: false, status: 409, json: { detail } }),
+    );
+    for (const run of [
+      () => installPlugin("source", { runtimeReview: "check" }),
+      () => uploadPlugin(new File(["zip"], "renamed.zip"), "codex"),
+      () => repairPluginDependencies("plugin", "codex"),
+    ])
+      await expect(run()).rejects.toMatchObject({ status: 409, ...detail });
+    const reviews = vi
+      .mocked(fetch)
+      .mock.calls.map(([, init]) =>
+        new Headers(init?.headers).get("X-QwenPaw-Runtime-Review"),
+      );
+    expect(reviews).toEqual(["check", "codex", "codex"]);
+  });
+
   it("confirmed interruption preserves force and source on install retry", async () => {
     const installed = { id: "plug", loaded: true };
     global.fetch = vi
@@ -298,14 +320,20 @@ describe("plugin module", () => {
       );
     const changed = vi.fn();
     const unsubscribe = subscribeToPluginChanges(changed);
+    const signal = "qwenpaw:plugins-changed";
+    localStorage.removeItem(signal);
     try {
       await expect(setPluginEnabled("harness/codex", true)).resolves.toEqual(
         enabled,
       );
+      const enabledSignal = localStorage.getItem(signal);
+      expect(enabledSignal).toBeTruthy();
       await expect(repairPluginDependencies("harness/codex")).resolves.toEqual(
         repaired,
       );
+      expect(localStorage.getItem(signal)).not.toBe(enabledSignal);
     } finally {
+      localStorage.removeItem(signal);
       unsubscribe();
     }
     expect(fetch).toHaveBeenCalledWith(

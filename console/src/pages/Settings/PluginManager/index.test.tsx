@@ -462,6 +462,14 @@ describe("PluginManagerPage", () => {
     expect(env.openModal).toHaveBeenCalledTimes(1);
   });
 
+  it("offers local ZIP installation in the official Harness category", () => {
+    renderPage("/market?tab=plugins&view=official&category=harness");
+    fireEvent.click(
+      screen.getByRole("button", { name: "harnessSettings.installZip" }),
+    );
+    expect(env.openModal).toHaveBeenCalledTimes(1);
+  });
+
   it("mirrors the install modal open flag into the modal component", () => {
     env.installOpen = true;
 

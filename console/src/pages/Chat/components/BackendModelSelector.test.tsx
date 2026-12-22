@@ -1,10 +1,20 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 
+import { useState, type ComponentProps } from "react";
+import { sessionThinkingApi } from "@/features/thinking/sessionThinkingApi";
+import { SessionBackendChoices } from "./SessionBackendChoices";
 import { agentsApi } from "@/api/modules/agents";
 import { harnessApi } from "@/api/modules/harness";
 import { renderWithProviders } from "@/test/common_setup";
-import BackendModelSelector from "./BackendModelSelector";
+import type { BackendModelSettings } from "./BackendModelSelector";
+import { SessionModelPicker } from "../ModelSelector/SessionModelPicker";
 
 const { mockUpdateAgent, mockUseAgentStore } = vi.hoisted(() => ({
   mockUpdateAgent: vi.fn(),
@@ -20,6 +30,7 @@ vi.mock("@/api/modules/agents", () => ({
 vi.mock("@/api/modules/harness", () => ({
   harnessApi: {
     listModels: vi.fn(),
+    status: vi.fn(),
   },
 }));
 
@@ -60,9 +71,65 @@ function setupAgent(backendModel: string | null) {
   });
 }
 
+const harness = (
+  id: string,
+  capabilities: Record<string, unknown> = { session_handoff: true },
+) => ({
+  id,
+  label: id,
+  plugin_id: id,
+  config_fields: [],
+  status: "available" as const,
+  capabilities,
+});
+
+function Choices(props: Partial<ComponentProps<typeof SessionBackendChoices>>) {
+  return (
+    <SessionBackendChoices
+      catalog={[]}
+      selected={null}
+      agentDefault="qwenpaw"
+      disabled={false}
+      saving={false}
+      onSelect={vi.fn()}
+      {...props}
+    />
+  );
+}
+
+function Picker({
+  backendId = "codex",
+  sessionControl,
+  ...props
+}: Partial<BackendModelSettings> &
+  Partial<ComponentProps<typeof SessionModelPicker>>) {
+  return (
+    <SessionModelPicker
+      agentId="codex-agent"
+      sessionId="s"
+      externalBackend={{
+        backendId,
+        capabilities: { model_selection: true, reasoning_effort: true },
+        sessionControl,
+      }}
+      {...props}
+    />
+  );
+}
+
+async function openPicker() {
+  const trigger = screen.getByRole("button", { expanded: false });
+  expect(harnessApi.listModels).not.toHaveBeenCalled();
+  fireEvent.click(trigger);
+  const dialog = await screen.findByRole("dialog");
+  return { trigger, dialog, ui: within(dialog) };
+}
+
 describe("BackendModelSelector", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    sessionStorage.clear();
+    localStorage.clear();
     setupAgent(null);
     vi.mocked(harnessApi.listModels).mockResolvedValue({ models });
     vi.mocked(agentsApi.updateBackendSettings).mockResolvedValue({
@@ -71,159 +138,253 @@ describe("BackendModelSelector", () => {
     });
   });
 
-  it("persists the backend default model on first load", async () => {
-    renderWithProviders(
-      <BackendModelSelector
-        backendId="codex"
-        capabilities={{ reasoning_effort: true }}
-      />,
+  it("allows a legacy Harness on a draft but not as a switch or a reset target", () => {
+    const props = {
+      catalog: [harness("old", {})],
+      agentDefault: "old",
+      selected: "qwenpaw",
+      onSelect: vi.fn(),
+    };
+    const { rerender } = renderWithProviders(
+      <Choices {...props} existingChat />,
     );
-
-    await waitFor(() =>
-      expect(agentsApi.updateBackendSettings).toHaveBeenCalledWith(
-        "codex-agent",
-        {
-          model: "gpt-codex",
-          reasoning_effort: "medium",
-        },
-      ),
-    );
-    expect(mockUpdateAgent).toHaveBeenCalledWith("codex-agent", {
-      backend_model: "gpt-codex",
-      backend_reasoning_effort: "medium",
-    });
+    const legacy = screen.getByRole("button", { name: /old/ });
+    expect(legacy).toHaveAttribute("aria-disabled", "true");
+    fireEvent.click(legacy);
+    fireEvent.click(screen.getByText("harnessSettings.restore"));
+    expect(props.onSelect).not.toHaveBeenCalled();
+    rerender(<Choices {...props} />);
+    fireEvent.click(legacy);
+    expect(props.onSelect).toHaveBeenCalledWith("old");
   });
 
-  it("uses the first model when the backend has no declared default", async () => {
-    vi.mocked(harnessApi.listModels).mockResolvedValue({
-      models: models.map((item) => ({ ...item, is_default: false })),
+  it("opens on demand after setup and offers to reconnect an unsigned-in Harness", async () => {
+    vi.mocked(harnessApi.status).mockResolvedValue({
+      installed: true,
+      authenticated: false,
     });
-
+    const choose = vi.fn();
+    const configure = vi.fn();
     renderWithProviders(
-      <BackendModelSelector
-        backendId="codex"
-        capabilities={{ reasoning_effort: true }}
+      <Picker
+        backendChoices={
+          <Choices
+            catalog={[
+              harness("codex", { session_handoff: true, authentication: true }),
+            ]}
+            selected="codex"
+            setupHarness="codex"
+            onSelect={choose}
+            onConfigure={configure}
+          />
+        }
       />,
     );
-
-    await waitFor(() =>
-      expect(agentsApi.updateBackendSettings).toHaveBeenCalledWith(
-        "codex-agent",
-        {
-          model: "codex-mini",
-          reasoning_effort: "low",
-        },
-      ),
+    const { trigger, dialog, ui } = await openPicker();
+    expect(trigger).toHaveAccessibleName("harnessSettings.chooseForChat");
+    expect(dialog).toHaveAccessibleName(
+      "harnessSettings.chooseHarnessAndModel",
     );
-  });
-
-  it("sends an explicit null when the model has no default effort", async () => {
-    // The PATCH endpoint only touches fields present in the body and
-    // JSON.stringify drops undefined, so a clear must be an explicit
-    // null or the server silently keeps the previous effort.
-    vi.mocked(harnessApi.listModels).mockResolvedValue({
-      models: [
-        {
-          ...models[1],
-          reasoning_efforts: [],
-          default_reasoning_effort: null,
-        },
-      ],
+    await waitFor(() =>
+      expect(ui.getByText("harnessSettings.switchScope")).toBeVisible(),
+    );
+    const reconnect = await ui.findByRole("button", {
+      name: "harnessSettings.continueSetup",
     });
-
-    renderWithProviders(
-      <BackendModelSelector
-        backendId="codex"
-        capabilities={{ reasoning_effort: true }}
-      />,
-    );
-
-    await waitFor(() =>
-      expect(agentsApi.updateBackendSettings).toHaveBeenCalledWith(
-        "codex-agent",
-        {
-          model: "gpt-codex",
-          reasoning_effort: null,
-        },
-      ),
-    );
+    const choice = ui.getByRole("button", { name: "codex" });
+    expect(choice).toHaveAttribute("aria-disabled", "true");
+    expect(choice).not.toHaveFocus();
+    fireEvent.click(choice);
+    expect(choose).not.toHaveBeenCalled();
+    fireEvent.click(reconnect);
+    expect(configure).toHaveBeenCalledWith("codex");
   });
 
-  it("does not overwrite an existing model selection", async () => {
+  it("opens legacy model settings without modifying the agent", async () => {
     setupAgent("codex-mini");
+    renderWithProviders(<Picker />);
+    const { ui } = await openPicker();
+    expect(
+      ui.getByRole("link", { name: "agent.backend.manageAgentModel" }),
+    ).toHaveAttribute("href", "/agents");
+    expect(ui.queryByRole("combobox")).toBeNull();
+    expect(agentsApi.updateBackendSettings).not.toHaveBeenCalled();
+    expect(mockUpdateAgent).not.toHaveBeenCalled();
+  });
 
-    renderWithProviders(
-      <BackendModelSelector
-        backendId="codex"
-        capabilities={{ reasoning_effort: true }}
-      />,
-    );
+  it.each([
+    ["low", { model: "codex-mini" }],
+    ["high", { model: "codex-mini", reasoning_effort: null }],
+  ])(
+    "keeps %s on a model switch only when supported",
+    async (reasoning_effort, saved) => {
+      const save = vi.fn().mockResolvedValue(undefined);
+      const values = { model: "gpt-codex", reasoning_effort };
+      renderWithProviders(<Picker sessionControl={{ values, save }} />);
+      const { ui } = await openPicker();
+      fireEvent.click(await ui.findByRole("button", { name: "Codex Mini" }));
+      expect(save).toHaveBeenCalledWith(saved);
+    },
+  );
 
-    await waitFor(() => expect(harnessApi.listModels).toHaveBeenCalledOnce());
+  it("saves effort alone and otherwise follows the CLI, not the catalog recommendation", async () => {
+    const save = vi.fn().mockResolvedValue(undefined);
+    renderWithProviders(<Picker sessionControl={{ values: {}, save }} />);
+    const { trigger, ui } = await openPicker();
+    expect(
+      await ui.findByRole("button", { name: "GPT Codex" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    const effort = (name: string) => ui.getByRole("button", { name });
+    const follow = "harnessSettings.followEffort";
+    expect(effort(follow)).toHaveAttribute("aria-pressed", "true");
+    expect(effort("medium")).toHaveAttribute("aria-pressed", "false");
+    expect(harnessApi.listModels).toHaveBeenCalledOnce();
+    expect(trigger).not.toHaveTextContent(/medium/i);
+    expect(save).not.toHaveBeenCalled();
+    for (const [name, reasoning_effort] of [
+      ["high", "high"],
+      ["medium", "medium"],
+      [follow, null],
+    ] as const) {
+      await waitFor(() =>
+        expect(effort(name)).toHaveAttribute("aria-disabled", "false"),
+      );
+      fireEvent.click(effort(name));
+      expect(save).toHaveBeenLastCalledWith({ reasoning_effort });
+    }
     expect(agentsApi.updateBackendSettings).not.toHaveBeenCalled();
   });
 
-  it("does not save a model when the backend returns an empty list", async () => {
-    vi.mocked(harnessApi.listModels).mockResolvedValue({ models: [] });
-
+  it("shows the Codex mark and compact model and effort, keeping the catalog name in the picker", async () => {
+    const model = {
+      ...models[1],
+      id: "gpt-6.2-astra",
+      name: "GPT-6.2-Astra",
+      reasoning_efforts: ["xhigh"],
+    };
+    vi.mocked(harnessApi.listModels).mockResolvedValue({ models: [model] });
     renderWithProviders(
-      <BackendModelSelector
-        backendId="codex"
-        capabilities={{ reasoning_effort: true }}
+      <Picker
+        backendLabel="Codex"
+        backendChoices={<span>Codex</span>}
+        sessionControl={{
+          values: { reasoning_effort: "xhigh" },
+          save: vi.fn(),
+        }}
       />,
     );
-
-    await waitFor(() => expect(harnessApi.listModels).toHaveBeenCalledOnce());
-    expect(agentsApi.updateBackendSettings).not.toHaveBeenCalled();
+    const { trigger, ui } = await openPicker();
+    await waitFor(() =>
+      expect(trigger).toHaveTextContent(/^Codex · 6\.2 Astra Extra High$/),
+    );
+    const full = "Codex · GPT-6.2-Astra · Extra High";
+    expect(trigger).toHaveAccessibleDescription(full);
+    expect(trigger).toHaveAttribute("title", full);
+    await waitFor(() =>
+      expect(ui.getByRole("button", { name: model.name })).toBeVisible(),
+    );
   });
 
-  it("loads and persists a third-party backend's models through the same selector", async () => {
-    mockUseAgentStore.mockReturnValue({
-      selectedAgent: "third-agent",
-      agents: [
-        {
-          id: "third-agent",
-          backend: "third-party",
-          backend_model: null,
-        },
-      ],
-      updateAgent: mockUpdateAgent,
+  it("keeps the same open dialog, trigger and focused backend choice during a round trip", async () => {
+    vi.spyOn(sessionThinkingApi, "get").mockResolvedValue({
+      model: "qwen",
+      model_name: "Qwen",
+      model_key: "host:qwen",
+      control: { kind: "unsupported", efforts: [], supports_off: false },
+      value: { level: "inherit" },
+      effective: { level: "inherit" },
+      source: "model",
+      reason: null,
     });
-    vi.mocked(harnessApi.listModels).mockResolvedValue({
-      models: [
-        {
-          id: "auto",
-          name: "Auto",
-          description: "",
-          is_default: true,
-          reasoning_efforts: ["high"],
-          default_reasoning_effort: "high",
-        },
-      ],
-    });
-
+    let finishCodex!: (value: { models: typeof models }) => void;
+    vi.mocked(harnessApi.listModels).mockImplementation((id) =>
+      id === "codex"
+        ? new Promise((resolve) => {
+            finishCodex = resolve;
+          })
+        : Promise.resolve({ models: [{ ...models[1], name: "Claude model" }] }),
+    );
+    const names = ["qwenpaw", "codex", "claude-agent"];
+    const catalog = names.map((id) => harness(id));
+    function ComposerPicker() {
+      const [selected, setSelected] = useState<string | null>(null);
+      const backend = selected ?? names[0];
+      return (
+        <Picker
+          backendLabel={backend}
+          backendId={backend}
+          sessionControl={{ values: {}, save: vi.fn() }}
+          {...(backend === "qwenpaw" && { externalBackend: undefined })}
+          backendChoices={
+            <Choices
+              catalog={catalog}
+              selected={selected}
+              handoffNotice={
+                backend === "codex" ? "Pending handoff to Codex" : undefined
+              }
+              onSelect={setSelected}
+            />
+          }
+        />
+      );
+    }
     renderWithProviders(
-      <BackendModelSelector
-        backendId="third-party"
-        capabilities={{ reasoning_effort: false }}
-      />,
+      <>
+        <div className="sender">
+          <textarea aria-label="composer" />
+        </div>
+        <ComposerPicker />
+      </>,
     );
-
+    const { trigger, dialog, ui } = await openPicker();
+    await waitFor(() => expect(trigger).toHaveTextContent("qwenpaw · Qwen"));
+    await waitFor(() => expect(dialog).toBeVisible());
+    const rail = within(ui.getByRole("group", { name: "Harness" }));
+    const item = (id: string) => rail.getByRole("button", { name: id });
+    expect(
+      rail.getAllByRole("button").map((button) => button.textContent),
+    ).toEqual(names);
+    item("qwenpaw").focus();
+    fireEvent.keyDown(item("qwenpaw"), { key: "ArrowDown" });
+    expect(item("codex")).toHaveFocus();
+    expect(item("qwenpaw")).toHaveAttribute("aria-pressed", "true");
+    const restore = { name: "harnessSettings.restore" };
+    expect(ui.queryByRole("button", restore)).toBeNull();
+    for (const id of ["codex", "claude-agent", "qwenpaw"]) {
+      const button = item(id);
+      button.focus();
+      fireEvent.click(button);
+      for (const control of [trigger, button]) {
+        const icon = control.querySelector(`[data-harness-icon="${id}"]`);
+        expect(icon).toBeInTheDocument();
+      }
+      expect(trigger).toHaveTextContent(id);
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("dialog")).toBe(dialog);
+      expect(item(id)).toBe(button);
+      expect(button).toHaveFocus();
+      expect(button).toHaveAttribute("aria-pressed", "true");
+      expect(ui.queryAllByText("Pending handoff to Codex")).toHaveLength(
+        id === "codex" ? 1 : 0,
+      );
+      if (id === "claude-agent") {
+        await waitFor(() => expect(trigger).toHaveTextContent("Claude model"));
+        // A slow answer for the previous Harness must not replace it.
+        await act(async () => finishCodex({ models }));
+        expect(trigger).toHaveTextContent("Claude model");
+      }
+    }
+    fireEvent.click(item("claude-agent"));
+    fireEvent.click(ui.getByRole("button", restore));
+    expect(item("qwenpaw")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.keyDown(item("qwenpaw"), { key: "Escape" });
     await waitFor(() =>
-      expect(harnessApi.listModels).toHaveBeenCalledWith("third-party"),
+      expect(trigger).toHaveAttribute("aria-expanded", "false"),
     );
-    await waitFor(() =>
-      expect(agentsApi.updateBackendSettings).toHaveBeenCalledWith(
-        "third-agent",
-        {
-          model: "auto",
-        },
-      ),
-    );
-    expect(mockUpdateAgent).toHaveBeenCalledWith("third-agent", {
-      backend_model: "auto",
-    });
-    fireEvent.click(screen.getByRole("button", { name: /Auto/ }));
-    expect(screen.queryByText("agent.backend.reasoningEffort")).toBeNull();
+    expect(trigger).toHaveFocus();
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("button", { name: "common.done" }));
+    expect(screen.getByRole("textbox", { name: "composer" })).toHaveFocus();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
   });
 });

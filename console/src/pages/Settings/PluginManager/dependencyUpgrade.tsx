@@ -1,4 +1,5 @@
 import { Modal } from "antd";
+import type { MessageInstance } from "antd/es/message/interface";
 import type { TFunction } from "i18next";
 import { buildAuthHeaders } from "@/api/authHeaders";
 import { getApiUrl } from "@/api/config";
@@ -9,6 +10,7 @@ import {
   PluginApiError,
   type DependencyUpgradeOperation,
   type InstallPluginResult,
+  type RuntimeReview,
 } from "@/api/modules/plugin";
 
 const active = new Map<
@@ -274,12 +276,58 @@ function trackUpgrade(
   return task;
 }
 
-export async function runPluginInstall<T>(
-  install: () => Promise<T>,
+/** Installation can finish even though the plugin then fails to activate. */
+export function notifyInstallResult(
+  message: Pick<MessageInstance, "success" | "error">,
   t: TFunction,
+  result: Pick<InstallPluginResult, "name" | "status">,
+) {
+  if (result.status === "failed")
+    message.error(`${result.name} · ${t("agent.backend.states.failed")}`);
+  else message.success(`${t("pluginManager.installSuccess")}: ${result.name}`);
+}
+
+function confirmRuntime(t: TFunction) {
+  return new Promise<boolean>((resolve) => {
+    Modal.confirm({
+      title: "Codex CLI",
+      content: t("pluginManager.codexCliNotice"),
+      okText: t("common.confirm"),
+      cancelText: t("common.cancel"),
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false),
+      afterClose: () => resolve(false),
+    });
+  });
+}
+
+export async function runPluginInstall<T>(
+  install: (runtimeReview?: RuntimeReview) => Promise<T>,
+  t: TFunction,
+  message?: Pick<MessageInstance, "loading">,
 ): Promise<T | InstallPluginResult | null> {
   try {
-    return await install();
+    if (!message) return await install();
+    try {
+      return await install("check");
+    } catch (error) {
+      const failure = error as PluginApiError | null;
+      if (
+        failure?.code !== "HARNESS_RUNTIME_CONFIRMATION_REQUIRED" ||
+        !failure.runtime
+      )
+        throw error;
+      if (!(await confirmRuntime(t))) return null;
+      const hide = message.loading(
+        t("pluginManager.preparingRuntime", { runtime: "Codex CLI" }),
+        0,
+      );
+      try {
+        return await install(failure.runtime);
+      } finally {
+        hide();
+      }
+    }
   } catch (error) {
     const failure = error as PluginApiError | null;
     if (

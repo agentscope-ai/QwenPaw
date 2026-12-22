@@ -445,6 +445,7 @@ it("confirms a real SDK empty failure by the captured receipt without a user met
   const input = request.cards![0].data.input[0];
   expect(input.metadata).toBeUndefined();
   const owner = captureLiveTurn([request, response], input, undefined, {})!;
+  expect(owner.sentAt).toBe(request.cards![0].data.created_at);
   owner.receipt = "accepted-receipt";
   response.msgStatus = "finished";
   const saved = [
@@ -576,4 +577,57 @@ it("protects SDK allocation while an earlier failed pair awaits confirmation", a
   expect(hasUncapturedLiveTurn(messages, true)).toBe(true);
   captureLiveTurn(messages, second.cards![0].data.input[0], "r2", {});
   expect(hasUncapturedLiveTurn(messages, true)).toBe(false);
+});
+
+it("matches a regenerated answer by the streamed transcript position and restores errors from history", async () => {
+  const {
+    captureLiveTurn,
+    reconcileHistorySnapshot,
+    releaseRegeneration,
+    responseTurnId,
+  } = await import("./chatHistoryRefresh");
+  const completed = (data: object) => [
+    {
+      code: "AgentScopeRuntimeResponseCard",
+      data: { status: "completed", ...data },
+    },
+  ];
+  const request = user("original-input", "previous", true);
+  const reply: Bubble = {
+    ...assistant("replacement"),
+    msgStatus: "generating",
+  };
+  const pair = [request, reply];
+  const input = request.cards![0].data.input[0];
+  const owner = captureLiveTurn(pair, input, "new", {})!;
+  expect(owner.freshUser).toBe(false);
+  reply.msgStatus = "finished";
+  const position = { qwenpaw_transcript_position: { turn_id: "t6" } };
+  reply.cards = completed({ output: [{ metadata: position }] });
+  expect(responseTurnId(reply)).toBe("t6");
+  const saved = [
+    user("stored", "new", true),
+    {
+      ...assistant("canonical"),
+      cards: completed({ id: "history-response:t6" }),
+    },
+  ];
+  // During replacement the backend can still expose both branches.
+  const original = {
+    ...assistant("original"),
+    cards: completed({ id: "history-response:t5" }),
+  };
+  const both = [request, original, ...saved];
+  expect(preserveLiveBubbleIds(pair, both).map((m) => m.id)).toEqual([
+    request.id,
+    original.id,
+    saved[0].id,
+    reply.id,
+  ]);
+  expect(reconcileHistorySnapshot(pair, saved)).toHaveLength(2);
+  releaseRegeneration(pair, owner);
+  const older = [request, assistant("older")];
+  const restored = reconcileHistorySnapshot(pair, older);
+  expect(restored).toHaveLength(2);
+  expect(restored[1].cards).toBeUndefined();
 });

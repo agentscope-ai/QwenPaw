@@ -1,3 +1,5 @@
+import type { PluginInfo } from "@/api/modules/plugin";
+
 /** Recursively read a directory entry into flat {path, file} pairs. */
 export async function readDirEntry(
   entry: FileSystemDirectoryEntry,
@@ -34,3 +36,8 @@ export type LocalSelection =
       name: string;
       entries: Array<{ path: string; file: File }>;
     };
+
+/** A retained loader record can be inactive after installation or repair. */
+export function isPluginActive(plugin: Pick<PluginInfo, "loaded" | "status">) {
+  return plugin.loaded && (!plugin.status || plugin.status === "active");
+}
