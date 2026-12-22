@@ -357,7 +357,13 @@ class DriverManager:  # pylint: disable=too-many-public-methods
                 await self._shutdown_handler(handler)
             raise
         if old is not None:
-            await self._shutdown_handler(old)
+            try:
+                await self._shutdown_handler(old)
+            except Exception:
+                # A published replacement is usable. Retired handlers remain
+                # tracked and logged by _shutdown_handler until cleanup.
+                if handler is None or old not in self._failed_cleanup:
+                    raise
 
     async def reload_driver(self, name: str) -> DriverRuntimeInfo | None:
         """Build-before-swap without overwriting a newer persisted card."""

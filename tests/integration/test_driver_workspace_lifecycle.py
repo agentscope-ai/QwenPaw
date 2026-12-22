@@ -6,10 +6,14 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 
 from qwenpaw.app.driver_runtime_service import LazyDriverService
 from qwenpaw.app.mcp.config_service import MCPConfigService
-from qwenpaw.app.mcp.schemas import MCPClientCreateRequest
+from qwenpaw.app.mcp.schemas import (
+    MCPClientCreateRequest,
+    MCPClientUpdateRequest,
+)
 from qwenpaw.app.workspace import Workspace
 from qwenpaw.drivers.contracts import DriverCard
 from qwenpaw.drivers.storage import card_path, dump_card
@@ -99,6 +103,74 @@ async def echo_service(
     await asyncio.gather(*service._driver_config._reload_tasks)
     await runtime.watcher.stop()
     return workspace, runtime, service
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.p1
+@pytest.mark.parametrize("error", [TimeoutError, RuntimeError])
+async def test_published_replacement_survives_old_cleanup_failure(
+    echo_service,
+    monkeypatch: pytest.MonkeyPatch,
+    error,
+) -> None:
+    # pylint: disable=protected-access
+    workspace, runtime, service = echo_service
+    manager = runtime.manager
+    old = manager._handlers["echo"]
+    shutdown = old.shutdown
+
+    async def fail_once():
+        monkeypatch.setattr(old, "shutdown", shutdown)
+        raise error("retired handler cleanup failed")
+
+    monkeypatch.setattr(old, "shutdown", fail_once)
+    await service.update_client(
+        "echo",
+        MCPClientUpdateRequest(command="replacement"),
+    )
+    await asyncio.gather(*service._driver_config._reload_tasks)
+    assert manager._handlers["echo"] is not old
+    assert manager._failed_cleanup == {old}
+    assert workspace.driver_connections == {}
+    (info,) = await service.list_clients()
+    assert (info.connection_status, info.connection_error) == ("active", None)
+    assert {tool.name for tool in await service.list_tools("echo")} == {
+        "echo",
+        "get_secret_status",
+    }
+    with pytest.raises(RuntimeError, match="cleanup has not stopped"):
+        await manager.reload_driver("echo")
+    await runtime.close_driver("echo")
+    assert not manager._failed_cleanup
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.p1
+async def test_failed_handshake_is_visible_with_old_handler_still_active(
+    echo_service,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # pylint: disable=protected-access
+    _, runtime, service = echo_service
+    old = runtime.manager._handlers["echo"]
+    monkeypatch.setattr(
+        FakeStdIOClient,
+        "connect",
+        AsyncMock(side_effect=TimeoutError("handshake")),
+    )
+    await service.reconnect("echo")
+    await asyncio.gather(*service._driver_config._reload_tasks)
+    assert runtime.manager._handlers["echo"] is old
+    (info,) = await service.list_clients()
+    assert (info.connection_status, info.connection_error) == (
+        "failed",
+        "timeout",
+    )
+    with pytest.raises(HTTPException) as caught:
+        await service.list_tools("echo")
+    assert caught.value.status_code == 503
 
 
 @pytest.mark.integration

@@ -313,6 +313,58 @@ describe("MCPAccessModal", () => {
     expect(screen.queryByTestId("client-panel")).not.toBeInTheDocument();
   });
 
+  it("loads tools to start an inactive workspace and syncs status once", async () => {
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    const inactive = makeClient({ connection_status: "inactive" });
+    const dialog = (client: ReturnType<typeof makeClient>) => (
+      <MCPAccessModal
+        open
+        client={client as never}
+        onRefreshConnection={refresh}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />
+    );
+    const { rerender } = render(dialog(inactive));
+    await screen.findByTestId("tool-panel");
+    expect(refresh).toHaveBeenCalledWith(inactive);
+    expect(apiMocks.listMCPTools).toHaveBeenCalledWith("fs-client");
+    rerender(dialog(makeClient({ connection_status: "active" })));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(apiMocks.listMCPTools).toHaveBeenCalledTimes(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getMCPPolicy).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["connecting", "active"])(
+    "recovers when startup times out and the next status is %s",
+    async (next) => {
+      apiMocks.listMCPTools.mockRejectedValueOnce(new Error("still starting"));
+      const refresh = vi.fn().mockResolvedValue(undefined);
+      const dialog = (status: string) => (
+        <MCPAccessModal
+          open
+          client={makeClient({ connection_status: status }) as never}
+          onRefreshConnection={refresh}
+          onClose={vi.fn()}
+          onSave={vi.fn()}
+        />
+      );
+      const { rerender } = render(dialog("inactive"));
+      await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+      if (next === "connecting") {
+        rerender(dialog("connecting"));
+        await screen.findByText("mcp.connection.connecting");
+        expect(apiMocks.listMCPTools).toHaveBeenCalledTimes(1);
+      }
+      rerender(dialog("active"));
+      await screen.findByTestId("tool-panel");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(apiMocks.listMCPTools).toHaveBeenCalledTimes(2);
+      expect(apiMocks.getMCPPolicy).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("waits for a connection and preserves the policy during a retry", async () => {
     const reconnect = vi.fn();
     const dialog = (status: string) => (
@@ -340,6 +392,29 @@ describe("MCPAccessModal", () => {
     await screen.findByTestId("tool-panel");
     expect(apiMocks.listMCPTools).toHaveBeenCalledTimes(1);
     expect(apiMocks.getMCPPolicy).toHaveBeenCalledTimes(1);
+  });
+
+  it("queries tools once when manual retry wakes an inactive client", async () => {
+    apiMocks.listMCPTools.mockRejectedValueOnce(new Error("not running"));
+    function Dialog() {
+      const [status, setStatus] = React.useState("inactive");
+      return (
+        <MCPAccessModal
+          open
+          client={makeClient({ connection_status: status }) as never}
+          onReconnect={async () => {
+            setStatus("active");
+            return "active" as const;
+          }}
+          onClose={vi.fn()}
+          onSave={vi.fn()}
+        />
+      );
+    }
+    render(<Dialog />);
+    await userEvent.click(await screen.findByText("mcp.connection.retry"));
+    await screen.findByTestId("tool-panel");
+    expect(apiMocks.listMCPTools).toHaveBeenCalledTimes(2);
   });
 
   it("reloads tools after an immediate active reconnect", async () => {

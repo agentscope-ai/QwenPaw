@@ -147,7 +147,9 @@ export const MCPClientCard = React.memo(function MCPClientCard({
                 icon={<ToolOutlined size={16} />}
                 onClick={() => {
                   setAccessModalOpen(true);
-                  void onRefreshConnection?.(client);
+                  if (client.connection_status !== "inactive") {
+                    void onRefreshConnection?.(client);
+                  }
                 }}
               />
             </Tooltip>
@@ -235,6 +237,7 @@ export const MCPClientCard = React.memo(function MCPClientCard({
 
           <MCPAccessModal
             client={client}
+            onRefreshConnection={onRefreshConnection}
             onReconnect={onReconnect}
             open={accessModalOpen}
             onClose={() => setAccessModalOpen(false)}

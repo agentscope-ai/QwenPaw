@@ -44,6 +44,25 @@ async def replace(host, root, candidate, mode):
         await getattr(manager_for(host), mode + "_driver")("same")
 
 
+async def test_retired_connection_failure_keeps_new_source_usable(tmp_path):
+    async with PluginTestHost(tmp_path / "host") as host:
+        context = await host.load(
+            driver_plugin(tmp_path),
+            config={"directory": str(tmp_path)},
+        )
+        await host.open_driver(card(config={"fail_close": True}))
+        try:
+            await host.open_driver(card(config={"label": "new"}))
+            assert await label(host) == "new"
+            assert not events(context, "closed")
+            with pytest.raises(SDKError, match="cleanup has not stopped"):
+                await host.open_driver(card(config={"label": "blocked"}))
+        finally:
+            (tmp_path / "allow-close").touch()
+            await host.close_driver("same")
+        assert len(events(context, "closed")) == 2
+
+
 @pytest.mark.parametrize(
     "change",
     [
