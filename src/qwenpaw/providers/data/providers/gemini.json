@@ -62,6 +62,31 @@
           "reference": "https://ai.google.dev/gemini-api/docs/models",
           "updated_at": "2026-12-21",
           "note": "Standard foreground decode limit is 65536 tokens; unified 1M context supports long decode via continuation."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -108,6 +133,31 @@
           "reference": "https://ai.google.dev/gemini-api/docs/models",
           "updated_at": "2026-12-21",
           "note": "Standard foreground decode limit is 65536 tokens; unified 1M context supports long decode via continuation."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -155,6 +205,31 @@
           "reference": "https://ai.google.dev/gemini-api/docs/models",
           "updated_at": "2026-12-21",
           "note": "Standard foreground decode limit is 65536 tokens; unified 1M context supports long decode via continuation."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -203,6 +278,31 @@
           "reference": "https://ai.google.dev/gemini-api/docs/models",
           "updated_at": "2026-12-21",
           "note": "Standard foreground decode limit is 65536 tokens; unified 1M context supports long decode via continuation."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://ai.google.dev/gemini-api/docs/models",
+          "updated_at": "2026-12-22"
         }
       }
     },

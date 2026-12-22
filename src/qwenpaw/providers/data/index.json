@@ -176,7 +176,7 @@
     },
     "dashscope": {
       "path": "providers/dashscope.json",
-      "sha256": "6345c6a956fd4f3b638c8213b87ff3f308249a0c91622c2dce809269bb092351",
+      "sha256": "1547496e76f9eeda4a716d532267428ccc0ae0ef2f286d64f278dbcdc55a47b8",
       "api_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
       ],
@@ -345,6 +345,26 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
                 "updated_at": "2026-12-21",
                 "note": "Default thinking-mode max output (262,144); non-thinking mode is 131,072."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -397,6 +417,26 @@
                 "updated_at": "2026-12-21",
                 "status": "unknown",
                 "note": "Official doc declares approximate 128K (non-thinking) / 256K (thinking) without an exact integer token limit."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -454,6 +494,8 @@
             "config_overrides": [],
             "max_input_length": 1000000,
             "max_input_length_configured": false,
+            "input_token_limit": 983616,
+            "input_token_limit_source": "catalog",
             "generate_kwargs": {},
             "relay_reasoning": false,
             "thinking_enabled": true,
@@ -467,8 +509,9 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/models",
-                "updated_at": "2026-12-21"
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22",
+                "note": "Thinking mode max input is 983,616 (non-thinking 991,808) within 1,000,000 context window; max output is 131,072."
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -477,6 +520,42 @@
                 "source": "catalog",
                 "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
                 "updated_at": "2026-12-21"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22",
+                "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22"
               }
             },
             "thinking_control": {
@@ -492,6 +571,8 @@
             "id": "qwen3.8-omni-flash",
             "name": "Qwen3.8 Omni Flash",
             "max_input_length": 1000000,
+            "input_token_limit": 983616,
+            "input_token_limit_source": "catalog",
             "max_output_length": 131072,
             "max_output_length_source": "catalog",
             "supports_tool_calling": true,
@@ -503,7 +584,51 @@
             "released_at": "2026-09-17",
             "probe_source": "documentation",
             "source": "builtin",
-            "relay_reasoning": false
+            "relay_reasoning": false,
+            "capability_provenance": {
+              "model_card": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+                "updated_at": "2026-12-22",
+                "note": "Thinking mode max input is 983,616 (non-thinking 991,808) within 1,000,000 context window; max output is 131,072."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+                "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+                "updated_at": "2026-12-22",
+                "note": "Conservative thinking-mode max input (983,616); non-thinking mode is 991,808."
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+                "updated_at": "2026-12-22"
+              }
+            }
           },
           {
             "id": "qwen3.7-max",
@@ -626,8 +751,8 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/models",
-                "updated_at": "2026-12-21"
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
               },
               "thinking_control": {
                 "source": "documentation",
@@ -636,6 +761,36 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -742,6 +897,26 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
                 "updated_at": "2026-12-21"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -812,6 +987,21 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking",
                 "updated_at": "2026-12-21",
                 "note": "Aliyun DashScope deployment of kimi-k3.1-pro uses hybrid thinking (enabled by default) and supports disabling via enable_thinking=false."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+                "updated_at": "2026-12-22"
               }
             },
             "max_output_length": 1048576,
@@ -863,6 +1053,26 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
                 "updated_at": "2026-12-21",
                 "note": "Aliyun DashScope MiniMax-M4 spec page declares context length (1,048,576) without specifying a channel max output limit."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -897,6 +1107,26 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
                 "updated_at": "2026-12-21",
                 "note": "Aliyun DashScope MiniMax-M3.1-Flash spec page declares context window (1,000,000) without specifying a channel max output limit."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -1474,7 +1704,7 @@
     },
     "aliyun-tokenplan": {
       "path": "providers/aliyun-tokenplan.json",
-      "sha256": "e1e384cff60719d2c4efc56115e97b619cfd4aab9697a5ce896db59b5922d032",
+      "sha256": "e0143afa6d396bfa5ccc52792bdb4fa4413238d5343c3b3483d7e7a37d0ed954",
       "api_urls": [
         "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
       ],
@@ -1570,6 +1800,26 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
                 "updated_at": "2026-12-21",
                 "note": "Default thinking-mode max output (262,144); non-thinking mode is 131,072."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -1716,6 +1966,11 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -1858,6 +2113,11 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -1924,6 +2184,11 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2060,6 +2325,11 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2100,6 +2370,11 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2143,7 +2418,7 @@
     },
     "aliyun-tokenplan-intl": {
       "path": "providers/aliyun-tokenplan-intl.json",
-      "sha256": "9a992f34fc0ff73279d865b8b9d73cbe2c74ec23148283e78e0533df06f5b6a9",
+      "sha256": "7d18841bdce2bbd54ff3e4ef9aa8b5f0d553c7aff19b6f572b0de0eb0bd96d5a",
       "api_urls": [
         "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
       ],
@@ -2239,6 +2514,26 @@
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
                 "updated_at": "2026-12-21",
                 "note": "Default thinking-mode max output (262,144); non-thinking mode is 131,072."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2385,6 +2680,11 @@
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2527,6 +2827,11 @@
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2593,6 +2898,11 @@
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2729,6 +3039,11 @@
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2769,6 +3084,11 @@
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -7887,7 +8207,7 @@
     },
     "anthropic": {
       "path": "providers/anthropic.json",
-      "sha256": "c6428828ff33b45fca66754d098b623e26c9bae90fcfcd8a07397546c00c65c8",
+      "sha256": "b79619100eb70a1abc96cffdea1b7533afd1eaae831e5760c9b3e3f14acc9dc9",
       "api_urls": [
         "https://api.anthropic.com"
       ],
@@ -7922,7 +8242,7 @@
     },
     "gemini": {
       "path": "providers/gemini.json",
-      "sha256": "7b4dd2e153a513539d5468b86fddb1dbf094e16c29b450e91b3a16c9f9969cfb",
+      "sha256": "eca8b3bcef6ee156920b0a14f06b75a48cf25fdc13f91959535e2dcb7bcabb74",
       "api_urls": [
         "https://generativelanguage.googleapis.com",
         "https://generativelanguage.googleapis.com/v1beta"
@@ -8021,6 +8341,31 @@
                 "reference": "https://ai.google.dev/gemini-api/docs/models",
                 "updated_at": "2026-12-21",
                 "note": "Standard foreground decode limit is 65536 tokens; unified 1M context supports long decode via continuation."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -8067,6 +8412,31 @@
                 "reference": "https://ai.google.dev/gemini-api/docs/models",
                 "updated_at": "2026-12-21",
                 "note": "Standard foreground decode limit is 65536 tokens; unified 1M context supports long decode via continuation."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -8114,6 +8484,31 @@
                 "reference": "https://ai.google.dev/gemini-api/docs/models",
                 "updated_at": "2026-12-21",
                 "note": "Standard foreground decode limit is 65536 tokens; unified 1M context supports long decode via continuation."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -8162,6 +8557,31 @@
                 "reference": "https://ai.google.dev/gemini-api/docs/models",
                 "updated_at": "2026-12-21",
                 "note": "Standard foreground decode limit is 65536 tokens; unified 1M context supports long decode via continuation."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://ai.google.dev/gemini-api/docs/models",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -8312,7 +8732,7 @@
     },
     "deepseek": {
       "path": "providers/deepseek.json",
-      "sha256": "c1f15ce161c321eda18526eff814ceb244a380d59699ef09b04ce679f091a881",
+      "sha256": "c0521b309a07393c5025996d1e338b0bb93ea0048a1db34a44dff31198609e21",
       "api_urls": [
         "https://api.deepseek.com"
       ],
@@ -8437,6 +8857,16 @@
                 "reference": "https://api-docs.deepseek.com/quick_start/pricing/",
                 "updated_at": "2026-12-21",
                 "note": "This API ID is served by DeepSeek-V4.1-Flash-1214."
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://api-docs.deepseek.com/quick_start/pricing/",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://api-docs.deepseek.com/quick_start/pricing/",
+                "updated_at": "2026-12-22"
               }
             },
             "released_at": "2026-12-14",
@@ -8840,7 +9270,7 @@
     },
     "minimax-cn": {
       "path": "providers/minimax-cn.json",
-      "sha256": "b11a264fd7e68c9dc6f1fe6b1a1816ed1fd42c7415c51ad0c40fabea5aff55a0",
+      "sha256": "e3366ca1b773caa2a1c734ac536c47d57cc39fcdd4c0e83147198f3023b2e0a1",
       "api_urls": [
         "https://api.minimax.cn/anthropic",
         "https://api.minimaxi.com/anthropic",
@@ -8904,6 +9334,36 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -8948,6 +9408,36 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -8974,6 +9464,36 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -9006,6 +9526,31 @@
                 "source": "documentation",
                 "reference": "https://platform.minimax.cn/docs/api-reference/text-chat-openai",
                 "updated_at": "2026-10-26"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
               }
             },
             "released_at": "2026-10-19",
@@ -9057,7 +9602,7 @@
     },
     "minimax": {
       "path": "providers/minimax.json",
-      "sha256": "2e4c4a25dfed99dbdc8f0314c412eed1302757d3a9d4e2e181024826a827de30",
+      "sha256": "5fe93d4d2d418ffbb9ea27cecd903e9ec95cc4db47d4a3c0be10fe9fb5509bda",
       "api_urls": [
         "https://api.minimax.io/anthropic",
         "https://api.minimax.io/anthropic/v1"
@@ -9125,6 +9670,36 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -9169,6 +9744,36 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -9195,6 +9800,36 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -9227,6 +9862,31 @@
                 "source": "documentation",
                 "reference": "https://platform.minimax.io/docs/api-reference/text-chat-openai",
                 "updated_at": "2026-10-26"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-22"
               }
             },
             "released_at": "2026-10-19",
@@ -9278,7 +9938,7 @@
     },
     "zhipu-cn": {
       "path": "providers/zhipu-cn.json",
-      "sha256": "8211d1c7cb4598ad4c7cbd0dd8de0e484c1465bf9a6463f4d2f97cc66d7b22d2",
+      "sha256": "5383803d3b4947cc9939aadd601a4827efe23e5fca347ffa5ff3a0ff9bad1b51",
       "api_urls": [
         "https://open.bigmodel.cn/api/paas/v4"
       ],
@@ -9445,6 +10105,36 @@
                 "source": "documentation",
                 "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash",
                 "updated_at": "2026-10-26"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash",
+                "updated_at": "2026-12-22"
               }
             },
             "thinking_control": {
@@ -9663,6 +10353,26 @@
                 "updated_at": "2026-12-21",
                 "status": "unknown",
                 "note": "Official documentation does not specify a maximum output length."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.6v-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.6v-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.6v-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.6v-flash",
+                "updated_at": "2026-12-22"
               }
             }
           }
@@ -9814,7 +10524,7 @@
     },
     "zhipu-intl": {
       "path": "providers/zhipu-intl.json",
-      "sha256": "ccd27c31281bfa10f66a1f92830a895992ff7553d148630127224bbec7dba137",
+      "sha256": "da8cbaf8d617d191b8b1a9531f763fb1eebb4b0e3edf92a743d6350b9d6e3e4e",
       "api_urls": [
         "https://api.z.ai/api/paas/v4"
       ],
@@ -9960,6 +10670,36 @@
                 "source": "documentation",
                 "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
                 "updated_at": "2026-10-26"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+                "updated_at": "2026-12-22"
               }
             },
             "thinking_control": {
@@ -10179,6 +10919,26 @@
                 "updated_at": "2026-12-21",
                 "status": "unknown",
                 "note": "Official documentation does not specify a maximum output length."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-4.6v",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-4.6v",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-4.6v",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-4.6v",
+                "updated_at": "2026-12-22"
               }
             }
           }
@@ -10372,7 +11132,7 @@
     },
     "volcengine-cn": {
       "path": "providers/volcengine-cn.json",
-      "sha256": "f1897e1eacd7c22da9c7160b30fbb02df762ea6f81b2c4f2061afa16ed1cdc0a",
+      "sha256": "466bd209bb461a91342a04c90a34fd1cc5b048899ff45a1c693d304b4a347dd5",
       "api_urls": [
         "https://ark.cn-beijing.volces.com/api/v3"
       ],
@@ -10434,6 +11194,36 @@
                 "source": "documentation",
                 "reference": "https://www.volcengine.com/docs/82379/1330310",
                 "updated_at": "2026-12-21"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -10467,6 +11257,36 @@
                 "source": "documentation",
                 "reference": "https://www.volcengine.com/docs/82379/1330310",
                 "updated_at": "2026-12-21"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -10500,6 +11320,36 @@
                 "source": "documentation",
                 "reference": "https://www.volcengine.com/docs/82379/1330310",
                 "updated_at": "2026-12-21"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -10533,6 +11383,36 @@
                 "source": "documentation",
                 "reference": "https://www.volcengine.com/docs/82379/1330310",
                 "updated_at": "2026-12-21"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -10566,6 +11446,36 @@
                 "source": "documentation",
                 "reference": "https://www.volcengine.com/docs/82379/1330310",
                 "updated_at": "2026-12-21"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -10599,6 +11509,36 @@
                 "source": "documentation",
                 "reference": "https://www.volcengine.com/docs/82379/1330310",
                 "updated_at": "2026-12-21"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -10632,6 +11572,36 @@
                 "source": "documentation",
                 "reference": "https://www.volcengine.com/docs/82379/1330310",
                 "updated_at": "2026-12-21"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -10921,7 +11891,7 @@
     },
     "volcengine-cn-codingplan": {
       "path": "providers/volcengine-cn-codingplan.json",
-      "sha256": "33d03753fb3d9ad80d0cd2695b6d6cc823f14c7ef31ffc0fb8351533b8df567f",
+      "sha256": "ad5efa3fb9ea77e17adad3680f92992847637b9d4370651c4bd1e877869598fc",
       "api_urls": [
         "https://ark.cn-beijing.volces.com/api/coding/v3"
       ],
@@ -11060,6 +12030,36 @@
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -11100,6 +12100,36 @@
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -11140,6 +12170,36 @@
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -11180,6 +12240,36 @@
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -11220,6 +12310,36 @@
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -11260,6 +12380,36 @@
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -11300,6 +12450,36 @@
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -11408,6 +12588,36 @@
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -11507,6 +12717,36 @@
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -11547,6 +12787,36 @@
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
               }
             }
           }

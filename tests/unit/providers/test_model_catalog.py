@@ -1080,6 +1080,14 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
     ds_q4 = dashscope.resolve_model_info(f"qwen4-max")
     assert ds_q4.input_token_limit == 983_616
     assert ds_q4.max_output_length == 262_144
+    ds_q38f = dashscope.resolve_model_info(f"qwen3.8-flash")
+    assert ds_q38f.max_input_length == 1_000_000
+    assert ds_q38f.input_token_limit == 983_616
+    assert ds_q38f.effective_max_input_length == 983_616
+    ds_q38o = dashscope.resolve_model_info(f"qwen3.8-omni-flash")
+    assert ds_q38o.max_input_length == 1_000_000
+    assert ds_q38o.input_token_limit == 983_616
+    assert ds_q38o.effective_max_input_length == 983_616
     q35 = dashscope.resolve_model_info(f"qwen4-35b-a3b")
     assert q35.effective_max_input_length == 1_000_000
     assert q35.input_token_limit is None
@@ -1089,9 +1097,9 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
     assert ds_kimi.supports_video is False
     assert ds_kimi.thinking_control is not None
     assert ds_kimi.thinking_control.supports_off is True
-    assert dashscope.resolve_model_info(f"glm-5.4").max_input_length == (
-        1_048_576
-    )
+    ds_glm54 = dashscope.resolve_model_info(f"glm-5.4")
+    assert ds_glm54.max_input_length == 1_048_576
+    assert ds_glm54.supports_video is True
     assert (
         dashscope.resolve_model_info(f"MiniMax/MiniMax-M4").max_output_length
         is None

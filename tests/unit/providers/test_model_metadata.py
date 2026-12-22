@@ -377,7 +377,18 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
     sim_remote = {
         f"alibaba-cn": {
             f"models": {
+                f"qwen4-max": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text"]},
+                    f"limit": {
+                        f"context": 1_000_000,
+                        f"input": 1_000_000,
+                        f"output": 131_072,
+                    },
+                },
                 f"qwen4-35b-a3b": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text"]},
                     f"limit": {
                         f"context": 1_000_000,
                         f"input": 991_808,
@@ -387,11 +398,54 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
                 f"qwen3.7-max": {
                     f"limit": {f"context": 1_000_000, f"output": 131_072},
                 },
+                f"qwen3.8-flash": {
+                    f"tool_call": False,
+                    f"limit": {
+                        f"context": 1_000_000,
+                        f"input": 1_000_000,
+                        f"output": 131_072,
+                    },
+                    f"modalities": {f"input": [f"text"]},
+                },
+                f"qwen3.8-omni-flash": {
+                    f"tool_call": False,
+                    f"limit": {
+                        f"context": 1_000_000,
+                        f"input": 1_000_000,
+                        f"output": 131_072,
+                    },
+                    f"modalities": {f"input": [f"text"]},
+                },
+                f"glm-5.4": {
+                    f"tool_call": False,
+                    f"limit": {f"context": 1_048_576, f"output": 131_072},
+                    f"modalities": {f"input": [f"text", f"image"]},
+                },
+            },
+        },
+        f"anthropic": {
+            f"models": {
+                f"claude-fable-5-2": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text"]},
+                    f"limit": {f"context": 200_000, f"output": 32_768},
+                },
+            },
+        },
+        f"google": {
+            f"models": {
+                f"gemini-4-neon": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text"]},
+                    f"limit": {f"context": 200_000, f"output": 32_768},
+                },
             },
         },
         f"zhipuai": {
             f"models": {
                 f"glm-4.6v-flash": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text"]},
                     f"limit": {f"context": 131_072, f"output": 32_768},
                 },
             },
@@ -416,6 +470,15 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
         },
         f"alibaba-token-plan-cn": {
             f"models": {
+                f"qwen4-max": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text"]},
+                    f"limit": {
+                        f"context": 1_000_000,
+                        f"input": 1_000_000,
+                        f"output": 131_072,
+                    },
+                },
                 f"auto": {
                     f"limit": {
                         f"context": 1_000_000,
@@ -448,13 +511,56 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
     manager = ProviderManager()
     dashscope = manager.get_provider(f"dashscope")
     assert dashscope is not None
+    ds_q4 = dashscope.resolve_model_info(f"qwen4-max")
+    assert ds_q4.supports_image is True
+    assert ds_q4.supports_video is True
+    assert ds_q4.supports_audio is False
+    assert ds_q4.supports_tool_calling is True
+    assert ds_q4.input_token_limit == 983_616
+    assert ds_q4.max_output_length == 262_144
     q35 = dashscope.resolve_model_info(f"qwen4-35b-a3b")
     assert q35.effective_max_input_length == 1_000_000
     assert q35.input_token_limit is None
     assert q35.max_output_length is None
+    assert q35.supports_image is True
+    assert q35.supports_video is True
+    assert q35.supports_tool_calling is True
     assert dashscope.resolve_model_info(f"qwen3.7-max").max_output_length == (
         65_536
     )
+    ds_glm54 = dashscope.resolve_model_info(f"glm-5.4")
+    assert ds_glm54.supports_video is True
+    assert ds_glm54.supports_tool_calling is True
+    ds_q38f = dashscope.resolve_model_info(f"qwen3.8-flash")
+    assert ds_q38f.input_token_limit == 983_616
+    assert ds_q38f.supports_image is True
+    assert ds_q38f.supports_video is True
+    assert ds_q38f.supports_tool_calling is True
+    ds_q38o = dashscope.resolve_model_info(f"qwen3.8-omni-flash")
+    assert ds_q38o.input_token_limit == 983_616
+    assert ds_q38o.supports_image is True
+    assert ds_q38o.supports_audio is True
+    assert ds_q38o.supports_video is True
+    assert ds_q38o.supports_tool_calling is True
+
+    anthropic = manager.get_provider(f"anthropic")
+    assert anthropic is not None
+    fable = resolve_model_info(
+        anthropic,
+        ModelInfo(id=f"claude-fable-5-2", name=f"Claude Fable 5.2"),
+    )
+    assert fable.supports_image is True
+    assert fable.supports_tool_calling is True
+    assert fable.effective_max_input_length == 1_000_000
+
+    gemini = manager.get_provider(f"gemini")
+    assert gemini is not None
+    neon = gemini.resolve_model_info(f"gemini-4-neon")
+    assert neon.supports_image is True
+    assert neon.supports_audio is True
+    assert neon.supports_video is True
+    assert neon.supports_tool_calling is True
+    assert neon.effective_max_input_length == 1_048_576
 
     zhipu = manager.get_provider(f"zhipu-cn")
     assert zhipu is not None
@@ -464,6 +570,9 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
     )
     assert glm46v.effective_max_input_length == 128_000
     assert glm46v.max_output_length is None
+    assert glm46v.supports_image is True
+    assert glm46v.supports_video is True
+    assert glm46v.supports_tool_calling is True
 
     vcp = manager.get_provider(f"volcengine-cn-codingplan")
     assert vcp is not None
@@ -477,6 +586,11 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
 
     tokenplan = manager.get_provider(f"aliyun-tokenplan")
     assert tokenplan is not None
+    tp_q4 = tokenplan.resolve_model_info(f"qwen4-max")
+    assert tp_q4.supports_image is True
+    assert tp_q4.supports_video is True
+    assert tp_q4.supports_tool_calling is True
+    assert tp_q4.input_token_limit == 983_616
     auto = tokenplan.resolve_model_info(f"auto")
     assert auto.input_token_limit is None
     assert auto.max_output_length is None

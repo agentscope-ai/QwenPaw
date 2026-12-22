@@ -55,6 +55,36 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -88,6 +118,36 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -121,6 +181,36 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -154,6 +244,36 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -187,6 +307,36 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -220,6 +370,36 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -253,6 +433,36 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -566,6 +776,36 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -599,6 +839,36 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -632,6 +902,36 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -665,6 +965,36 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-22"
         }
       }
     }
