@@ -198,6 +198,36 @@ describe("ToolsPage load recovery", () => {
     expect(harness.getToolConfig).toHaveBeenCalledTimes(1);
   });
 
+  it("saves an empty optional password without losing the model", async () => {
+    harness.listTools.mockResolvedValue([
+      {
+        ...configurableTool,
+        config_fields: [
+          {
+            name: "api_key",
+            label: "API Key",
+            type: "password",
+            required: false,
+          },
+          { name: "model", label: "Model", type: "text", required: false },
+        ],
+      },
+    ]);
+    harness.getToolConfig.mockResolvedValue({ api_key: "***", model: "demo" });
+
+    const password = await openPluginConfig();
+    expect(password).toHaveValue("***");
+    fireEvent.change(password, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(harness.updateToolConfig).toHaveBeenCalledExactlyOnceWith(
+      "plugin_tool",
+      { api_key: "", model: "demo" },
+      "agent-a",
+    );
+  });
+
   it("closes after saving without waiting for the list refresh", async () => {
     let finishRefresh!: (tools: ToolInfo[]) => void;
     const refresh = new Promise<ToolInfo[]>((resolve) => {
