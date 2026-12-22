@@ -379,6 +379,18 @@ class DriverManager:  # pylint: disable=too-many-public-methods
 
     async def refresh_driver(self, name: str) -> DriverRuntimeInfo | None:
         """Apply an on-disk card change with the lightest safe action."""
+        info = await self.try_sync_driver_metadata(name)
+        if info is not None:
+            return info
+        return await self.reload_driver(name)
+
+    async def try_sync_driver_metadata(
+        self,
+        name: str,
+    ) -> DriverRuntimeInfo | None:
+        """Apply in-place changes, returning None when a reload is needed."""
+        if not self.is_driver_active(name):
+            return None
         path = await self._card_store.stored_path(name)
         if path is None:
             raise DriverNotFoundError(name)
@@ -396,7 +408,7 @@ class DriverManager:  # pylint: disable=too-many-public-methods
                 self._accepted_sources[name] = deepcopy(card)
                 return self._runtime_info_from_card(card)
 
-        return await self.reload_driver(name)
+        return None
 
     async def sync_driver_policy(
         self,

@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from qwenpaw.app.driver_runtime_service import LazyDriverService
 from qwenpaw.app.mcp.config_service import MCPConfigService
 from qwenpaw.app.mcp.schemas import (
+    MCPAccessPolicy,
     MCPClientCreateRequest,
     MCPClientUpdateRequest,
 )
@@ -153,7 +154,9 @@ async def test_failed_handshake_is_visible_with_old_handler_still_active(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # pylint: disable=protected-access
-    _, runtime, service = echo_service
+    workspace, runtime, service = echo_service
+    watcher = runtime.watcher
+    await watcher._check_once()
     old = runtime.manager._handlers["echo"]
     monkeypatch.setattr(
         FakeStdIOClient,
@@ -171,6 +174,74 @@ async def test_failed_handshake_is_visible_with_old_handler_still_active(
     with pytest.raises(HTTPException) as caught:
         await service.list_tools("echo")
     assert caught.value.status_code == 503
+
+    failed = workspace.driver_connections["echo"]
+    await service.update_policy("echo", MCPAccessPolicy(default_effect="deny"))
+    assert await watcher._snapshot() != watcher._last_snapshot
+    await watcher._check_once()
+    assert workspace.driver_connections.get("echo") is failed
+    assert runtime.manager._handlers["echo"] is old
+    assert len(FakeStdIOClient.instances) == 2
+    with pytest.raises(HTTPException) as after_policy:
+        await service.list_tools("echo")
+    assert after_policy.value.detail == caught.value.detail
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.p1
+@pytest.mark.parametrize("stage", ["initial", "recheck"])
+async def test_watcher_disables_after_reconnect_finishes_during_read(
+    echo_service,
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+) -> None:
+    # pylint: disable=protected-access
+    workspace, runtime, service = echo_service
+    watcher = runtime.watcher
+    await watcher._check_once()
+    old = runtime.manager._handlers["echo"]
+    shutdown = old.shutdown
+    closing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_shutdown():
+        closing.set()
+        await release.wait()
+        await shutdown()
+
+    monkeypatch.setattr(old, "shutdown", slow_shutdown)
+    await service.reconnect("echo")
+    try:
+        await asyncio.wait_for(closing.wait(), 5)
+        attempt = workspace.driver_connections["echo"]
+        assert runtime.manager._handlers["echo"] is not old
+        card = await service.load_card("echo")
+        card.enabled = False
+        await runtime.card_store.save(card)
+        target, method = (
+            (runtime, "_load")
+            if stage == "initial"
+            else (runtime.card_store, "load")
+        )
+        load = getattr(target, method)
+
+        async def finish_during_read(*args, **kwargs):
+            result = await load(*args, **kwargs)
+            release.set()
+            await asyncio.wait_for(attempt.finished.wait(), 5)
+            return result
+
+        monkeypatch.setattr(target, method, finish_during_read)
+        await watcher._check_once()
+        assert release.is_set()
+    finally:
+        release.set()
+        await asyncio.gather(*service._driver_config._reload_tasks)
+    assert workspace.driver_connections == {}
+    assert not runtime.is_driver_active("echo")
+    assert len(FakeStdIOClient.instances) == 2
+    assert not any(c.is_connected for c in FakeStdIOClient.instances)
 
 
 @pytest.mark.integration

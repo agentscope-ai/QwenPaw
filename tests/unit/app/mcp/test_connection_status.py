@@ -174,6 +174,40 @@ async def test_cancelled_tool_wait_leaves_connection_running(workspace):
     assert await connection
 
 
+async def test_refresh_tracks_real_retries_without_a_handler(workspace):
+    runtime = LazyDriverService(workspace)
+    manager = workspace.driver_manager
+    config = MCPConfigService(workspace)._driver_config
+
+    async def connect(name):
+        assert config.connection_status(name) == ("connecting", None)
+
+    manager.reload_driver = AsyncMock(side_effect=TimeoutError("handshake"))
+    with pytest.raises(TimeoutError):
+        await runtime._refresh_connection(manager, "GitHub")
+    assert config.connection_status("GitHub") == ("failed", "timeout")
+    manager.reload_driver.side_effect = connect
+    await runtime._refresh_connection(manager, "GitHub")
+    assert workspace.driver_connections == {}
+    assert manager.reload_driver.await_count == 2
+
+
+async def test_refresh_does_not_replace_newer_reload_during_sync(workspace):
+    runtime = LazyDriverService(workspace)
+    manager = workspace.driver_manager
+    newer = None
+
+    async def sync(name):
+        nonlocal newer
+        newer = DriverConnection(workspace, name)
+
+    manager.try_sync_driver_metadata = sync
+    manager.reload_driver = AsyncMock()
+    await runtime._refresh_connection(manager, "GitHub")
+    assert workspace.driver_connections == {"GitHub": newer}
+    manager.reload_driver.assert_not_awaited()
+
+
 async def test_superseded_reload_never_starts(workspace):
     manager = workspace.driver_manager
     manager.reload_driver = AsyncMock(return_value=None)

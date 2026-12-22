@@ -386,8 +386,7 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
                         ensure=False,
                         preparing=True,
                     )
-                    attempt = DriverConnection(self._workspace, card.name)
-                    await attempt.run(manager.refresh_driver(card.name))
+                    await self._refresh_connection(manager, card.name)
                 else:
                     await self._refresh(card, ensure=False)
             except Exception as exc:
@@ -651,13 +650,26 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
                     return await manager.reload_driver(card.name)
                 if manager.is_preparing(card):
                     return replace(self._info(card), status="connecting")
-                attempt = DriverConnection(self._workspace, card.name)
-                return await attempt.run(manager.refresh_driver(card.name))
+                return await self._refresh_connection(manager, card.name)
             return await self._disable(card, owner)
+
+    def _has_newer_connection(self, name, owner):
+        # A completed reconnect can leave a live handler but no attempt.
+        current = self._workspace.driver_connections.get(name)
+        return current is not None and current is not owner
+
+    async def _refresh_connection(self, manager, name):
+        # Metadata changes must preserve the last handshake result.
+        owner = self._workspace.driver_connections.get(name)
+        info = await manager.try_sync_driver_metadata(name)
+        if info is not None or self._has_newer_connection(name, owner):
+            return info
+        attempt = DriverConnection(self._workspace, name)
+        return await attempt.run(manager.reload_driver(name))
 
     async def _disable(self, card, owner):
         connections = self._workspace.driver_connections
-        if connections.get(card.name) is not owner:
+        if self._has_newer_connection(card.name, owner):
             return None
         if self._manager:
             closing = asyncio.get_running_loop().create_future()
@@ -669,7 +681,10 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
                     card.name,
                     protocol=card.protocol,
                 )
-                if latest.enabled or connections.get(card.name) is not owner:
+                if latest.enabled or self._has_newer_connection(
+                    card.name,
+                    owner,
+                ):
                     return None
                 await self._manager.close_driver(card.name)
                 closed = True
