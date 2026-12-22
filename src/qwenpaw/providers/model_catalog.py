@@ -545,6 +545,17 @@ _COPYABLE_METADATA_FIELDS = (
 )
 
 
+def _is_valid_remote_model_id(model_id: Any) -> bool:
+    """Return whether a remote model ID is non-empty valid UTF-8 text."""
+    if not isinstance(model_id, str) or not model_id.strip():
+        return False
+    try:
+        model_id.encode(f"utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _apply_documented_provenance(
     baseline_model: ModelInfo | None,
     fields: dict[str, Any],
@@ -594,6 +605,13 @@ def update_model_metadata(timeout: float = 10) -> None:
         template_ids = []
         documented = {model.id: model for model in provider.models}
         for model_id, row in rows.items():
+            if not _is_valid_remote_model_id(model_id):
+                logger.warning(
+                    f"Skipping invalid remote model ID for %s: %r",
+                    key,
+                    model_id,
+                )
+                continue
             if not isinstance(row, dict):
                 continue
             limits = row.get(f"limit", {})

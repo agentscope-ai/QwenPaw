@@ -14,6 +14,7 @@ import pytest
 
 from qwenpaw.providers import model_catalog
 from qwenpaw.providers.model_metadata import (
+    list_model_templates,
     model_metadata,
     provider_catalog_models,
 )
@@ -931,3 +932,63 @@ def test_update_model_metadata_preserves_cache_when_all_remote_fields_invalid(
 
     assert cache_path.read_bytes() == before_bytes
     assert codingplan.get_context_size(f"glm-5.9-preview") == 1_500_000
+
+
+def test_update_model_metadata_skips_blank_and_surrogate_model_ids(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Blank or unpaired-surrogate model IDs are skipped safely."""
+    cache_path = tmp_path / f"model_info.remote.json"
+    monkeypatch.setattr(model_catalog, f"METADATA_CACHE_PATH", cache_path)
+    # Build raw JSON bytes so \ud800 is decoded as an unpaired surrogate.
+    mixed_payload = (
+        f'{{"zhipuai": {{"models": {{'
+        f'"": {{"limit": {{"context": 200000}}}}, '
+        f'"   ": {{"limit": {{"context": 200000}}}}, '
+        f'"bad-\\ud800-id": {{"limit": {{"context": 200000}}}}, '
+        f'"glm-5.9-preview": {{"limit": {{"context": 1500000}}}}'
+        f"}}}}}}"
+    ).encode(f"utf-8")
+    monkeypatch.setattr(
+        model_catalog,
+        f"_download_bytes",
+        lambda _url, _timeout: mixed_payload,
+    )
+
+    model_catalog.update_model_metadata()
+
+    refreshed = model_catalog._read_document(cache_path)
+    zhipu_ids = [model.id for model in refreshed.providers[f"zhipu-cn"].models]
+    assert zhipu_ids == [f"glm-5.9-preview"]
+
+    template_ids = {item[f"id"] for item in list_model_templates()}
+    assert f"zhipu-cn/glm-5.9-preview" in template_ids
+    assert f"zhipu-cn/" not in template_ids
+    assert f"zhipu-cn/   " not in template_ids
+    assert not any(f"bad-" in tid for tid in template_ids)
+
+    # A payload containing only invalid IDs fails and preserves the cache.
+    before_bytes = cache_path.read_bytes()
+    expired = time.time() - (model_catalog.METADATA_REFRESH_INTERVAL + 60)
+    os.utime(cache_path, (expired, expired))
+    invalid_only = (
+        f'{{"zhipuai": {{"models": {{'
+        f'"": {{"limit": {{"context": 200000}}}}, '
+        f'"   ": {{"limit": {{"context": 200000}}}}, '
+        f'"bad-\\ud800-id": {{"limit": {{"context": 200000}}}}'
+        f"}}}}}}"
+    ).encode(f"utf-8")
+    monkeypatch.setattr(
+        model_catalog,
+        f"_download_bytes",
+        lambda _url, _timeout: invalid_only,
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=f"Remote catalog contains no model limits",
+    ):
+        model_catalog.update_model_metadata()
+
+    assert cache_path.read_bytes() == before_bytes
