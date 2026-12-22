@@ -669,7 +669,7 @@ In the Console under **Settings → Security → Skill Scanner** tab, you can:
 **Configuration area**:
 
 - **Scanner mode** — Dropdown to select "Block", "Warn", or "Off"
-- **Timeout** — Set the maximum duration for scanning a single skill (5-300 seconds); stops after timeout
+- **Timeout** — Set the maximum duration for scanning a single skill (5-300 seconds). A scan that runs longer is reported as `SCAN_TIMEOUT`
 
 **Scan Alerts tab** (shows badge count when alerts exist):
 

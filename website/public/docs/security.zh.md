@@ -643,7 +643,7 @@ governance decision: tool=Bash target="..." action=sandbox_fallback sandbox=bubb
 **配置区**:
 
 - **扫描模式** — 下拉选择"拦截"、"仅提醒"或"关闭"
-- **超时时间** — 设置单个技能扫描的最大时长(5-300秒),超时后停止扫描
+- **超时时间** — 设置单个技能扫描的最大时长(5-300秒),超时会记成 `SCAN_TIMEOUT`
 
 **扫描告警标签页** (有告警时显示数字角标):
 

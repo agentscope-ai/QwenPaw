@@ -963,6 +963,8 @@ class TestScanTimeoutHandling:
         assert [f.rule_id for f in findings] == ["SCAN_TIMEOUT"]
         assert findings[0].severity == Severity.HIGH
         assert "timed out after" in findings[0].title
+        # No file to point at, so the message must not end in "(None)".
+        assert str(exc_info.value).endswith(findings[0].title)
         # A timed-out scan says nothing about the content: don't cache it.
         store.assert_not_called()
         records = json.loads(history.read_text(encoding="utf-8"))

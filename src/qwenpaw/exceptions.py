@@ -395,11 +395,13 @@ class SkillScanError(SkillsError):
 
         def _loc(f: Any) -> str:
             ln = getattr(f, "line_number", None)
-            fp = getattr(f, "file_path", "")
-            return f"({fp}:{ln})" if ln is not None else f"({fp})"
+            fp = getattr(f, "file_path", None)
+            if not fp:  # e.g. SCAN_TIMEOUT is about the whole skill
+                return ""
+            return f" ({fp}:{ln})" if ln is not None else f" ({fp})"
 
         findings_summary = "; ".join(
-            f"[{f.severity.value}] {f.title} {_loc(f)}" for f in findings[:5]
+            f"[{f.severity.value}] {f.title}{_loc(f)}" for f in findings[:5]
         )
         truncated = (
             f" (and {len(findings) - 5} more)" if len(findings) > 5 else ""

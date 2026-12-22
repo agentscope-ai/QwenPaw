@@ -4,6 +4,7 @@
  * hide security verdicts from the user.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
 
 const modalError = vi.fn();
 const modalWarning = vi.fn();
@@ -67,6 +68,21 @@ describe("handleScanError", () => {
     expect(modalError.mock.calls[0][0].title).toBe(
       "security.skillScanner.scanError.title",
     );
+  });
+
+  it("omits the location line when a finding has no file", () => {
+    const payload = {
+      type: "security_scan_failed",
+      findings: [
+        { title: "Scan timed out", file_path: null, line_number: null },
+        { title: "eval usage", file_path: "index.ts", line_number: 3 },
+      ],
+    };
+    handleScanError(new Error(JSON.stringify(payload)), t);
+    const html = renderToStaticMarkup(modalError.mock.calls[0][0].content);
+    expect(html).toContain("Scan timed out");
+    expect(html).not.toContain("null");
+    expect(html).toContain("index.ts:3");
   });
 
   it("returns false and shows nothing for a non-scan error", () => {
