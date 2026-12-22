@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -66,13 +67,25 @@ def create_local_platform_connection(
     )
 
 
-def is_platform_managed() -> bool:
-    # Resumed sandboxes can predate the launch environment variable.
+def detect_platform_managed() -> bool:
+    # Resumed Linux sandboxes can predate the launch environment variable.
+    if EnvVarLoader.get_bool("QWENPAW_PLATFORM_MANAGED"):
+        return True
     return (
-        EnvVarLoader.get_bool("QWENPAW_PLATFORM_MANAGED")
-        or Path("/tmp/qwenpaw-platform-managed").is_file()
-        or Path("/tmp/nas-ready").is_file()
+        sys.platform.startswith("linux")
+        and Path("/tmp/qwenpaw-platform-managed").is_file()
     )
+
+
+def is_platform_managed() -> bool:
+    return detect_platform_managed()
+
+
+def app_platform_managed(app) -> bool:
+    cached = getattr(getattr(app, "state", None), "platform_managed", None)
+    if cached is None:
+        return EnvVarLoader.get_bool("QWENPAW_PLATFORM_MANAGED")
+    return bool(cached)
 
 
 def _via_platform_gateway(request: Request) -> bool:
@@ -93,7 +106,7 @@ async def _service(request: Request) -> PlatformRuntimeConnection:
     scoped = getattr(request.state, "platform_connection", None)
     if scoped is not None:
         return scoped
-    if is_platform_managed() or _via_platform_gateway(request):
+    if app_platform_managed(request.app) or _via_platform_gateway(request):
         raise HTTPException(
             status_code=403,
             detail="Use the hosted Platform session instead of a Relay node",

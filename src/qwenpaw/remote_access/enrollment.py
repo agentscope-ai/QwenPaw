@@ -211,11 +211,18 @@ class RelayEnrollmentService:
                 session=session,
             )
             await self.store.save_async(current)
-            if current.registered_node is None:
+            if (
+                current.registered_node is None
+                and current.recovery_node_id is None
+            ):
                 await self._enroll(current, session.access_token)
         return await self.status()
 
     async def _enroll(self, state: RelayNodeState, access_token: str) -> None:
+        if state.recovery_node_id is not None:
+            raise ValueError(
+                "Disconnect the existing Platform node binding first",
+            )
         # Platform only returns the Node credential on first registration.
         identity = replace(state, session=None)
         if self._unsaved_node and self._unsaved_node[0] == identity:
@@ -252,6 +259,10 @@ class RelayEnrollmentService:
             current = await asyncio.to_thread(self.store.load)
             if current is None or current.session != session:
                 raise ValueError("Platform login changed; retry binding")
+            if current.recovery_node_id is not None:
+                raise ValueError(
+                    "Disconnect the existing Platform node binding first",
+                )
             if current.registered_node is None:
                 await self._enroll(current, session.access_token)
         return await self.status()

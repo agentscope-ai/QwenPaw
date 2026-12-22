@@ -428,6 +428,41 @@ def platform_login_app(tmp_path, monkeypatch):
     return app, platform
 
 
+def test_platform_managed_detection_uses_sandbox_marker_and_cache(
+    monkeypatch,
+):
+    monkeypatch.delenv("QWENPAW_PLATFORM_MANAGED", raising=False)
+    monkeypatch.setattr(remote_access.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        remote_access.Path,
+        "is_file",
+        Mock(side_effect=AssertionError("unexpected filesystem probe")),
+    )
+    assert not remote_access.detect_platform_managed()
+
+    seen = []
+
+    def probe(path):
+        seen.append(path.name)
+        return True
+
+    monkeypatch.setattr(remote_access.sys, "platform", "linux")
+    monkeypatch.setattr(remote_access.Path, "is_file", probe)
+    assert remote_access.detect_platform_managed()
+    assert seen == ["qwenpaw-platform-managed"]
+
+    app = FastAPI()
+    monkeypatch.setattr(
+        remote_access.Path,
+        "is_file",
+        Mock(side_effect=AssertionError("unexpected per-request probe")),
+    )
+    app.state.platform_managed = False
+    assert not remote_access.app_platform_managed(app)
+    app.state.platform_managed = True
+    assert remote_access.app_platform_managed(app)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "zone",
@@ -538,9 +573,17 @@ async def test_existing_node_requires_explicit_disconnect(
         assert "Disconnect node" in callback.text
         assert status["status"] == "recovery_required"
         assert node_id not in callback.text
+        assert platform.register_node.await_count == 1
+        retry_bind = await client.post(api + "/bind")
+        assert retry_bind.status_code == 409
+        assert platform.register_node.await_count == 1
         assert (await client.post(api + "/logout")).status_code == 200
         assert (await client.get(api)).json()["status"] == "not_connected"
         assert (await _authorize_platform(client, api)).status_code == 200
+        assert platform.register_node.await_count == 1
+        relogin = (await client.get(api)).json()
+        assert relogin["status"] == "recovery_required"
+        assert relogin["logged_in"]
         denied = await client.delete(
             api,
             headers={"Origin": "https://other.test"},
@@ -559,6 +602,7 @@ async def test_existing_node_requires_explicit_disconnect(
         platform.register_node.side_effect = None
         assert (await _authorize_platform(client, api)).status_code == 200
         assert (await client.get(api)).json()["status"] == "connected"
+        assert platform.register_node.await_count == 2
 
 
 @pytest.mark.asyncio

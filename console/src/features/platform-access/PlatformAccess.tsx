@@ -305,87 +305,102 @@ function PlatformAccessDialog() {
         )}
         {panel === "account" || !ready ? (
           <>
-            {localAccount && (
-              <div className={styles.identity}>
-                <span>{t("platformAccess.localIdentity")}</span>
-                <strong>{localAccount}</strong>
-              </div>
-            )}
-            <div className={styles.identity}>
-              <span>{t("platformAccess.account")}</span>
-              <strong>
-                {connection?.account_name || t("platformAccess.notSignedIn")}
-              </strong>
-            </div>
-            {connection?.node_id && (
-              <div className={styles.identity}>
-                <span>{t("platformAccess.connection")}</span>
-                <strong>
-                  {t(
-                    `platformAccess.${
-                      connection.transport_status === "stopped"
-                        ? "offline"
-                        : connection.transport_status
-                    }`,
-                  )}
-                </strong>
-              </div>
-            )}
-            {recoveryRequired ? null : !connection?.logged_in ? (
-              <Button type="primary" loading={busy} onClick={login} block>
-                {t(
-                  connection?.account_name
-                    ? "platformAccess.signInAgain"
-                    : "platformAccess.signIn",
-                )}
-              </Button>
-            ) : ready ? (
-              <Button type="primary" onClick={() => open("mobile")} block>
-                {t("platformAccess.addToPhone")}
-              </Button>
-            ) : (
+            {isHostedConsole && !ready ? (
               <Button
                 type="primary"
+                icon={<RefreshCw size={16} />}
                 loading={busy}
-                onClick={() => action(platformAccessApi.bind)}
+                onClick={() => action(refresh)}
                 block
               >
-                {t("platformAccess.retryBind")}
+                {t("platformAccess.recheck")}
               </Button>
-            )}
-            {(canDisconnect || connection?.logged_in) && (
-              <div className={styles.accountActions}>
-                {connection?.logged_in && (
+            ) : (
+              <>
+                {localAccount && (
+                  <div className={styles.identity}>
+                    <span>{t("platformAccess.localIdentity")}</span>
+                    <strong>{localAccount}</strong>
+                  </div>
+                )}
+                <div className={styles.identity}>
+                  <span>{t("platformAccess.account")}</span>
+                  <strong>
+                    {connection?.account_name ||
+                      t("platformAccess.notSignedIn")}
+                  </strong>
+                </div>
+                {connection?.node_id && (
+                  <div className={styles.identity}>
+                    <span>{t("platformAccess.connection")}</span>
+                    <strong>
+                      {t(
+                        `platformAccess.${
+                          connection.transport_status === "stopped"
+                            ? "offline"
+                            : connection.transport_status
+                        }`,
+                      )}
+                    </strong>
+                  </div>
+                )}
+                {recoveryRequired ? null : !connection?.logged_in ? (
+                  <Button type="primary" loading={busy} onClick={login} block>
+                    {t(
+                      connection?.account_name
+                        ? "platformAccess.signInAgain"
+                        : "platformAccess.signIn",
+                    )}
+                  </Button>
+                ) : ready ? (
+                  <Button type="primary" onClick={() => open("mobile")} block>
+                    {t("platformAccess.addToPhone")}
+                  </Button>
+                ) : (
                   <Button
-                    type="text"
+                    type="primary"
                     loading={busy}
-                    onClick={() => action(platformAccessApi.logout)}
+                    onClick={() => action(platformAccessApi.bind)}
+                    block
                   >
-                    {t("platformAccess.signOut")}
+                    {t("platformAccess.retryBind")}
                   </Button>
                 )}
-                {canDisconnect && (
-                  <Popconfirm
-                    title={t("platformAccess.disconnectConfirm")}
-                    onConfirm={() =>
-                      action(async () => {
-                        const result = await platformAccessApi.disconnect();
-                        if (!result.remote_cleanup_confirmed)
-                          message.warning(
-                            t("platformAccess.remoteCleanupUnconfirmed"),
-                          );
-                      })
-                    }
-                  >
-                    <Button type="text" danger loading={busy}>
-                      {t("platformAccess.disconnect")}
-                    </Button>
-                  </Popconfirm>
+                {(canDisconnect || connection?.logged_in) && (
+                  <div className={styles.accountActions}>
+                    {connection?.logged_in && (
+                      <Button
+                        type="text"
+                        loading={busy}
+                        onClick={() => action(platformAccessApi.logout)}
+                      >
+                        {t("platformAccess.signOut")}
+                      </Button>
+                    )}
+                    {canDisconnect && (
+                      <Popconfirm
+                        title={t("platformAccess.disconnectConfirm")}
+                        onConfirm={() =>
+                          action(async () => {
+                            const result = await platformAccessApi.disconnect();
+                            if (!result.remote_cleanup_confirmed)
+                              message.warning(
+                                t("platformAccess.remoteCleanupUnconfirmed"),
+                              );
+                          })
+                        }
+                      >
+                        <Button type="text" danger loading={busy}>
+                          {t("platformAccess.disconnect")}
+                        </Button>
+                      </Popconfirm>
+                    )}
+                  </div>
                 )}
-              </div>
-            )}
-            {connection?.status === "authorization_pending" && (
-              <p role="status">{t("platformAccess.waitingLogin")}</p>
+                {connection?.status === "authorization_pending" && (
+                  <p role="status">{t("platformAccess.waitingLogin")}</p>
+                )}
+              </>
             )}
           </>
         ) : complete ? (

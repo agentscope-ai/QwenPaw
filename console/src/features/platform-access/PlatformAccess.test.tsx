@@ -1,0 +1,81 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { PlatformMobileButton } from "./PlatformAccess";
+import { usePlatformAccess } from "./store";
+
+const api = vi.hoisted(() => ({
+  status: vi.fn(),
+  login: vi.fn(),
+  logout: vi.fn(),
+  reconnect: vi.fn(),
+  bind: vi.fn(),
+  disconnect: vi.fn(),
+  mobile: vi.fn(),
+  mobileStatus: vi.fn(),
+  approve: vi.fn(),
+  cancel: vi.fn(),
+}));
+
+vi.mock("./api", () => ({
+  isHostedConsole: true,
+  platformAccessApi: api,
+}));
+vi.mock("../../hooks/useAppMessage", () => ({
+  useAppMessage: () => ({
+    message: { warning: vi.fn() },
+  }),
+}));
+vi.mock("../../components/interaction/SharedModal", () => ({
+  SharedModal: ({
+    open,
+    children,
+  }: {
+    open: boolean;
+    children: React.ReactNode;
+  }) => (open ? <div>{children}</div> : null),
+}));
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  usePlatformAccess.setState({ connection: null, panel: null });
+  api.status.mockRejectedValue(new Error("Invalid Platform session"));
+});
+
+describe("hosted platform access", () => {
+  it("offers a session recheck instead of local login when hosted session fails", async () => {
+    render(<PlatformMobileButton />);
+    fireEvent.click(
+      screen.getByRole("button", { name: "platformAccess.addToPhone" }),
+    );
+    expect(
+      await screen.findByText("platformAccess.reopenHosted"),
+    ).toBeInTheDocument();
+    const recheck = screen.getByRole("button", {
+      name: "platformAccess.recheck",
+    });
+    expect(
+      screen.queryByRole("button", { name: "platformAccess.signIn" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "platformAccess.signInAgain" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "platformAccess.signOut" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "platformAccess.disconnect" }),
+    ).toBeNull();
+    await waitFor(() => expect(api.status).toHaveBeenCalled());
+    const initialCalls = api.status.mock.calls.length;
+    fireEvent.click(recheck);
+    await waitFor(() =>
+      expect(api.status.mock.calls.length).toBeGreaterThan(initialCalls),
+    );
+    expect(api.login).not.toHaveBeenCalled();
+    expect(api.mobile).not.toHaveBeenCalled();
+  });
+});
