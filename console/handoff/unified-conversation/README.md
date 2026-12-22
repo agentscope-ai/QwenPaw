@@ -8,13 +8,13 @@
 
 交接时分支为 `feat/unified-conversation-ui`，HEAD 与本地 main 同为 `3585145b0d047d50e2d23c985c94d006fc5ae86f`。**实现当时都在工作树中，仅检出这个提交拿不到新版。** 整理文档前，136 个已跟踪文件发生变化，另有 227 个未跟踪的 console 文件。该数量用于提醒遗漏风险，接手时以实际提交和工作树为准。
 
-| 需要回答的问题 | 入口 |
-| --- | --- |
-| 为什么改，身份和状态由谁掌管 | [架构方案 v2.4](2026-12-10-unified-conversation-architecture-design.md)，重点看 §6–9、§11、§14 及 B01–B15 |
-| main 有哪些功能必须保留 | [FC01–FC31 行为矩阵](2026-12-10-main-chat-feature-parity.md)，含快捷指令、测试入口和证据 |
-| 每个阶段做过什么，失败过什么 | [实施计划及历史台账](2026-12-10-unified-conversation-implementation-plan.md)，开头是收口门槛，§3–11 是 T00–T08，§615 是六项横向核查 |
-| 接下来怎么验证，什么条件下能改默认版 | [NEXT.md](NEXT.md) |
-| 视觉与组件规范 | [仓库 design.md](../../../design.md) |
+| 需要回答的问题                       | 入口                                                                                                                                |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| 为什么改，身份和状态由谁掌管         | [架构方案 v2.4](2026-12-10-unified-conversation-architecture-design.md)，重点看 §6–9、§11、§14 及 B01–B15                           |
+| main 有哪些功能必须保留              | [FC01–FC31 行为矩阵](2026-12-10-main-chat-feature-parity.md)，含快捷指令、测试入口和证据                                            |
+| 每个阶段做过什么，失败过什么         | [实施计划及历史台账](2026-12-10-unified-conversation-implementation-plan.md)，开头是收口门槛，§3–11 是 T00–T08，§615 是六项横向核查 |
+| 接下来怎么验证，什么条件下能改默认版 | [NEXT.md](NEXT.md)                                                                                                                  |
+| 视觉与组件规范                       | [仓库 design.md](../../../design.md)                                                                                                |
 
 以上是仓库内交接副本。历史台账按编号检索，例如搜索 `## 619.`。早期试验可能已撤回，以后续明确裁决和当前代码为准。设计原稿的授权语句已补充阶段说明，台账补入暂停记录。本地 UUID 和已识别的特定会话、智能体标识用一致的 `LOCAL-ID-…` 代号替换。历史日志名、临时目录和样例均为来源索引，不能当作新环境已有的文件或可用身份。后续在仓库副本续记，无需访问原作者的本机文档目录。
 
@@ -30,17 +30,17 @@
 
 ## 实现地图与阶段状态
 
-| 阶段 | 已落地的入口 | 仍需注意 |
-| --- | --- | --- |
-| T00 基线 | v2.4、功能矩阵、后端限制登记 | 基线固定，若 main 前进先查新增行为 |
-| T01 模型和读取 | [domain](../../src/features/conversation/domain)、[runtime](../../src/features/conversation/runtime) 的 historyWindow、liveProjection、conversation | 会话身份、窗口拼接、迟到数据、滚动锚点 |
-| T02 展示与只读 | [ExecutionViewer](../../src/features/conversation/components/ExecutionViewer.tsx)、[ReadOnlyConversationViewer](../../src/features/conversation/components/ReadOnlyConversationViewer.tsx)、[InboxExecutionViewer](../../src/features/conversation/components/InboxExecutionViewer.tsx) | 子智能体已有样例，真实收件箱轨迹仍缺数据 |
-| T03 提交与恢复 | [activation](../../src/features/conversation/runtime/activation.ts)、[execution](../../src/features/conversation/runtime/execution.ts)、[transport](../../src/features/conversation/transport) | 准入复核、断线恢复、停止归属。Steer 修复见 §616–617 |
-| T04 输入 | [Composer](../../src/features/conversation/components/composer/ConversationComposer.tsx) | 保留 /、@、引用胶囊、输入召回、附件、语音、模型及模式选择。真实设备和配置待验 |
-| T05 主聊天 | [ChatNext](../../src/pages/ChatNext)、[ActiveConversation](../../src/pages/ChatNext/ActiveConversation.tsx) | 对照主路径和实际页面，工具详情续记见 §624；整页验收未完成 |
-| T06 版本宿主 | [conversation-host](../../src/features/conversation-host) | 仅管理偏好、门禁和挂载。保留原版 [Chat](../../src/pages/Chat) 和 SDK |
-| T07 插件与主题 | [hostSdk](../../src/plugins/hostSdk)、[插件注册](../../src/plugins/registry)、[共享工具卡](../../src/components/Chat/ToolCards) | 展示替换已有测试，真实插件组合和 SDK 完全独立仍待证实 |
-| T08 综合验收 | [执行清单](NEXT.md)、台账 §602、§615–623 | 保持开放，不能按测试总数认定交付 |
+| 阶段           | 已落地的入口                                                                                                                                                                                                                                                                            | 仍需注意                                                                      |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| T00 基线       | v2.4、功能矩阵、后端限制登记                                                                                                                                                                                                                                                            | 基线固定，若 main 前进先查新增行为                                            |
+| T01 模型和读取 | [domain](../../src/features/conversation/domain)、[runtime](../../src/features/conversation/runtime) 的 historyWindow、liveProjection、conversation                                                                                                                                     | 会话身份、窗口拼接、迟到数据、滚动锚点                                        |
+| T02 展示与只读 | [ExecutionViewer](../../src/features/conversation/components/ExecutionViewer.tsx)、[ReadOnlyConversationViewer](../../src/features/conversation/components/ReadOnlyConversationViewer.tsx)、[InboxExecutionViewer](../../src/features/conversation/components/InboxExecutionViewer.tsx) | 子智能体已有样例，真实收件箱轨迹仍缺数据                                      |
+| T03 提交与恢复 | [activation](../../src/features/conversation/runtime/activation.ts)、[execution](../../src/features/conversation/runtime/execution.ts)、[transport](../../src/features/conversation/transport)                                                                                          | 准入复核、断线恢复、停止归属。Steer 修复见 §616–617                           |
+| T04 输入       | [Composer](../../src/features/conversation/components/composer/ConversationComposer.tsx)                                                                                                                                                                                                | 保留 /、@、引用胶囊、输入召回、附件、语音、模型及模式选择。真实设备和配置待验 |
+| T05 主聊天     | [ChatNext](../../src/pages/ChatNext)、[ActiveConversation](../../src/pages/ChatNext/ActiveConversation.tsx)                                                                                                                                                                             | 对照主路径和实际页面，工具详情续记见 §624；整页验收未完成                     |
+| T06 版本宿主   | [conversation-host](../../src/features/conversation-host)                                                                                                                                                                                                                               | 仅管理偏好、门禁和挂载。保留原版 [Chat](../../src/pages/Chat) 和 SDK          |
+| T07 插件与主题 | [hostSdk](../../src/plugins/hostSdk)、[插件注册](../../src/plugins/registry)、[共享工具卡](../../src/components/Chat/ToolCards)                                                                                                                                                         | 展示替换已有测试，真实插件组合和 SDK 完全独立仍待证实                         |
+| T08 综合验收   | [执行清单](NEXT.md)、台账 §602、§615–623                                                                                                                                                                                                                                                | 保持开放，不能按测试总数认定交付                                              |
 
 ## 最近确认的视觉规则
 

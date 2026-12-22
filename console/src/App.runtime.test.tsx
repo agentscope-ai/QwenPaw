@@ -89,12 +89,10 @@ describe("initial backend detection", () => {
     const initialBackendInfo = new Promise<authGate.BackendInfo>((_, fail) => {
       reject = fail;
     });
-    const detect = vi
-      .spyOn(authGate, "resolveBackendInfo")
-      .mockResolvedValue({
-        mode: "standard",
-        authStatus: { enabled: false, has_users: false },
-      });
+    const detect = vi.spyOn(authGate, "resolveBackendInfo").mockResolvedValue({
+      mode: "standard",
+      authStatus: { enabled: false, has_users: false },
+    });
     try {
       render(<App initialBackendInfo={initialBackendInfo} />);
       await act(async () => reject(new Error("Detection offline")));
