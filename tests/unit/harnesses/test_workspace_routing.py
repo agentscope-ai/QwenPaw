@@ -21,6 +21,7 @@ from qwenpaw._session_signals import (
     TURN_COMMIT_KEY,
 )
 from qwenpaw.agents.acp.meta import ACP_EPHEMERAL_META_KEY
+from qwenpaw.config.config import AgentProfileConfig
 from qwenpaw.runtime import Runtime as BaseRuntime
 from qwenpaw.app.workspace.workspace import Workspace
 from qwenpaw.app.chats.session import DatabaseSession
@@ -71,7 +72,13 @@ def _select_backend(
 ) -> None:
     monkeypatch.setattr(
         "qwenpaw.app.workspace.workspace.load_agent_config_async",
-        AsyncMock(return_value=SimpleNamespace(backend=backend)),
+        AsyncMock(
+            return_value=AgentProfileConfig(
+                id="agent-1",
+                name="Test agent",
+                backend=backend,
+            ),
+        ),
     )
 
 
@@ -142,17 +149,7 @@ async def test_selected_backend_routes_directly_to_harness(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    config = SimpleNamespace(
-        backend="codex",
-    )
-
-    async def load(_agent_id):
-        return config
-
-    monkeypatch.setattr(
-        "qwenpaw.app.workspace.workspace.load_agent_config_async",
-        load,
-    )
+    _select_backend(monkeypatch, "codex")
     workspace = Workspace("agent-1", str(tmp_path / "workspace"))
     runtime = FakeBackendRuntime()
     workspace._backend_runtime = runtime
@@ -178,13 +175,7 @@ async def test_cron_request_preserves_content_and_context_for_harness(
     backend: str,
     as_dict: bool,
 ) -> None:
-    async def load(_agent_id):
-        return SimpleNamespace(backend=backend)
-
-    monkeypatch.setattr(
-        "qwenpaw.app.workspace.workspace.load_agent_config_async",
-        load,
-    )
+    _select_backend(monkeypatch, backend)
     workspace = Workspace("agent-1", str(tmp_path / "workspace"))
     runtime = FakeBackendRuntime()
     workspace._backend_runtime = runtime
@@ -251,13 +242,7 @@ async def test_portability_adaptation_cannot_route_to_harness(
     monkeypatch: pytest.MonkeyPatch,
     as_dict: bool,
 ) -> None:
-    async def load(_agent_id):
-        return SimpleNamespace(backend="codex")
-
-    monkeypatch.setattr(
-        "qwenpaw.app.workspace.workspace.load_agent_config_async",
-        load,
-    )
+    _select_backend(monkeypatch, "codex")
     workspace = Workspace("agent-1", str(tmp_path / "workspace"))
     runtime = FakeBackendRuntime()
     workspace._backend_runtime = runtime
