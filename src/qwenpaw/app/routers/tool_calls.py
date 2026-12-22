@@ -11,6 +11,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from ...security.secret_redaction import redact_tool_data
+
 router = APIRouter(prefix="/tool-calls", tags=["tool-calls"])
 
 
@@ -265,15 +267,17 @@ async def get_output(
 ) -> dict[str, Any]:
     coordinator = _get_coordinator(request)
     entry = _get_entry(coordinator, tool_call_id, session_id)
-    content_blocks = []
-    if entry.final_response and entry.final_response.content:
-        for block in entry.final_response.content:
-            content_blocks.append(block.model_dump())
+    content_blocks = (
+        [block.model_dump() for block in entry.final_response.content]
+        if entry.final_response
+        else []
+    )
+    is_closed = entry.stream.is_closed
     return {
         "tool_call_id": tool_call_id,
-        "is_closed": entry.stream.is_closed,
+        "is_closed": is_closed,
         "final_state": entry.end_state,
-        "content": content_blocks,
+        "content": redact_tool_data(content_blocks, partial=not is_closed),
     }
 
 

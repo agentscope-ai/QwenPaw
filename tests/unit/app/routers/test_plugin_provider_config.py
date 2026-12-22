@@ -13,6 +13,42 @@ from qwenpaw.providers.openai_provider import OpenAIProvider
 from qwenpaw.providers.provider_manager import ProviderManager
 
 
+async def test_provider_list_masks_plugin_key_without_overwriting_it(
+    isolated_secret_dir,
+):
+    manager = ProviderManager()
+    provider_id = "visibility-test"
+    configured_key = "sk-fake-plugin-test-123"
+    await manager.register_plugin_provider_async(
+        provider_id,
+        OpenAIProvider,
+        "Visibility Test",
+        "https://provider.invalid",
+        metadata={},
+    )
+    assert await manager.update_provider_async(
+        provider_id,
+        {"api_key": configured_key},
+    )
+    app = FastAPI()
+    app.state.provider_manager = manager
+    app.include_router(router)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://app",
+    ) as client:
+        for query in ("", "?view=stored"):
+            response = await client.get(f"/models{query}")
+            response.raise_for_status()
+            items = {item["id"]: item for item in response.json()}
+            assert items[provider_id]["api_key"] == "******"
+        response = await client.get(f"/models/{provider_id}/config")
+        assert response.json()["api_key"] == "******"
+
+    assert manager.get_provider(provider_id).api_key == configured_key
+
+
 async def test_saved_address_survives_plugin_registration(
     isolated_secret_dir,
     monkeypatch,

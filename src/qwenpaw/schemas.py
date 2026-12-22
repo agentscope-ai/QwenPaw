@@ -10,7 +10,7 @@ event types.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 from uuid import uuid4
 
 from pydantic import (
@@ -94,6 +94,7 @@ class _ContentBase(BaseModel):
 class TextContent(_ContentBase):
     type: ContentType = ContentType.TEXT
     text: str = ""
+    _redacted_tail: Callable[[], str] | None = PrivateAttr(default=None)
 
 
 class ImageContent(_ContentBase):
