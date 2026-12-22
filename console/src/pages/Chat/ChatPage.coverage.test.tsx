@@ -22,6 +22,7 @@ import sessionApi from "./sessionApi";
 import { getSenderTextareaFromTarget } from "./utils";
 import { stopBackgroundQueue } from "./backgroundQueueRegistry";
 import { chatExtensions } from "@/plugins/registry/chatExtensions";
+import type { ChatPanelProps } from "@/plugins/types/qwenpaw";
 import { useSessionFilesDrawer } from "@/stores/filesSurfaceStore";
 import { useStoppedTurnsStore } from "./stoppedTurns";
 import { sessionSwitch } from "@/stores/sessionSwitchStore";
@@ -466,7 +467,8 @@ vi.mock("@/plugins/registry/useChatExtensions", () => ({
       new Proxy(
         {},
         {
-          get: () => [],
+          get: (_, key) =>
+            key === "panels" ? chatExtensions.getListSnapshot().panels : [],
         },
       ),
   ),
@@ -994,6 +996,41 @@ describe("ChatPage coverage", () => {
     });
     await act(async () => poll());
     expect(mockRuntimeResume).toHaveBeenCalledOnce();
+  });
+
+  it("lets a plugin panel create a chat and refresh its history", async () => {
+    let panel: ChatPanelProps | undefined;
+    chatExtensions.addPanel("voice", (props) => {
+      panel = props;
+      return <div data-testid="plugin-panel" />;
+    });
+    vi.mocked(sessionApi.createSession).mockResolvedValueOnce({
+      session: { id: "created-chat", name: "Voice chat", messages: [] },
+      sessions: [],
+    } as never);
+    vi.mocked(sessionApi.refreshSession).mockResolvedValue({
+      id: "test-session",
+      name: "Voice chat",
+      messages: [{ id: "spoken", role: "user", cards: [] }],
+      generating: false,
+    });
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("plugin-panel");
+
+    await act(async () => panel!.refreshHistory());
+    await waitFor(() =>
+      expect(mockSetSessionMessages).toHaveBeenCalledWith(
+        "test-session",
+        expect.arrayContaining([expect.objectContaining({ id: "spoken" })]),
+      ),
+    );
+
+    await expect(panel!.createChat("Voice chat")).resolves.toBe("created-chat");
+    expect(sessionApi.activateCreatedSession).toHaveBeenCalledWith(
+      "created-chat",
+    );
   });
 
   it("attaches an externally started run without remounting the chat", async () => {

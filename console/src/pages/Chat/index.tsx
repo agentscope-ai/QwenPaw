@@ -1555,6 +1555,8 @@ export default function ChatPage() {
   const queueRunState = useMessageQueueStore((s) => s.runStates[queueKey]);
 
   const sessionApprovalLevelRef = useRef<ToolExecutionLevel | null>(null);
+  const [panelApprovalLevel, setPanelApprovalLevel] =
+    useState<ToolExecutionLevel | null>(null);
   const backendControlsRef = useRef<Record<string, unknown>>({});
   const runningConfigApprovalLevel = useAgentRunningConfigApprovalLevel();
   const captureRequestContext = useCallback(
@@ -2219,7 +2221,34 @@ export default function ChatPage() {
       setStoppingVisit((visit) => (visit === queueVisit ? null : visit));
     }
   }, [backendChatId, message, queueSessionId, queueVisit, selectedAgent, t]);
-
+  const createPanelChat = useCallback(
+    async (name: string) => {
+      const created = await sessionApi.createSession({ name });
+      if (Array.isArray(created) || isLocalTimestampId(created.session.id))
+        throw new Error("Chat was not created");
+      if (!isChatActiveRef.current || queueVisitRef.current !== queueVisit)
+        throw new DOMException("Chat changed", "AbortError");
+      sessionApi.activateCreatedSession(created.session.id);
+      return created.session.id;
+    },
+    [queueVisit],
+  );
+  const refreshPanelHistory = useCallback(async () => {
+    if (chatLoadingRef.current) {
+      pendingHandoffRefreshRef.current = queueKey;
+      return;
+    }
+    const session = await sessionApi.refreshSession(queueSessionId);
+    if (
+      !session ||
+      chatLoadingRef.current ||
+      queueSessionIdRef.current !== queueSessionId ||
+      !isChatActiveRef.current
+    )
+      return;
+    if (session.generating) recheckRunAfterStopFailureRef.current?.();
+    else applyRefreshedHistory(queueSessionId, session);
+  }, [applyRefreshedHistory, queueKey, queueSessionId]);
   const notifyRecoveryExhaustedRef = useRef(() => {});
   notifyRecoveryExhaustedRef.current = () => {
     message.error(t("chat.recoveryExhausted"));
@@ -5805,6 +5834,7 @@ export default function ChatPage() {
                     className={styles.senderApprovalControl}
                     onChange={(sessionOverride) => {
                       sessionApprovalLevelRef.current = sessionOverride;
+                      setPanelApprovalLevel(sessionOverride);
                     }}
                   />
                 </ComposerResponsiveItem>
@@ -6378,6 +6408,25 @@ export default function ChatPage() {
       >
         {/* Main chat area */}
         <div className={styles.chatMainArea}>
+          {extLists[ChatList.panels].map(
+            ({ pluginId, registrationId, item }) => (
+              <PluginSlotBoundary
+                key={registrationId}
+                pluginId={pluginId}
+                slot={ChatList.panels}
+              >
+                <item.render
+                  agentId={selectedAgent}
+                  chatId={backendChatId}
+                  approvalLevel={
+                    panelApprovalLevel ?? runningConfigApprovalLevel
+                  }
+                  createChat={createPanelChat}
+                  refreshHistory={refreshPanelHistory}
+                />
+              </PluginSlotBoundary>
+            ),
+          )}
           <div
             ref={chatMessagesAreaRef}
             onClick={focusMessageScrollerOnClick}

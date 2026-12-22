@@ -180,7 +180,24 @@ export type ThemeTokenOverrides = Partial<
   Record<ThemeTokenKey, ThemeTokenValue>
 >;
 
+export interface ChatPanelProps {
+  agentId: string;
+  /** Persistent Chat id. Absent until a new conversation has been saved. */
+  chatId?: string;
+  /** Approval policy that Console applies to new requests in this chat. */
+  approvalLevel?: string;
+  /** Save a new conversation, open it and return its Chat id. */
+  createChat(name: string): Promise<string>;
+  /** Show messages or a run that did not come from the composer. */
+  refreshHistory(): void;
+}
+
 export interface QwenPawChatNamespace {
+  /** Mount a panel above the conversation. */
+  panel(
+    pluginId: string,
+    component: React.ComponentType<ChatPanelProps>,
+  ): Disposable;
   /** @since 1.2.0 No active composer yields null; stale replacement returns false. */
   composer: {
     read(): ComposerSnapshot | null;
