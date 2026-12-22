@@ -1125,8 +1125,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
                 return EnqueueResult(False, "CHANNEL_STOPPING", True)
             return None
 
-        query = channel._extract_query_from_payload(payload)
-        priority = self._command_registry.get_priority_level(query)
+        priority = channel.input_priority(payload, self._command_registry)
         owned = OwnedQueuePayload(
             channel,
             identity.instance_id,
@@ -1169,8 +1168,7 @@ class ChannelManager:  # pylint: disable=too-many-public-methods
             channel = owner or self._find_channel(channel_id)
             if loop is None or channel is None:
                 return
-            query = channel._extract_query_from_payload(payload)
-            priority = self._command_registry.get_priority_level(query)
+            priority = channel.input_priority(payload, self._command_registry)
             item = (
                 IngressItem.reserve(payload, priority < 20)
                 if channel_id != "console"

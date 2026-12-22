@@ -403,7 +403,10 @@ async def test_repeated_cancel_keeps_session_registered_until_commit(
     await asyncio.wait_for(save_started.wait(), 1)
     close_task.cancel()
     close_task.cancel()
-    assert ("s", "u", "console") in workspace.sessions._session_tasks
+    assert await workspace.sessions.snapshot_active_tasks(
+        owner=workspace,
+        channel_id="console",
+    )
 
     allow_save.set()
     with pytest.raises(asyncio.CancelledError):

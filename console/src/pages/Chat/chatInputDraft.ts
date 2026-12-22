@@ -50,6 +50,7 @@ const PENDING_COMPOSER_ID_PREFIX = "qwenpaw_chat_input_pending_composer";
 const PENDING_COMPOSER_ROTATED_EVENT = "qwenpaw:pending-composer-rotated";
 
 export interface DraftState {
+  draftId?: string;
   value: string;
   selectionStart: number;
   selectionEnd: number;
@@ -72,7 +73,7 @@ function pendingComposerArmedKey(agentId?: string): string {
   return `${pendingComposerStorageKey(agentId)}_armed`;
 }
 
-function createPendingComposerId(): string {
+function createDraftId(): string {
   if (
     typeof crypto !== "undefined" &&
     typeof crypto.randomUUID === "function"
@@ -101,10 +102,7 @@ function claimFreshPendingComposer(agentId?: string): void {
   }
   if (sessionStorage.getItem(armedKey) === "1") return;
   sessionStorage.setItem(armedKey, "1");
-  sessionStorage.setItem(
-    pendingComposerStorageKey(agentId),
-    createPendingComposerId(),
-  );
+  sessionStorage.setItem(pendingComposerStorageKey(agentId), createDraftId());
 }
 
 export function getPendingComposerId(agentId?: string): string {
@@ -112,7 +110,7 @@ export function getPendingComposerId(agentId?: string): string {
   const key = pendingComposerStorageKey(agentId);
   const existing = sessionStorage.getItem(key);
   if (existing) return existing;
-  const id = createPendingComposerId();
+  const id = createDraftId();
   sessionStorage.setItem(key, id);
   return id;
 }
@@ -122,7 +120,7 @@ export function rotatePendingComposer(
   agentId?: string,
   initialText?: string,
 ): string {
-  const id = createPendingComposerId();
+  const id = createDraftId();
   if (initialText) {
     const cursor = initialText.length;
     localStorage.setItem(
@@ -242,21 +240,16 @@ export function useChatInputDraft(
   const submitScope = useRef<{
     storageKey: string;
     visit: number;
-    handoffKey?: string;
-    lastSaved?: string | null;
+    draftId?: string;
   }>({ storageKey, visit: 0 });
   const lastEffectStorageKey = useRef<string>();
   useLayoutEffect(() => {
     const previous = submitScope.current;
-    if (previous.storageKey === storageKey) return;
-    submitScope.current = {
-      storageKey,
-      // Allocating a session for the current draft is not a new visit.
-      visit: previous.visit + (previous.handoffKey === storageKey ? 0 : 1),
-      lastSaved: previous.handoffKey === storageKey ? previous.lastSaved : null,
-    };
+    if (previous.storageKey !== storageKey) {
+      submitScope.current = { storageKey, visit: previous.visit + 1 };
+    }
   }, [storageKey]);
-  const getSubmitScope = useCallback(() => submitScope.current.visit, []);
+  const getSubmitScope = useCallback(() => submitScope.current, []);
   const onDraftChange = useCallback(
     (
       value: string,
@@ -265,37 +258,47 @@ export function useChatInputDraft(
     ) => {
       if (!active) return;
       const scope = submitScope.current;
-      const key = scope.handoffKey ?? scope.storageKey;
+      // Clearing and retyping even identical text starts another draft.
+      const draftId = value ? scope.draftId ?? createDraftId() : undefined;
+      if (scope.draftId !== draftId) {
+        submitScope.current = { ...scope, draftId };
+      }
       const serialized = serializeDraft({
         value,
         selectionStart,
         selectionEnd,
+        draftId,
       });
-      scope.lastSaved = serialized;
-      if (serialized) localStorage.setItem(key, serialized);
-      else localStorage.removeItem(key);
+      if (serialized) localStorage.setItem(scope.storageKey, serialized);
+      else localStorage.removeItem(scope.storageKey);
     },
     [active],
   );
-  const onDraftConsumed = useCallback((originalContent: string) => {
-    // Only remove this composer's last write. Another tab may have saved
-    // a newer draft, and a first send may already have acquired a real id.
-    const scope = submitScope.current;
-    const key = scope.handoffKey ?? scope.storageKey;
-    const saved = scope.lastSaved;
-    if (
-      saved &&
-      parseDraft(saved)?.value === originalContent &&
-      localStorage.getItem(key) === saved
-    ) {
-      localStorage.removeItem(key);
-      scope.lastSaved = null;
-    }
-  }, []);
+  const onDraftConsumed = useCallback(
+    (originalContent: string, scope: typeof submitScope.current) => {
+      const saved = parseDraft(localStorage.getItem(scope.storageKey));
+      if (
+        !scope.draftId ||
+        saved?.draftId !== scope.draftId ||
+        saved.value !== originalContent
+      )
+        return;
+      localStorage.removeItem(scope.storageKey);
+      const current = submitScope.current;
+      if (
+        current.storageKey === scope.storageKey &&
+        current.draftId === scope.draftId
+      ) {
+        submitScope.current = { ...current, draftId: undefined };
+      }
+    },
+    [],
+  );
   const handoverComposerDraft = useCallback(
     (agentId: string, sessionId: string) => {
       handoverDraftToSession(agentId, sessionId);
-      submitScope.current.handoffKey = getDraftStorageKey(agentId, sessionId);
+      // An in-flight submission follows the composer to its allocated key.
+      submitScope.current.storageKey = getDraftStorageKey(agentId, sessionId);
     },
     [],
   );
@@ -369,8 +372,12 @@ export function useChatInputDraft(
       localStorage.setItem(prefillKey, "1");
     }
     const applyStoredDraft = (textarea: HTMLTextAreaElement) => {
-      if (draftToRestore) {
-        setTextareaValue(textarea, draftToRestore.value);
+      if (storedDraft) {
+        submitScope.current = {
+          ...submitScope.current,
+          draftId: storedDraft.draftId,
+        };
+        setTextareaValue(textarea, storedDraft.value);
         requestAnimationFrame(() => {
           textarea.selectionStart = draftToRestore.selectionStart;
           textarea.selectionEnd = draftToRestore.selectionEnd;

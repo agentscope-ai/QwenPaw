@@ -731,46 +731,6 @@ describe("messageQueueStore", () => {
   });
 
   // ---------------------------------------------------------------------------
-  // applyRemoteItems / applyRemoteRunState
-  // ---------------------------------------------------------------------------
-
-  it("applyRemoteItems replaces the in-memory queue for the session", () => {
-    useMessageQueueStore.getState().enqueue(SESSION_ID, { text: "local" });
-    const remote = [
-      {
-        id: "remote-1",
-        text: "remote",
-        status: "pending" as const,
-        retryCount: 0,
-        createdAt: 1,
-      },
-    ];
-
-    useMessageQueueStore.getState().applyRemoteItems(SESSION_ID, remote);
-
-    expect(useMessageQueueStore.getState().getQueue(SESSION_ID)).toEqual(
-      remote,
-    );
-  });
-
-  it("applyRemoteItems with an empty list deletes the session queue", () => {
-    useMessageQueueStore.getState().enqueue(SESSION_ID, { text: "local" });
-
-    useMessageQueueStore.getState().applyRemoteItems(SESSION_ID, []);
-
-    expect(useMessageQueueStore.getState().getQueue(SESSION_ID)).toEqual([]);
-    expect(SESSION_ID in useMessageQueueStore.getState().queues).toBe(false);
-  });
-
-  it("applyRemoteRunState sets the runState without broadcasting", () => {
-    useMessageQueueStore.getState().applyRemoteRunState(SESSION_ID, "error");
-
-    expect(useMessageQueueStore.getState().getRunState(SESSION_ID)).toBe(
-      "error",
-    );
-  });
-
-  // ---------------------------------------------------------------------------
   // withSendLock — falls back to direct execution in jsdom (no navigator.locks)
   // ---------------------------------------------------------------------------
 
@@ -976,8 +936,6 @@ describe("main queue snapshot compatibility", () => {
       channel: "console",
       requestContext: { agent_id: "agent-a", chat_id: "chat-a" },
     });
-    store.applyRemoteItems("chat-b", [item]);
-    expect(store.getQueue("chat-b")[0].backendSessionId).toBe("runtime-a");
   });
 
   it("recovers main's Agent-scoped draft without dispatching it as a Chat", async () => {

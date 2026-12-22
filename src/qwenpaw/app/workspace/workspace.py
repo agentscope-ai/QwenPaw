@@ -52,6 +52,7 @@ from .service_factories import (
 from .local_workspace import QwenPawLocalWorkspace
 from ..visible_output import VisibleOutput
 from ..sessions import SessionRegistry
+from ..sessions.registry import RunUnavailableError
 from ..sessions.runtime import current_run, foreground_tool_cancellation
 from ..chats.session import DatabaseSession
 from ..chats.transcript_catalog import TranscriptCatalog
@@ -517,19 +518,6 @@ class Workspace:  # pylint: disable=too-many-public-methods
             str(getattr(request, "channel", "") or ""),
         )
 
-        async def can_start():
-            if self.transcript_store is not None and await run_sync_io(
-                self.transcript_store.has_pending_session_deletion,
-                *identity,
-            ):
-                return False
-            return True
-
-        guard = self.sessions.session_execution(
-            identity,
-            can_start,
-            owner=self,
-        )
         run = current_run.get()
         owner = None
         if isinstance(request, AgentRequest):
@@ -557,13 +545,22 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 and not request._channel_control
                 else nullcontext()
             )
-            async with guard, writer, aclosing(
-                self._stream_query(request),
-            ) as stream:
-                async for event in stream:
-                    if owner is not None:
-                        owner.observe_response(event)
-                    yield event
+            with self.sessions.session_execution(self) as bind:
+                bind(identity)
+                if self.transcript_store is not None and await run_sync_io(
+                    self.transcript_store.has_pending_session_deletion,
+                    *identity,
+                ):
+                    raise RunUnavailableError(
+                        "conversation deletion is pending",
+                    )
+                async with writer, aclosing(
+                    self._stream_query(request),
+                ) as stream:
+                    async for event in stream:
+                        if owner is not None:
+                            owner.observe_response(event)
+                        yield event
         finally:
             if isinstance(request, AgentRequest):
                 request._run_id = None
@@ -1373,7 +1370,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
         await self.sessions.stop_owned_runs(self, CancelReason.SHUTDOWN)
         manager = self._manager
         if manager is None or manager.get_loaded_agent(self.agent_id) is self:
-            self.sessions.discard_paused()
+            self.sessions.discard_retained_work()
 
     async def stop(
         self,

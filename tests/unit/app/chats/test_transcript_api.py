@@ -1217,12 +1217,8 @@ async def test_delete_retry_finishes_original_storage(
         retry.cancel()
         try:
             with pytest.raises(RunUnavailableError):
-                async with workspace.sessions.session_execution(
-                    tuple(identity.values()),
-                    owner="probe",
-                    can_start=AsyncMock(return_value=True),
-                ):
-                    pytest.fail("Cleanup released its writer protection")
+                with workspace.sessions.session_execution("probe") as bind:
+                    bind(tuple(identity.values()))
         finally:
             cleanup_release.set()
         with pytest.raises(asyncio.CancelledError):
@@ -1241,7 +1237,10 @@ async def test_delete_retry_finishes_original_storage(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("phase", ("copy", "registration"))
+@pytest.mark.parametrize(
+    "phase",
+    ("lookup", "admission", "copy", "registration"),
+)
 async def test_fork_cancellation_waits_for_consistent_finish(
     phase: str,
 ) -> None:
@@ -1252,6 +1251,14 @@ async def test_fork_cancellation_waits_for_consistent_finish(
     release_thread = threading.Event()
     release_async = asyncio.Event()
     loop = asyncio.get_running_loop()
+
+    async def lookup(chat_id):
+        if phase == "lookup" or (
+            phase == "admission" and manager.get_chat.await_count == 2
+        ):
+            reached.set()
+            await release_async.wait()
+        return parent
 
     def fork_at_turn(**_kwargs) -> int:
         if phase == "copy":
@@ -1270,7 +1277,7 @@ async def test_fork_cancellation_waits_for_consistent_finish(
         delete_session=Mock(),
     )
     manager = SimpleNamespace(
-        get_chat=AsyncMock(return_value=parent),
+        get_chat=AsyncMock(side_effect=lookup),
         create_chat=AsyncMock(side_effect=create_chat),
     )
     workspace = SimpleNamespace(
@@ -1311,6 +1318,9 @@ async def test_fork_cancellation_waits_for_consistent_finish(
     assert task.cancelled()
     workspace.stop.assert_awaited_once_with(final=False)
     assert not await workspace.sessions.snapshot_active_tasks()
+    if phase in ("admission", "lookup"):
+        manager.create_chat.assert_not_awaited()
+        return
     manager.create_chat.assert_awaited_once()
     created = manager.create_chat.await_args.args[0]
     assert created.meta == {"keep": "value"}
@@ -1542,7 +1552,8 @@ async def test_concurrent_native_forks_keep_live_local_copy(
                 drain=True,
             )
             # Native fork shields its writer from cancellation of the caller.
-            (writer,) = active.values()
+            assert tasks[1] in active.values()
+            (writer,) = set(active.values()) - {tasks[1]}
             assert not writer.done()
             assert not tasks[1].done()
             live_copy = (

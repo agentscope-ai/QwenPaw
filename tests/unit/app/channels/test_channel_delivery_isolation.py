@@ -380,6 +380,23 @@ class _StubChannel(BaseChannel):
         await self.send(to_handle, text, meta)
 
 
+def test_queue_body_uses_normal_ingress_even_when_split():
+    from qwenpaw.app.channels.command_registry import CommandRegistry
+
+    channel = _StubChannel(AsyncMock())
+    registry = CommandRegistry()
+
+    def priority(*parts):
+        return channel.input_priority({"content_parts": parts}, registry)
+
+    command = TextContent(text="/queue")
+    assert priority(command, TextContent(text="  ")) == 10
+    assert priority(TextContent(text="/stop all")) == 0
+    assert priority(TextContent(text="/queue report")) == 20
+    assert priority(command, TextContent(text="report")) == 20
+    assert priority(command, FileContent(file_url="file:///report.csv")) == 20
+
+
 @pytest.mark.asyncio
 async def test_stream_delivery_error_keeps_runtime_exhausted_and_commits_usage(
     caplog,

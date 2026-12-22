@@ -9,12 +9,17 @@ import json
 import threading
 from http.server import ThreadingHTTPServer
 
+import pytest
 from playwright.sync_api import expect, sync_playwright
 
 from helpers import MockLLMHandler, register_mock_provider
 
 
-def test_two_send_now_clicks_reach_the_successor_in_order(app_server):
+@pytest.mark.parametrize("during_generation", [False, True])
+def test_two_send_now_clicks_reach_the_successor_in_order(
+    app_server,
+    during_generation,
+):
     entered = threading.Event()
     release = threading.Event()
     calls = []
@@ -63,10 +68,12 @@ def test_two_send_now_clicks_reach_the_successor_in_order(app_server):
                         composer.press("Enter")
                     run_id = first.value.headers["x-qwenpaw-run-id"]
                     assert entered.wait(5)
+                    expect(composer).to_have_value("")
                     for question in ("Choose dinner", "Vegetarian only"):
                         composer.fill(question)
                         with page.expect_response("**/chat/input") as added:
                             composer.press("Control+Enter")
+                        expect(composer).to_have_value("")
                         assert (
                             added.value.json()["disposition"]
                             == "followup_queued"
@@ -85,23 +92,54 @@ def test_two_send_now_clicks_reach_the_successor_in_order(app_server):
                         if "/resume?" in r.url
                         else None,
                     )
-                    with page.expect_response(lambda r: len(selections) == 2):
-                        buttons.evaluate_all(
-                            "rows => rows.forEach(row => row.click())",
+                    if during_generation:
+                        entered.clear()
+                        with page.expect_response("**/api/chats/*/status"):
+                            buttons.first.click()
+                        assert entered.wait(5)
+                        expect(buttons).to_have_count(1)
+                        with page.expect_response("**/resume?*"):
+                            buttons.click()
+                        assert (
+                            selections[0].json()["run_id"] in selections[1].url
                         )
-                    assert all(r.ok and run_id in r.url for r in selections)
+                    else:
+                        with page.expect_response(
+                            lambda r: len(selections) == 2,
+                        ):
+                            buttons.evaluate_all(
+                                "rows => rows.forEach(row => row.click())",
+                            )
+                        assert all(run_id in r.url for r in selections)
+                    assert all(r.ok for r in selections)
                     release.set()
                     expect(
                         page.get_by_text(answer).last,
                     ).to_be_visible(timeout=15000)
-                    expect(page.locator("body")).not_to_contain_text(hidden)
-                    expect(page.locator("body")).to_contain_text(example)
-                    page.reload()
-                    expect(
-                        page.get_by_text(answer).last,
-                    ).to_be_visible()
-                    expect(page.locator("body")).not_to_contain_text(hidden)
-                    expect(page.locator("body")).to_contain_text(example)
+                    for reload in (False, True):
+                        if reload:
+                            page.reload()
+                            expect(
+                                page.get_by_text(answer).last,
+                            ).to_be_visible()
+                        expect(page.locator("body")).not_to_contain_text(
+                            hidden,
+                        )
+                        expect(page.locator("body")).to_contain_text(example)
+                        expect(
+                            page.get_by_text("Canceled by user; no reply"),
+                        ).to_have_count(0)
+                        for question in ("Choose dinner", "Vegetarian only"):
+                            # The history window keeps the SDK list mounted but hidden.
+                            bubble = page.locator(
+                                ".qwenpaw-bubble-list:visible",
+                            ).get_by_text(
+                                question,
+                                exact=True,
+                            )
+                            expect(bubble).to_have_count(1)
+                            bubble.scroll_into_view_if_needed()
+                            expect(bubble).to_be_visible()
                     # The UI also hides headlines for older servers. Check
                     # the restored wire payload independently of rendering.
                     chat_id = added.value.json()["session_id"]

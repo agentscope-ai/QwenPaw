@@ -852,21 +852,13 @@ class BaseChannel(ABC):
 
         query = self._extract_query_from_payload(request)
         native = self.channel != "console"
-        command = session_command(query) if native else None
+        command, control = self._session_command(request, query)
         error = None
         stop_session = None
         intent = "follow_up" if native else "auto"
-        control = queue_control(command)
-        media = command and any(
-            part.type != "text"
-            for message in request.input
-            for part in message.content
-        )
-        if control and control[0] == "list" and media:
-            control = None
         if control:
             intent = "stop" if control[0] == "stop_all" else "follow_up"
-            if control[0] == "invalid" or media:
+            if control[0] == "invalid":
                 error = "invalid_queue_command"
         elif command:
             intent = SESSION_COMMAND_INTENTS[command[0]]
@@ -2306,25 +2298,26 @@ class BaseChannel(ABC):
             and not self._content_has_audio(parts)
         )
 
-    def _extract_query_from_payload(self, payload: Any) -> str:
-        """Extract query text from payload for command detection.
-
-        Args:
-            payload: Native dict or AgentRequest
-
-        Returns:
-            Query text string (empty if not found)
-        """
+    def _command_parts(self, payload):
+        """Yield nonblank text blocks and one None per attachment."""
         for part in self._input_parts(payload):
             if isinstance(part, dict):
-                text = part.get("text") if part.get("type") == "text" else ""
+                text = part.get("text") if part.get("type") == "text" else None
             else:
                 text = (
-                    part.text if getattr(part, "type", None) == "text" else ""
+                    part.text
+                    if getattr(part, "type", None) == "text"
+                    else None
                 )
-            if text and text.strip():
-                return text
-        return ""
+            if text is None or text.strip():
+                yield text
+
+    def _extract_query_from_payload(self, payload: Any) -> str:
+        """Only the first nonblank text block can carry a command prefix."""
+        return next(
+            (text for text in self._command_parts(payload) if text),
+            "",
+        )
 
     def _debounce_payload(self, payload: Any) -> bool:
         """Apply no-text debounce on payload; return False if buffered."""
@@ -2359,23 +2352,35 @@ class BaseChannel(ABC):
                 first.content = merged
         return True
 
+    def _session_command(self, payload, query):
+        """A queue control must account for the entire authored message."""
+        command = session_command(query) if self.channel != "console" else None
+        control = queue_control(command)
+        if control:
+            parts = list(self._command_parts(payload))
+            messages = getattr(payload, "input", None) or ()
+            if len(parts) > 1 or len(messages) > 1:
+                # /queue with a body submits work. Other controls take no extra content.
+                control = None if control[0] == "list" else ("invalid", None)
+        return command, control
+
+    def input_priority(self, payload, registry):
+        """Reserve control capacity only for a standalone queue listing."""
+        query = self._extract_query_from_payload(payload)
+        command, control = self._session_command(payload, query)
+        if command and command[0] == "queue" and not control:
+            # A caption or attachment can supply the body in a later block.
+            query = ""
+        return registry.get_priority_level(query)
+
     def _input_route(self, payload):
         """Classify execution and whether the input can occupy a session slot."""
         if self._workspace is None or self._command_registry is None:
             return "direct"
         query = self._extract_query_from_payload(payload)
-        command = session_command(query) if self.channel != "console" else None
+        command, control = self._session_command(payload, query)
         if command:
-            if command == ("queue", "") and any(
-                (p.get("type") if isinstance(p, dict) else p.type) != "text"
-                for p in self._input_parts(payload)
-            ):
-                return "session"
-            return (
-                "stop"
-                if command[0] == "stop" or queue_control(command)
-                else "session"
-            )
+            return "stop" if command[0] == "stop" or control else "session"
         if self._command_registry.is_control_command(query):
             return "control"
         return "session"

@@ -62,21 +62,29 @@ function loadSdkSubmitGuard(id: string) {
     )
     .replace(
       clear,
-      `    var sameVisit = snapshot.submitScope === senderOptions?.getSubmitScope?.();
-    var restored = snapshot.draftEpoch === draftRef.current.epoch &&
-      snapshot.originalContent === draftRef.current.text &&
-      snapshot.mentionsRevision === mentionControllerRef.current.getRevision();
-    if (sameVisit && (cleanup.clearContent || restored)) {
-      senderOptions?.onDraftConsumed?.(snapshot.originalContent);`,
+      `    var currentScope = senderOptions?.getSubmitScope?.();
+    var sameVisit = snapshot.submitScope?.visit === currentScope?.visit;
+    var sameDraft = snapshot.submitScope?.draftId
+      ? snapshot.submitScope.draftId === currentScope?.draftId &&
+        snapshot.submitScope.storageKey === currentScope.storageKey
+      : sameVisit && snapshot.draftEpoch === draftRef.current.epoch;
+    var clearDraft = (sameVisit && cleanup.clearContent) ||
+      (sameDraft && snapshot.originalContent === draftRef.current.text &&
+        snapshot.mentionsRevision === mentionControllerRef.current.getRevision());
+    if (!sameVisit || clearDraft) {
+      senderOptions?.onDraftConsumed?.(snapshot.originalContent, snapshot.submitScope);
+    }
+    if (!sameVisit && !clearDraft) return;
+    if (clearDraft) {`,
     )
     .replace(submit, "  var submitPreparedInput = useCallback(")
     .replace(
       keyDown,
       `  var pendingSubmissions = useRef(new Set());
   var handleSubmit = useCallback(async function () {
+    var scope = senderOptions?.getSubmitScope?.();
     var key = JSON.stringify([
-      senderOptions?.getSubmitScope?.(),
-      draftRef.current.epoch,
+      scope?.draftId ?? [scope?.visit, draftRef.current.epoch],
       getContent(),
       mentionControllerRef.current.getRevision(),
       getFileList().map(function (file) { return file.uid; })
@@ -96,7 +104,7 @@ ${keyDown}`,
 
 export const chatSubmitGuardPlugin: Plugin = {
   // Vite uses the plugin name in its dependency optimizer cache key.
-  name: "qwenpaw-chat-submit-guard-v4",
+  name: "qwenpaw-chat-submit-guard-v6",
   enforce: "pre",
   load: loadSdkSubmitGuard,
 };

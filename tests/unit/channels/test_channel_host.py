@@ -1906,6 +1906,7 @@ async def test_workspace_messages_sessions_reply_targets_and_acl_are_isolated(
     await host.emit(two, "pending", sender="new-user", room="pending-room")
     for ws in (one, two):
         assert await ws.channel_manager._queue_manager.drain()
+        assert await ws.sessions.wait_all_done(timeout=20)
     assert [request.input[0].content[0].text for request in one.requests] == [
         "first",
     ]

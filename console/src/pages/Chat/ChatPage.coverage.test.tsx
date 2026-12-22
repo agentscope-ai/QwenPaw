@@ -2801,7 +2801,10 @@ describe("ChatPage coverage", () => {
       agent_id: "default",
     });
     expect(localStorage.getItem(draftKey)).toContain("my draft");
-    capturedOptions.sender.onDraftConsumed("my draft");
+    capturedOptions.sender.onDraftConsumed(
+      "my draft",
+      capturedOptions.sender.getSubmitScope(),
+    );
     expect(localStorage.getItem(draftKey)).toBeNull();
 
     act(() => {

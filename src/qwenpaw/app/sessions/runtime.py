@@ -14,33 +14,23 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
 from time import monotonic_ns
-from typing import (
-    TYPE_CHECKING,
-    Any,
-    AsyncIterator,
-    Awaitable,
-    Callable,
-    Literal,
-)
+from typing import Any, AsyncIterator, Awaitable, Callable, Literal
 from uuid import uuid4
 
-from ...runtime.turn_context import turn_usage_for
 from ...exceptions import ReplyDeliveryError
-from ...schemas import AgentResponse, Message
-from ...security.tool_guard.execution_level import ToolExecutionLevel
-from ...tool_calls._hint import BackgroundToolResults
 from ...runtime.session_input import (
     ExternalNotice,
     InputReceipt,
     SessionInput,
     UserInput,
 )
+from ...runtime.steer import RunInbox
+from ...runtime.turn_context import turn_usage_for
+from ...schemas import AgentRequest, AgentResponse, Message
+from ...security.tool_guard.execution_level import ToolExecutionLevel
+from ...tool_calls._hint import BackgroundToolResults
 from ..replay_persistence import replay_receipt
 from .events import RunEventStream
-
-if TYPE_CHECKING:
-    from ...runtime.steer import RunInbox
-    from ...schemas import AgentRequest
 
 logger = logging.getLogger(__name__)
 current_run = ContextVar("qwenpaw_session_run", default=None)
@@ -288,8 +278,6 @@ class AgentRun:
 
     def __post_init__(self):
         if self.request.steering or self.request.notices_only:
-            from ...runtime.steer import RunInbox
-
             self.inbox = RunInbox()
             self.request.payload._run_inbox = self.inbox
 
@@ -324,11 +312,15 @@ class AgentRun:
         return None
 
     def can_join_handoff(self, target_id: str | None) -> bool:
-        """A late selection may join only the live direct successor."""
+        """Keep consecutive selections together until the first can be saved."""
+        if self.stopping or not target_id:
+            return False
+        if target_id == self.predecessor_id:
+            return True
         return (
-            target_id is not None
-            and target_id == self.predecessor_id
-            and not self.stopping
+            target_id == self.run_id
+            and self.inbox is not None
+            and self.inbox.starting_selection
         )
 
     def begin_stop(self):
@@ -467,7 +459,10 @@ class AgentRun:
             and not terminal_seen
         ):
             self.events.publish(
-                'data: {"object":"response","status":"cancelled"}\n\n',
+                'data: {"object":"response","status":"cancelled",'
+                '"metadata":{"cancel_reason":"send_now"}}\n\n'
+                if self.successor
+                else 'data: {"object":"response","status":"cancelled"}\n\n',
             )
         self.events.close()
 
@@ -498,9 +493,11 @@ class SessionRuntime:
     # Per chat, allow several full native ingress batches while bounding retained work.
     max_pending = 4096
 
-    def __init__(self, chat_id, archive_receipt):
+    def __init__(self, chat_id, archive_receipt, release_idle):
         self.chat_id = chat_id
-        self.background_results = BackgroundToolResults()
+        self.background_results = BackgroundToolResults(
+            lambda: release_idle(chat_id),
+        )
         self._archive_receipt = archive_receipt
         self.active: AgentRun | None = None
         self.pending: deque[RunRequest] = deque()
@@ -565,13 +562,15 @@ class SessionRuntime:
         compatible = run is not None and run.request.accepts_control_from(work)
         if envelope.intent == "interrupt":
             target = envelope.submitted_during_run_id
-            if target and target != run.run_id:
-                if not run.can_join_handoff(target) or not compatible:
+            if run.can_join_handoff(target):
+                if not compatible:
                     return "stale_run"
                 if len(self.pending) + len(self.paused) >= self.max_pending:
                     return "inbox_full"
                 self.join_handoff(work)
                 return None
+            if target and target != run.run_id:
+                return "stale_run"
             successor = run.successor
             if compatible and (
                 not run.stopping
@@ -643,7 +642,7 @@ class SessionRuntime:
         self.pending.insert(index, work)
 
     def join_handoff(self, work):
-        """A selection addressed to the previous run can only join its successor."""
+        """Offer another selection without cancelling the new run's initial input."""
         work.receipt.status = "pending"
         self._offer_selected(self.active, work)
         self.pending.append(work)

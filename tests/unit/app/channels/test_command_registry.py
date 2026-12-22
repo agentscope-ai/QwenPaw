@@ -114,6 +114,7 @@ def registry() -> CommandRegistry:
     ("text", "error", "expected_text"),
     [
         ("/steer", None, []),
+        ("/queue", None, []),
         ("/QUEUE\n  Keep\n  indentation  ", None, ["Keep\n  indentation  "]),
         ("/stop", "unexpected_stop_arguments", ["/stop"]),
     ],
@@ -310,6 +311,8 @@ class TestLookupAndConflictResolution:
         registry: CommandRegistry,
     ):
         assert registry.get_priority_level("/stop now please") == 0
+        assert registry.get_priority_level("/stop all") == 0
+        assert registry.get_priority_level("/queue") == 10
 
     def test_prefix_word_boundary_no_false_match(
         self,

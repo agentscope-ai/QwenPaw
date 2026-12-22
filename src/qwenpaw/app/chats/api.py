@@ -1507,15 +1507,31 @@ async def fork_chat_at_turn(
     workspace=Depends(get_workspace),
 ) -> ChatSpec:
     """Serialize native fork ownership through registration and recovery."""
-    if workspace.config.backend == "qwenpaw":
-        return await _fork_chat_at_turn(chat_id, payload, mgr, workspace)
-    async with workspace.sessions.native_fork_lock:
-        return await run_async_to_completion(
-            _fork_chat_at_turn(chat_id, payload, mgr, workspace),
-        )
+    try:
+        with workspace.sessions.session_execution(workspace) as bind:
+            if workspace.config.backend == "qwenpaw":
+                return await _fork_chat_at_turn(
+                    chat_id,
+                    payload,
+                    mgr,
+                    workspace,
+                    bind,
+                )
+            async with workspace.sessions.native_fork_lock:
+                return await run_async_to_completion(
+                    _fork_chat_at_turn(chat_id, payload, mgr, workspace, bind),
+                )
+    except RunUnavailableError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
-async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
+async def _fork_chat_at_turn(
+    chat_id,
+    payload,
+    mgr,
+    workspace,
+    bind,
+) -> ChatSpec:
     """Create an independent conversation at a verified turn boundary."""
     parent = await mgr.get_chat(chat_id)
     if parent is None or _is_app_owned_chat(parent):
@@ -1527,6 +1543,7 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
             detail="Conversation storage is not available",
         )
 
+    bind((parent.session_id, parent.user_id, parent.channel))
     await workspace.session.ensure_legacy_migrated(
         session_id=parent.session_id,
         user_id=parent.user_id,
@@ -1705,19 +1722,9 @@ async def _fork_chat_at_turn(chat_id, payload, mgr, workspace) -> ChatSpec:
                 ) from exc
             raise
 
-    async def can_start_fork() -> bool:
-        return await mgr.get_chat(chat_id) is not None
-
-    identity = (parent.session_id, parent.user_id, parent.channel)
-    try:
-        async with workspace.sessions.session_execution(
-            identity,
-            can_start_fork,
-            owner=workspace,
-        ):
-            return await run_async_to_completion(complete_fork())
-    except RunUnavailableError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    if await mgr.get_chat(chat_id) is None:
+        raise RunUnavailableError("conversation no longer exists")
+    return await run_async_to_completion(complete_fork())
 
 
 # ----- Chat group endpoints -----

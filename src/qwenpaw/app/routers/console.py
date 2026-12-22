@@ -12,7 +12,6 @@ import re
 import time
 import uuid
 from contextlib import aclosing
-from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, Literal, Optional, Union

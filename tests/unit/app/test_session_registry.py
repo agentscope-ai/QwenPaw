@@ -335,6 +335,82 @@ async def test_unaddressed_direct_stream_preserves_chat_replay(monkeypatch):
     serialize.assert_not_called()
 
 
+@pytest.mark.parametrize("outcome", ["failed", "cancelled", "completed"])
+async def test_unread_background_results_expire_and_release_idle_chat(
+    monkeypatch,
+    outcome,
+):
+    from agentscope.message import Msg, TextBlock
+    from qwenpaw.tool_calls import _hint
+
+    registry = SessionRegistry()
+    monkeypatch.setattr(_hint, "_MAX_UNREAD", 2)
+    monkeypatch.setattr(_hint, "_MAX_UNREAD_BYTES", 2048)
+    terminal = Event(object="response", status=RunStatus(outcome))
+    work = RunRequest(None, _make_stream([terminal]), owner=object())
+    for index in range(5):
+        run = registry.start_if_idle("chat", work)
+        results = run.background_results
+        result = results.start(run.run_id, "tool", "report")
+        hint = Msg(
+            name="system",
+            role="assistant",
+            content=[
+                TextBlock(text="x" * 4096 if index == 4 else str(index)),
+            ],
+        )
+        if index % 2:
+            results.complete(result, hint)
+        assert await registry.wait_all_done(1)
+        assert run.outcome == outcome
+        if not index % 2:
+            results.complete(result, hint)
+        if outcome != "completed":
+            assert not results.pop_hints("later")
+
+    listing = await results.read_background_result()
+    assert len(listing.content[0].text.splitlines()) == 2
+    latest = await results.read_background_result(run.run_id, "tool")
+    assert "limit" in latest.content[0].text
+    assert "x" * 4096 not in latest.content[0].text
+    assert (
+        "No unread"
+        in (await results.read_background_result(run.run_id, "tool"))
+        .content[0]
+        .text
+    )
+    loop = asyncio.get_running_loop()
+    with monkeypatch.context() as patch:
+        now = loop.time() + _hint._UNREAD_SECONDS + 1
+        patch.setattr(loop, "time", lambda: now)
+        tick = asyncio.Event()
+        loop.call_later(0, tick.set)
+        await tick.wait()
+    assert not results
+    assert "chat" not in registry._sessions
+
+
+async def test_deleted_chat_discards_late_background_result():
+    from agentscope.message import Msg, TextBlock
+
+    registry = SessionRegistry()
+    run = registry.start_if_idle(
+        "chat",
+        RunRequest(None, _make_stream([]), owner=object()),
+    )
+    results = run.background_results
+    result = results.start(run.run_id, "tool", "report")
+    assert await registry.wait_all_done(1)
+    async with registry.close_chats(["chat"]):
+        assert not results
+    results.complete(
+        result,
+        Msg(name="system", role="assistant", content=[TextBlock(text="late")]),
+    )
+    assert not results
+    assert "chat" not in registry._sessions
+
+
 async def test_completed_replay_can_expire_immediately():
     registry = SessionRegistry(reconnect_grace_seconds=0)
     event = "data: done\n\n"

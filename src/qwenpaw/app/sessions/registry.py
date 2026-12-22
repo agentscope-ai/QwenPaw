@@ -9,7 +9,7 @@ import json
 import logging
 import sqlite3
 from collections import deque
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, contextmanager
 from datetime import datetime, timezone
 from itertools import count
 from pathlib import Path
@@ -121,7 +121,6 @@ class SessionRegistry:
         self.native_fork_lock = asyncio.Lock()
         self._session_tasks = {}
         self._blocked_sessions = set()
-        self._writer_admission = asyncio.Lock()
         self._stopped_console_runs: dict[tuple[str, str], None] = {}
         self._receipts = {}
         self._settled_batches = deque()
@@ -135,37 +134,40 @@ class SessionRegistry:
         self.notice_policy = notice_policy
         self._last_start = self._last_finish = None
 
-    @asynccontextmanager
-    async def session_execution(self, identity, can_start, owner: object):
-        """Track all workspace writers, including callers outside channels."""
-        identity = session_storage_identity(*identity)
-        task = asyncio.current_task()
-        async with self._writer_admission:
-            if identity in self._blocked_sessions or not await can_start():
+    @contextmanager
+    def session_execution(self, owner: object):
+        """Track the workspace before lookup, then bind the actual writer.
+
+        Registration and deletion exclusion are synchronous on this loop.
+        Native forks can pass ownership to a shielded task after taking the lock.
+        """
+        ticket = object()
+        self._session_tasks[ticket] = (asyncio.current_task(), owner, None)
+
+        def bind(identity):
+            key = session_storage_identity(*identity)
+            if key in self._blocked_sessions:
                 raise RunUnavailableError("conversation deletion is pending")
-            self._session_tasks.setdefault(identity, {})[task] = owner
+            self._session_tasks[ticket] = (asyncio.current_task(), owner, key)
+
         try:
-            yield
+            yield bind
         finally:
-            async with self._writer_admission:
-                tasks = self._session_tasks.get(identity)
-                if tasks is not None:
-                    tasks.pop(task, None)
-                    if not tasks:
-                        self._session_tasks.pop(identity, None)
+            del self._session_tasks[ticket]
 
     @asynccontextmanager
     async def stop_session_writers(self, identities):
         """Keep writers excluded until persisted cleanup has finished."""
         identities = {session_storage_identity(*key) for key in identities}
-        async with self._writer_admission:
-            if identities & self._blocked_sessions:
-                raise RunUnavailableError("conversation deletion is pending")
-            self._blocked_sessions.update(identities)
-            tasks = set().union(
-                *(self._session_tasks.get(key, {}) for key in identities),
-            )
+        if identities & self._blocked_sessions:
+            raise RunUnavailableError("conversation deletion is pending")
+        self._blocked_sessions.update(identities)
         try:
+            tasks = {
+                task
+                for task, _, key in self._session_tasks.values()
+                if key in identities
+            }
             for task in tasks:
                 if not task.done() and not task.cancelling():
                     task.cancel()
@@ -173,8 +175,7 @@ class SessionRegistry:
                 await asyncio.gather(*tasks, return_exceptions=True)
             yield
         finally:
-            async with self._writer_admission:
-                self._blocked_sessions.difference_update(identities)
+            self._blocked_sessions.difference_update(identities)
 
     def state_writer(self, identity):
         """Serialize executions that share the same stored session."""
@@ -285,7 +286,16 @@ class SessionRegistry:
                 raise run.error
 
     def _new_session(self, chat_id):
-        return SessionRuntime(chat_id, self._archive_receipt)
+        return SessionRuntime(
+            chat_id,
+            self._archive_receipt,
+            self._release_idle,
+        )
+
+    def _release_idle(self, chat_id):
+        session = self._sessions.get(chat_id)
+        if session and session.can_retire:
+            del self._sessions[chat_id]
 
     def active_run(self, key):
         session = self._sessions.get(key)
@@ -370,6 +380,8 @@ class SessionRegistry:
             work.receipt.status = "claimed"
             work.receipt.run_id = run.run_id
             if work.receipt.disposition == "interrupt_accepted":
+                if run.inbox:
+                    run.inbox.starting_selection = True
                 work.receipt.disposition = "started"
 
         def finished(task):
@@ -461,8 +473,7 @@ class SessionRegistry:
     def _retire(self, session):
         session.active = None
         self._last_finish = datetime.now(timezone.utc)
-        if session.can_retire:
-            self._sessions.pop(session.chat_id, None)
+        self._release_idle(session.chat_id)
         session.idle.set_result(None)
 
     async def _next_queue_number(self, work):
@@ -700,7 +711,7 @@ class SessionRegistry:
                     self.reject_targeted_input(envelope, "unknown_input"),
                     (),
                 )
-            if target == run.predecessor_id:
+            if run.can_join_handoff(target):
                 session.join_handoff(selected)
             else:
                 self._interrupt(session, selected)
@@ -908,8 +919,8 @@ class SessionRegistry:
         accepted = bool(
             session and session.withdraw_console_input(receipt, discard),
         )
-        if accepted and session.can_retire:
-            self._sessions.pop(chat.id)
+        if accepted:
+            self._release_idle(session.chat_id)
         return receipt, accepted
 
     def console_queue(self, chat):
@@ -994,6 +1005,8 @@ class SessionRegistry:
         run = session.active
         session.reserve_next(work)
         if run.successor is work:
+            if run.inbox:
+                run.inbox.superseded = True
             run.begin_stop()
             run.stop(CancelReason.USER, cancel_tools)
 
@@ -1018,12 +1031,13 @@ class SessionRegistry:
         ):
             return receipt, None
         run = session.active
-        join = (
+        join = run and run.can_join_handoff(expected_run_id)
+        if (
             run
             and expected_run_id is not None
             and run.run_id != expected_run_id
-        )
-        if join and not run.can_join_handoff(expected_run_id):
+            and not join
+        ):
             return receipt, "queue_changed"
         if join and receipt.run_id == run.run_id:
             # A retried selection must keep its place in the successor's inbox.
@@ -1099,14 +1113,14 @@ class SessionRegistry:
                 self._forget_replay(key)
                 if session := self._sessions.get(key):
                     session.discard_notices()
-                self.discard_paused(key)
+                self.discard_retained_work(key)
             yield
         finally:
             self._closing_chats.difference_update(keys)
             self._deletion_epoch += 1
 
-    def discard_paused(self, chat_id=None):
-        """Release retained Console requests when their chat or workspace closes."""
+    def discard_retained_work(self, chat_id=None):
+        """Release paused requests and tool results on deletion or final shutdown."""
         for key, session in list(self._sessions.items()):
             if chat_id is not None and key != chat_id:
                 continue
@@ -1114,8 +1128,8 @@ class SessionRegistry:
                 work.receipt.status = "cancelled"
                 self._archive_receipt(work.envelope)
             session.paused.clear()
-            if not session.active and not session.pending:
-                self._sessions.pop(key)
+            session.background_results.clear()
+            self._release_idle(session.chat_id)
 
     def reject_targeted_input(self, envelope, reason):
         """A replay of a native control event must keep its original decision."""
@@ -1282,14 +1296,13 @@ class SessionRegistry:
                 if drain and run.task is not asyncio.current_task()
                 else run.task
             )
-        for identity, writers in self._session_tasks.items():
-            if channel_id is not None and identity[2] != channel_id:
+        for task, task_owner, identity in self._session_tasks.values():
+            if channel_id is not None and (
+                identity is None or identity[2] != channel_id
+            ):
                 continue
-            for task, task_owner in writers.items():
-                if task not in tracked and (
-                    owner is None or task_owner is owner
-                ):
-                    snapshot[f"session:{id(task)}"] = task
+            if task not in tracked and (owner is None or task_owner is owner):
+                snapshot[f"session:{id(task)}"] = task
         return snapshot
 
     async def wait_tasks_done(self, tasks, timeout=300.0):
@@ -1433,7 +1446,6 @@ class SessionRegistry:
 
     def discard_owned_notices(self, owner, producer=None):
         """Release unconsumed inputs whose workspace and policy are retiring."""
-        for key, session in list(self._sessions.items()):
+        for session in list(self._sessions.values()):
             session.discard_notices(owner, producer)
-            if session.can_retire:
-                self._sessions.pop(key)
+            self._release_idle(session.chat_id)

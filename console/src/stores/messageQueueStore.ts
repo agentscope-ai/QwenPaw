@@ -210,14 +210,13 @@ function readQueueFromStorage(
     }
     if (saved) {
       const parsed = JSON.parse(saved);
-      // Backward compat: old format was QueueItem[]
-      if (Array.isArray(parsed)) {
-        return { items: parsed as QueueItem[], runState: "idle" };
-      }
+      const savedQueue: PersistedQueue = Array.isArray(parsed)
+        ? { items: parsed, runState: "idle" }
+        : parsed;
       return {
-        ...parsed,
-        items: parsed.items.map(restoreQueueIdentity),
-      } as PersistedQueue;
+        items: (savedQueue.items ?? []).map(restoreQueueIdentity),
+        runState: savedQueue.runState,
+      };
     }
     return null;
   } catch {
@@ -717,10 +716,11 @@ interface MessageQueueStore {
   ) => void;
   /** Load queue from localStorage into memory */
   loadFromStorage: (sessionId: string) => void;
-  /** Internal: apply a remote (cross-tab) update without re-broadcasting. */
-  applyRemoteItems: (sessionId: string, items: QueueItem[]) => void;
-  /** Internal: apply a remote run-state update without re-broadcasting. */
-  applyRemoteRunState: (sessionId: string, runState: QueueRunState) => void;
+  /** Install a peer snapshot atomically without writing it back. */
+  applyRemoteQueue: (
+    sessionId: string,
+    snapshot: Partial<PersistedQueue>,
+  ) => void;
 }
 
 /** Maximum number of items allowed in a single session queue */
@@ -1197,22 +1197,18 @@ export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
     }
   },
 
-  applyRemoteItems: (sessionId: string, items: QueueItem[]) => {
+  applyRemoteQueue: (sessionId, { items, runState }) => {
     set((state) => {
-      const queues = { ...state.queues };
-      if (items.length === 0) {
-        delete queues[sessionId];
-      } else {
-        queues[sessionId] = items.map(restoreQueueIdentity);
-      }
-      return { queues };
+      const queues = items ? { ...state.queues } : state.queues;
+      if (items?.length) queues[sessionId] = items;
+      else if (items) delete queues[sessionId];
+      return {
+        queues,
+        runStates: runState
+          ? { ...state.runStates, [sessionId]: runState }
+          : state.runStates,
+      };
     });
-  },
-
-  applyRemoteRunState: (sessionId: string, runState: QueueRunState) => {
-    set((state) => ({
-      runStates: { ...state.runStates, [sessionId]: runState },
-    }));
   },
 }));
 
@@ -1257,20 +1253,34 @@ export async function recoverLegacyDraftQueue(
 // storage or re-broadcast (which would loop).
 // ---------------------------------------------------------------------------
 
-function applyPersistedPeerQueue(
+function receivePeerQueue(
   sessionId: string,
   persisted: boolean | undefined,
-  emptyRunState: QueueRunState = "idle",
+  items?: QueueItem[],
+  runState?: QueueRunState,
 ) {
-  if (persisted === false) memoryOnlyQueues.add(sessionId);
-  if (!persisted) return false;
-  const latest = readQueueFromStorage(sessionId, false);
-  if (latest === undefined) return false;
-  memoryOnlyQueues.delete(sessionId);
   const store = useMessageQueueStore.getState();
-  store.applyRemoteItems(sessionId, latest?.items ?? []);
-  store.applyRemoteRunState(sessionId, latest?.runState ?? emptyRunState);
-  return true;
+  if (persisted) {
+    const latest = readQueueFromStorage(sessionId, false);
+    if (latest !== undefined) {
+      memoryOnlyQueues.delete(sessionId);
+      store.applyRemoteQueue(
+        sessionId,
+        latest ?? {
+          items: [],
+          runState: items?.length ? "idle" : runState ?? "idle",
+        },
+      );
+      return;
+    }
+  } else if (persisted === false) {
+    memoryOnlyQueues.add(sessionId);
+  }
+  if (items || runState)
+    store.applyRemoteQueue(sessionId, {
+      items: items?.map(restoreQueueIdentity),
+      runState,
+    });
 }
 
 if (typeof window !== "undefined") {
@@ -1280,49 +1290,31 @@ if (typeof window !== "undefined") {
     ch.addEventListener("message", (event: MessageEvent<BroadcastPayload>) => {
       const data = event.data;
       if (!data || typeof data !== "object") return;
-      const store = useMessageQueueStore.getState();
       if (data.type === "handoff") {
         void trackQueueHandoff(data.sessionId);
         return;
       }
       if (data.type === "migrate") {
-        if (!applyPersistedPeerQueue(data.sessionId, data.sourcePersisted)) {
-          store.applyRemoteItems(data.sessionId, data.sourceItems ?? []);
-        }
-        if (
-          data.toSessionId &&
-          data.items &&
-          !applyPersistedPeerQueue(data.toSessionId, data.persisted)
-        ) {
-          if (data.runState) {
-            store.applyRemoteRunState(data.toSessionId, data.runState);
-          }
-          store.applyRemoteItems(data.toSessionId, data.items);
-        }
-        return;
-      }
-      // The sender may have queued this event before another tab wrote a
-      // newer snapshot. Read the current value, including a peer deletion.
-      if (
-        applyPersistedPeerQueue(
+        receivePeerQueue(
           data.sessionId,
-          data.persisted,
-          data.type === "runState" ? data.runState : undefined,
-        )
-      )
+          data.sourcePersisted,
+          data.sourceItems ?? [],
+        );
+        if (data.toSessionId)
+          receivePeerQueue(
+            data.toSessionId,
+            data.persisted,
+            data.items,
+            data.runState,
+          );
         return;
-      if (data.type === "runState" && data.runState) {
-        useMessageQueueStore
-          .getState()
-          .applyRemoteRunState(data.sessionId, data.runState);
-        return;
       }
-      if (data.runState) {
-        store.applyRemoteRunState(data.sessionId, data.runState);
-      }
-      if (data.items) {
-        store.applyRemoteItems(data.sessionId, data.items);
-      }
+      receivePeerQueue(
+        data.sessionId,
+        data.persisted,
+        data.items,
+        data.runState,
+      );
     });
   }
 
@@ -1331,30 +1323,11 @@ if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (!event.key || !event.key.startsWith(STORAGE_PREFIX)) return;
     const sessionId = event.key.slice(STORAGE_PREFIX.length);
-    const store = useMessageQueueStore.getState();
     try {
-      if (localStorage.getItem(event.key) !== event.newValue) return;
-      if (event.newValue == null) {
-        memoryOnlyQueues.delete(sessionId);
-        store.applyRemoteItems(sessionId, []);
-        return;
-      }
-      const parsed = JSON.parse(event.newValue);
-      const items: QueueItem[] = Array.isArray(parsed)
-        ? (parsed as QueueItem[])
-        : (parsed as PersistedQueue).items ?? [];
-      memoryOnlyQueues.delete(sessionId);
-      store.applyRemoteItems(sessionId, items);
-      if (
-        !Array.isArray(parsed) &&
-        ["paused", "error"].includes((parsed as PersistedQueue).runState)
-      ) {
-        useMessageQueueStore
-          .getState()
-          .applyRemoteRunState(sessionId, (parsed as PersistedQueue).runState);
-      }
+      if (localStorage.getItem(event.key) === event.newValue)
+        receivePeerQueue(sessionId, true);
     } catch {
-      // ignore
+      // Storage may be disabled by the browser.
     }
   });
 }

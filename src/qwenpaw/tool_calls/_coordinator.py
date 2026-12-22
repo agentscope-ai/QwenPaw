@@ -9,9 +9,10 @@ import logging
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, AsyncGenerator, Awaitable, Callable
 
-from agentscope.message import TextBlock, ToolResultState
+from agentscope.message import Msg, TextBlock, ToolResultState
 from agentscope.tool import ToolChunk, ToolResponse
 
 from ..runtime.turn_context import current_run_streams, detached_turn_context
@@ -25,7 +26,6 @@ from ._context import (
 from ._ctxvars import reset_call_context, set_call_context
 from ._entry import ToolCallEntry, ToolCallKey, ToolCallStatus
 from ._hint import (
-    BackgroundResult,
     BackgroundToolResults,
     make_offload_hint_msg,
 )
@@ -300,15 +300,20 @@ class ToolCoordinator:
         entry.status = ToolCallStatus.OFFLOADED
         ctx.offload_deadline = None
 
-        result = None
+        deliver = None
         if background_results is not None and ctx.run_id is not None:
             result = background_results.start(
                 ctx.run_id,
                 ctx.tool_call_id,
                 ctx.tool_name,
             )
+            deliver = partial(background_results.complete, result)
         asyncio.create_task(
-            self._supervise(entry, background_result_processor, result),
+            self._supervise(
+                entry,
+                background_result_processor,
+                deliver,
+            ),
             name=f"toolcall-supervise-{ctx.tool_call_id}",
             context=detached_turn_context(),
         )
@@ -341,7 +346,7 @@ class ToolCoordinator:
                 f"Continue other work; do not re-run the same tool. "
                 f"You will be notified when it finishes."
             )
-        if result is not None:
+        if deliver is not None:
             text += (
                 f" To check later, use read_background_result with "
                 f"run_id={ctx.run_id} and tool_call_id={ctx.tool_call_id}."
@@ -1008,7 +1013,7 @@ class ToolCoordinator:
         self,
         entry: ToolCallEntry,
         background_result_processor: BackgroundResultProcessor | None,
-        result: BackgroundResult | None = None,
+        deliver: Callable[[Msg], None] | None,
     ) -> None:
         bg = entry.background_task
         if bg is None:
@@ -1029,10 +1034,10 @@ class ToolCoordinator:
                 logger.exception("background result processor failed")
 
         hint = make_offload_hint_msg(entry)
-        if result is None:
+        if deliver is None:
             entry.pending_hint = hint
         else:
-            result.hint = hint
+            deliver(hint)
 
         for handler in list(self._completion_handlers):
             try:
@@ -1152,8 +1157,10 @@ class ToolCoordinator:
             entry.end_state = (
                 "interrupted" if entry.ctx.cancel_event.is_set() else "success"
             )
-        self._entries.pop(entry.key, None)
-        self._store_completed(entry)
+        # A later step may have reused this call ID while the tool was offloaded.
+        if self._entries.get(entry.key) is entry:
+            del self._entries[entry.key]
+            self._store_completed(entry)
         return entry.final_response
 
     @staticmethod

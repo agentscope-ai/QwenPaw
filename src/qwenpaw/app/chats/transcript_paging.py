@@ -487,6 +487,11 @@ class TranscriptPageBuilder:
             state["finished_at"] = row["turn_finished_at"]
         if turn_status == "cancelled":
             state["status"] = "canceled"
+            if (
+                row["error_json"]
+                and json.loads(row["error_json"]).get("code") == "send_now"
+            ):
+                state["cancel_reason"] = "send_now"
         if turn_status == "failed" and row["error_json"]:
             state["error"] = json.loads(row["error_json"])
         state_metadata.setdefault(TURN_STATE, state)

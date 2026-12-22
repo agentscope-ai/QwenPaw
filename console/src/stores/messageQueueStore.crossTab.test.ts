@@ -329,53 +329,44 @@ describe("messageQueueStore cross-tab storage listener", () => {
     clearStorage();
   });
 
-  it("clears the in-memory queue when another tab removes the key", () => {
-    useMessageQueueStore.setState({
-      queues: { "sess-removed": [makeItem("gone")] },
+  it("keeps storage and broadcast peers in sync through resume, retry and removal", async () => {
+    const store = useMessageQueueStore.getState();
+    const key = getStorageKey("storage");
+    const peerKey = getStorageKey("broadcast");
+    const items = [makeItem("waiting")];
+    for (const runState of ["paused", "idle", "error", "running", "paused"]) {
+      const value = JSON.stringify({ items, runState });
+      dispatchStorage(key, value);
+      localStorage.setItem(peerKey, value);
+      await postFromPeer({
+        type: "runState",
+        sessionId: "broadcast",
+        persisted: true,
+        items,
+        runState,
+      });
+      for (const session of ["storage", "broadcast"]) {
+        expect(store.getRunState(session)).toBe(runState);
+        expect(store.getQueue(session)).toEqual(items);
+        expect(localStorage.getItem(getStorageKey(session))).toBe(value);
+      }
+    }
+    const stale = localStorage.getItem(key);
+    dispatchStorage(key, null);
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: stale }));
+    localStorage.removeItem(peerKey);
+    await postFromPeer({
+      type: "runState",
+      sessionId: "broadcast",
+      persisted: true,
+      items,
+      runState: "paused",
     });
-
-    dispatchStorage(getStorageKey("sess-removed"), null);
-
-    expect(useMessageQueueStore.getState().getQueue("sess-removed")).toEqual(
-      [],
-    );
-  });
-
-  it("applies persisted items and a paused run state from another tab", () => {
-    const items = [makeItem("persisted-1")];
-
-    dispatchStorage(
-      getStorageKey("sess-persisted"),
-      JSON.stringify({ items, runState: "paused" }),
-    );
-
-    const store = useMessageQueueStore.getState();
-    expect(store.getQueue("sess-persisted")).toEqual(items);
-    expect(store.getRunState("sess-persisted")).toBe("paused");
-  });
-
-  it("applies an error run state from another tab", () => {
-    dispatchStorage(
-      getStorageKey("sess-err"),
-      JSON.stringify({ items: [makeItem("e1")], runState: "error" }),
-    );
-
-    expect(useMessageQueueStore.getState().getRunState("sess-err")).toBe(
-      "error",
-    );
-  });
-
-  it("keeps the run state untouched when the persisted one is not paused or error", () => {
-    dispatchStorage(
-      getStorageKey("sess-running"),
-      JSON.stringify({ items: [makeItem("r1")], runState: "running" }),
-    );
-
-    const store = useMessageQueueStore.getState();
-    expect(store.getQueue("sess-running").map((item) => item.id)).toEqual([
-      "r1",
-    ]);
-    expect(store.getRunState("sess-running")).toBe("idle");
+    for (const session of ["storage", "broadcast"]) {
+      expect(store.getRunState(session)).toBe("idle");
+      expect(store.getQueue(session)).toEqual([]);
+      expect(session in useMessageQueueStore.getState().queues).toBe(false);
+    }
   });
 
   it("accepts the legacy bare-array persistence shape", () => {
@@ -488,28 +479,29 @@ describe("messageQueueStore legacy storage read paths", () => {
     expect(store.getRunState("sess-array")).toBe("idle");
   });
 
-  it("leaves bizParams untouched on the deprecated bare-array payload", () => {
-    // Identity restoration is documented as reading main's SDK 1.2 queue
-    // shape, which is the object payload. A bare array predates that shape, so
-    // its items are taken as-is and no field is promoted out of bizParams.
+  it("restores legacy identity on reload and storage events without rewriting bizParams", () => {
     const item = makeItem("array-identity", {
       bizParams: { session_id: "backend-1", user_id: "u-1", channel: "web" },
     });
-    localStorage.setItem(
-      getStorageKey("sess-array-id"),
-      JSON.stringify([item]),
-    );
-
-    useMessageQueueStore.getState().loadFromStorage("sess-array-id");
-
-    expect(
-      useMessageQueueStore.getState().getQueue("sess-array-id")[0],
-    ).toEqual(item);
+    const value = JSON.stringify([item]);
+    const store = useMessageQueueStore.getState();
+    localStorage.setItem(getStorageKey("reload"), value);
+    store.loadFromStorage("reload");
+    dispatchStorage(getStorageKey("peer"), value);
+    for (const session of ["reload", "peer"]) {
+      expect(store.getQueue(session)).toEqual([
+        {
+          ...item,
+          backendSessionId: "backend-1",
+          userId: "u-1",
+          channel: "web",
+        },
+      ]);
+      expect(localStorage.getItem(getStorageKey(session))).toBe(value);
+    }
   });
 
-  it("promotes the captured identity out of bizParams on the object payload", () => {
-    // Contrast case for the one above: the object payload is the SDK 1.2 shape
-    // that identity restoration targets, so the snapshot fields are promoted.
+  it("prefers explicit identity over fields captured in bizParams", () => {
     const item = makeItem("object-identity", {
       backendSessionId: "already-set",
       bizParams: { session_id: "backend-2", user_id: "u-2", channel: "api" },

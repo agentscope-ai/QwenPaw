@@ -1764,6 +1764,52 @@ describe("composer cleanup on SDK acceptance", () => {
     expect(fixture.transport).toHaveBeenCalledOnce();
   });
 
+  it.each(["away", "returned", "retyped"])(
+    "cleans only the submitted draft after navigation (%s)",
+    async (mode) => {
+      const response = deferred();
+      gates.push(response);
+      fixture.records.push(record(B));
+      const transport = fixture.transport.getMockImplementation()!;
+      fixture.transport.mockImplementationOnce(async (data) => {
+        await response.promise;
+        return transport(data);
+      });
+      const host = mountHost(fixture, undefined, true, false, false, {});
+      await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+      const input = screen.getByRole("textbox");
+      fireEvent.input(input, { target: { value: "same text" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
+      if (mode === "retyped") {
+        fireEvent.input(input, { target: { value: "" } });
+        fireEvent.input(input, { target: { value: "same text" } });
+      }
+      const open = async (chat: string) => {
+        await act(() => host.current().navigate(`/chat/${chat}`));
+        await waitFor(() => expect(host.adapter.isReady(chat)).toBe(true));
+      };
+      await open(B);
+      fireEvent.input(input, { target: { value: "same text" } });
+      if (mode === "returned") await open(A);
+      await act(async () => response.resolve());
+      await waitFor(() => expect(fixture.streams).toHaveLength(1));
+      expect(localStorage.getItem(getDraftStorageKey(AGENT, B))).toContain(
+        "same text",
+      );
+      if (mode !== "returned") {
+        expect(input).toHaveValue("same text");
+        await open(A);
+      }
+      const saved = localStorage.getItem(getDraftStorageKey(AGENT, A));
+      if (mode === "retyped") expect(saved).toContain("same text");
+      else expect(saved).toBeNull();
+      expect(screen.getByRole("textbox")).toHaveValue(
+        mode === "retyped" ? "same text" : "",
+      );
+    },
+  );
+
   it("deduplicates restored text and preserves another tab's newer draft", async () => {
     const gate = deferred();
     gates.push(gate);

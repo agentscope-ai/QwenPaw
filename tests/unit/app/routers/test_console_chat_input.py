@@ -1089,6 +1089,7 @@ async def test_send_now_reserves_the_selected_waiting_input(
         assert json.loads(previous_events[-1].removeprefix("data: ")) == {
             "object": "response",
             "status": "cancelled",
+            "metadata": {"cancel_reason": "send_now"},
         }
         await selected_started.wait()
         assert executed == ["price", "delivery"]
@@ -1110,7 +1111,9 @@ async def test_send_now_reserves_the_selected_waiting_input(
         assert executed == ["price", "delivery", "warranty"]
 
 
+@pytest.mark.parametrize("target", ["original", "starting"])
 async def test_second_send_now_joins_the_selected_run(
+    target,
     tmp_path,
     monkeypatch,
     reasoning_boundary,
@@ -1139,12 +1142,14 @@ async def test_second_send_now_joins_the_selected_run(
         ]:
             await submit(client, chat.id, text, key, intent="follow_up")
 
+        expected = original["run_id"]
+
         async def select(key):
             response = await client.post(
                 f"/console/chat/input/{chat.id}/{key}/resume",
                 params={
                     "scope": "input",
-                    "expected_run_id": original["run_id"],
+                    "expected_run_id": expected,
                 },
             )
             response.raise_for_status()
@@ -1152,6 +1157,8 @@ async def test_second_send_now_joins_the_selected_run(
 
         first = await select("b")
         await entered.wait()
+        if target == "starting":
+            expected = first["run_id"]
         second = await select("c")
         assert first["run_id"] == second["run_id"]
         assert second["disposition"] == "steer_accepted"
@@ -1267,7 +1274,11 @@ async def test_send_now_keeps_ownership_when_the_old_run_finishes_during_stop(
         assert [event["text"] for event in old_events if "text" in event] == [
             "partial answer",
         ]
-        assert old_events[-1] == {"object": "response", "status": "cancelled"}
+        assert old_events[-1] == {
+            "object": "response",
+            "status": "cancelled",
+            "metadata": {"cancel_reason": "send_now"},
+        }
         await selected_entered.wait()
         assert executed == ["old", "selected"]
 

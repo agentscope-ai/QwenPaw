@@ -28,6 +28,10 @@ from qwenpaw.tool_calls import ToolCallStatus
 from .sdk_author_fixture import make_plugin
 from .test_sdk_channel_routing_contract import incoming
 
+# These SDK plugins declare no third-party dependencies. Keep admission and
+# reload real without scanning every package installed on the test machine.
+pytestmark = pytest.mark.usefixtures("bounded_dependency_environment")
+
 CHANNEL = "steering-channel"
 SOURCE = """
 from qwenpaw.plugins.channels import ChannelSpec
@@ -1079,6 +1083,78 @@ async def test_busy_command_reaches_model_at_its_execution_boundary(
             ]
 
 
+async def test_stop_all_preempts_blocked_queue_listing(
+    tmp_path,
+    admissions,
+    monkeypatch,
+):
+    sampling = asyncio.Event()
+    listing = asyncio.Event()
+    release = asyncio.Event()
+
+    async def answer(call, index):
+        sampling.set()
+        await release.wait()
+        return ContentBlock(text="done")
+
+    async with sdk_channel(tmp_path) as (host, plugin, workspace):
+        plugin.choose_output = answer
+        channel = await workspace.channel_manager.get_channel(CHANNEL)
+        send = channel._send_session_feedback
+
+        async def feedback(request, text):
+            if (
+                len(request.input[0].content) == 1
+                and request.input[0].content[0].text == "/queue"
+            ):
+                listing.set()
+                await release.wait()
+            await send(request, text)
+
+        monkeypatch.setattr(channel, "_send_session_feedback", feedback)
+
+        async def receive(event, *parts):
+            await host.receive_channel(
+                CHANNEL,
+                replace(
+                    incoming(parts[0], event),
+                    content=tuple(ContentBlock(text=p) for p in parts),
+                ),
+            )
+
+        try:
+            async with asyncio.timeout(10):
+                await receive("a", "stocks")
+                current = await admissions.get()
+                await sampling.wait()
+                await receive("b", "/queue", "dinner")
+                waiting = await admissions.get()
+                assert waiting.disposition == "followup_queued"
+                for command in ("/cancel all", "/stop all", "/sendnow #1"):
+                    for parts in (
+                        (command, "explain this"),
+                        (command + " explain this",),
+                    ):
+                        await receive("-".join(parts), *parts)
+                        assert (
+                            await admissions.get()
+                        ).disposition == "rejected"
+                        assert waiting.status == "pending"
+                        assert current.status != "cancelled"
+                await receive("show", "/queue")
+                await listing.wait()
+                await receive("stop", " ", "/stop all", "\n")
+                assert (await admissions.get()).status == "completed"
+                assert await workspace.sessions.wait_all_done(3)
+                assert current.status == waiting.status == "cancelled"
+                assert len(plugin.storage.read_json("requests.json")) == 1
+        finally:
+            release.set()
+        assert (
+            await asyncio.wait_for(admissions.get(), 3)
+        ).status == "completed"
+
+
 @pytest.mark.parametrize(
     ("action", "scope"),
     [
@@ -1122,10 +1198,13 @@ async def test_native_waiting_inputs_keep_their_own_identity(
             first, second = "1", "2"
 
         async def send(text, event, **identity):
-            await host.receive_channel(
-                CHANNEL,
-                incoming(text, event, scope=scope, **identity),
-            )
+            message = incoming(text, event, scope=scope, **identity)
+            if text == "dinner" and scope == "sender":
+                message = replace(
+                    message,
+                    content=(ContentBlock(text="/queue"), *message.content),
+                )
+            await host.receive_channel(CHANNEL, message)
             return await admissions.get()
 
         async with asyncio.timeout(10):

@@ -8,10 +8,24 @@ import re
 import weakref
 from contextlib import aclosing, asynccontextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from collections.abc import Mapping
 
+from ..app.sessions.runtime import (
+    RunRequest,
+    foreground_tool_cancellation,
+    response_outcome,
+)
+from ..runtime.session_input import (
+    MAX_NOTICE_BYTES,
+    ExternalNotice,
+    InputSource,
+    SessionInput,
+)
+from ..runtime.turn_context import current_run_streams
+from ..schemas import Event
+from ..tool_calls import CancelReason
+from ..utils.io_utils import run_async_to_completion
 from .apps import (
     AppContext,
     CancelResult,
@@ -30,16 +44,12 @@ from .storage import PluginStorage, MediaStore
 from ._events import _message, approval_snapshot, chat_event
 
 
-if TYPE_CHECKING:
-    from ..app.sessions.runtime import RunRequest
-
-
 @dataclass
 class _TaskRecord:
     """Public status and the exact submission this plugin may cancel."""
 
     snapshot: TaskSnapshot
-    work: "RunRequest | None" = None
+    work: RunRequest | None = None
     changed: asyncio.Event = field(default_factory=asyncio.Event)
 
     def publish(self, snapshot):
@@ -364,13 +374,6 @@ class Services:  # pylint: disable=protected-access
         )
 
     async def inject(self, chat_id, content, event_id):
-        from ..runtime.session_input import (
-            MAX_NOTICE_BYTES,
-            ExternalNotice,
-            InputSource,
-            SessionInput,
-        )
-
         self.guard()
         if (
             not isinstance(event_id, str)
@@ -599,7 +602,6 @@ class Services:  # pylint: disable=protected-access
         # independently of the HTTP call that requested it.
         worker = Services(self.dispatcher, self.legacy)
         ready = asyncio.Event()
-        from ..runtime.turn_context import current_run_streams
         from .sdk import _RunStreams
 
         activity = self.plugin._instance.activity
@@ -608,8 +610,6 @@ class Services:  # pylint: disable=protected-access
         # Keep related adapter declarations and lifecycle ordering together.
         # pylint: disable-next=too-many-branches,too-many-statements
         async def run():
-            from ..app.sessions import response_outcome
-
             # Do not execute author/model code until status persistence and
             # custody registration have both completed.
             stream = worker._chat_stream(query)
@@ -672,8 +672,6 @@ class Services:  # pylint: disable=protected-access
             return terminal.status
 
         async def persist(terminal):
-            from ..utils.io_utils import run_async_to_completion
-
             # Only terminal storage may enter a retiring plugin generation.
             saving = asyncio.create_task(
                 self._finish_task(run_id, work, terminal),
@@ -682,8 +680,6 @@ class Services:  # pylint: disable=protected-access
             return await run_async_to_completion(saving)
 
         async def produce(_payload):
-            from ..schemas import Event
-
             try:
                 if activity.blocked:
                     outcome = "cancelled"
@@ -701,12 +697,6 @@ class Services:  # pylint: disable=protected-access
             yield Event(object="response", status=outcome)
 
         from .custody import TASK_STOP_SECONDS
-        from ..app.sessions.runtime import (
-            RunRequest,
-            foreground_tool_cancellation,
-        )
-        from ..runtime.session_input import SessionInput
-        from ..tool_calls import CancelReason
 
         async def discard(outcome, receipt):
             try:
@@ -895,8 +885,6 @@ class Services:  # pylint: disable=protected-access
                 yield snapshot
 
     async def cancel_task(self, run_id, timeout):
-        from ..tool_calls import CancelReason
-
         # The same chat may already have a new task when authorization returns.
         record = self.plugin._app_tasks.get(self._task_key(run_id))
         work = record.work if record else None

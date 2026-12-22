@@ -478,6 +478,15 @@ function DefaultHostResponseCard({
   ) {
     return <Bubble.Spin />;
   }
+  const metadata = (data as { metadata?: { cancel_reason?: string } }).metadata;
+  if (
+    !messages.length &&
+    !data.error &&
+    data.status === "canceled" &&
+    metadata?.cancel_reason === "send_now"
+  ) {
+    return hideActions ? null : <EmptyResponseFork data={data} />;
+  }
   if (
     hideActions &&
     !messages.length &&

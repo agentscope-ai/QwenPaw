@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator
 
 import pytest
-from agentscope.message import Msg, TextBlock, ToolResultBlock, ToolResultState
+from agentscope.message import TextBlock, ToolResultBlock, ToolResultState
 from agentscope.tool import ToolChunk, ToolResponse
 
 from qwenpaw.tool_calls import ToolCoordinator, ToolCoordinatorMiddleware
@@ -1897,26 +1897,62 @@ async def test_drain_logs_handler_exception(_coordinator_caplog, caplog):
 
 
 @pytest.mark.parametrize("result_ready_first", [True, False])
-def test_completed_run_forwards_unread_background_result_once(
+async def test_completed_run_forwards_unread_background_result_once(
     result_ready_first,
 ):
+    coordinator = ToolCoordinator(default_timeout_secs=30)
     results = BackgroundToolResults()
-    entry = results.start("A", "sales", "read_sales")
-    hint = Msg(
-        name="system",
-        role="assistant",
-        content=[TextBlock(text="sales report")],
-    )
+    started, completed = asyncio.Queue(), asyncio.Queue()
+    releases = {name: asyncio.Event() for name in ("old", "new")}
 
-    if result_ready_first:
-        entry.hint = hint
-        assert results.pop_hints("B") == []
-    results.finish_run("A", "completed")
-    if not result_ready_first:
-        assert results.pop_hints("B") == []
-        entry.hint = hint
+    async def tool(tool_call):
+        started.put_nowait(tool_call.name)
+        await releases[tool_call.name].wait()
+        yield _text_response(tool_call.id, tool_call.name)
 
-    assert results.pop_hints("B") == [hint]
+    async def on_completion(entry):
+        completed.put_nowait(entry.ctx.tool_name)
+
+    coordinator.on_completion(on_completion)
+    async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
+        try:
+            # A later step can reuse the same tool ID before the old call exits.
+            for name in releases:
+                response = tasks.create_task(
+                    _collect(
+                        coordinator.execute(
+                            _ToolCall(id="sales", name=name),
+                            tool,
+                            session_id="shared",
+                            agent_id="owner",
+                            root_session_id="shared",
+                            run_id="A",
+                            background_results=results,
+                        ),
+                    ),
+                )
+                assert await started.get() == name
+                assert await coordinator.request_offload("sales")
+                await response
+
+            if not result_ready_first:
+                results.finish_run("A", "completed")
+                assert results.pop_hints("B") == []
+            order = ("old", "new") if result_ready_first else ("new", "old")
+            for name in order:
+                releases[name].set()
+                assert await completed.get() == name
+                assert coordinator.get("sales", "A").ctx.tool_name == "new"
+                if result_ready_first:
+                    assert results.pop_hints("B") == []
+            if result_ready_first:
+                results.finish_run("A", "completed")
+        finally:
+            for release in releases.values():
+                release.set()
+
+    [hint] = results.pop_hints("B")
+    assert hint.content[-1].text == "new"
     assert results.pop_hints("B") == []
 
 

@@ -2,9 +2,8 @@
 # pylint: disable=redefined-outer-name,protected-access
 """Unit tests for qwenpaw.app.task_notification_delivery.
 
-The wake turn is started through a fake workspace/tracker pair: these
-tests assert the claim/rollback protocol between the sweep and the
-persisted store, not the agent runtime.
+Cover notification claims and rollback with controlled workspaces,
+including preemption by user input through the session registry.
 """
 
 from __future__ import annotations
@@ -19,7 +18,6 @@ from qwenpaw.app import task_notification_delivery as delivery
 from qwenpaw.constant import TASK_NOTIFICATION_MESSAGE_TAG
 from qwenpaw.app.sessions import SessionRegistry
 from qwenpaw.app.sessions.delivery import receive_channel
-from qwenpaw.app.sessions.runtime import current_run
 from qwenpaw.runtime.session_input import SessionInput
 from qwenpaw.schemas import (
     AgentRequest,

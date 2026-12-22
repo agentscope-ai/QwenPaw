@@ -338,9 +338,6 @@ class CommandRegistry:
         if not query_lower.startswith("/"):
             return self._default_level
 
-        if queue_control(session_command(query)):
-            return 10
-
         sorted_prefixes = sorted(
             self._command_to_level.items(),
             key=lambda x: len(x[0]),
@@ -361,7 +358,9 @@ class CommandRegistry:
                     )
                     return level
 
-        if self._control_resolver and self._control_resolver(query):
+        if queue_control(session_command(query)) or (
+            self._control_resolver and self._control_resolver(query)
+        ):
             return 10
         return self._default_level
 

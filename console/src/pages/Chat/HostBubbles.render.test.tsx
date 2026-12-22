@@ -1135,6 +1135,22 @@ it.each([false, true])(
     expect(view.queryByText("loading")).toBeNull();
     expect(view.getAllByText("interrupted")).toHaveLength(1);
     expect(view.queryByTestId("response-actions")).toBeNull();
+    view.rerender(
+      provider(
+        <HostResponseCard
+          id="early"
+          data={
+            {
+              ...data,
+              status: "canceled",
+              output,
+              metadata: { ...data.metadata, cancel_reason: "send_now" },
+            } as never
+          }
+        />,
+      ),
+    );
+    expect(view.queryByText("interrupted")).toBeNull();
     expect(user.parentElement?.firstElementChild).toBe(user);
     const { useSteerStore } = await import("../../stores/steerStore");
     const retry = vi.fn();

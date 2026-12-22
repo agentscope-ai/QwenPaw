@@ -182,6 +182,8 @@ class RunInbox:
 
     def __init__(self, recorder=None):
         self.recorder = recorder
+        self.starting_selection = False
+        self.superseded = False
         self.has_follow_up: Callable[[], bool] = _no_follow_up
         self.scope = ""
         self.lock = asyncio.Lock()
@@ -297,7 +299,8 @@ class RunInbox:
             yield key, notice
 
     async def apply_context(self):
-        """Commit each authorized hint and receipt together before any further I/O."""
+        """Enter reasoning with the original user input in the SDK context."""
+        self.starting_selection = False
         if not self._notices or self.unavailable:
             return False
         if not any(notice.save for notice in self._notices.values()):

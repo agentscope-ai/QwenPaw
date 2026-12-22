@@ -340,7 +340,7 @@ export function buildPendingUserCard(
  */
 const buildResponseCard = (
   outputMessages: OutputMessage[],
-  terminal?: { status?: string; error?: unknown; finished_at?: string },
+  terminal?: TurnState,
   turnId?: string,
   userTimestamp = 0,
   history = false,
@@ -388,6 +388,7 @@ const buildResponseCard = (
             turn_id: turnId,
             steer_scope: steerScope,
             qwenpaw_history: history,
+            cancel_reason: terminal?.cancel_reason,
             can_fork: canFork,
             steer_receipts: steerReceipts,
             steer_receipts_loaded: steerReceipts !== undefined,
@@ -424,6 +425,13 @@ const buildResponseCard = (
   };
 };
 
+interface TurnState {
+  status?: string;
+  cancel_reason?: string;
+  error?: unknown;
+  finished_at?: string;
+}
+
 function getTurnState(message: Message) {
   const meta = message.metadata as Record<string, unknown> | undefined;
   const nested = meta?.metadata;
@@ -431,9 +439,7 @@ function getTurnState(message: Message) {
     nested && typeof nested === "object"
       ? (nested as Record<string, unknown>)
       : meta;
-  return stateMetadata?.qwenpaw_turn_state as
-    | { status?: string; error?: unknown; finished_at?: string }
-    | undefined;
+  return stateMetadata?.qwenpaw_turn_state as TurnState | undefined;
 }
 
 /**
@@ -474,9 +480,7 @@ const convertMessages = (
   let i = 0;
 
   while (i < len) {
-    let terminal:
-      | { status?: string; error?: unknown; finished_at?: string }
-      | undefined;
+    let terminal: TurnState | undefined;
     let userTimestamp = 0;
     let turnId: string | undefined;
     let userId: string | undefined;
