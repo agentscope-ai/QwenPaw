@@ -8,7 +8,8 @@ file.
 
 Supported request methods:
 - ``initialize`` → returns protocol_version=1 and minimal capabilities
-- ``session/new`` → returns a fixed session_id
+- ``session/new`` → returns a fixed session_id (and optional ``models``)
+- ``session/set_model`` → switches the active session model
 - ``session/prompt`` → emits a stream of ``session/update`` notifications
   back to the host (via stdout) and finally responds with
   ``stop_reason="end_turn"``.  When ``ACP_MOCK_REQUEST_PERMISSION=1`` the
@@ -24,6 +25,10 @@ Environment variables (set by the test):
 - ``ACP_MOCK_PERMISSION_OPTIONS`` — JSON list of option ids (default
   ``["allow", "deny"]``)
 - ``ACP_MOCK_FAIL_INITIALIZE`` — when "1", reject initialize with error
+- ``ACP_MOCK_AVAILABLE_MODELS`` — optional JSON list of model ids
+  advertised in ``session/new``
+- ``ACP_MOCK_DEFAULT_MODEL`` — optional initial ``currentModelId`` when
+  models are advertised (defaults to first available model)
 """
 from __future__ import annotations
 
@@ -109,6 +114,24 @@ class _Runner:
             )
         except json.JSONDecodeError:
             self.permission_options = ["allow", "deny"]
+        raw_models = os.environ.get("ACP_MOCK_AVAILABLE_MODELS", "").strip()
+        if raw_models:
+            try:
+                parsed_models = json.loads(raw_models)
+                self.available_models = [
+                    str(m) for m in parsed_models if str(m).strip()
+                ]
+            except json.JSONDecodeError:
+                self.available_models = []
+        else:
+            self.available_models = []
+        default_model = os.environ.get("ACP_MOCK_DEFAULT_MODEL", "").strip()
+        if default_model:
+            self.current_model: str | None = default_model
+        elif self.available_models:
+            self.current_model = self.available_models[0]
+        else:
+            self.current_model = None
         # Used to correlate permission response with our pending request.
         self._permission_future: asyncio.Future | None = None
 
@@ -144,7 +167,29 @@ class _Runner:
                 ),
             )
         elif method == "session/new":
-            _emit(_ok(msg_id, {"sessionId": _SESSION_ID}))
+            result: dict[str, Any] = {"sessionId": _SESSION_ID}
+            if self.available_models:
+                result["models"] = {
+                    "currentModelId": (
+                        self.current_model or self.available_models[0]
+                    ),
+                    "availableModels": [
+                        {"modelId": mid, "name": mid}
+                        for mid in self.available_models
+                    ],
+                }
+            _emit(_ok(msg_id, result))
+        elif method == "session/set_model":
+            params = msg.get("params") or {}
+            model_id = str(params.get("modelId") or "").strip()
+            if not model_id:
+                _emit(_err(msg_id, -32602, "missing modelId"))
+                return
+            if self.available_models and model_id not in self.available_models:
+                _emit(_err(msg_id, -32602, f"unknown model: {model_id}"))
+                return
+            self.current_model = model_id
+            _emit(_ok(msg_id, {}))
         elif method == "session/prompt":
             await self._handle_prompt(msg_id)
         elif method == "session/close":
@@ -200,6 +245,11 @@ class _Runner:
                 _emit(_ok(msg_id, {"stopReason": "refusal"}))
                 return
 
+        reply_text = (
+            f"{self.reply_text} [model={self.current_model}]"
+            if self.current_model
+            else self.reply_text
+        )
         # Stream a single agent_message_chunk update.
         _emit(
             _notification(
@@ -210,7 +260,7 @@ class _Runner:
                         "sessionUpdate": "agent_message_chunk",
                         "content": {
                             "type": "text",
-                            "text": self.reply_text,
+                            "text": reply_text,
                         },
                     },
                 },

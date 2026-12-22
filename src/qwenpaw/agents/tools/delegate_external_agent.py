@@ -237,11 +237,14 @@ def _format_task_state_text(
     session_state: str,
     state: Optional[_RunnerState],
     pending_permission: Any = None,
+    model_id: Optional[str] = None,
 ) -> str:
     lines = [
         f"runner: {runner_name}",
         f"session: {session_state}",
     ]
+    if model_id:
+        lines.append(f"model: {model_id}")
     if state is None:
         lines.append("task: none")
     else:
@@ -286,6 +289,24 @@ async def _get_runner_session_state(
     return "open"
 
 
+async def _get_runner_session_model(
+    service: Any,
+    *,
+    chat_id: str,
+    runner_name: str,
+) -> Optional[str]:
+    existing = await service.get_session(chat_id=chat_id, agent=runner_name)
+    if existing is None:
+        return None
+    if getattr(existing.process, "returncode", None) is not None:
+        return None
+    model_id = getattr(existing, "model_id", None)
+    if isinstance(model_id, str):
+        cleaned = model_id.strip()
+        return cleaned or None
+    return None
+
+
 async def _format_acp_runner_states_response() -> ToolChunk:
     runners = _get_available_acp_runners()
     if not runners:
@@ -303,6 +324,7 @@ async def _format_acp_runner_states_response() -> ToolChunk:
     lines = ["Available external ACP runners and states:"]
     for runner_name in runners:
         session_state = ""
+        model_id = None
         task_state = ""
         if chat_id and service is not None:
             session_state = await _get_runner_session_state(
@@ -310,6 +332,12 @@ async def _format_acp_runner_states_response() -> ToolChunk:
                 chat_id=chat_id,
                 runner_name=runner_name,
             )
+            if session_state in {"open", "waiting_for_permission"}:
+                model_id = await _get_runner_session_model(
+                    service,
+                    chat_id=chat_id,
+                    runner_name=runner_name,
+                )
             state = await _get_runner_state(
                 agent_id=agent_id,
                 chat_id=chat_id,
@@ -320,6 +348,8 @@ async def _format_acp_runner_states_response() -> ToolChunk:
         details = []
         if session_state:
             details.append(f"session: {session_state}")
+        if model_id:
+            details.append(f"model: {model_id}")
         if task_state:
             details.append(f"task: {task_state}")
         if details:
@@ -348,6 +378,15 @@ async def _format_runner_status_response(runner_name: str) -> ToolChunk:
         chat_id=chat_id,
         runner_name=runner_name,
     )
+    model_id = (
+        await _get_runner_session_model(
+            service,
+            chat_id=chat_id,
+            runner_name=runner_name,
+        )
+        if session_state in {"open", "waiting_for_permission"}
+        else None
+    )
     pending_permission = await service.get_pending_permission(
         chat_id=chat_id,
         agent=runner_name,
@@ -362,6 +401,7 @@ async def _format_runner_status_response(runner_name: str) -> ToolChunk:
         session_state=session_state,
         state=state,
         pending_permission=pending_permission,
+        model_id=model_id,
     )
     if pending_permission is None:
         return response_text(status_text)

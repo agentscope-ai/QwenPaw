@@ -1271,6 +1271,8 @@
     "commandRequired": "请输入命令",
     "args": "参数",
     "argsHelp": "每行一个参数",
+    "model": "模型",
+    "modelHelp": "可选：为新会话指定模型 ID。必须是 runner 声明的模型；留空则使用 runner 默认模型。",
     "env": "环境变量",
     "envHelp": "每行使用 KEY=VALUE 格式",
     "envInvalidLine": "无效环境变量格式：{{line}}",

@@ -53,6 +53,38 @@ def _resolve_process_command(command: str, env: dict[str, str]) -> str:
     return shutil.which(command, path=path) or command
 
 
+def _resolve_session_model(
+    agent: str,
+    configured_model: str,
+    models: Any = None,
+) -> str | None:
+    """Resolve and validate the effective session model id."""
+    requested = (configured_model or "").strip()
+    if not requested:
+        if models is None:
+            return None
+        current = (getattr(models, "current_model_id", None) or "").strip()
+        return current or None
+
+    if models is not None:
+        available_ids = [
+            mid
+            for item in (getattr(models, "available_models", None) or [])
+            if (mid := (getattr(item, "model_id", None) or "").strip())
+        ]
+        if requested not in available_ids:
+            available_text = (
+                ", ".join(available_ids) if available_ids else "none"
+            )
+            raise ACPSessionError(
+                f"Model '{requested}' is not available for ACP runner "
+                f"'{agent}'. Available models: {available_text}",
+                agent=agent,
+            )
+
+    return requested
+
+
 @dataclass
 class _Conversation:
     chat_id: str
@@ -65,6 +97,7 @@ class _Conversation:
     exit_stack: AsyncExitStack
     turn_lock: asyncio.Lock
     prompt_task: asyncio.Task | None = None
+    model_id: str | None = None
 
 
 class ACPService:
@@ -345,6 +378,26 @@ class ACPService:
                     f"Protocol mismatch: {initialized.protocol_version}",
                 )
             new_session = await conn.new_session(cwd=cwd)
+            requested_model = (agent_config.model or "").strip()
+            model_id = _resolve_session_model(
+                agent=agent,
+                configured_model=requested_model,
+                models=getattr(new_session, "models", None),
+            )
+            if requested_model:
+                try:
+                    await conn.set_session_model(
+                        model_id=requested_model,
+                        session_id=new_session.session_id,
+                    )
+                except ACPSessionError:
+                    raise
+                except Exception as exc:
+                    raise ACPSessionError(
+                        f"Failed to set model '{requested_model}' for ACP "
+                        f"runner '{agent}': {exc}",
+                        agent=agent,
+                    ) from exc
             return _Conversation(
                 chat_id=chat_id,
                 agent=agent,
@@ -355,6 +408,7 @@ class ACPService:
                 client=client,
                 exit_stack=exit_stack,
                 turn_lock=asyncio.Lock(),
+                model_id=model_id,
             )
         except Exception:
             await exit_stack.aclose()
