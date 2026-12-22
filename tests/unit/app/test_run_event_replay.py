@@ -47,14 +47,9 @@ def _gated_stream(
     return produce, reached, release
 
 
-async def _collect(queue: asyncio.Queue) -> list[str]:
-    """Collect a subscriber queue until its terminal sentinel."""
-    events: list[str] = []
-    while True:
-        event = await asyncio.wait_for(queue.get(), timeout=5)
-        if event is None:
-            return events
-        events.append(event)
+async def _collect(queue, prefix=None) -> list[str]:
+    async with asyncio.timeout(5):
+        return [event async for event in queue.events(prefix)]
 
 
 def _fold(events: list[str]) -> list[str]:
@@ -84,12 +79,11 @@ async def test_live_and_reconnect_paths_preserve_fold_then_tail_order() -> None:
     live = run.events.subscribe()
     await asyncio.wait_for(reached.wait(), timeout=5)
 
-    reconnect = await sessions.attach("run-reconnect")
-    assert reconnect is not None
+    prefix, reconnect = await sessions.attach_materialized("run-reconnect")
     release.set()
 
     assert await _collect(live) == events
-    received = await _collect(reconnect)
+    received = await _collect(reconnect, prefix)
     replayed = _fold(events[:3])
     assert received == [*replayed, REPLAY_END_SSE, events[-1]]
     assert REPLAY_END_SSE not in replayed
@@ -148,20 +142,18 @@ async def test_error_replays_after_completion() -> None:
     )
     live = run.events.subscribe()
     await asyncio.wait_for(reached.wait(), timeout=5)
-    reconnect = await sessions.attach("run-error")
-    assert reconnect is not None
+    prefix, reconnect = await sessions.attach_materialized("run-error")
     release.set()
 
     error = 'data: {"error": "internal server error"}\n\n'
     assert await _collect(live) == [first, error]
-    assert await _collect(reconnect) == [
+    assert await _collect(reconnect, prefix) == [
         first,
         REPLAY_END_SSE,
         error,
     ]
-    terminal = await sessions.attach("run-error")
-    assert terminal is not None
-    assert await _collect(terminal) == [
+    prefix, terminal = await sessions.attach_materialized("run-error")
+    assert await _collect(terminal, prefix) == [
         first,
         error,
         REPLAY_END_SSE,

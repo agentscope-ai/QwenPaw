@@ -8,7 +8,6 @@ import {
   sessionSwitch,
   useSessionSwitchStore,
 } from "../../stores/sessionSwitchStore";
-import { useSteerReceipts } from "./useSteerReceipts";
 import { useMessageHistoryNavigation } from "./useMessageHistoryNavigation";
 import { BOTTOM_THRESHOLD_PX, distanceFromBottom } from "./bottomFollow";
 import { ChatBottomFollow } from "./ChatBottomFollow";
@@ -1783,13 +1782,6 @@ export default function ChatPage() {
   const chatLoadingRef = useRef<boolean | string>(false);
   chatLoadingRef.current = chatLoading;
   const { message } = useAppMessage();
-  const recoverLegacySubmission = useSteerReceipts(
-    backendChatId || undefined,
-    selectedAgent,
-    supportsConsoleInput,
-    Boolean(chatLoading),
-  );
-
   const prevChatLoadingRef = useRef<boolean | string>(false);
   useEffect(() => {
     if (
@@ -5481,18 +5473,6 @@ export default function ChatPage() {
       const requestContext = captureRequestContext(data.context);
       let observedRunId = submittedDuringRunId;
       let backendRunning = submittedWhileRunning;
-      try {
-        const recovery = recoverLegacySubmission(queuedContent(content));
-        const recovered = recovery && (await recovery);
-        if (!sessionSwitch.canSubmit(switchVersion)) return false;
-        if (recovered) {
-          const clear = queueVisitRef.current === admissionVisit;
-          return { proceed: false, clear };
-        }
-      } catch (error) {
-        message.warning(error instanceof Error ? error.message : String(error));
-        return false;
-      }
       const queueBusy = () => {
         const store = useMessageQueueStore.getState();
         return (
@@ -6720,7 +6700,6 @@ export default function ChatPage() {
     sendQueueInput,
     enqueueComposerInput,
     getObservedRunId,
-    recoverLegacySubmission,
     handleQueueClear,
     handleQueuePauseResume,
     handleCompactCommand,

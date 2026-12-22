@@ -30,7 +30,6 @@ from ..._session_signals import TURN_COMMIT_KEY
 from ...schemas import AgentRequest, AgentResponse, RunStatus
 from ...tool_calls import CancelReason
 from ...runtime import Runtime
-from ..chats.models import session_storage_identity
 from ...checkpoints.runtime import RUNTIME as CHECKPOINT_RUNTIME
 from ...config.utils import load_config
 from ...constant import WORKING_DIR
@@ -657,12 +656,6 @@ class Workspace:  # pylint: disable=too-many-public-methods
         failure = None
         lease = None
         lease_entered = False
-        identity_key = session_storage_identity(
-            request.session_id,
-            request.user_id,
-            request_channel,
-        )
-
         cancelled_errors = (
             asyncio.CancelledError,
             GeneratorExit,
@@ -689,28 +682,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 else:
                     logger.warning("Stream cleanup failed", exc_info=True)
             if inbox is not None:
-                try:
-                    if recorder.ready:
-                        await inbox.close(
-                            "turn_finished"
-                            if failure is None
-                            else (
-                                "cancelled"
-                                if isinstance(
-                                    failure,
-                                    cancelled_errors,
-                                )
-                                else "failed"
-                            ),
-                        )
-                except BaseException as exc:
-                    if not recorder.finished and (
-                        failure is None
-                        or isinstance(failure, cancelled_errors)
-                    ):
-                        failure = exc
-                    logger.warning("Steer cleanup failed", exc_info=True)
-
+                await inbox.close()
             try:
                 if failure is None:
                     await recorder.finish("completed")
@@ -746,7 +718,6 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 inbox = getattr(request, "_run_inbox", None)
             if inbox is not None:
                 inbox.recorder = recorder
-                inbox.scope = f"{self.agent_id}:{identity_key}"
             output = VisibleOutput()
             async for item in stream:
                 terminal = isinstance(item, AgentResponse) and item.status in (

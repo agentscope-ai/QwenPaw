@@ -2972,11 +2972,10 @@ describe("durable transcript pagination", () => {
           },
         }),
       ];
-      const first = T.convertMessages(input, true, "empty-scope")[1].cards?.[0]
-        ?.data;
+      const first = T.convertMessages(input, true)[1].cards?.[0]?.data;
       expect(first).toMatchObject({
         output: [],
-        metadata: { steer_scope: "empty-scope", qwenpaw_history: true },
+        metadata: { qwenpaw_history: true },
       });
       const now = vi.spyOn(Date, "now").mockReturnValue(2000000000000);
       try {
@@ -3599,36 +3598,10 @@ it.each(["running", "canceled", "failed", "completed"])(
             input_kind: ordinal === 2 ? "steer" : undefined,
             client_message_id: ordinal === 2 ? "c1" : undefined,
             after_user_message_id: ordinal === 3 ? "steer-2" : "steer-0",
-            steer_scope: "scope",
           },
         }),
     );
-    const receipt = {
-      turn_id: "steered-turn",
-      client_message_id: "c1",
-      user_message_id: "steer-2",
-      append_seq: 1,
-      revision: 2,
-      status: "applied" as const,
-      content: [
-        {
-          type: "file" as const,
-          file_url: "/media/probe.txt",
-          file_name: "probe.txt",
-        },
-      ],
-    };
-    const full = T.convertMessages(
-      messages,
-      true,
-      "scope",
-      {},
-      {
-        active_turn_id: null,
-        needs_sync: false,
-        receipts_by_turn: { "steered-turn": [receipt] },
-      },
-    );
+    const full = T.convertMessages(messages, true);
     expect(full).toHaveLength(2);
     const response = full[1].cards?.[0]?.data as {
       output: Array<{ id: string }>;
@@ -3641,21 +3614,10 @@ it.each(["running", "canceled", "failed", "completed"])(
     ]);
     expect(response.metadata).toMatchObject({
       turn_id: "steered-turn",
-      steer_scope: "scope",
     });
-    const tail = T.convertMessages(
-      messages.slice(2),
-      true,
-      "scope",
-      {
-        "steered-turn": status !== "running",
-      },
-      {
-        active_turn_id: null,
-        needs_sync: false,
-        receipts_by_turn: { "steered-turn": [] },
-      },
-    );
+    const tail = T.convertMessages(messages.slice(2), true, {
+      "steered-turn": status !== "running",
+    });
     expect(tail).toHaveLength(1);
     expect(tail[0].id).toBe(full[1].id);
     const expected = status === "running" ? "in_progress" : status;
@@ -3666,8 +3628,6 @@ it.each(["running", "canceled", "failed", "completed"])(
       metadata: {
         can_fork: status !== "running",
         fork_capability_status: expected,
-        steer_receipts_loaded: true,
-        steer_receipts: [receipt],
       },
     });
     expect(merged[1].msgStatus).toBe(
@@ -3677,14 +3637,9 @@ it.each(["running", "canceled", "failed", "completed"])(
         ? "interrupted"
         : "finished",
     );
-    const assistantOnly = T.convertMessages(
-      messages.slice(3),
-      true,
-      "child-scope",
-    );
+    const assistantOnly = T.convertMessages(messages.slice(3), true);
     expect(assistantOnly[0].cards?.[0]?.data).toMatchObject({
       status: expected,
-      metadata: { steer_scope: "child-scope" },
     });
 
     expect(
@@ -3802,17 +3757,8 @@ describe("issue 9071 phase2: handoff identity regression", () => {
     const aligned = preserveLiveBubbleIds(live, saved);
     expect(aligned[0].id).toBe("local-reply");
     const merged = T.mergeHistoryMessages(saved, live);
-    const receipt = {
-      turn_id: "client:r1",
-      client_message_id: "s1",
-      user_message_id: "steer-1",
-      content: [],
-      append_seq: 1,
-      revision: 2,
-      status: "applied",
-    };
     const leaves = merged.flatMap((m) =>
-      projectTurnTimeline(m.cards![0].data.output, [receipt], "client:r1")
+      projectTurnTimeline(m.cards![0].data.output, "client:r1")
         .filter((r) => r.kind === "user")
         .map((r) => ({ parent: m.id, id: r.messageId })),
     );
@@ -3826,7 +3772,6 @@ describe("issue 9071 phase2: handoff identity regression", () => {
     expect(
       projectTurnTimeline(
         reconciled[0].cards![0].data.output,
-        [receipt],
         "client:r1",
       ).filter((row) => row.kind === "user"),
     ).toHaveLength(1);

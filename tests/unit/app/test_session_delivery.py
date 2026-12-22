@@ -2,7 +2,6 @@
 """Public admission, authorization and replay at a stable chat address."""
 
 import asyncio
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, sentinel
 
@@ -11,7 +10,6 @@ import pytest
 from qwenpaw.app.chats.manager import ChatManager
 from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.app.sessions import SessionRegistry
-from qwenpaw.app.sessions.delivery import StartWork
 from qwenpaw.app.sessions.runtime import (
     InputBudget,
     RunRequest,
@@ -41,17 +39,10 @@ def user_input(chat, text, event_ids=()):
     return SessionInput.from_request(chat, request)
 
 
-@pytest.mark.parametrize("legacy", [0, 400])
 async def test_queue_numbers_follow_the_native_chat_across_restarts(
     tmp_path,
-    legacy,
 ):
     owner = SimpleNamespace(workspace_dir=tmp_path)
-    if legacy:
-        (tmp_path / ".queue-sequence").write_text(
-            str(legacy),
-            encoding="ascii",
-        )
 
     async def numbers(registry, chat_id, conversation, count):
         release = asyncio.Event()
@@ -80,16 +71,16 @@ async def test_queue_numbers_follow_the_native_chat_across_restarts(
             assert await registry.wait_all_done(3)
 
     first = SessionRegistry()
-    assert await numbers(first, "one", "room-1", 2) == [legacy + 1, legacy + 2]
-    assert await numbers(first, "two", "room-2", 1) == [legacy + 1]
+    assert await numbers(first, "one", "room-1", 2) == [1, 2]
+    assert await numbers(first, "two", "room-2", 1) == [1]
     # Recreating a chat can change its internal ID while IM commands still
     # arrive at exactly the same address.
-    assert await numbers(SessionRegistry(), "new", "room-1", 1) == [legacy + 3]
+    assert await numbers(SessionRegistry(), "new", "room-1", 1) == [3]
     results = await asyncio.gather(
         numbers(SessionRegistry(), "two", "room-2", 1),
         numbers(SessionRegistry(), "two", "room-2", 1),
     )
-    assert sorted(results) == [[legacy + 2], [legacy + 3]]
+    assert sorted(results) == [[2], [3]]
 
 
 @pytest.fixture
@@ -128,7 +119,14 @@ def build_notice(chat_id, *event_ids, generation=None):
             generation=generation,
         ),
         payload=ExternalNotice(topic="build", data={"passed": True}),
-        causation_id="build-42",
+    )
+
+
+async def inject(workspace, envelope):
+    return await workspace.deliver(
+        envelope,
+        context_grant=lambda chat: envelope.source.actor == "ci"
+        and chat.id == envelope.session_id,
     )
 
 
@@ -145,43 +143,41 @@ async def test_context_admission_limits_and_authority(
         )
         for name in ("target", "other")
     ]
-    workspace.sessions.notice_policy = lambda event, view: (
-        "inject_context" if event.source.actor == "ci" else None
-    )
     first = build_notice(chat.id, "1")
-    assert (await workspace.deliver(first)).reason == "unsupported_backend"
+    assert (await workspace.deliver(first)).reason == "unauthorized_source"
+    assert (await inject(workspace, first)).reason == "unsupported_backend"
     workspace.config.backend = "qwenpaw"
     stranger = build_notice(chat.id, "other-agent")
     stranger.source = stranger.source.model_copy(update={"actor": "other"})
-    assert (await workspace.deliver(stranger)).reason == "unauthorized_source"
+    assert (await inject(workspace, stranger)).reason == "unauthorized_source"
     stale = build_notice(chat.id, "late")
     stale.expected_run_id = "finished"
-    assert (await workspace.deliver(stale)).reason == "stale_run"
+    assert (await inject(workspace, stale)).reason == "stale_run"
     control = build_notice(chat.id, "control")
     control.intent = "steer"
-    assert (await workspace.deliver(control)).reason == "run_control_denied"
+    assert (await inject(workspace, control)).reason == "run_control_denied"
     scoped = build_notice(chat.id, "thread")
     scoped.route.fields["thread_id"] = "private"
-    assert (await workspace.deliver(scoped)).reason == "scoped_context"
+    assert (await inject(workspace, scoped)).reason == "scoped_context"
     large = build_notice(chat.id, "large")
     large.payload.data = "测" * 1400
-    assert (await workspace.deliver(large)).reason == "input_too_large"
+    assert (await inject(workspace, large)).reason == "input_too_large"
 
     budget = InputBudget(65, 128 * 1024)
     monkeypatch.setattr("qwenpaw.app.sessions.delivery.notice_budget", budget)
     accepted = [
-        await workspace.deliver(build_notice(chat.id, str(i)))
+        await inject(workspace, build_notice(chat.id, str(i)))
         for i in range(64)
     ]
     assert all(item.status == "pending" for item in accepted)
-    assert await workspace.deliver(first) is accepted[1]
+    assert await inject(workspace, first) is accepted[1]
     assert (
-        await workspace.deliver(build_notice(chat.id, "full"))
+        await inject(workspace, build_notice(chat.id, "full"))
     ).reason == "inbox_full"
-    other_receipt = await workspace.deliver(build_notice(other.id, "1"))
+    other_receipt = await inject(workspace, build_notice(other.id, "1"))
     assert other_receipt.status == "pending"
     assert (
-        await workspace.deliver(build_notice(other.id, "2"))
+        await inject(workspace, build_notice(other.id, "2"))
     ).reason == "capacity"
     async with workspace.sessions.close_chats([chat.id]):
         assert all(item.status == "cancelled" for item in accepted)
@@ -190,169 +186,6 @@ async def test_context_admission_limits_and_authority(
     assert other_receipt.status == "cancelled"
     assert budget.count == budget.used == 0
     assert not calls
-
-
-async def test_notice_starts_only_work_authorized_by_policy(notice_workspace):
-    workspace, calls = notice_workspace
-    chat = await workspace.chat_manager.get_or_create_chat(
-        "chat",
-        "human",
-        "console",
-    )
-    notice = build_notice(chat.id, "42")
-    assert (await workspace.deliver(notice)).reason == "unauthorized_source"
-    assert not calls
-
-    mandate = user_input(chat.id, "summarize build status").payload
-
-    def grant_work(envelope, session):
-        assert session.chat.id == envelope.session_id
-        assert session.active_run_id is None
-        return StartWork(mandate)
-
-    workspace.sessions.notice_policy = grant_work
-    receipt = await workspace.deliver(notice)
-    assert (receipt.disposition, receipt.guarantee) == (
-        "started",
-        "process_local",
-    )
-    assert await workspace.sessions.wait_all_done(1)
-    [messages] = calls
-    assert messages[0].content == mandate.messages[0].content
-    assert messages[0].metadata["session_input_origin"]["actor"] == "ci"
-
-
-async def test_stopping_policy_work_joins_its_foreground_tools(
-    notice_workspace,
-):
-    workspace, _ = notice_workspace
-    workspace.agent_id = "worker"
-    chat = await workspace.chat_manager.get_or_create_chat(
-        "chat",
-        "human",
-        "console",
-    )
-    entered, cleaning, release = (asyncio.Event() for _ in range(3))
-
-    async def stream(_request):
-        entered.set()
-        await asyncio.Future()
-        yield DONE
-
-    async def cancel(session, *, agent_id, reason, run_id):
-        assert (session, agent_id, run_id) == (
-            "chat",
-            "worker",
-            receipt.run_id,
-        )
-        cleaning.set()
-        await release.wait()
-
-    workspace.stream_query = stream
-    workspace.app_services = SimpleNamespace(
-        tool_coordinator=SimpleNamespace(cancel_running_for_session=cancel),
-    )
-    workspace.sessions.notice_policy = lambda *_: StartWork(
-        user_input(chat.id, "summarize build status").payload,
-    )
-    async with asyncio.timeout(2):
-        receipt = await workspace.deliver(build_notice(chat.id, "42"))
-        await entered.wait()
-        stopping = asyncio.create_task(
-            workspace.sessions.request_stop(chat.id),
-        )
-        try:
-            await cleaning.wait()
-            assert not stopping.done()
-        finally:
-            release.set()
-        assert await stopping
-        assert receipt.status == "cancelled"
-
-
-@pytest.mark.parametrize("renewed_text", ["summarize", "delete"])
-async def test_queued_notice_rechecks_the_policy_instruction(
-    notice_workspace,
-    renewed_text,
-):
-    workspace, calls = notice_workspace
-    chat = await workspace.chat_manager.get_or_create_chat(
-        "chat",
-        "human",
-        "console",
-    )
-    release = asyncio.Event()
-
-    async def busy(_):
-        await release.wait()
-        yield DONE
-
-    instruction = "summarize"
-
-    def policy(envelope, view):
-        return StartWork(user_input(chat.id, instruction).payload)
-
-    workspace.sessions.notice_policy = policy
-    workspace.sessions.start_if_idle(
-        chat.id,
-        RunRequest(None, busy, workspace),
-    )
-    try:
-        receipt = await workspace.deliver(build_notice(chat.id, "42"))
-        assert receipt.disposition == "followup_queued"
-        instruction = renewed_text
-    finally:
-        release.set()
-        assert await workspace.sessions.wait_all_done(1)
-    if renewed_text == "summarize":
-        assert receipt.status == "completed"
-        assert calls[0][0].content[0].text == renewed_text
-    else:
-        assert receipt.reason == "authorization_changed"
-        assert not calls
-
-
-async def test_recorded_notice_retries_are_scoped_to_the_destination(
-    notice_workspace,
-):
-    workspace, calls = notice_workspace
-    record_only = lambda *_: "record_context"
-    workspace.sessions.notice_policy = record_only
-    manager = workspace.chat_manager
-    for key in ("first", "second"):
-        chat = await manager.get_or_create_chat(key, "human", "console")
-        notice = build_notice(chat.id, "42")
-        first, repeat = await asyncio.gather(
-            workspace.deliver(notice),
-            workspace.deliver(notice),
-        )
-        assert first.model_dump() == repeat.model_dump()
-        assert first.disposition == "recorded"
-        [record] = (await manager.get_chat(chat.id)).meta["session_notices"]
-        assert record["causation_id"] == "build-42"
-
-    # Restart the registry with a small receipt cache; chat notices persist.
-    workspace.sessions = SessionRegistry(
-        receipt_limit=3,
-        notice_policy=record_only,
-    )
-    overlap = await workspace.deliver(build_notice(chat.id, "42", "43"))
-    assert overlap.reason == "overlapping_batch"
-    assert (await workspace.deliver(notice)).input_id == first.input_id
-
-    original = await workspace.deliver(build_notice(chat.id, "44", "45"))
-    for event_id in ("46", "47"):
-        fresh = await workspace.deliver(build_notice(chat.id, event_id))
-        assert fresh.disposition == "recorded"
-    retry = await workspace.deliver(
-        build_notice(chat.id, "45", "44", "44", generation="2"),
-    )
-    assert (retry.disposition, retry.input_id) == (
-        "recorded",
-        original.input_id,
-    )
-    assert not calls
-    assert not await workspace.sessions.has_active_tasks()
 
 
 @pytest.mark.parametrize("cleanup", ["delete_chat", "stop_workspace"])
@@ -364,9 +197,7 @@ async def test_idle_inject_owns_no_execution_slot_and_settles_on_cleanup(
     workspace, calls = notice_workspace
     workspace.config.backend = "qwenpaw"
     sessions = workspace.sessions
-    sessions.max_runs = 1
     monkeypatch.setattr(SessionRuntime, "max_pending", 1)
-    sessions.notice_policy = lambda *_: "inject"
     chat = await workspace.chat_manager.get_or_create_chat(
         "waiting",
         "human",
@@ -381,13 +212,13 @@ async def test_idle_inject_owns_no_execution_slot_and_settles_on_cleanup(
     try:
         notice = build_notice(chat.id, "control")
         notice.intent = "interrupt"
-        assert (await workspace.deliver(notice)).reason == "run_control_denied"
-        receipt = await workspace.deliver(build_notice(chat.id, "42"))
+        assert (await inject(workspace, notice)).reason == "run_control_denied"
+        receipt = await inject(workspace, build_notice(chat.id, "42"))
         assert receipt.status == "pending"
         assert (
-            await workspace.deliver(build_notice(chat.id, "43"))
+            await inject(workspace, build_notice(chat.id, "43"))
         ).reason == "inbox_full"
-        assert await sessions.list_active_tasks() == ["occupied"]
+        assert list(await sessions.snapshot_active_tasks()) == ["occupied"]
         if cleanup == "delete_chat":
             async with sessions.close_chats([chat.id]):
                 assert receipt.status == "cancelled"
@@ -410,7 +241,6 @@ async def test_deletion_during_address_lookup_rejects_late_admission(
     workspace, calls = notice_workspace
     workspace.config.backend = "qwenpaw"
     sessions = workspace.sessions
-    sessions.notice_policy = lambda *_: "inject_context"
     manager = workspace.chat_manager
     chat = await manager.get_or_create_chat("s", "user", "console")
     lookup = manager.get_chat
@@ -424,7 +254,7 @@ async def test_deletion_during_address_lookup_rejects_late_admission(
 
     monkeypatch.setattr(manager, "get_chat", lookup_and_delete)
     if producer == "notice":
-        result = await workspace.deliver(build_notice(chat.id, "late"))
+        result = await inject(workspace, build_notice(chat.id, "late"))
     else:
         result, _ = await sessions.admit(
             RunRequest(
@@ -443,10 +273,10 @@ async def test_deletion_during_address_lookup_rejects_late_admission(
 async def test_retired_workspace_releases_only_its_passive_context(
     tmp_path,
     notice_workspace,
+    monkeypatch,
 ):
     replacement, _ = notice_workspace
     replacement.config.backend = "qwenpaw"
-    replacement.sessions.notice_policy = lambda *_: "inject"
     old = Workspace("shared", str(tmp_path / "old"))
     old.set_sessions(replacement.sessions)
     old._config = replacement.config
@@ -456,10 +286,24 @@ async def test_retired_workspace_releases_only_its_passive_context(
     )
     old._started = True
     chat = await old.chat_manager.get_or_create_chat("s", "u", "console")
-    previous = await old.deliver(build_notice(chat.id, "previous"))
-    current = await replacement.deliver(build_notice(chat.id, "current"))
+    previous = await inject(old, build_notice(chat.id, "previous"))
+    current = await inject(replacement, build_notice(chat.id, "current"))
 
-    await old.stop(final=False)
+    lookup = old.chat_manager.get_chat
+
+    async def retire_during_lookup(chat_id):
+        result = await lookup(chat_id)
+        await old.stop(final=False)
+        old.wait_execution_ready = AsyncMock(
+            side_effect=RuntimeError("retired"),
+        )
+        return result
+
+    late = build_notice(chat.id, "late")
+    with monkeypatch.context() as patch:
+        patch.setattr(old.chat_manager, "get_chat", retire_during_lookup)
+        assert (await inject(old, late)).reason == "workspace_unavailable"
+    assert (await inject(replacement, late)).status == "pending"
     assert previous.status == "cancelled"
     assert current.status == "pending"
     assert not await replacement.sessions.has_active_tasks()
@@ -470,7 +314,6 @@ async def test_external_notice_and_human_submission_have_separate_receipts(
 ):
     workspace, calls = notice_workspace
     workspace.config.backend = "qwenpaw"
-    workspace.sessions.notice_policy = lambda *_: "inject"
     chat = await workspace.chat_manager.get_or_create_chat(
         "s",
         "user",
@@ -482,13 +325,17 @@ async def test_external_notice_and_human_submission_have_separate_receipts(
         update={"payload": ExternalNotice(topic="stock", data=3)},
     )
 
-    accepted = await workspace.deliver(notice)
+    accepted = await workspace.deliver(notice, context_grant=lambda _: True)
+    assert accepted.status == "pending"
     assert workspace.sessions.console_receipt(chat, human.input_id) is None
     submitted = await workspace.deliver(human)
     assert await workspace.sessions.wait_all_done(1)
     assert submitted.status == "completed"
     assert calls[0][0].content[0].text == "my question"
-    assert await workspace.deliver(notice) is accepted
+    assert (
+        await workspace.deliver(notice, context_grant=lambda _: True)
+        is accepted
+    )
     assert (
         workspace.sessions.console_receipt(chat, human.input_id) is submitted
     )
@@ -830,11 +677,8 @@ async def test_admitted_followup_runs_after_previous_response_fails():
     assert executed == ["A", "B"]
 
 
-@pytest.mark.parametrize(("limit", "submitted"), [(None, 513), (2, 3)])
-async def test_run_capacity_applies_only_when_configured(limit, submitted):
-    sessions = (
-        SessionRegistry() if limit is None else SessionRegistry(max_runs=limit)
-    )
+async def test_parallel_chats_admit_independent_runs():
+    sessions = SessionRegistry()
     release = asyncio.Event()
 
     async def stream(_):
@@ -853,21 +697,15 @@ async def test_run_capacity_applies_only_when_configured(limit, submitted):
         return receipt
 
     try:
-        receipts = await asyncio.gather(*(submit(i) for i in range(submitted)))
-        accepted = submitted if limit is None else limit
-        assert [r.disposition for r in receipts[:accepted]] == [
-            "started",
-        ] * accepted
-        assert [r.reason for r in receipts[accepted:]] == ["capacity"] * (
-            submitted - accepted
-        )
+        receipts = await asyncio.gather(*(submit(i) for i in range(513)))
+        assert all(r.disposition == "started" for r in receipts)
     finally:
         release.set()
         assert await sessions.wait_all_done(3)
 
 
-async def test_stale_native_stop_at_capacity_cannot_stop_the_next_run():
-    sessions = SessionRegistry(max_runs=1)
+async def test_stale_native_stop_cannot_stop_the_next_run():
+    sessions = SessionRegistry()
     release = asyncio.Event()
 
     async def stream(_):
@@ -983,22 +821,8 @@ async def test_default_admission_accepts_more_than_1024_pending_inputs():
         assert await sessions.wait_all_done(3)
 
 
-def test_stream_defaults_keep_large_replay_and_many_subscribers():
+def test_stream_defaults_keep_independent_subscribers():
     from qwenpaw.app.sessions.events import RunEventStream
-
-    events = RunEventStream()
-    for index in range(65_537):
-        snapshot = (
-            'data: {"id":"m","object":"message","role":"assistant",'
-            '"type":"message","status":"in_progress",'
-            f'"content":[{{"type":"text","text":"revision {index}"}}]}}\n\n'
-        )
-        events.publish(snapshot)
-    replay = events.subscribe(replay_end=True)
-    snapshot = json.loads(replay.get_nowait().removeprefix("data: "))
-    assert snapshot["content"][-1]["text"] == "revision 65536"
-    assert "replay_end" in replay.get_nowait()
-    assert replay.empty()
 
     events = RunEventStream()
     subscribers = [events.subscribe() for _ in range(257)]

@@ -37,11 +37,7 @@ from qwenpaw.schemas import (
 from qwenpaw.tool_calls import CancelReason
 from qwenpaw.tool_calls._context import ForegroundChat
 from qwenpaw.runtime.console_turn_state import CLIENT_ID
-from qwenpaw.runtime.session_input import (
-    InputReceipt,
-    SessionInput,
-    authored_messages,
-)
+from qwenpaw.runtime.session_input import InputReceipt, SessionInput
 from qwenpaw.utils.timeout import resolve_stream_task_timeout
 from ...providers.thinking import ThinkingPreference
 from ...services.session_thinking import (
@@ -818,11 +814,6 @@ def _raise_chat_start_error(receipt: InputReceipt) -> None:
         or receipt.reason == "idempotency_conflict"
     ):
         raise HTTPException(status_code=409, detail="Input ID already used")
-    if receipt.reason == "capacity":
-        raise HTTPException(
-            status_code=503,
-            detail="Session execution capacity reached",
-        )
     if receipt.reason == "unknown_session":
         raise HTTPException(status_code=404, detail="Chat not found")
     if receipt.reason == "workspace_unavailable":
@@ -937,11 +928,7 @@ async def post_console_chat(
             **_chat_registration_fields(native_payload),
         )
     sessions = workspace.sessions
-    response_headers = {
-        "Cache-Control": "no-cache",
-        "Connection": "keep-alive",
-        "X-Accel-Buffering": "no",
-    }
+    response_headers = dict(_SSE_HEADERS)
 
     replay_prefix = None
     if is_reconnect:
@@ -1102,6 +1089,25 @@ class ConsoleChatInput(BaseModel):
         min_length=1,
     )
 
+    def submission_digest(self) -> str:
+        """Compare authored input and controls before assigning transcript IDs."""
+        submission = self.model_dump(
+            mode="json",
+            exclude={"chat_id", "input_id", "input"},
+        )
+        submission["input"] = [
+            message.model_dump(
+                mode="json",
+                exclude={"id"}
+                if "id" not in message.model_fields_set
+                else None,
+            )
+            for message in self.input
+        ]
+        return hashlib.sha256(
+            json.dumps(submission, sort_keys=True).encode(),
+        ).hexdigest()
+
 
 async def _get_console_input_chat(request, chat_id):
     workspace = await get_agent_for_request(request)
@@ -1132,14 +1138,7 @@ async def post_console_chat_input(body: ConsoleChatInput, request: Request):
         )
     if body.intent == "steer" and not body.expected_run_id:
         raise HTTPException(status_code=422, detail="Expected a target run ID")
-    submission = body.model_dump(
-        mode="json",
-        exclude={"chat_id", "input_id", "input"},
-    )
-    submission["input"] = authored_messages(body.input)
-    digest = hashlib.sha256(
-        json.dumps(submission, sort_keys=True).encode(),
-    ).hexdigest()
+    digest = body.submission_digest()
     request_context = {}
     if body.approval_level:
         request_context["approval_level"] = body.approval_level
@@ -1232,21 +1231,7 @@ async def get_console_input_receipts(
     ]
 
 
-@router.get("/chat/input/{chat_id}", response_model=InputReceipt)
-@router.get("/chat/input/{chat_id}/{input_id}", response_model=InputReceipt)
-async def get_console_input(chat_id: str, input_id: str, request: Request):
-    """Read the current process-local disposition of a Console submission."""
-    workspace = await get_agent_for_request(request)
-    chat = await workspace.chat_manager.get_chat(chat_id)
-    if chat and chat.channel == "console":
-        receipt = workspace.sessions.console_receipt(chat, input_id)
-        if receipt is not None:
-            return receipt
-    raise HTTPException(status_code=404, detail="Input receipt unavailable")
-
-
 @router.delete("/chat/input/{chat_id}", response_model=InputReceipt)
-@router.delete("/chat/input/{chat_id}/{input_id}", response_model=InputReceipt)
 async def withdraw_console_input(
     chat_id: str,
     input_id: str,
@@ -1267,15 +1252,6 @@ async def withdraw_console_input(
         )
     if not accepted:
         raise HTTPException(status_code=409, detail="Input no longer pending")
-    if receipt.guarantee == "durably_committed":
-        await run_sync_io(
-            workspace.transcript_store.fail_steers,
-            session_id=chat.session_id,
-            user_id=chat.user_id,
-            channel=chat.channel,
-            client_message_id=input_id,
-            reason=receipt.status,
-        )
     return receipt
 
 
@@ -1287,10 +1263,6 @@ async def pause_console_queue(chat_id: str, request: Request) -> list[str]:
 
 
 @router.post("/chat/queue/{chat_id}/resume", response_model=InputReceipt)
-@router.post(
-    "/chat/input/{chat_id}/{input_id}/resume",
-    response_model=InputReceipt,
-)
 async def resume_console_queue(
     chat_id: str,
     input_id: str,
@@ -1344,9 +1316,7 @@ async def resume_console_queue(
     if reason:
         status = {
             "unknown_input": 404,
-            "capacity": 503,
             "busy": 409,
-            "input_requires_original_turn": 409,
             "queue_changed": 412,
         }[reason]
         raise HTTPException(status_code=status, detail=reason)

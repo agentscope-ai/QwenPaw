@@ -522,16 +522,16 @@ async def test_reload_keeps_sessions_for_active_stream_reconnect(
     assert manager.agents["agent-1"] is new_workspace
     assert new_workspace.sessions is old_workspace.sessions
 
-    reconnect_queue = await new_workspace.sessions.attach("chat-1")
-    assert reconnect_queue is not None
-    assert await reconnect_queue.get() == "data: replayed\n\n"
-    assert await reconnect_queue.get() == REPLAY_END_SSE
+    prefix, queue = await new_workspace.sessions.attach_materialized("chat-1")
+    reader = queue.events(prefix)
+    assert await anext(reader) == "data: replayed\n\n"
+    assert await anext(reader) == REPLAY_END_SSE
 
     cleanup_tasks = list(manager._cleanup_tasks)
     assert cleanup_tasks
     release.set()
-    assert await reconnect_queue.get() == "data: live\n\n"
-    assert await reconnect_queue.get() is None
+    assert await anext(reader) == "data: live\n\n"
+    assert await anext(reader, None) is None
     async for _ in original_queue.events():
         pass
     await asyncio.wait_for(

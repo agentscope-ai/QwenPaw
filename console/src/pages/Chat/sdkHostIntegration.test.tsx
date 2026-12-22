@@ -1198,43 +1198,6 @@ describe("ChatPage coverage", () => {
     expect(capturedOptions.session.currentSessionId).toBeUndefined();
   });
 
-  it("settles a saved manual steer before admitting another composer message", async () => {
-    const chatId = "test-session";
-    const key = `qwenpaw-steer:default:${chatId}`;
-    const content = [{ type: "text", text: "pending correction" }];
-    const receipt = {
-      turn_id: "old",
-      client_message_id: "saved-id",
-      user_message_id: "saved-user",
-      content,
-      append_seq: 1,
-      revision: 1,
-      status: "applied",
-    };
-    sessionStorage.setItem(key, JSON.stringify({ scope: "scope", receipt }));
-    vi.mocked(fetch).mockImplementation(async () =>
-      Response.json({
-        scope: "scope",
-        turn_id: null,
-        needs_sync: false,
-        receipts: [receipt],
-      }),
-    );
-    renderWithProviders(<ChatPage />, { initialEntries: [`/chat/${chatId}`] });
-    await screen.findByTestId("chat-ui");
-    expect(
-      await capturedOptions.sender.beforeSubmit({
-        query: "pending correction",
-      }),
-    ).toEqual({ proceed: false, clear: true });
-    expect(sessionStorage.getItem(key)).toBeNull();
-    expect(mockSubmitChatInput).not.toHaveBeenCalled();
-    expect(mockGetChatStatus).not.toHaveBeenCalled();
-    expect(
-      await capturedOptions.sender.beforeSubmit({ query: "new message" }),
-    ).toMatchObject({ proceed: true });
-  });
-
   it("queues a late admission into its original Chat and preserves the new route's input", async () => {
     const source = "75590000-0000-4000-8000-000000000002";
     const target = "75590000-0000-4000-8000-000000000003";
@@ -1400,7 +1363,7 @@ describe("ChatPage coverage", () => {
       }),
     ];
     const positions = (messages: TimelineMessage[]) =>
-      projectTurnTimeline(messages, [], "turn").map((row) => [
+      projectTurnTimeline(messages, "turn").map((row) => [
         row.kind,
         (row.messages[0].content?.[0] as { text: string }).text,
       ]);

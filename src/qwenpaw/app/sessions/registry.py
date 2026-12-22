@@ -55,26 +55,19 @@ class _RetainedReplay(NamedTuple):
 
 def _reserve_queue_number(directory, identity):
     """Commit one counter per native address without retaining chat contents."""
-    root = Path(directory)
     key = hashlib.sha256(json.dumps(identity).encode()).digest()
-    path = root / ".queue-sequences.sqlite3"
+    path = Path(directory) / ".queue-sequences.sqlite3"
     with closing(sqlite3.connect(path, timeout=2)) as db, db:
         db.execute(
             "CREATE TABLE IF NOT EXISTS counters "
             "(chat BLOB PRIMARY KEY, last INTEGER NOT NULL)",
         )
-        # Take the write lock before deciding whether to seed a new chat.
         db.execute("BEGIN IMMEDIATE")
         row = db.execute(
             "SELECT last FROM counters WHERE chat = ?",
             (key,),
         ).fetchone()
-        if row is None:
-            # The old workspace-wide ceiling cannot identify individual chats.
-            legacy = root / ".queue-sequence"
-            last = int(legacy.read_text("ascii")) if legacy.exists() else 0
-        else:
-            last = row[0]
+        last = row[0] if row else 0
         if not isinstance(last, int) or last < 0:
             raise ValueError("Invalid queue counter")
         db.execute(
@@ -93,9 +86,7 @@ class SessionRegistry:
 
     def __init__(
         self,
-        max_runs=None,
         receipt_limit=4096,
-        notice_policy=None,
         subscriber_queue_max=DEFAULT_SUBSCRIBER_QUEUE_MAX,
         reconnect_grace_seconds=15.0,
         completed_run_max=16,
@@ -126,12 +117,9 @@ class SessionRegistry:
         self._settled_batches = deque()
         self._settled_key_count = 0
         self._order = count(1)
-        self._memory_queue_numbers = {}
         self._number_lock = asyncio.Lock()
         self._writers = WeakValueDictionary()
-        self.max_runs = max_runs
         self.receipt_limit = receipt_limit
-        self.notice_policy = notice_policy
         self._last_start = self._last_finish = None
 
     @contextmanager
@@ -330,12 +318,6 @@ class SessionRegistry:
                 matches.append(session.chat_id)
         return matches[0] if len(matches) == 1 else None
 
-    def _at_run_capacity(self):
-        return (
-            self.max_runs is not None
-            and len(self._active_sessions()) >= self.max_runs
-        )
-
     def _active_sessions(self):
         return [s for s in self._sessions.values() if s.active is not None]
 
@@ -483,15 +465,10 @@ class SessionRegistry:
             source.session_user,
             source.channel,
         )
-        directory = getattr(work.owner, "workspace_dir", None)
-        if not directory:
-            number = self._memory_queue_numbers.get(identity, 0) + 1
-            self._memory_queue_numbers[identity] = number
-            return number
         async with self._number_lock:
             return await run_sync_io(
                 _reserve_queue_number,
-                directory,
+                work.owner.workspace_dir,
                 identity,
             )
 
@@ -524,29 +501,19 @@ class SessionRegistry:
             and (not start_only or envelope.correlation_id is not None)
         )
         store = getattr(work.owner, "transcript_store", None)
-        stored = None
+        stored = False
         if (
             console_input
             and store is not None
             and self.input_receipt(envelope) is None
         ):
             stored = await run_sync_io(
-                store.find_steer,
+                store.has_applied_input,
                 session_id=work.payload.session_id,
                 user_id=work.payload.user_id,
                 channel=work.channel_id,
-                client_message_id=envelope.input_id,
+                input_id=envelope.input_id,
             )
-        run = self.active_run(envelope.session_id)
-        if (
-            console_input
-            and run
-            and run.inbox
-            and run.inbox.recording_input_id == envelope.input_id
-        ):
-            # Only a retry of the exact input waits for its durable write.
-            async with run.inbox.lock:
-                pass
         _, reason = await self.resolve_destination(
             envelope.session_id,
             resolve_chat,
@@ -556,7 +523,7 @@ class SessionRegistry:
             return reason
         # Only a live receipt can verify the full submission, including
         # approval and intent. A transcript alone proves the ID was used.
-        if stored is not None and self.input_receipt(envelope) is None:
+        if stored and self.input_receipt(envelope) is None:
             return "idempotency_conflict"
         return None
 
@@ -740,7 +707,7 @@ class SessionRegistry:
             return InputReceipt.for_input(envelope, "unknown_session"), None
         previous = self.input_receipt(envelope)
         if previous:
-            if not previous.accept_retry(envelope, work.approval_override):
+            if not previous.matches(envelope):
                 return (
                     InputReceipt.for_input(envelope, "idempotency_conflict"),
                     None,
@@ -779,9 +746,6 @@ class SessionRegistry:
         except BaseException:
             work.release_input()
             raise
-        if receipt.disposition == "started" and self._at_run_capacity():
-            receipt.disposition = "rejected"
-            reason = "capacity"
         if reason:
             work.release_input()
             if (
@@ -812,90 +776,6 @@ class SessionRegistry:
             if subscribe:
                 queue = run.events.subscribe()
         return receipt, queue
-
-    def owns_transcript_turn(self, scope, turn_id):
-        """A live writer can share storage with a second chat or workspace."""
-        return any(
-            run.inbox is not None
-            and run.inbox.scope == scope
-            and run.inbox.turn_id == turn_id
-            for session in self._active_sessions()
-            if (run := session.active)
-        )
-
-    async def admit_turn_input(self, work, turn_id, content):
-        """Admit an exact Console input and acknowledge its durable receipt."""
-        envelope = work.envelope
-        run = self.active_run(envelope.session_id)
-        if (
-            not run
-            or run.request.owner is not work.owner
-            or run.request.channel_id != "console"
-            or run.inbox is None
-            or run.inbox.turn_id != turn_id
-        ):
-            raise ValueError("no_active_turn")
-        envelope.expected_run_id = run.run_id
-        control = run.inbox
-
-        retired = self._sessions[envelope.session_id].take_settled_inputs()
-        if retired:
-            await run_async_to_completion(_release_routes(retired))
-
-        async def record():
-            if control.unavailable:
-                raise ValueError(control.unavailable)
-            admission, _ = self._admit(work)
-            if (
-                admission.disposition != "steer_accepted"
-                or admission.run_id != run.run_id
-            ):
-                raise ValueError(admission.reason or "idempotency_conflict")
-            fresh = work.receipt is admission
-            control.recording_input_id = admission.input_id
-            try:
-                stored = await control.persist_offer(admission, content)
-            except BaseException:
-                if fresh:
-                    self._sessions[envelope.session_id].take_pending_input(
-                        admission,
-                    )
-                raise
-            finally:
-                control.recording_input_id = None
-            if fresh:
-                if stored["status"] != "accepted":
-                    self._sessions[envelope.session_id].take_pending_input(
-                        admission,
-                    )
-                    admission.status = stored["status"]
-                admission.record_steer_content(envelope)
-                self._remember(envelope, admission)
-                if stored["status"] != "accepted":
-                    self._archive_receipt(envelope)
-            return stored
-
-        async with control.lock:
-            return await run_async_to_completion(record())
-
-    async def record_context(self, chat, envelope, manager):
-        if chat.id in self._closing_chats:
-            return InputReceipt.for_input(envelope, "unknown_session")
-        previous = self.input_receipt(envelope)
-        if previous:
-            return previous
-        recorded = await manager.record_notice(chat.id, envelope)
-        if isinstance(recorded, str):
-            return InputReceipt.for_input(envelope, recorded)
-        previous = self.input_receipt(recorded)
-        if previous:
-            return previous
-        receipt = InputReceipt.for_input(recorded)
-        receipt.disposition = "recorded"
-        receipt.status = "completed"
-        self._remember(recorded, receipt)
-        self._archive_receipt(recorded)
-        return receipt
 
     def console_receipt(self, chat, input_id):
         source = InputSource(
@@ -970,11 +850,8 @@ class SessionRegistry:
         if selected is None:
             return receipt, "busy"
         run = session.active
-        if run:
-            if run.request.owner is not owner or run.stopping:
-                return receipt, "busy"
-        elif self._at_run_capacity():
-            return receipt, "capacity"
+        if run and (run.request.owner is not owner or run.stopping):
+            return receipt, "busy"
         paused = (
             [selected] if only_selected else session.paused_console_inputs()
         )
@@ -1050,8 +927,6 @@ class SessionRegistry:
             selected = session.find_paused_console_input(receipt)
             if selected is None:
                 return receipt, None
-            if not run and self._at_run_capacity():
-                return receipt, "capacity"
             work = self._prepare_paused_input(selected, prepare)
             if not run:
                 receipt.disposition = "interrupt_accepted"
@@ -1064,11 +939,6 @@ class SessionRegistry:
                 return receipt, "queue_changed"
             session.paused.remove(selected)
         else:
-            if any(
-                item.receipt is receipt and item.stream is None
-                for item in session.pending
-            ):
-                return receipt, "input_requires_original_turn"
             if join and not any(
                 item.receipt is receipt
                 and run.request.accepts_control_from(item)
@@ -1186,8 +1056,6 @@ class SessionRegistry:
             raise ValueError(f"Task is already tracked: {run_key}")
         if run_key in self._closing_chats:
             raise RuntimeError("Chat is closing")
-        if self._at_run_capacity():
-            raise RuntimeError("Session execution capacity reached")
         session = self._sessions.get(run_key) or self._new_session(run_key)
         run = AgentRun(
             RunRequest(None, None, owner),
@@ -1241,8 +1109,6 @@ class SessionRegistry:
             return None
         if key in self._closing_chats:
             raise RuntimeError("Chat is closing")
-        if self._at_run_capacity():
-            raise RuntimeError("Session execution capacity reached")
         return self._launch(
             self._sessions.get(key) or self._new_session(key),
             work,
@@ -1267,9 +1133,6 @@ class SessionRegistry:
         return any(
             s.active.task is not excluded_task for s in self._active_sessions()
         )
-
-    async def list_active_tasks(self):
-        return [s.chat_id for s in self._active_sessions()]
 
     async def snapshot_active_tasks(
         self,
@@ -1345,7 +1208,7 @@ class SessionRegistry:
         if len(self._completed_streams) > self._completed_run_max:
             self._forget_replay(next(iter(self._completed_streams)))
 
-    def _output(self, chat_id, expected_run_id=None):
+    async def attach_materialized(self, chat_id, expected_run_id=None):
         source = self.active_run(chat_id) or self._completed_streams.get(
             chat_id,
         )
@@ -1353,15 +1216,7 @@ class SessionRegistry:
             return None
         if expected_run_id is not None and source.run_id != expected_run_id:
             return None
-        return source.events
-
-    async def attach(self, run_key):
-        events = self._output(run_key)
-        return events.subscribe(replay_end=True) if events else None
-
-    async def attach_materialized(self, run_key, expected_run_id=None):
-        events = self._output(run_key, expected_run_id)
-        return await events.attach_materialized() if events else None
+        return await source.events.attach_materialized()
 
     def begin_stop(self, key, expected_run_id=None, pause_followups=False):
         """Pin the target run before its tool cancellation yields control."""

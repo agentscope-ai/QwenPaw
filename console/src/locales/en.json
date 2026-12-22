@@ -4733,22 +4733,8 @@
     "canceledWithoutReply": "Canceled by user; no reply",
     "turnCanceled": "Canceled",
     "steer": {
-      "unsupportedBackend": "This agent does not support corrections during a run. Your draft is preserved; wait for the task to finish.",
       "statusUnknown": "Run status is unknown. Your draft is preserved; please retry.",
-      "emptyInput": "Enter text or add an attachment.",
-      "unavailable": "Cannot steer this run: {{reason}}",
-      "failed": "Correction was not applied",
-      "reason": { "cancelled": "Task stopped" },
-      "user": "User correction",
-      "submitting": "Submitting",
-      "accepted": "Received, waiting for next step",
-      "applied": "Applied",
-      "syncing": "Applied, syncing history",
-      "unknown": "Submission status unknown",
-      "pluginBusy": "A task is running. Use the composer to steer, or retry this action after completion.",
-      "sync_failed": "Message sync failed. Please retry.",
-      "retry": "Retry sync",
-      "resolvePrevious": "The previous correction is unconfirmed. Retry its original text first."
+      "user": "User correction"
     },
     "outputTruncated": "The model reached its output limit. This answer is incomplete. Ask it to continue or increase the output limit."
   },

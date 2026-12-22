@@ -16,7 +16,7 @@ from pathlib import Path
 from functools import partial
 from typing import Any, Iterable
 
-from .steer import RunInbox, RequestNoticeMiddleware
+from .steer import RunInbox
 
 from .._session_request import is_ephemeral_request
 from ..agents.acp.meta import ACP_PROJECT_DIR_META_KEY
@@ -1445,17 +1445,12 @@ class AgentBuilder:
         """Build middleware list.
 
         Order (onion model, outermost first):
-        1. RequestNoticeMiddleware — renew temporary grants for each attempt
-        2. Tool pruning and coordination, memory and tool observability
-        3. Plugin-registered middlewares (sorted by priority)
-        4. VisualCompressionMiddleware — pre-provider transform
-        5. Mode-contributed middlewares — e.g. AdvisorMiddleware from
-           Advisor Mode (innermost)
+        1. Tool pruning and coordination, memory and tool observability
+        2. Plugin-registered middlewares (sorted by priority)
+        3. VisualCompressionMiddleware — pre-provider transform
+        4. Mode-contributed middlewares (innermost)
         """
-        inbox = RunInbox.for_request(getattr(ctx, "request", None))
-        mws: list[Any] = (
-            [RequestNoticeMiddleware(inbox)] if inbox is not None else []
-        )
+        mws: list[Any] = []
 
         pruning_middleware = None
         try:

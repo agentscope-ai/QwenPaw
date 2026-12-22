@@ -1,22 +1,3 @@
-import { HistoryRanges, type PageResult } from "./historyRanges";
-import {
-  mergeContentFragments,
-  getHistoryContentFragment,
-  needsEarlierContent,
-  type FragmentedMessage,
-} from "./historyFragments";
-import {
-  getPendingHistoryWriter,
-  historyPagingId,
-  responseTurnId,
-  reconcileHistorySnapshot,
-  hasPendingLiveTurn,
-  type PendingHistoryWriter,
-} from "../chatHistoryRefresh";
-import { assembleHistory, stored } from "./historyAssembly";
-import { useSteerStore } from "../../../stores/steerStore";
-import type { HistorySteer } from "../../../api/types/chat";
-import type { SteerReceipt } from "../steerTimeline";
 import type {
   IAgentScopeRuntimeWebUICreateSessionResult,
   IAgentScopeRuntimeWebUISession,
@@ -76,9 +57,7 @@ function readHistoryPage(page: ChatMessagePage, signal?: AbortSignal) {
     messages: convertMessages(
       page.messages || [],
       true,
-      page.steer_scope,
       page.turn_fork_capabilities,
-      page.steer,
     ),
   };
 }
@@ -344,9 +323,7 @@ const buildResponseCard = (
   turnId?: string,
   userTimestamp = 0,
   history = false,
-  steerScope?: string | null,
   canFork = false,
-  steerReceipts?: SteerReceipt[],
   stableId = generateId(),
 ): IAgentScopeRuntimeWebUIMessage => {
   const fallbackNow = Math.floor(Date.now() / 1000);
@@ -386,12 +363,9 @@ const buildResponseCard = (
           output: normalizedMessages,
           metadata: {
             turn_id: turnId,
-            steer_scope: steerScope,
             qwenpaw_history: history,
             cancel_reason: terminal?.cancel_reason,
             can_fork: canFork,
-            steer_receipts: steerReceipts,
-            steer_receipts_loaded: steerReceipts !== undefined,
             fork_capability_status:
               terminal?.status === "running"
                 ? "in_progress"
@@ -453,9 +427,7 @@ function getTurnState(message: Message) {
 const convertMessages = (
   messages: Message[],
   history = false,
-  steerScope?: string | null,
   forkCapabilities: Record<string, boolean> = {},
-  steer?: HistorySteer | null,
 ): IAgentScopeRuntimeWebUIMessage[] => {
   const sourceMessages = history
     ? messages.map((message) => {
@@ -536,9 +508,7 @@ const convertMessages = (
           turnId,
           userTimestamp,
           history,
-          steerScope,
           turnId ? forkCapabilities[turnId] === true : false,
-          turnId ? steer?.receipts_by_turn[turnId] : undefined,
           replyId,
         ),
       );
@@ -660,26 +630,6 @@ const mergeResponseMessages = (
   });
   const olderMetadata = (olderData.metadata ?? {}) as Record<string, unknown>;
   const newerMetadata = (newerData.metadata ?? {}) as Record<string, unknown>;
-  const restoring =
-    retain &&
-    !olderMetadata.qwenpaw_history &&
-    newerMetadata.qwenpaw_history === true &&
-    newerMetadata.turn_id &&
-    (!olderMetadata.turn_id ||
-      olderMetadata.turn_id === newerMetadata.turn_id) &&
-    (!olderMetadata.steer_scope ||
-      olderMetadata.steer_scope === newerMetadata.steer_scope);
-  const receipts = new Map<string, SteerReceipt>();
-  for (const receipt of [
-    ...((restoring
-      ? []
-      : olderMetadata.steer_receipts ?? []) as SteerReceipt[]),
-    ...((newerMetadata.steer_receipts ?? []) as SteerReceipt[]),
-  ]) {
-    const previous = receipts.get(receipt.client_message_id);
-    if (!previous || receipt.revision >= previous.revision)
-      receipts.set(receipt.client_message_id, receipt);
-  }
   const olderStatus = String(olderData.status ?? "");
   const preserveOlderTerminal = ["failed", "canceled"].includes(olderStatus);
   const status = preserveOlderTerminal ? olderData.status : newerData.status;
@@ -701,11 +651,6 @@ const mergeResponseMessages = (
             metadata: {
               ...olderMetadata,
               ...newerMetadata,
-              steer_receipts: [...receipts.values()],
-              steer_receipts_loaded: Boolean(
-                (restoring || olderMetadata.steer_receipts_loaded) &&
-                  newerMetadata.steer_receipts_loaded,
-              ),
             },
             output: sortedOutput,
             created_at: Math.min(
@@ -1142,38 +1087,15 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         signal,
         include_app_owned: false,
       })
-      .then((result) => {
-        signal?.throwIfAborted();
-        if (
-          !this.isActiveOwner(owner) ||
-          this.historyPageRequests.get(backendId)?.request !== request ||
-          this.historyWindows.get(backendId) !== window
-        )
-          throw new DOMException("History target changed", "AbortError");
-        validateCursor(result, beforeMessageId ? undefined : before);
-        const { messages } = readHistoryPage(result, signal);
-        const next = {
+      .then((result) => readHistoryPage(result, signal))
+      .then(({ page: result, messages }) => {
+        if (!this.isActiveOwner(owner)) {
+          throw new DOMException("Agent changed", "AbortError");
+        }
+        const nextPage: ChatHistoryMetadata = {
           has_more: result.has_more,
           next_before: result.next_before,
           snapshot: result.snapshot,
-        };
-        const ranges =
-          window ?? new HistoryRanges([], page, mergeHistoryMessages);
-        const visible = ranges.prepend(messages, next, accumulate);
-        this.historyWindows.set(backendId, ranges);
-        if (result.steer && result.steer_scope)
-          useSteerStore
-            .getState()
-            .hydrateHistory(
-              `${owner.agentId}:${backendId}`,
-              result.steer_scope,
-              result.steer,
-            );
-        return {
-          messages: beforeMessageId ? messages : visible,
-          pageMessages: messages,
-          nextBefore: result.next_before,
-          noMore: !result.has_more,
         };
       })
       .finally(() => {
@@ -2281,9 +2203,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     let messages = convertMessages(
       chatHistory.messages || [],
       true,
-      chatHistory.steer_scope,
       chatHistory.turn_fork_capabilities,
-      chatHistory.steer,
     );
     const previous =
       preserveHistoryWindow && this.historyWindows.get(backendId);
@@ -2304,17 +2224,13 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       ));
     }
     if (this.isActiveOwner(owner)) {
-      if (chatHistory.steer && chatHistory.steer_scope)
-        useSteerStore
-          .getState()
-          .hydrateHistory(
-            `${owner.agentId}:${backendId}`,
-            chatHistory.steer_scope,
-            chatHistory.steer,
-          );
-      const ranges = this.historyWindows.get(backendId);
-      if (preserveHistoryWindow && ranges) {
-        const latest = ranges.refresh(
+      const historyWindow = this.historyWindows.get(backendId);
+      if (
+        preserveHistoryWindow &&
+        historyWindow &&
+        (historyWindow.activeIndex > 0 || historyWindow.latestBeforeAnchor)
+      ) {
+        historyWindow.latestBeforeAnchor = {
           messages,
           historyPage,
           this.historyPageRequests.has(backendId),

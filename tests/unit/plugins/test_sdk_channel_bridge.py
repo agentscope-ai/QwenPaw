@@ -93,10 +93,11 @@ plugin = Plugin()
         cancellation = None
         try:
             await wait_flag(ctx, "entered.json")
-            runs = await workspace.sessions.list_active_tasks()
-            assert len(runs) == 1
+            [chat] = await workspace.chat_manager.list_chats(
+                channel="sync-send",
+            )
             cancellation = asyncio.create_task(
-                workspace.sessions.request_stop(runs[0]),
+                workspace.sessions.request_stop(chat.id),
             )
             done, _ = await asyncio.wait({cancellation}, timeout=WAIT_TIMEOUT)
             assert (
@@ -200,17 +201,20 @@ plugin = Plugin()
         )
         try:
             await wait_flag(ctx, "delta.json")
-            runs = await workspace.sessions.list_active_tasks()
-            assert len(runs) == 1
-            assert await workspace.sessions.request_stop(runs[0])
+            [chat] = await workspace.chat_manager.list_chats(
+                channel="cancel-stream",
+            )
+            assert await workspace.sessions.request_stop(chat.id)
             assert ctx.storage.read_json("model-stopped.json") is True
             rows = ctx.storage.read_json("events.json")
             assert [row["phase"] for row in rows].count("end") == 1
             assert rows[-1] == {"phase": "end", "status": "cancelled"}
             assert not await workspace.sessions.has_active_tasks()
         finally:
-            for run in await workspace.sessions.list_active_tasks():
-                await workspace.sessions.request_stop(run)
+            for chat in await workspace.chat_manager.list_chats(
+                channel="cancel-stream",
+            ):
+                await workspace.sessions.request_stop(chat.id)
             await host.stop_channel("cancel-stream")
 
 

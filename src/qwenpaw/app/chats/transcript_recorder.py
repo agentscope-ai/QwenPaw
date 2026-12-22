@@ -100,26 +100,10 @@ class TranscriptRecorder:
         await run_sync_io(self._store.fail_turn, **identity, error=error)
         self._finished = True
 
-    async def steer_io(self, method: str, **kwargs: Any) -> Any:
-        """Use strict writes and wait out database cancellation."""
+    async def apply_steers(self, messages: list[Message]) -> None:
+        """Assign transcript positions and commit the batch before publication."""
         if not self.ready:
             raise RuntimeError("transcript_unavailable")
-        return await run_sync_io(
-            getattr(self._store, method),
-            session_id=self._session_id,
-            user_id=self._user_id,
-            channel=self._channel,
-            turn_id=self._turn_id,
-            **kwargs,
-        )
-
-    async def apply_steers(
-        self,
-        messages: list,
-        step_index: int,
-        admitted_inputs=None,
-    ) -> None:
-        """Commit input text and its receipt atomically before publication."""
         batch = []
         for message in messages:
             ordinal = self._next_ordinal
@@ -132,22 +116,20 @@ class TranscriptRecorder:
                     "ordinal": ordinal,
                 },
             }
-            batch.append((message, ordinal))
-        await self.steer_io(
-            "apply_steers",
+            # One Console retry key per submission, on its first message.
+            input_id = (
+                message.metadata.get("client_message_id")
+                if self._channel == "console"
+                else None
+            )
+            batch.append((message, ordinal, input_id))
+        await run_sync_io(
+            self._store.apply_steers,
+            session_id=self._session_id,
+            user_id=self._user_id,
+            channel=self._channel,
+            turn_id=self._turn_id,
             messages=batch,
-            step_index=step_index,
-            admitted_content={
-                key: [
-                    part.model_dump(
-                        mode="json",
-                        exclude_unset=True,
-                        exclude_none=True,
-                    )
-                    for part in content
-                ]
-                for key, content in (admitted_inputs or {}).items()
-            },
         )
 
     async def start(self) -> None:

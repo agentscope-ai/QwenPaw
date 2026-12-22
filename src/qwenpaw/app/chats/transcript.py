@@ -19,7 +19,7 @@ from ...schemas import Message, TextContent
 from ...token_usage.turn_usage import TURN_USAGE_META_KEY
 from ...utils.sqlite_uri import sqlite_uri
 from ..visible_output import visible_replay_message
-from .steer_store import SteerStoreMixin, steer_fork_boundary
+from .fork_boundary import can_fork_at_turn
 from .models import session_storage_identity
 from .context_revisions import (
     commit_turn_revision,
@@ -92,7 +92,7 @@ def _content_hash(codec: str, payload: bytes) -> str:
 
 
 # pylint: disable=too-many-public-methods
-class TranscriptStore(SteerStoreMixin):
+class TranscriptStore:
     """Workspace-owned SQLite store for user-visible chat transcripts."""
 
     def __init__(
@@ -1483,17 +1483,12 @@ class TranscriptStore(SteerStoreMixin):
                 for ref in row["block_refs"]
             ]
             message = Message.model_validate(envelope)
-            metadata = message.metadata
-            if metadata and source_session_id != target_session_id:
-                metadata = dict(metadata)
-                metadata.pop("steer_scope", None)
-            if metadata is not None and TURN_USAGE_META_KEY in metadata:
-                metadata = dict(metadata)
-                metadata.pop(TURN_USAGE_META_KEY)
+            if message.metadata is not None:
+                message.metadata.pop(TURN_USAGE_META_KEY, None)
             self.upsert_message(
                 session_id=target_session_id,
                 turn_id=source_turn_id,
-                message=message.model_copy(update={"metadata": metadata}),
+                message=message,
                 ordinal=int(row["ordinal"]),
                 created_at=str(row["created_at"]),
                 finished_at=row["finished_at"],
@@ -1707,7 +1702,7 @@ class TranscriptStore(SteerStoreMixin):
                 raise KeyError("fork turn not found")
             if boundary["status"] not in ("completed", "cancelled"):
                 raise ValueError("fork turn must be settled")
-            if not native_context and not steer_fork_boundary(
+            if not native_context and not can_fork_at_turn(
                 source,
                 source_session_id,
                 turn_id,
@@ -1878,12 +1873,6 @@ class TranscriptStore(SteerStoreMixin):
             if not orphans:
                 return 0
             with self._transaction():
-                for orphan in orphans:
-                    self.fail_steers(
-                        session_id=orphan["session_id"],
-                        turn_id=orphan["turn_id"],
-                        reason="invocation_lost",
-                    )
                 timestamp = _utc_now()
                 cursor = self._conn.execute(
                     "UPDATE transcript_turns SET status = 'cancelled', "
@@ -2206,6 +2195,47 @@ class TranscriptStore(SteerStoreMixin):
                 ),
             )
 
+    def can_fork_turn(self, *, session_id, turn_id, **_):
+        """Report readiness; actual forks also validate the stored state."""
+        with self._read_connection() as connection:
+            return can_fork_at_turn(
+                connection,
+                session_id,
+                turn_id,
+                validate_state=False,
+            )
+
+    def has_applied_input(self, input_id: str, **_) -> bool:
+        """A consumed Console submission cannot be admitted again after restart."""
+        with self._lock:
+            return (
+                self._conn.execute(
+                    "SELECT 1 FROM event_log WHERE idempotency_key = ?",
+                    (f"input:{input_id}",),
+                ).fetchone()
+                is not None
+            )
+
+    def apply_steers(self, *, session_id, turn_id, messages, **_):
+        """Commit the batch and its Console retry keys in one transaction."""
+        with self._transaction():
+            for message, ordinal, input_id in messages:
+                self.upsert_message(
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    message=message,
+                    ordinal=ordinal,
+                )
+                if input_id:
+                    self._append_fact(
+                        event_type="input.applied",
+                        payload={},
+                        idempotency_key=f"input:{input_id}",
+                        turn_id=turn_id,
+                        message_id=message.id,
+                        recorded_at=_utc_now(),
+                    )
+
     def upsert_message(
         self,
         *,
@@ -2437,11 +2467,6 @@ class TranscriptStore(SteerStoreMixin):
             ).fetchone()
             if row is None or row[0] != "running":
                 return False
-            self.fail_steers(
-                session_id=session_id,
-                turn_id=turn_id,
-                reason="failed",
-            )
             self.finish_turn(
                 session_id=session_id,
                 turn_id=turn_id,

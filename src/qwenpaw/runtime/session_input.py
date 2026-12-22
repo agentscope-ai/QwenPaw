@@ -4,8 +4,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
-from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Literal
 from uuid import uuid4
@@ -15,17 +13,6 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr
 from ..schemas import AgentRequest, Message
 
 MAX_NOTICE_BYTES = 4096
-
-
-def authored_messages(messages: Sequence[Message]) -> list[dict]:
-    """Stable submission content for retries and policy reauthorization."""
-    return [
-        message.model_dump(
-            mode="json",
-            exclude={"id"} if "id" not in message.model_fields_set else None,
-        )
-        for message in messages
-    ]
 
 
 def reply_scope(metadata):
@@ -88,13 +75,6 @@ class InputRoute(BaseModel):
     @property
     def scope(self):
         return reply_scope(self.fields)
-
-    def matches(self, destination: InputRoute) -> bool:
-        """A notice constrains only the address dimensions it specifies."""
-        return all(
-            expected is None or expected == actual
-            for expected, actual in zip(self.scope, destination.scope)
-        )
 
     @property
     def is_private(self) -> bool:
@@ -175,7 +155,6 @@ class SessionInput(BaseModel):
     expected_run_id: str | None = None
     submitted_during_run_id: str | None = None
     correlation_id: str | None = None
-    causation_id: str | None = None
 
     @property
     def requires_active_run(self) -> bool:
@@ -260,30 +239,18 @@ class SessionInput(BaseModel):
         return envelope
 
 
-def _steer_content_digest(envelope):
-    messages = envelope.payload.messages
-    if len(messages) == 1:
-        wire = messages[0].model_dump(mode="json", include={"content"})
-        return hashlib.sha256(
-            json.dumps(wire, sort_keys=True).encode(),
-        ).digest()
-    return None
-
-
 class InputReceipt(BaseModel):
     """Admission and subsequent consumption are independently observable."""
 
     session_id: str
     input_id: str
     _submission_digest: str | None = PrivateAttr(default=None)
-    _steer_content_digest: bytes | None = PrivateAttr(default=None)
     run_id: str | None = Field(
         default=None,
         description="Run assigned at admission or by Send now.",
     )
     sequence: int | None = None
     queue_number: int | None = None
-    guarantee: Literal["process_local", "durably_committed"] = "process_local"
     disposition: Literal[
         "started",
         "steer_accepted",
@@ -301,7 +268,6 @@ class InputReceipt(BaseModel):
         "applied",
         "completed",
         "unconsumed",
-        "unknown",
         "failed",
         "cancelled",
         "withdrawn",
@@ -326,24 +292,7 @@ class InputReceipt(BaseModel):
         receipt._submission_digest = envelope._submission_digest
         return receipt
 
-    def record_steer_content(self, envelope: SessionInput):
-        """Exact-turn offers only identify a single message's content."""
-        self._steer_content_digest = _steer_content_digest(envelope)
-
-    def accept_retry(self, envelope: SessionInput, approval_override) -> bool:
-        """Bind the first matching retry of an exact offer to its full submission."""
+    def matches(self, envelope: SessionInput) -> bool:
+        """Check the full submission for sources that bind retries to content."""
         digest = envelope._submission_digest
-        if digest is None:
-            return True
-        if self._submission_digest is not None:
-            return self._submission_digest == digest
-        if (
-            self._steer_content_digest is None
-            or envelope.intent != "auto"
-            or envelope.expected_run_id is not None
-            or approval_override is not None
-            or self._steer_content_digest != _steer_content_digest(envelope)
-        ):
-            return False
-        self._submission_digest = digest
-        return True
+        return digest is None or self._submission_digest == digest

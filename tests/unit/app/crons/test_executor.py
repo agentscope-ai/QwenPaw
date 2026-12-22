@@ -321,12 +321,12 @@ async def test_agent_run_is_tracked_by_chat_id_and_can_stop(
 
     await asyncio.wait_for(started.wait(), timeout=1)
     assert await workspace.sessions.get_status("cron-chat") == "running"
-    queue = await workspace.sessions.attach("cron-chat")
-    assert queue is not None
-    sse = await asyncio.wait_for(queue.get(), timeout=1)
+    prefix, queue = await workspace.sessions.attach_materialized("cron-chat")
+    reader = queue.events(prefix)
+    sse = await asyncio.wait_for(anext(reader), timeout=1)
     assert sse.startswith("data: ")
     assert '"object":"message"' in sse
-    queue.detach()
+    await reader.aclose()
     if stop_via != "console":
         run = workspace.sessions.active_run("cron-chat")
         for sender in ("bob", "alice"):

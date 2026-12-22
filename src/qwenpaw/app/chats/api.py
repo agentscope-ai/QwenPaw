@@ -22,7 +22,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ...plugins.registry import PluginRegistry
 from ..sessions.registry import RunUnavailableError
-from ..sessions.runtime import RunRequest
 from .session import DatabaseSession, LegacyConversationSnapshot
 from .provider_migration import (
     recover_codex_boundaries,
@@ -66,14 +65,14 @@ from ...services.project_directory import (
     session_project_dirs_raw_from_meta,
 )
 from ...providers.thinking import ThinkingPreference
-from ...schemas import AgentRequest, Message, Role, TextContent
+from ...schemas import Message, Role, TextContent
 from ...services.session_thinking import (
     session_model,
     thinking_view,
 )
 from ...config.config import ModelSlotConfig
 from ...checkpoints.runtime import RUNTIME as CHECKPOINT_RUNTIME
-from ...runtime.session_input import SessionInput, UserInput
+from ...runtime.session_input import UserInput
 
 logger = logging.getLogger(__name__)
 
@@ -1117,213 +1116,14 @@ async def create_chat(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-class ChatSteerRequest(BaseModel):
-    turn_id: str = Field(min_length=1, max_length=256)
-    client_message_id: str = Field(min_length=1, max_length=128)
-    content: list[dict] = Field(min_length=1, max_length=32)
-
-    def user_message(self) -> Message:
-        """Validate the original Console wire format before session admission."""
-        fields = {
-            "text": "text",
-            "image": "image_url",
-            "audio": "data",
-            "video": "video_url",
-            "file": "file_url",
-        }
-        for block in self.content:
-            kind = block.get("type")
-            if not isinstance(kind, str) or kind not in fields:
-                raise ValueError("unsupported_content")
-            value = block.get(fields[kind])
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError("unsupported_content")
-        return Message(
-            role="user",
-            content=self.content,
-            metadata={QWENPAW_CLIENT_MESSAGE_ID_KEY: self.client_message_id},
-        )
-
-
-def _history_steer_scope(workspace, chat: ChatSpec) -> str | None:
-    """Bind receipt reads to this chat, including copied fork history."""
-    if workspace.config.backend != "qwenpaw" or chat.channel != "console":
-        return None
-    identity = session_storage_identity(
-        chat.session_id,
-        chat.user_id,
-        chat.channel,
-    )
-    return f"{workspace.agent_id}:{identity}"
-
-
-async def _steer_chat(chat_id, mgr, workspace):
-    chat = await mgr.get_chat(chat_id)
-    if chat is None or _is_app_owned_chat(chat):
-        raise HTTPException(404, "Chat not found")
-    identity = dict(
-        session_id=chat.session_id,
-        user_id=chat.user_id,
-        channel=chat.channel,
-    )
-    return identity, _console_steer(workspace, chat_id, chat.channel)
-
-
-def _console_steer(workspace, chat_id, channel):
-    run = workspace.sessions.active_run(chat_id)
-    if (
-        channel == "console"
-        and run
-        and run.request.owner is workspace
-        and run.request.channel_id == channel
-    ):
-        return run.inbox
-    return None
-
-
-@router.get("/{chat_id}/steer")
-async def get_chat_steer(
-    chat_id: str,
-    turn_id: str | None = None,
-    mgr: ChatManager = Depends(get_chat_manager),
-    workspace=Depends(get_workspace),
-) -> dict:
-    identity, control = await _steer_chat(chat_id, mgr, workspace)
-    scope = (
-        f"{getattr(workspace, 'agent_id', '')}:"
-        f"{session_storage_identity(**identity)}"
-    )
-    try:
-        receipts = await run_sync_io(
-            workspace.transcript_store.list_steers,
-            **identity,
-            turn_id=turn_id or (control.turn_id if control else None),
-            latest=True,
-            include_messages=True,
-        )
-        # Recover only turns observed before a new invocation can start.
-        control = _console_steer(workspace, chat_id, identity["channel"])
-        abandoned = {
-            r["turn_id"]
-            for r in receipts
-            if r["status"] == "accepted"
-            and not workspace.sessions.owns_transcript_turn(
-                scope,
-                r["turn_id"],
-            )
-        }
-        for lost_turn in abandoned:
-            await run_sync_io(
-                workspace.transcript_store.fail_steers,
-                **identity,
-                turn_id=lost_turn,
-                reason="invocation_lost",
-            )
-        if abandoned:
-            receipts = await run_sync_io(
-                workspace.transcript_store.list_steers,
-                **identity,
-                turn_id=turn_id or (control.turn_id if control else None),
-                latest=True,
-                include_messages=True,
-            )
-    except (KeyError, ValueError):
-        receipts = []
-    return {
-        "scope": scope,
-        "turn_id": control.turn_id if control else None,
-        "needs_sync": bool(control)
-        or any(receipt["status"] == "accepted" for receipt in receipts),
-        "can_steer": bool(control and not control.unavailable),
-        "reason": control.unavailable if control else "no_active_turn",
-        "receipts": receipts,
-    }
-
-
-@router.post("/{chat_id}/steer")
-async def post_chat_steer(
-    chat_id: str,
-    payload: ChatSteerRequest,
-    mgr: ChatManager = Depends(get_chat_manager),
-    workspace=Depends(get_workspace),
-) -> dict:
-    identity, control = await _steer_chat(chat_id, mgr, workspace)
-    receipt = await run_sync_io(
-        workspace.transcript_store.find_steer,
-        **identity,
-        client_message_id=payload.client_message_id,
-    )
-    if receipt is not None:
-        if (
-            receipt["turn_id"] != payload.turn_id
-            or receipt["content"] != payload.content
-        ):
-            raise HTTPException(409, "idempotency_conflict")
-        return receipt
-    if control is None or control.turn_id != payload.turn_id:
-        raise HTTPException(409, "no_active_turn")
-    try:
-        request = AgentRequest(**identity, input=[payload.user_message()])
-        envelope = SessionInput.from_request(chat_id, request)
-        envelope.intent = "steer"
-        envelope.input_id = payload.client_message_id
-        work = RunRequest(
-            request,
-            None,
-            workspace,
-            "console",
-            envelope=envelope,
-        )
-        return await workspace.sessions.admit_turn_input(
-            work,
-            payload.turn_id,
-            payload.content,
-        )
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-
-
-async def _history_steer(messages, chat, mgr, workspace):
-    """Return page-owned receipts and current conversation sync state."""
-    if workspace.config.backend != "qwenpaw" or chat.channel != "console":
-        return None
-    try:
-        status = await get_chat_steer(chat.id, None, mgr, workspace)
-        receipts = (
-            await run_sync_io(
-                workspace.transcript_store.history_steers,
-                session_id=chat.session_id,
-                user_id=chat.user_id,
-                channel=chat.channel,
-                messages=messages,
-            )
-            if messages
-            else {}
-        )
-        return {
-            "active_turn_id": status["turn_id"],
-            "needs_sync": status["needs_sync"]
-            or any(
-                receipt["status"] == "accepted"
-                for values in receipts.values()
-                for receipt in values
-            ),
-            "receipts_by_turn": receipts,
-        }
-    except Exception:
-        logger.warning("History steer projection unavailable", exc_info=True)
-        raise HTTPException(503, "Conversation receipts unavailable")
-
-
 async def _enriched_history_page(page, chat, mgr, workspace, **options):
-    """Include receipt bytes in the page budget, keeping the same cursor."""
+    """Include fork capability metadata in the page budget, keeping the same cursor."""
     budget = options.get("max_bytes", 2 * 1024 * 1024)
     read_budget = budget
     native_capabilities = {}
     while True:
         result = ChatMessagePage(
             messages=page.messages,
-            steer=await _history_steer(page.messages, chat, mgr, workspace),
             turn_fork_capabilities=await _history_fork_capabilities(
                 page.messages,
                 chat,
@@ -1331,7 +1131,6 @@ async def _enriched_history_page(page, chat, mgr, workspace, **options):
                 workspace,
                 native_capabilities=native_capabilities,
             ),
-            steer_scope=_history_steer_scope(workspace, chat),
             **_history_metadata(page).model_dump(),
         )
         overflow = len(result.model_dump_json().encode()) - budget
@@ -2447,12 +2246,6 @@ async def get_chat(
                 messages = list(page.messages) + messages
             return ChatHistory(
                 messages=messages,
-                steer=await _history_steer(
-                    messages,
-                    chat_spec,
-                    mgr,
-                    workspace,
-                ),
                 turn_fork_capabilities=await _history_fork_capabilities(
                     messages,
                     chat_spec,
@@ -2461,7 +2254,6 @@ async def get_chat(
                 ),
                 status=status,
                 run_id=run_id,
-                steer_scope=_history_steer_scope(workspace, chat_spec),
                 history=ChatHistoryMetadata(),
                 context_state=context_state,
             )
@@ -2476,11 +2268,9 @@ async def get_chat(
         )
         return ChatHistory(
             messages=enriched.messages,
-            steer=enriched.steer,
             turn_fork_capabilities=enriched.turn_fork_capabilities,
             status=status,
             run_id=run_id,
-            steer_scope=enriched.steer_scope,
             history=ChatHistoryMetadata(
                 has_more=enriched.has_more,
                 next_before=enriched.next_before,

@@ -104,6 +104,16 @@ async def submit(client, chat_id, text, input_id, **options):
     return response.json()
 
 
+async def read_receipt(client, chat_id, input_id):
+    response = await client.post(
+        f"/console/chat/queue/{chat_id}/receipts",
+        json=[input_id],
+    )
+    response.raise_for_status()
+    [receipt] = response.json()
+    return receipt
+
+
 @pytest.mark.parametrize(
     ("next_level", "source"),
     [
@@ -268,7 +278,7 @@ async def test_delete_chat_cancels_reserved_send_now(
         async with asyncio.TaskGroup() as group:
             sending = group.create_task(
                 client.post(
-                    f"/console/chat/input/{chat.id}/selected/resume?scope=input",
+                    f"/console/chat/queue/{chat.id}/resume?input_id=selected&scope=input",
                 ),
             )
             await cleanup.wait()
@@ -365,7 +375,9 @@ async def test_late_console_input_stays_parked_after_stop_and_reappears_on_reloa
         assert await workspace.sessions.wait_all_done(1)
         assert executed == ["price", "new question"]
 
-        endpoint = f"/console/chat/input/{chat.id}/late/resume?scope=queue"
+        endpoint = (
+            f"/console/chat/queue/{chat.id}/resume?input_id=late&scope=queue"
+        )
         response = await client.post(endpoint)
         response.raise_for_status()
         await resumed.wait()
@@ -449,8 +461,6 @@ async def test_stop_preserves_queued_input_until_user_action(
         chat,
     ):
         sessions = workspace.sessions
-        sessions.max_runs = 1
-        endpoint = f"/console/chat/input/{chat.id}"
         for text in ("price", "remove", "warranty", "delivery", "returns"):
             await submit(client, chat.id, text, text, intent="follow_up")
         await entered.wait()
@@ -463,27 +473,31 @@ async def test_stop_preserves_queued_input_until_user_action(
         assert await sessions.snapshot_active_tasks() == {}
         assert (await sessions.get_global_status())["running_task_count"] == 0
         assert await sessions.wait_all_done(1)
-        assert (await client.get(f"{endpoint}/warranty")).json()[
+        assert (await read_receipt(client, chat.id, "warranty"))[
             "status"
         ] == "paused"
-        assert (await client.delete(f"{endpoint}/remove?discard=true")).json()[
-            "status"
-        ] == "deleted"
+        assert (
+            await client.delete(
+                f"/console/chat/input/{chat.id}?input_id=remove&discard=true",
+            )
+        ).json()["status"] == "deleted"
 
         if action == "shutdown":
             await Workspace.cancel_active_requests(workspace)
-            assert (await client.get(f"{endpoint}/warranty")).json()[
+            assert (await read_receipt(client, chat.id, "warranty"))[
                 "status"
             ] == "cancelled"
             assert not sessions.active_payloads(chat.id)
             assert (
-                await client.post(f"{endpoint}/warranty/resume")
+                await client.post(
+                    f"/console/chat/queue/{chat.id}/resume?input_id=warranty",
+                )
             ).status_code == 409
             assert executed == ["price"]
             return
 
         if action == "send_selected":
-            url = f"{endpoint}/delivery/resume?scope=input"
+            url = f"/console/chat/queue/{chat.id}/resume?input_id=delivery&scope=input"
             async with asyncio.TaskGroup() as group:
                 first = group.create_task(client.post(url))
                 retry = group.create_task(client.post(url))
@@ -497,7 +511,7 @@ async def test_stop_preserves_queued_input_until_user_action(
             release.set()
             assert await sessions.wait_all_done(2)
             for key in ("warranty", "returns"):
-                receipt = (await client.get(f"{endpoint}/{key}")).json()
+                receipt = await read_receipt(client, chat.id, key)
                 assert (receipt["input_id"], receipt["status"]) == (
                     key,
                     "paused",
@@ -508,15 +522,15 @@ async def test_stop_preserves_queued_input_until_user_action(
             current = await submit(client, chat.id, "new question", "new")
             await asyncio.wait_for(new_turn.wait(), 2)
             assert executed == ["price", "new question"]
-            assert (await client.get(f"{endpoint}/warranty")).json()[
+            assert (await read_receipt(client, chat.id, "warranty"))[
                 "status"
             ] == "paused"
             scope = "next" if action == "resume_next" else "queue"
-            url = f"{endpoint}/warranty/resume?scope={scope}"
+            url = f"/console/chat/queue/{chat.id}/resume?input_id=warranty&scope={scope}"
             assert (await client.post(url)).json()["status"] == "pending"
             if scope == "next":
                 assert (await client.post(url)).json()["status"] == "pending"
-                assert (await client.get(f"{endpoint}/delivery")).json()[
+                assert (await read_receipt(client, chat.id, "delivery"))[
                     "status"
                 ] == "paused"
             assert sessions.active_run(chat.id).run_id == current["run_id"]
@@ -533,12 +547,16 @@ async def test_stop_preserves_queued_input_until_user_action(
 
         assert executed == expected
         assert (
-            await client.post(f"{endpoint}/{remaining}/resume")
+            await client.post(
+                f"/console/chat/queue/{chat.id}/resume?input_id={remaining}",
+            )
         ).status_code == 200
         assert await sessions.wait_all_done(2)
         assert executed == [*expected, remaining, "returns"]
         assert (
-            await client.post(f"{endpoint}/warranty/resume")
+            await client.post(
+                f"/console/chat/queue/{chat.id}/resume?input_id=warranty",
+            )
         ).status_code == 409
 
 
@@ -565,7 +583,6 @@ async def test_paused_inputs_follow_the_chat_to_a_replacement_workspace(
         workspace,
         chat,
     ):
-        endpoint = f"/console/chat/input/{chat.id}"
         queued = ["warranty", "delivery"]
         await submit(client, chat.id, "compare prices", "current")
         await entered.wait()
@@ -606,13 +623,13 @@ async def test_paused_inputs_follow_the_chat_to_a_replacement_workspace(
 
         try:
             for text in queued:
-                receipt = (await client.get(f"{endpoint}/{text}")).json()
+                receipt = await read_receipt(client, chat.id, text)
                 assert receipt["status"] == "paused"
                 assert receipt["input_id"] == expected[text]["input_id"]
                 assert receipt["sequence"] == expected[text]["sequence"]
             assert resumed == []
             response = await client.post(
-                f"{endpoint}/warranty/resume?scope=queue",
+                f"/console/chat/queue/{chat.id}/resume?input_id=warranty&scope=queue",
             )
             assert response.status_code == 200
             assert await replacement.sessions.wait_all_done(2)
@@ -704,7 +721,6 @@ async def test_pause_parks_waiting_inputs_without_stopping_the_current_reply(
     ):
         queue = f"/console/chat/queue/{chat.id}"
         pause = f"{queue}/pause"
-        inputs = f"/console/chat/input/{chat.id}"
         sessions = workspace.sessions
         assert (await client.post(pause)).json() == []
         await submit(client, chat.id, "compare", "first")
@@ -759,8 +775,8 @@ async def test_pause_parks_waiting_inputs_without_stopping_the_current_reply(
         assert rows[0]["status"] == "pending"
         assert (await client.post(pause)).json() == [input_id, "delivery"]
         async with reasoning_boundary(run):
-            pinned = await client.get(f"{inputs}/pinned")
-            assert pinned.json()["status"] == "claimed"
+            pinned = await read_receipt(client, chat.id, "pinned")
+            assert pinned["status"] == "claimed"
             assert sessions.active_run(chat.id) is run and not run.stopping
             assert (
                 await client.post(
@@ -860,7 +876,7 @@ async def test_pausing_one_chat_does_not_delay_another_chats_followup(
         assert set(executed[:-1]) == {"start A", "start B"}
         assert executed[-1:] == ["follow up B"]
         resumed = await client.post(
-            f"/console/chat/input/{first.id}/same-id/resume",
+            f"/console/chat/queue/{first.id}/resume?input_id=same-id",
         )
         assert resumed.status_code == 200
         assert await workspace.sessions.wait_all_done(2)
@@ -932,7 +948,7 @@ async def test_withdraw_before_model_read_and_retry_after_run_ends(
                 await client.post(f"/console/chat/queue/{chat.id}/pause")
             ).json() == []
             assert (
-                await client.delete(f"{endpoint}/correction")
+                await client.delete(f"{endpoint}?input_id=correction")
             ).status_code == 409
             receipts = await client.post(
                 f"/console/chat/queue/{chat.id}/receipts",
@@ -954,10 +970,10 @@ async def test_withdraw_before_model_read_and_retry_after_run_ends(
             assert not run.stopping
         await run.inbox.close()
         # The HTTP reader may poll while this reply is still closing.
-        assert (await client.get(f"{endpoint}/correction")).json()[
+        assert (await read_receipt(client, chat.id, "correction"))[
             "status"
         ] == "pending"
-        assert (await client.get(f"{endpoint}/targeted")).json()[
+        assert (await read_receipt(client, chat.id, "targeted"))[
             "status"
         ] == "pending"
         assert executed == ["compare"]
@@ -969,27 +985,27 @@ async def test_withdraw_before_model_read_and_retry_after_run_ends(
         assert [r["input_id"] for r in (await client.get(queue)).json()] == [
             "tax",
         ]
-        tax = (await client.get(f"{endpoint}/tax")).json()
+        tax = await read_receipt(client, chat.id, "tax")
         assert tax["disposition"] == "followup_queued"
         assert tax["status"] == "pending" and tax["run_id"] is None
         inbox = sessions.active_run(chat.id).inbox
         assert inbox.has_follow_up()
-        withdrawn = await client.delete(f"{endpoint}/tax")
+        withdrawn = await client.delete(f"{endpoint}?input_id=tax")
         assert withdrawn.json()["status"] == "withdrawn"
         assert not inbox.has_follow_up()
         finish.set()
         assert await sessions.wait_all_done(2)
 
-        settled = (await client.get(f"{endpoint}/correction")).json()
+        settled = await read_receipt(client, chat.id, "correction")
         assert (
             settled["status"],
             settled["disposition"],
         ) == ("completed", "followup_queued")
         assert settled["run_id"] and settled["run_id"] != run_id
-        assert (
-            await client.get(endpoint, params={"input_id": withdrawn_id})
-        ).json()["status"] == "withdrawn"
-        targeted = (await client.get(f"{endpoint}/targeted")).json()
+        assert (await read_receipt(client, chat.id, withdrawn_id))[
+            "status"
+        ] == "withdrawn"
+        targeted = await read_receipt(client, chat.id, "targeted")
         assert (targeted["status"], targeted["run_id"]) == (
             "unconsumed",
             run_id,
@@ -1051,10 +1067,11 @@ async def test_send_now_reserves_the_selected_waiting_input(
         workspace,
         chat,
     ):
-        endpoint = f"/console/chat/input/{chat.id}"
         original = await submit(client, chat.id, "price", "price")
         await entered.wait()
-        previous_stream = await workspace.sessions.attach(chat.id)
+        prefix, previous_stream = await workspace.sessions.attach_materialized(
+            chat.id,
+        )
         await submit(client, chat.id, "warranty", "warranty")
         receipt = await submit(
             client,
@@ -1065,10 +1082,14 @@ async def test_send_now_reserves_the_selected_waiting_input(
             expected_run_id=original["run_id"] if intent == "steer" else None,
         )
         assert receipt["status"] == "pending"
-        url = f"{endpoint}/delivery/resume?scope=input"
+        url = f"/console/chat/queue/{chat.id}/resume?input_id=delivery&scope=input"
         stale = await client.post(
             url,
-            params={"scope": "input", "expected_run_id": "previous"},
+            params={
+                "input_id": "delivery",
+                "scope": "input",
+                "expected_run_id": "previous",
+            },
         )
         assert stale.status_code == 412
         assert (
@@ -1084,7 +1105,9 @@ async def test_send_now_reserves_the_selected_waiting_input(
         accepted = first.result().json()
         assert accepted["disposition"] == "started"
         assert accepted["run_id"] != original["run_id"]
-        previous_events = [event async for event in previous_stream.events()]
+        previous_events = [
+            event async for event in previous_stream.events(prefix)
+        ]
         assert previous_events[0] == partial
         assert json.loads(previous_events[-1].removeprefix("data: ")) == {
             "object": "response",
@@ -1093,19 +1116,21 @@ async def test_send_now_reserves_the_selected_waiting_input(
         }
         await selected_started.wait()
         assert executed == ["price", "delivery"]
-        assert (await client.get(f"{endpoint}/warranty")).json()[
+        assert (await read_receipt(client, chat.id, "warranty"))[
             "status"
         ] == "paused"
         release.set()
         assert await workspace.sessions.wait_all_done(2)
-        assert (await client.get(f"{endpoint}/delivery")).json()[
+        assert (await read_receipt(client, chat.id, "delivery"))[
             "status"
         ] == "completed"
         assert (await client.post(url)).json() == (
-            await client.get(f"{endpoint}/delivery")
-        ).json()
+            await read_receipt(client, chat.id, "delivery")
+        )
         assert (
-            await client.post(f"{endpoint}/warranty/resume")
+            await client.post(
+                f"/console/chat/queue/{chat.id}/resume?input_id=warranty",
+            )
         ).status_code == 200
         assert await workspace.sessions.wait_all_done(2)
         assert executed == ["price", "delivery", "warranty"]
@@ -1146,8 +1171,9 @@ async def test_second_send_now_joins_the_selected_run(
 
         async def select(key):
             response = await client.post(
-                f"/console/chat/input/{chat.id}/{key}/resume",
+                f"/console/chat/queue/{chat.id}/resume",
                 params={
+                    "input_id": key,
                     "scope": "input",
                     "expected_run_id": expected,
                 },
@@ -1225,7 +1251,7 @@ async def test_send_now_keeps_ownership_when_the_old_run_finishes_during_stop(
         await submit(client, chat.id, "old", "old")
         await old_entered.wait()
         old_run = sessions.active_run(chat.id)
-        old_stream = await sessions.attach(chat.id)
+        prefix, old_stream = await sessions.attach_materialized(chat.id)
         await submit(
             client,
             chat.id,
@@ -1233,7 +1259,7 @@ async def test_send_now_keeps_ownership_when_the_old_run_finishes_during_stop(
             "selected",
             intent="follow_up",
         )
-        url = f"/console/chat/input/{chat.id}/selected/resume?scope=input"
+        url = f"/console/chat/queue/{chat.id}/resume?input_id=selected&scope=input"
         async with asyncio.TaskGroup() as group:
             sending = group.create_task(client.post(url))
             try:
@@ -1269,7 +1295,7 @@ async def test_send_now_keeps_ownership_when_the_old_run_finishes_during_stop(
         assert tool_cancellations == [chat.session_id]
         old_events = [
             json.loads(event.removeprefix("data: "))
-            async for event in old_stream.events()
+            async for event in old_stream.events(prefix)
         ]
         assert [event["text"] for event in old_events if "text" in event] == [
             "partial answer",
@@ -1347,12 +1373,13 @@ async def test_send_now_keeps_new_input_out_of_model_if_tool_stop_fails(
         await submit(client, chat.id, "old", "old")
         await entered.wait()
         await submit(client, chat.id, "next", "next", intent="follow_up")
-        endpoint = f"/console/chat/input/{chat.id}/next"
-        response = await client.post(f"{endpoint}/resume?scope=input")
+        response = await client.post(
+            f"/console/chat/queue/{chat.id}/resume?input_id=next&scope=input",
+        )
         assert response.status_code == 200
         assert response.json()["reason"] == "previous_stop_failed"
         assert await workspace.sessions.wait_all_done(2)
-        receipt = (await client.get(endpoint)).json()
+        receipt = await read_receipt(client, chat.id, "next")
         assert receipt["status"] == "failed"
         assert receipt["reason"] == "previous_stop_failed"
         assert executed == ["old"]
@@ -1384,7 +1411,7 @@ async def test_console_receives_authored_steering_while_the_run_is_active(
         async with reasoning_boundary(run) as commit:
             assert live.empty()
             response = await client.post(
-                f"/console/chat/input/{chat.id}/correction/resume?scope=input",
+                f"/console/chat/queue/{chat.id}/resume?input_id=correction&scope=input",
             )
             assert response.status_code == 200
             assert response.json()["status"] == "claimed"
@@ -1406,8 +1433,12 @@ async def test_console_receives_authored_steering_while_the_run_is_active(
         await run.events.publish_native(message)
         event = json.loads((await live.get()).removeprefix("data: "))
         assert event["object"] == "message" and event["id"] == message.id
-        replay = await workspace.sessions.attach(chat.id)
-        assert json.loads((await replay.get()).removeprefix("data: ")) == event
+        prefix, replay = await workspace.sessions.attach_materialized(chat.id)
+        reader = replay.events(prefix)
+        assert (
+            json.loads((await anext(reader)).removeprefix("data: ")) == event
+        )
+        await reader.aclose()
         release.set()
         assert await workspace.sessions.wait_all_done(2)
 
@@ -1423,7 +1454,7 @@ async def recorded_console_chat(tmp_path, monkeypatch, initial_id="first"):
             await gate.wait()
             yield DONE
         finally:
-            await request._run_inbox.close("turn_finished")
+            await request._run_inbox.close()
 
     store = TranscriptCatalog(tmp_path)
     try:
@@ -1442,14 +1473,6 @@ async def recorded_console_chat(tmp_path, monkeypatch, initial_id="first"):
         store.close()
 
 
-def exact_input(control, input_id, text):
-    return {
-        "turn_id": control.turn_id,
-        "client_message_id": input_id,
-        "content": [{"type": "text", "text": text}],
-    }
-
-
 async def test_chat_deleted_during_receipt_lookup_cannot_restart(
     tmp_path,
     monkeypatch,
@@ -1466,7 +1489,7 @@ async def test_chat_deleted_during_receipt_lookup_cannot_restart(
         from qwenpaw.app.sessions import registry
 
         workspace.transcript_store = SimpleNamespace(
-            find_steer=lambda **kwargs: None,
+            has_applied_input=lambda **kwargs: False,
         )
 
         async def lookup_during_delete(find, **kwargs):
@@ -1519,11 +1542,9 @@ async def test_applied_input_cannot_enter_another_turn_after_restart(
         assert [m.content[0].text for m in applied] == ["run tests"]
 
 
-@pytest.mark.parametrize("exact_first", [True, False])
-async def test_both_console_protocols_keep_batch_and_retry_ids_distinct(
+async def test_console_batch_and_targeted_input_keep_distinct_retry_ids(
     tmp_path,
     monkeypatch,
-    exact_first,
 ):
     async with recorded_console_chat(tmp_path, monkeypatch) as (
         client,
@@ -1548,30 +1569,13 @@ async def test_both_console_protocols_keep_batch_and_retry_ids_distinct(
         assert batch.json()["disposition"] == "steer_accepted"
         retry = await client.post("/console/chat/input", json=body)
         assert retry.json() == batch.json()
-        url = f"/chats/{chat.id}/steer"
         text = "keep the public API"
-        exact = exact_input(control, "batch:1", text)
-        if exact_first:
-            stored = await client.post(url, json=exact)
-        ordinary = await submit(client, chat.id, text, "batch:1")
-        if not exact_first:
-            conflict = await client.post(
-                url,
-                json=exact_input(control, "batch:1", "different"),
-            )
-            assert conflict.status_code == 409
-            stored = await client.post(url, json=exact)
-        assert ordinary["disposition"] == "steer_accepted"
-        assert stored.status_code == 200, stored.text
-        assert stored.json()["status"] == "accepted"
-        if exact_first:
-            # The legacy submission can only be consumed in this turn.
-            send_now = await client.post(
-                f"/console/chat/input/{chat.id}/batch:1/resume?scope=input",
-            )
-            assert send_now.status_code == 409
-            assert send_now.json()["detail"] == "input_requires_original_turn"
-            assert not workspace.sessions.active_run(chat.id).stopping
+        target = {"intent": "steer", "expected_run_id": batch.json()["run_id"]}
+        exact = await submit(client, chat.id, text, "batch:1", **target)
+        assert exact["disposition"] == "steer_accepted"
+        with pytest.raises(HTTPStatusError) as conflict:
+            await submit(client, chat.id, text, "batch:1")
+        assert conflict.value.response.status_code == 409
         applied = await consume_steer_events(control)
         assert [m.content[0].text for m in applied] == [
             "edit login",
@@ -1584,7 +1588,7 @@ async def test_both_console_protocols_keep_batch_and_retry_ids_distinct(
         ]
         expected_ids = [m.id for m in applied]
         assert len(set(expected_ids)) == 3
-        assert expected_ids[-1] == stored.json()["user_message_id"]
+        assert applied[-1].metadata["input_id"] == "batch:1"
         saved = control.agent.state.context[-1]
         records = authored_corrections(saved.metadata)
         assert [records[b.id]["id"] for b in saved.content] == expected_ids
@@ -1594,140 +1598,9 @@ async def test_both_console_protocols_keep_batch_and_retry_ids_distinct(
             channel=chat.channel,
         )
         assert [m.id for m in page.messages[-3:]] == expected_ids
-        receipts = await control.recorder.steer_io("list_steers")
-        assert sorted(
-            (r["client_message_id"], r["status"]) for r in receipts
-        ) == [
-            ("batch", "applied"),
-            ("batch:1", "applied"),
-        ]
         gate.set()
         assert await workspace.sessions.wait_all_done(2)
-        settled = await client.post(url, json=exact)
-        assert settled.json()["status"] == "applied"
-        assert settled.json()["user_message_id"] == expected_ids[-1]
-
-
-@asynccontextmanager
-async def pending_exact_write(client, chat, control, monkeypatch):
-    """Hold acceptance until a concurrent Console request reaches admission."""
-    entered, release = asyncio.Event(), asyncio.Event()
-    steer_io = control.recorder.steer_io
-
-    async def write(method, **kwargs):
-        if method == "accept_steer":
-            entered.set()
-            await release.wait()
-        return await steer_io(method, **kwargs)
-
-    monkeypatch.setattr(control.recorder, "steer_io", write)
-    exact = asyncio.create_task(
-        client.post(
-            f"/chats/{chat.id}/steer",
-            json=exact_input(control, "same", "correction"),
-        ),
-    )
-    try:
-        await asyncio.wait_for(entered.wait(), 1)
-        yield exact, release
-    finally:
-        release.set()
-        await asyncio.wait_for(exact, 1)
-
-
-async def test_concurrent_input_survives_rejected_durable_admission(
-    tmp_path,
-    monkeypatch,
-):
-    async with recorded_console_chat(tmp_path, monkeypatch) as (
-        client,
-        workspace,
-        chat,
-        control,
-        _,
-    ):
-        for index in range(10):
-            await control.recorder.steer_io(
-                "accept_steer",
-                client_message_id=f"existing-{index}",
-                content=[{"type": "text", "text": "waiting"}],
-            )
-        async with pending_exact_write(client, chat, control, monkeypatch) as (
-            exact,
-            release,
-        ):
-            at_admission = asyncio.Event()
-            admit = workspace.sessions.admit
-
-            async def observe(work, *args, **kwargs):
-                if work.envelope.input_id == "same":
-                    at_admission.set()
-                return await admit(work, *args, **kwargs)
-
-            monkeypatch.setattr(workspace.sessions, "admit", observe)
-            retry = asyncio.create_task(
-                submit(client, chat.id, "correction", "same"),
-            )
-            try:
-                await asyncio.wait_for(at_admission.wait(), 1)
-                other = await submit(client, chat.id, "independent", "other")
-                assert other["disposition"] == "steer_accepted"
-            finally:
-                release.set()
-                ordinary = await asyncio.wait_for(retry, 1)
-        rejected = await exact
-        assert (
-            rejected.status_code == 409
-            and rejected.json()["detail"] == "capacity_exceeded"
-        )
-        assert ordinary["disposition"] == "steer_accepted"
-        tracked = await client.get(f"/console/chat/input/{chat.id}/same")
-        assert (
-            tracked.status_code == 200
-            and tracked.json()["status"] == "pending"
-        )
-        applied = await consume_steer_events(control)
-        assert sorted(m.content[0].text for m in applied) == [
-            "correction",
-            "independent",
-        ]
-
-
-@pytest.mark.parametrize(
-    "action,status",
-    [("pause", "paused"), ("withdraw", "withdrawn")],
-)
-async def test_durable_retry_observes_concurrent_queue_action(
-    tmp_path,
-    monkeypatch,
-    action,
-    status,
-):
-    async with recorded_console_chat(tmp_path, monkeypatch) as (
-        client,
-        _,
-        chat,
-        control,
-        _,
-    ):
-        await submit(client, chat.id, "correction", "same")
-        async with pending_exact_write(client, chat, control, monkeypatch) as (
-            exact,
-            _,
-        ):
-            if action == "pause":
-                assert (
-                    await client.post(f"/console/chat/queue/{chat.id}/pause")
-                ).json() == ["same"]
-            else:
-                withdrawn = await client.delete(
-                    f"/console/chat/input/{chat.id}/same",
-                )
-                assert withdrawn.json()["status"] == status
-        response = await exact
-        assert response.status_code == 200
-        assert response.json()["status"] == "failed"
-        assert response.json()["reason"] == status
-        stored = await control.recorder.steer_io("list_steers")
-        assert stored == [response.json()]
-        assert not await consume_steer_events(control)
+        settled = await submit(client, chat.id, text, "batch:1", **target)
+        assert settled["status"] == "applied"
+        assert settled["run_id"] == exact["run_id"]
+        assert workspace.sessions.active_run(chat.id) is None

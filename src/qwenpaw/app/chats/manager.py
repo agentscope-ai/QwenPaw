@@ -556,37 +556,6 @@ class ChatManager:  # pylint: disable=too-many-public-methods
             await self._repo.upsert_chat(updated)
             return updated
 
-    async def record_notice(self, chat_id, envelope, retention=None):
-        """Record authorized context. Retain all batches unless given a limit."""
-        from ...runtime.session_input import SessionInput
-
-        async with self._lock:
-            existing = await self._repo.get_chat(chat_id)
-            if existing is None:
-                return "unknown_session"
-            records = list(existing.meta.get("session_notices", ()))
-            keys = set(envelope.delivery_keys)
-            for row in records:
-                recorded = SessionInput.model_validate(row)
-                old_keys = set(recorded.delivery_keys)
-                if keys <= old_keys:
-                    return recorded
-                if keys & old_keys:
-                    return "overlapping_batch"
-            records.append(envelope.model_dump(mode="json"))
-            if retention is not None:
-                records = records[max(0, len(records) - retention) :]
-            updated = existing.model_copy(
-                update={
-                    "meta": {
-                        **existing.meta,
-                        "session_notices": records,
-                    },
-                },
-            )
-            await self._repo.upsert_chat(updated)
-            return envelope
-
     async def set_project_dir(
         self,
         chat_id: str,

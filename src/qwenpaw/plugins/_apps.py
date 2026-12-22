@@ -430,7 +430,6 @@ class Services:  # pylint: disable=protected-access
                 "status",
                 "reason",
                 "disposition",
-                "guarantee",
             },
         )
 

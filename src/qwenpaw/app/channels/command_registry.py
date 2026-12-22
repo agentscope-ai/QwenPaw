@@ -57,7 +57,6 @@ def _queue_number(arg: str) -> int | None:
     if len(value) > 18 or not value.isascii():
         return None
     if value.isdigit():
-        # A delayed legacy command such as #1000 must never select #A1.
         number = int(value)
         return number if 1 <= number <= _NUMERIC_LIMIT else None
     match = re.fullmatch(r"([A-Z]+)([1-9][0-9]?)", value.upper())

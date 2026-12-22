@@ -142,18 +142,14 @@ class RunRequest:
     stop_user: str | None = None
     # App tasks can receive data without opening an authored control surface.
     notices_only: bool = False
-    # Saving a notice requires a stronger grant than request-only access.
-    save_notice: bool = False
     # A background notification yields the chat to an incoming user turn.
     preemptible: bool = False
 
     @property
     def passive(self) -> bool:
-        """A notice with no execution mandate can only join a model step."""
-        return (
-            self.stream is None
-            and self.envelope is not None
-            and isinstance(self.envelope.payload, ExternalNotice)
+        return self.envelope is not None and isinstance(
+            self.envelope.payload,
+            ExternalNotice,
         )
 
     @property
@@ -195,6 +191,7 @@ class RunRequest:
                     and original.route.scope == incoming.route.scope
                 )
             )
+            # Queue controls do not submit work or change its approval level.
             and (
                 work.stream is None
                 or self.approval_override == work.approval_override
@@ -366,25 +363,20 @@ class AgentRun:
         return None
 
     def offer_notice(self, work):
-        """Offer authorized data only to the addressed workspace and reply scope."""
-        target = work.envelope
-        current = self.request.envelope
+        """Only a live inbox in the owning workspace can receive context."""
         if (
             self.stopping
             or not self.inbox
             or self.inbox.closed
             or self.request.owner is not work.owner
-            or current is None
+            or self.request.envelope is None
         ):
             return False
-        if not target.route.matches(current.route):
-            return False
         self.inbox.offer_notice(
-            target,
+            work.envelope,
             work.receipt,
             self.run_id,
             work.reauthorize,
-            work.save_notice,
         )
         return True
 
@@ -580,8 +572,6 @@ class SessionRuntime:
                     and successor.accepts_control_from(work)
                 )
             ):
-                if work.stream is None:
-                    return "input_requires_original_turn"
                 if (
                     successor
                     and len(self.pending) + len(self.paused)
@@ -717,12 +707,7 @@ class SessionRuntime:
         settled = []
         waiting = deque()
         for entry in self.pending:
-            if entry.receipt.awaiting_execution or (
-                entry.passive
-                and self.active
-                and self.active.inbox
-                and self.active.inbox.retains_notice(entry.receipt)
-            ):
+            if entry.receipt.awaiting_execution:
                 waiting.append(entry)
             else:
                 self._release_pending(entry)

@@ -145,7 +145,6 @@ class Envelope:
 
         self._steer_events: dict[str, list[schemas.Message]] = {}
         self.input_anchor: str | None = None
-        self.steer_scope = ""
         self._seq_counter = 0
 
         self._error_text: str | None = None
@@ -190,8 +189,6 @@ class Envelope:
             obj._segment = self._completed_message._segment
         if isinstance(obj, schemas.Message) and self.input_anchor:
             metadata = dict(obj.metadata or {})
-            if self.steer_scope:
-                metadata["steer_scope"] = self.steer_scope
             if obj.role != schemas.Role.USER:
                 metadata.setdefault("after_user_message_id", self.input_anchor)
             obj.metadata = metadata
@@ -252,7 +249,7 @@ class Envelope:
             async for item in self._finalize_text_message():
                 yield item
 
-    def prepare_steer(self, message, client_id, sequence):
+    def prepare_steer(self, message, client_id):
         """Reserve the normal stream position for the original authored input."""
         return self._tag_seq(
             message.model_copy(
@@ -265,18 +262,15 @@ class Envelope:
                         **(message.metadata or {}),
                         "input_kind": "steer",
                         "client_message_id": client_id,
-                        "append_seq": sequence,
                     },
                 },
             ),
         )
 
-    def bind_turn(self, turn_id: str, anchor: str, scope: str) -> None:
+    def bind_turn(self, turn_id: str, anchor: str) -> None:
         self.input_anchor = anchor
-        self.steer_scope = scope
         self._response.metadata = {
             "turn_id": turn_id,
-            "steer_scope": scope,
             "initial_user_message_id": anchor,
         }
 

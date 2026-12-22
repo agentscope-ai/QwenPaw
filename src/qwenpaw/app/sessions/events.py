@@ -98,37 +98,25 @@ class RunEventStream:
         self.reader_ready = asyncio.Event()
         self.closed = False
 
-    def _attach(self, queue):
+    def subscribe(self):
+        """Subscribe to live output. Reconnecting readers also need a prefix."""
+        queue = Subscription(self)
         if self.closed:
             queue.put_nowait(None)
         else:
             self.queues.add(queue)
-
-    def subscribe(self, replay_end=False):
-        queue = Subscription(self)
-        if self.replay.requires_resync:
-            queue.resync(self.replay.recovery_unavailable)
-            return queue
-        try:
-            for event in self.replay.replay():
-                queue.put_nowait(event)
-            if replay_end:
-                queue.put_nowait(REPLAY_END_SSE)
-            self._attach(queue)
-        except asyncio.QueueFull:
-            queue.resync()
         return queue
 
     async def attach_materialized(self):
         """Capture the prefix and subscribe before yielding to a producer."""
-        queue = Subscription(self)
         if self.replay.requires_resync:
+            queue = Subscription(self)
             queue.resync(self.replay.recovery_unavailable)
             return [], queue
         durable = self.replay.capture()
         prefix = [] if durable is not None else list(self.replay.replay())
         materialized = self.replay.is_materialized
-        self._attach(queue)
+        queue = self.subscribe()
         try:
             if durable is not None:
                 return durable, queue

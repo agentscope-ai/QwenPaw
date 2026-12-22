@@ -6,7 +6,6 @@ import base64
 import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from pathlib import Path
 
 import httpx
 import pytest
@@ -19,7 +18,6 @@ from qwenpaw.plugins.testing import PluginTestHost
 from qwenpaw.plugins.tools import ToolResult
 from qwenpaw.runtime.session_input import (
     ExternalNotice,
-    InputRoute,
     InputSource,
     SessionInput,
 )
@@ -198,7 +196,10 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
                 )
                 first = await handoffs.get()
                 await first_tool_entered.wait()
-                subscription = await workspace.sessions.attach(
+                (
+                    prefix,
+                    subscription,
+                ) = await workspace.sessions.attach_materialized(
                     first.session_id,
                 )
                 # Some channels deliver an upload before its caption.
@@ -257,7 +258,7 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
                 release_second.set()
             stream = [
                 json.loads(event.removeprefix("data: "))
-                async for event in subscription.events()
+                async for event in subscription.events(prefix)
             ]
             streamed_inputs = [
                 event["content"]
@@ -337,17 +338,6 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
                 "different-thread",
                 "fresh-message",
             ]
-            stored = workspace.transcript_store.list_steers(
-                session_id=last.session_id,
-                user_id=last.user_id,
-                channel=CHANNEL,
-                turn_id=authored[1].metadata["qwenpaw_transcript_position"][
-                    "turn_id"
-                ],
-            )
-            # Replay shows the frozen image. The receipt keeps its submitted reference.
-            assert stored[0]["user_message_id"] == authored[1].id
-            assert stored[0]["content"][0]["image_url"] == image_path.as_uri()
             assert authored[1].content[0].image_url == image_url
             assert [m.metadata["sender_id"] for m in authored[1:3]] == [
                 "allowed-name",
@@ -518,14 +508,11 @@ async def test_app_inject_at_natural_steps(tmp_path):
             history = str(store.get_page(**identity).messages)
             assert "build-green" in state and "build-green" not in history
             assert "CI checkpoint" in state and "CI checkpoint" not in history
-            assert (await inject("revoked"))["status"] == "pending"
-            workspace.sessions.notice_policy = lambda *_: None
-            assert (await inject("vetoed"))["reason"] == "unauthorized_source"
-            await ask()
-            workspace.sessions.notice_policy = None
-            assert (await inject("revoked"))[
+            await workspace.chat_manager.archive_chat(chat_id)
+            assert (await inject("archived"))[
                 "reason"
-            ] == "authorization_changed"
+            ] == "unauthorized_source"
+            await workspace.chat_manager.unarchive_chat(chat_id)
             assert (await inject("old-plugin"))["status"] == "pending"
             assert (await host.reload("ci")).ok
             cancelled = await inject("old-plugin")
@@ -534,18 +521,15 @@ async def test_app_inject_at_natural_steps(tmp_path):
             assert (await inject("new-plugin"))["status"] == "pending"
             await ask()
             calls = plugin.storage.read_json("requests.json")
-            assert len(calls) == 6
+            assert len(calls) == 5
             last = calls[-1]
             assert "new-plugin" in str(last)
-            assert "revoked" not in str(last) and "old-plugin" not in str(last)
+            assert "archived" not in str(last) and "old-plugin" not in str(
+                last,
+            )
 
 
 async def deliver_report(workspace, chat_id):
-    workspace.sessions.notice_policy = lambda event, view: (
-        "inject_context"
-        if event.source.actor == "investigator" and view.chat.id == chat_id
-        else None
-    )
     source = InputSource(
         channel="host",
         actor="investigator",
@@ -559,7 +543,10 @@ async def deliver_report(workspace, chat_id):
         ExternalNotice(topic="report", data="sales-ready"),
     )
     report.correlation_id = "case-1"
-    return await workspace.deliver(report)
+    return await workspace.deliver(
+        report,
+        context_grant=lambda chat: chat.id == chat_id,
+    )
 
 
 async def test_context_batch_survives_provider_failure_without_redelivery(
@@ -578,7 +565,6 @@ async def test_context_batch_survives_provider_failure_without_redelivery(
             "group",
             CHANNEL,
         )
-        workspace.sessions.notice_policy = lambda *_: "inject_context"
         notices = [
             SessionInput.for_notice(
                 chat.id,
@@ -593,7 +579,10 @@ async def test_context_batch_survives_provider_failure_without_redelivery(
             )
             for i in range(3)
         ]
-        receipts = [await workspace.deliver(n) for n in notices]
+        receipts = [
+            await workspace.deliver(n, context_grant=lambda _: True)
+            for n in notices
+        ]
 
         async def ask(event):
             await host.receive_channel(CHANNEL, incoming("check", event))
@@ -608,7 +597,13 @@ async def test_context_batch_survives_provider_failure_without_redelivery(
                 "applied",
                 "pending",
             ]
-            assert await workspace.deliver(notices[0]) is receipts[0]
+            assert (
+                await workspace.deliver(
+                    notices[0],
+                    context_grant=lambda _: True,
+                )
+                is receipts[0]
+            )
             await ask("retry")
             assert receipts[2].status == "applied"
             failed, retry = plugin.storage.read_json("requests.json")
@@ -626,7 +621,7 @@ async def test_passive_notices_wait_for_authorized_model_steps(
 ):
     from qwenpaw.app.sessions.runtime import SessionRuntime
 
-    monkeypatch.setattr(SessionRuntime, "max_pending", 5)
+    monkeypatch.setattr(SessionRuntime, "max_pending", 3)
     tool_entered, release_tool = asyncio.Event(), asyncio.Event()
     final_sample, release_sample = asyncio.Event(), asyncio.Event()
     reply_finished, release_run = asyncio.Event(), asyncio.Event()
@@ -660,12 +655,6 @@ async def test_passive_notices_wait_for_authorized_model_steps(
         )
         revoked, unavailable = set(), set()
 
-        def policy(notice, view):
-            if notice.input_id in unavailable:
-                raise RuntimeError("Policy store unavailable")
-            return None if notice.input_id in revoked else "inject"
-
-        workspace.sessions.notice_policy = policy
         finish = workspace.chat_manager.mark_chat_finished
 
         async def finish_chat(chat_id, when):
@@ -681,6 +670,11 @@ async def test_passive_notices_wait_for_authorized_model_steps(
         )
 
         async def notify(value, expected_run_id=None):
+            def authorized(current):
+                if value in unavailable:
+                    raise RuntimeError("Grant unavailable")
+                return current.id == chat.id and value not in revoked
+
             return await workspace.deliver(
                 SessionInput(
                     session_id=chat.id,
@@ -692,24 +686,24 @@ async def test_passive_notices_wait_for_authorized_model_steps(
                         conversation="sensors",
                         event_ids=(value,),
                     ),
-                    route=InputRoute(fields={"thread_id": "orders"}),
                     payload=ExternalNotice(
                         topic="availability",
                         data={"reading": value},
                     ),
                 ),
+                context_grant=authorized,
             )
 
-        async def ask(text, thread="orders"):
+        async def ask(text):
             request = channel.build_agent_request_from_native(
-                replace(incoming(text, text), thread_id=thread),
+                incoming(text, text),
             )
             envelope = channel._session_input(
                 chat.id,
                 request,
                 channel.session_source(),
             )
-            return await workspace.deliver(envelope)
+            return await workspace.deliver(envelope, native_request=request)
 
         async with asyncio.timeout(15):
             try:
@@ -717,21 +711,17 @@ async def test_passive_notices_wait_for_authorized_model_steps(
                 assert idle.status == "pending"
                 assert (await notify("IDLE_READING")).input_id == idle.input_id
                 assert workspace.sessions.active_run(chat.id) is None
-                expires = await notify("REVOKED_AFTER_FIRST_READ")
-
                 first = await ask("check orders")
                 await tool_entered.wait()
-                assert expires.status == "applied"
                 active_run = workspace.sessions.active_run(chat.id)
-                assert "IDLE_READING" not in str(
+                assert "IDLE_READING" in str(
                     active_run.inbox.agent.state_dict(),
                 )
-                revoked.add(expires.input_id)
                 active = await notify("ACTIVE_READING")
                 denied = await notify("REVOKED_READING")
-                revoked.add(denied.input_id)
+                revoked.add("REVOKED_READING")
                 unchecked = await notify("UNCHECKED_READING")
-                unavailable.add(unchecked.input_id)
+                unavailable.add("UNCHECKED_READING")
                 assert (await notify("OVER_BUDGET")).reason == "inbox_full"
                 assert idle.status == "applied" and active.status == "pending"
                 release_tool.set()
@@ -773,14 +763,11 @@ async def test_passive_notices_wait_for_authorized_model_steps(
                 "failed",
                 "pending",
             )
-            await ask("unrelated question", "other")
-            assert await workspace.sessions.wait_all_done(5)
-            assert late.status == "pending"
             await ask("check orders again")
             assert await workspace.sessions.wait_all_done(5)
             assert late.status == "applied"
 
-        before, after, unrelated, next_run = plugin.storage.read_json(
+        before, after, next_run = plugin.storage.read_json(
             "requests.json",
             [],
         )
@@ -799,18 +786,13 @@ async def test_passive_notices_wait_for_authorized_model_steps(
             )
         assert "ACTIVE_READING" not in str(before)
         assert "IDLE_READING" in str(after)
-        assert "REVOKED_AFTER_FIRST_READ" in str(before)
-        assert "REVOKED_AFTER_FIRST_READ" not in str(
-            [after, unrelated, next_run],
-        )
-        assert "IDLE_READING" not in str(unrelated)
-        assert "ACTIVE_READING" not in str(unrelated)
-        assert "LATE_READING" not in str([before, after, unrelated])
+        assert "LATE_READING" not in str([before, after])
+        assert denied.reason == "authorization_changed"
         assert "REVOKED_READING" not in str(
-            [before, after, unrelated, next_run],
+            [before, after, next_run],
         )
         assert "UNCHECKED_READING" not in str(
-            [before, after, unrelated, next_run],
+            [before, after, next_run],
         )
         assert "FINAL_SAMPLE_READING" not in str(next_run)
         assert "sales table" in dict(after["results"])["sales"]
@@ -823,7 +805,7 @@ async def test_passive_notices_wait_for_authorized_model_steps(
         )
         assert [
             m.content[0].text for m in history.messages if m.role == "user"
-        ] == ["check orders", "unrelated question", "check orders again"]
+        ] == ["check orders", "check orders again"]
         turn_id = history.messages[0].metadata["qwenpaw_transcript_position"][
             "turn_id"
         ]
@@ -845,7 +827,8 @@ async def test_passive_notices_wait_for_authorized_model_steps(
             assert "check orders" in str(snapshot.state)
             assert "check orders" in str(transcript.messages)
             for reading in ("IDLE_READING", "ACTIVE_READING", "LATE_READING"):
-                assert reading not in str(snapshot.state)
+                expected = conversation == chat or reading != "LATE_READING"
+                assert (reading in str(snapshot.state)) is expected
                 assert reading not in str(transcript.messages)
 
 
@@ -1160,7 +1143,7 @@ async def test_native_waiting_inputs_keep_their_own_identity(
     scope,
     monkeypatch,
 ):
-    from qwenpaw.app.channels import input_capacity
+    from qwenpaw.app.channels import command_registry, input_capacity
 
     monkeypatch.setattr(input_capacity, "MAX_WAITING", 2)
     budget = input_capacity.InputBudget(4, input_capacity.MAX_INPUT_BYTES)
@@ -1177,11 +1160,8 @@ async def test_native_waiting_inputs_keep_their_own_identity(
         plugin.choose_output = answer
         if action == "promote":
             # Keep both sides of the first rollover pending at the same time.
-            (Path(workspace.workspace_dir) / ".queue-sequence").write_text(
-                "998",
-                encoding="ascii",
-            )
-            first, second = "999", "A1"
+            monkeypatch.setattr(command_registry, "_NUMERIC_LIMIT", 1)
+            first, second = "1", "A1"
         else:
             first, second = "1", "2"
 
@@ -1620,7 +1600,10 @@ async def test_foreground_stop_joins_actual_sdk_tool_cleanup(
             try:
                 await host.receive_channel(CHANNEL, incoming("Run A", "a"))
                 await entered.wait()
-                (chat_id,) = await workspace.sessions.list_active_tasks()
+                [chat] = await workspace.chat_manager.list_chats(
+                    channel=CHANNEL,
+                )
+                chat_id = chat.id
                 run = workspace.sessions.active_run(chat_id)
                 entry = coordinator.get("sales-1", run.run_id)
                 assert await coordinator.cancel("sales-1", force=True)
@@ -1753,9 +1736,10 @@ async def test_late_tool_result_keeps_original_run_ownership(
             try:
                 await host.receive_channel(CHANNEL, incoming("Run A", "a"))
                 await old_call.wait()
-                keys = await workspace.sessions.list_active_tasks()
-                assert len(keys) == 1
-                chat_id = keys[0]
+                [chat] = await workspace.chat_manager.list_chats(
+                    channel=CHANNEL,
+                )
+                chat_id = chat.id
                 first = workspace.sessions.active_run(chat_id)
                 old_identity = observed[0].identity
                 assert observed[0].run_id == first.run_id

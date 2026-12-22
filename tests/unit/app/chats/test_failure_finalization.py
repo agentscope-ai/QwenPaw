@@ -139,17 +139,7 @@ def test_failure_settlement_rolls_back_and_preserves_applied_attachment(
     identity = dict(session_id="s", user_id="u", channel="console")
     store.start_turn(**identity, turn_id="t")
     content = [{"type": "file", "file_url": "/uploads/input.txt"}]
-    receipts = [
-        store.accept_steer(
-            session_id="s",
-            turn_id="t",
-            client_message_id=key,
-            content=content,
-        )
-        for key in ("applied", "pending")
-    ]
     message = Message(
-        id=receipts[0]["user_message_id"],
         role="user",
         content=content,
         metadata={"input_kind": "steer", "client_message_id": "applied"},
@@ -157,8 +147,7 @@ def test_failure_settlement_rolls_back_and_preserves_applied_attachment(
     store.apply_steers(
         session_id="s",
         turn_id="t",
-        messages=[(message, 0)],
-        step_index=1,
+        messages=[(message, 0, "applied")],
     )
     original = store.finish_turn
 
@@ -169,23 +158,16 @@ def test_failure_settlement_rolls_back_and_preserves_applied_attachment(
     try:
         with pytest.raises(sqlite3.OperationalError):
             store.fail_turn(session_id="s", turn_id="t", error={})
-        assert [
-            r["status"]
-            for r in store.list_steers(
-                session_id="s",
-                turn_id="t",
-            )
-        ] == ["applied", "accepted"]
+        assert store.has_applied_input("applied")
+        page = store.get_page(**identity)
+        assert (
+            page.messages[0].metadata["qwenpaw_turn_state"]["status"]
+            == "running"
+        )
         monkeypatch.setattr(store, "finish_turn", original)
         assert store.fail_turn(session_id="s", turn_id="t", error={})
         store.rebuild_projections()
-        assert [
-            r["status"]
-            for r in store.list_steers(
-                session_id="s",
-                turn_id="t",
-            )
-        ] == ["applied", "failed"]
+        assert store.has_applied_input("applied")
         page = store.get_page(**identity)
         assert page.messages[0].content == message.content
         assert (

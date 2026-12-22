@@ -157,5 +157,5 @@ async def test_delete_chat_stops_a_live_run():
         )
 
     assert result == {"deleted": True}
-    assert await tracker.list_active_tasks() == []
+    assert await tracker.snapshot_active_tasks() == {}
     assert (await tracker.get_global_status())["running_task_count"] == 0

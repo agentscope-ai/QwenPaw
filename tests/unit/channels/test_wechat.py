@@ -891,6 +891,7 @@ def tracked_proxy(route_proxy, tmp_path):
     sessions = SessionRegistry()
     workspace = SimpleNamespace(
         agent_id="test",
+        workspace_dir=tmp_path,
         chat_manager=ChatManager(
             repo=JsonChatRepository(tmp_path / "chats.json"),
         ),

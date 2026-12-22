@@ -110,7 +110,6 @@ class Runtime:
                 envelope.bind_turn(
                     inbox.turn_id,
                     inputs[-1].id,
-                    inbox.scope,
                 )
         ctx._envelope = envelope  # pylint: disable=protected-access
         skip_agent = False
@@ -224,7 +223,7 @@ class Runtime:
                         yield ev
 
                 if inbox is not None and not inbox.closed:
-                    await inbox.close(inbox.unavailable or "turn_finished")
+                    await inbox.close()
 
             # --- [phase 6] POST_RESPONSE ---
             await hooks.run(Phase.POST_RESPONSE, ctx)

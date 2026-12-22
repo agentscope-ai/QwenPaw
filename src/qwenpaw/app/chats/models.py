@@ -295,8 +295,6 @@ class ChatHistory(BaseModel):
         description="Conversation status: idle or running",
     )
     run_id: str | None = None
-    steer_scope: Optional[str] = None
-    steer: dict | None = None
     turn_fork_capabilities: dict[str, bool] = Field(default_factory=dict)
     history: Optional["ChatHistoryMetadata"] = None
     context_state: Optional[ChatContextState] = None
@@ -314,8 +312,6 @@ class ChatHistoryMetadata(BaseModel):
 class ChatMessagePage(ChatHistoryMetadata):
     """One byte-bounded page of durable chat messages."""
 
-    steer_scope: Optional[str] = None
-    steer: dict | None = None
     turn_fork_capabilities: dict[str, bool] = Field(default_factory=dict)
 
     messages: list[Message] = Field(default_factory=list)

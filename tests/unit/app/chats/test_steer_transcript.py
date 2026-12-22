@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 from qwenpaw.app.chats.transcript import TranscriptStore
+from qwenpaw.constant import STEERING_HISTORY
 from qwenpaw.schemas import Message, TextContent
 
 
@@ -88,7 +89,7 @@ def test_plain_fork_hint_does_not_bypass_actual_fork_validation(tmp_path):
             )
 
 
-def test_steer_receipt_survives_reopen_and_replays_once(tmp_path):
+def test_applied_steer_survives_reopen_and_replays_once(tmp_path):
     path = tmp_path / "chat.db"
     store = TranscriptStore(path)
     store.start_turn(
@@ -107,57 +108,22 @@ def test_steer_receipt_survives_reopen_and_replays_once(tmp_path):
             content=[TextContent(text="ordinary input")],
         ).completed(),
     )
-    receipt = store.accept_steer(
-        session_id="s",
-        turn_id="t",
-        client_message_id="c",
-        content=[{"type": "text", "text": "fix"}],
-    )
-    assert receipt["status"] == "accepted"
-    accepted_at = receipt["created_at"]
-    accepted_iso = datetime.fromtimestamp(
-        accepted_at,
-        timezone.utc,
-    ).isoformat()
-    assert (
-        store.accept_steer(
-            session_id="s",
-            turn_id="t",
-            client_message_id="c",
-            content=[{"type": "text", "text": "fix"}],
-        )
-        == receipt
-    )
-    with pytest.raises(ValueError, match="conflict"):
-        store.accept_steer(
-            session_id="s",
-            turn_id="t",
-            client_message_id="c",
-            content=[{"type": "text", "text": "other"}],
-        )
     msg = Message(
-        id=receipt["user_message_id"],
+        id="correction",
         role="user",
         content=[TextContent(text="fix")],
         sequence_number=7,
         metadata={"input_kind": "steer", "client_message_id": "c"},
     ).completed()
-    with patch(
-        "qwenpaw.app.chats.transcript._utc_now",
-        return_value="2099-01-01T00:00:00+00:00",
-    ):
-        store.apply_steers(
-            session_id="s",
-            turn_id="t",
-            messages=[(msg, 2)],
-            step_index=1,
-        )
-    assert msg.metadata["timestamp"] == accepted_iso
+    store.apply_steers(
+        session_id="s",
+        turn_id="t",
+        messages=[(msg, 2, "c")],
+    )
     store.close()
     store = TranscriptStore(path)
     store.rebuild_projections()
-    receipts = store.list_steers(session_id="s", turn_id="t")
-    assert [(r["status"], r["revision"]) for r in receipts] == [("applied", 2)]
+    assert store.has_applied_input("c")
     assert (
         store.read_replay_page(
             session_id="s",
@@ -173,15 +139,6 @@ def test_steer_receipt_survives_reopen_and_replays_once(tmp_path):
         through=7,
         after=-1,
     )
-    recovered = store.list_steers(
-        session_id="s",
-        latest=True,
-        include_messages=True,
-    )[0]["message"]
-    assert receipts[0]["created_at"] == accepted_at
-    assert recovered["metadata"]["timestamp"] == accepted_iso
-    assert recovered["id"] == msg.id
-    assert recovered["content"][0]["text"] == "fix"
     history = store.get_page(
         session_id="s",
         user_id="u",
@@ -198,19 +155,8 @@ def test_steer_receipt_survives_reopen_and_replays_once(tmp_path):
     assert history[0].metadata["qwenpaw_turn_state"] == {
         "status": "running",
     }
-    assert store.history_steers(
-        session_id="s",
-        messages=history[:1],
-    ) == {"t": []}
-    assert (
-        store.history_steers(
-            session_id="s",
-            messages=history[1:],
-        )["t"][
-            0
-        ]["client_message_id"]
-        == "c"
-    )
+    assert [item.id for item in history] == ["initial", msg.id]
+    assert history[1].content[0].text == "fix"
     assert len(page) == 1
     assert '"fix"' in page[0][1]
     store.upsert_message(
@@ -256,29 +202,25 @@ def test_steer_apply_rolls_back_batch_on_invalid_message(tmp_path):
         channel="console",
         turn_id="t",
     )
-    receipt = store.accept_steer(
-        session_id="s",
-        turn_id="t",
-        client_message_id="c",
-        content=[{"type": "text", "text": "fix"}],
-    )
     msg = Message(
-        id=receipt["user_message_id"],
+        id="correction",
         role="user",
         content=[TextContent(text="fix")],
     ).completed()
-    bad = Message(id="unknown", role="user", content=[]).completed()
-    with pytest.raises(ValueError):
+    msg.metadata = {"input_kind": "steer", "client_message_id": "c"}
+    duplicate = msg.model_copy(update={"id": "another"})
+    with pytest.raises(ValueError, match="idempotency conflict"):
         store.apply_steers(
             session_id="s",
             turn_id="t",
-            messages=[(msg, 1), (bad, 2)],
-            step_index=1,
+            messages=[(msg, 1, "c"), (duplicate, 2, "c")],
         )
-    assert (
-        store.list_steers(session_id="s", turn_id="t")[0]["status"]
-        == "accepted"
-    )
+    assert not store.has_applied_input("c")
+    assert not store.get_page(
+        session_id="s",
+        user_id="u",
+        channel="console",
+    ).messages
     assert (
         store.read_replay_page(
             session_id="s",
@@ -287,15 +229,6 @@ def test_steer_apply_rolls_back_batch_on_invalid_message(tmp_path):
             after=-1,
         )
         == []
-    )
-    store.recover_running_turns()
-    assert (
-        store.list_steers(session_id="s", turn_id="t")[0]["status"] == "failed"
-    )
-    assert store.list_steers(session_id="s")[0]["reason"] == "invocation_lost"
-    assert (
-        store.list_steers(session_id="s")[0]["created_at"]
-        == receipt["created_at"]
     )
     store.close()
 
@@ -327,32 +260,34 @@ def test_fork_requires_applied_runtime_marker(
         channel="console",
         turn_id="t",
     )
-    receipt = store.accept_steer(
-        session_id="s",
-        turn_id="t",
-        client_message_id="c",
-        content=[{"type": "text", "text": "fix"}],
-    )
     msg = Message(
-        id=receipt["user_message_id"],
+        id="correction",
         role="user",
         content=[TextContent(text="fix")],
-        metadata={"input_kind": "steer", "steer_scope": "parent"},
+        metadata={"input_kind": "steer", "client_message_id": "c"},
     ).completed()
     store.apply_steers(
         session_id="s",
         turn_id="t",
-        messages=[(msg, 1)],
-        step_index=1,
+        messages=[(msg, 1, "c")],
     )
-    state = {
-        "agent": {
-            "state": {
-                "middle_context": {},
-                "context": [msg.model_dump(mode="json")] if in_context else [],
-            },
-        },
+    record = msg.model_dump(mode="json")
+    record["metadata"]["qwenpaw_transcript_position"] = {
+        "turn_id": "t",
+        "ordinal": 1,
     }
+    context = [
+        {
+            "role": "assistant",
+            "content": [{"id": "hint", "type": "hint", "hint": "fix"}]
+            if in_context
+            else [],
+            "metadata": {STEERING_HISTORY: {"hint": record}}
+            if with_marker
+            else {},
+        },
+    ]
+    state = {"agent": {"state": {"context": context}}}
     if status == "cancelled":
         state["agent"]["state"]["context"].append(
             {
@@ -375,33 +310,6 @@ def test_fork_requires_applied_runtime_marker(
                 "content": [{"type": "tool_call", "id": "open"}],
             },
         )
-    if with_marker:
-        state["agent"]["state"]["middle_context"]["qwenpaw_steer_boundary"] = {
-            "turn_id": "t",
-            "message_ids": [msg.id],
-        }
-    if status == "completed":
-        # Current snapshots link the durable user record to an actual SDK block.
-        from qwenpaw.constant import STEERING_HISTORY
-
-        record = msg.model_dump(mode="json")
-        record["metadata"]["qwenpaw_transcript_position"] = {
-            "turn_id": "t",
-            "ordinal": 1,
-        }
-        state["agent"]["state"] = {
-            "context": [
-                {
-                    "role": "assistant",
-                    "content": [{"id": "hint", "type": "hint", "hint": "fix"}]
-                    if in_context
-                    else [],
-                    "metadata": {STEERING_HISTORY: {"hint": record}}
-                    if with_marker
-                    else {},
-                },
-            ],
-        }
     store.write_runtime_state(
         session_id="s",
         user_id="u",
@@ -425,7 +333,7 @@ def test_fork_requires_applied_runtime_marker(
     )
     if allowed:
         child.fork_completed_turn_from(**kwargs)
-        assert child.list_steers(session_id="child") == []
+        assert not child.has_applied_input("c")
         state = child.read_runtime_state(
             session_id="child",
             user_id="u",
@@ -443,7 +351,6 @@ def test_fork_requires_applied_runtime_marker(
             "SELECT envelope_json FROM transcript_messages",
         ).fetchone()[0]
         assert '"steer"' in copied
-        assert "steer_scope" not in copied
     else:
         with pytest.raises(ValueError, match="consistent runtime"):
             child.fork_completed_turn_from(**kwargs)

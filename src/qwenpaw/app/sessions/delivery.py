@@ -7,24 +7,15 @@ session scheduler only needs the resulting request and admission policy.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
-
 from ...exceptions import ConfigurationException
 from ...runtime.session_input import (
     MAX_NOTICE_BYTES,
     ExternalNotice,
     InputReceipt,
-    UserInput,
-    authored_messages,
 )
 from ...schemas import AgentRequest
 from ..channels.input_capacity import reserve_channel_input
 from .runtime import InputBudget, RunRequest, foreground_tool_cancellation
-
-if TYPE_CHECKING:
-    from ..chats.models import ChatSpec
-
 
 # Count the full source and addressing envelope as well as the event data.
 # Idle sessions share a process limit independent of native user traffic.
@@ -44,26 +35,6 @@ def reserve_notice(envelope, waiting):
         return None, "inbox_full"
     charge = notice_budget.reserve(size)
     return charge, None if charge else "capacity"
-
-
-@dataclass(frozen=True)
-class SessionView:
-    """Address and execution state available to a trusted notice policy."""
-
-    chat: ChatSpec
-    active_run_id: str | None
-
-
-@dataclass(frozen=True)
-class StartWork:
-    """An explicit mandate supplied by policy, scoped to one session."""
-
-    input: UserInput
-    start_only: bool = False
-
-    def authorization(self):
-        """Snapshot the policy decision, excluding generated message IDs."""
-        return self.start_only, authored_messages(self.input.messages)
 
 
 async def workspace_accepts_input(workspace) -> bool:
@@ -261,10 +232,60 @@ async def deliver(
 ):
     """Host IPC for an authenticated producer addressing an existing ChatSpec."""
     if isinstance(envelope.payload, ExternalNotice):
-        # Keep the event and destination immutable across policy and storage I/O.
+        if context_grant is None:
+            return InputReceipt.for_input(envelope, "unauthorized_source")
         envelope = envelope.model_copy(deep=True)
-        if not await workspace_accepts_input(workspace):
-            return InputReceipt.for_input(envelope, "workspace_unavailable")
+
+        async def check_workspace():
+            if not await workspace_accepts_input(workspace):
+                return "workspace_unavailable"
+            return None
+
+        # Recheck the owner after the chat lookup, before reserving capacity.
+        chat, reason = await workspace.sessions.resolve_destination(
+            envelope.session_id,
+            workspace.chat_manager.get_chat,
+            check_workspace,
+        )
+        if reason:
+            return InputReceipt.for_input(envelope, reason)
+        if not context_grant(chat):
+            return InputReceipt.for_input(envelope, "unauthorized_source")
+        if envelope.intent != "auto":
+            return InputReceipt.for_input(envelope, "run_control_denied")
+        if workspace.config.backend != "qwenpaw":
+            return InputReceipt.for_input(envelope, "unsupported_backend")
+        if envelope.route.fields or envelope.route.requires_live_request:
+            return InputReceipt.for_input(envelope, "scoped_context")
+
+        chat_id = chat.id
+        address = chat.channel, chat.session_id, chat.user_id
+
+        async def authorize_notice():
+            run = workspace.sessions.active_run(chat_id)
+            current = await workspace.chat_manager.get_chat(chat_id)
+            return (
+                run is not None
+                and current is not None
+                and (current.channel, current.session_id, current.user_id)
+                == address
+                and await workspace_accepts_input(workspace)
+                and context_grant(current)
+                and not run.stopping
+                and workspace.sessions.active_run(chat_id) is run
+            )
+
+        work = RunRequest(
+            None,
+            None,
+            workspace,
+            envelope=envelope,
+            reauthorize=authorize_notice,
+            reserve_input=reserve_notice,
+        )
+        receipt, _ = await workspace.sessions.admit(work)
+        return receipt
+
     chat, reason = await workspace.sessions.resolve_destination(
         envelope.session_id,
         workspace.chat_manager.get_chat,
@@ -272,131 +293,6 @@ async def deliver(
     if reason:
         return InputReceipt.for_input(envelope, reason)
     source = envelope.source
-    if isinstance(envelope.payload, ExternalNotice):
-
-        def decide(view):
-            policy = workspace.sessions.notice_policy
-            if context_grant is None:
-                return policy(envelope, view) if policy else None
-            # A producer-specific grant permits only non-waking context.
-            # Installed workspace policy can veto it, never upgrade it to work.
-            if not context_grant(view.chat):
-                return None
-            if policy is None or policy(envelope, view) == "inject_context":
-                return "inject_context"
-            return None
-
-        active = workspace.sessions.active_run(chat.id)
-        view = SessionView(chat, active.run_id if active else None)
-        directive = decide(view)
-        if directive == "record_context":
-            return await workspace.sessions.record_context(
-                chat,
-                envelope,
-                workspace.chat_manager,
-            )
-        chat_id = chat.id
-        address = chat.channel, chat.session_id, chat.user_id
-
-        async def renewed_directive(run_id=None):
-            current = await workspace.chat_manager.get_chat(chat_id)
-            if (
-                current is None
-                or (current.channel, current.session_id, current.user_id)
-                != address
-            ):
-                return None
-            return decide(SessionView(current, run_id))
-
-        if directive in ("inject", "inject_context"):
-            if directive == "inject_context" and envelope.intent == "steer":
-                return InputReceipt.for_input(envelope, "run_control_denied")
-            if getattr(workspace.config, "backend", "qwenpaw") != "qwenpaw":
-                return InputReceipt.for_input(envelope, "unsupported_backend")
-            # A thread-local grant must never become chat-wide saved history.
-            if directive == "inject_context" and (
-                envelope.route.fields or envelope.route.requires_live_request
-            ):
-                return InputReceipt.for_input(envelope, "scoped_context")
-
-            async def authorize_notice():
-                run = workspace.sessions.active_run(chat_id)
-                return (
-                    run is not None
-                    and await workspace_accepts_input(workspace)
-                    and await renewed_directive(run.run_id) == directive
-                    and not run.stopping
-                    and workspace.sessions.active_run(chat_id) is run
-                )
-
-            work = RunRequest(
-                None,
-                None,
-                workspace,
-                envelope=envelope,
-                reauthorize=authorize_notice,
-                save_notice=directive == "inject_context",
-                reserve_input=reserve_notice,
-            )
-            receipt, _ = await workspace.sessions.admit(work)
-            return receipt
-        if not isinstance(directive, StartWork):
-            return InputReceipt.for_input(envelope, "unauthorized_source")
-        # Only the host's installed policy supplies a mandate to start work.
-        # The notice itself is never interpreted as a human instruction.
-        messages = [
-            message.model_copy(
-                update={
-                    "metadata": {
-                        **(message.metadata or {}),
-                        "session_input_origin": source.model_dump(mode="json"),
-                        "input_id": envelope.input_id,
-                        "correlation_id": envelope.correlation_id,
-                        "causation_id": envelope.causation_id,
-                    },
-                },
-            )
-            for message in directive.input.messages
-        ]
-        request = AgentRequest(
-            channel=chat.channel,
-            session_id=chat.session_id,
-            user_id=chat.user_id,
-            input=messages,
-            acl_sender_id=source.actor,
-        )
-
-        authorization = directive.authorization()
-
-        async def still_authorized():
-            renewed = await renewed_directive()
-            return (
-                isinstance(renewed, StartWork)
-                and renewed.authorization() == authorization
-            )
-
-        # The policy mandate executes through the workspace. Its producer
-        # holds no platform reply route and does not need a channel instance.
-        work = RunRequest(
-            request,
-            workspace.stream_query,
-            workspace,
-            finished=workspace.chat_manager.mark_chat_finished,
-            envelope=envelope,
-            steering=getattr(workspace.config, "backend", "qwenpaw")
-            == "qwenpaw",
-            reauthorize=still_authorized,
-            cancel_tools=foreground_tool_cancellation(
-                getattr(workspace, "app_services", None),
-                workspace,
-                request.session_id,
-            ),
-        )
-        receipt, _ = await workspace.sessions.admit(
-            work,
-            start_only=directive.start_only,
-        )
-        return receipt
     # An explicit native Stop may address another chat owned by its sender.
     # Keep the request's original conversation and reply handle for the ACL.
     targeted_native_stop = (

@@ -2,13 +2,7 @@ import { ResponseExpansionId } from "../../components/Chat/expansionState";
 import { getHistoryContentFragment } from "./sessionApi/historyFragments";
 import { contentToRequestParts, type CopyableResponse } from "./utils";
 import { ForkBoundary } from "./ForkBoundary";
-import {
-  projectTurnTimeline,
-  type TimelineRow,
-  selectTurnSteerReceipts,
-  type SteerResponseMetadata,
-} from "./steerTimeline";
-import { useSteerStore, EMPTY_STEERS } from "../../stores/steerStore";
+import { projectTurnTimeline, type TimelineRow } from "./steerTimeline";
 /**
  * pages/Chat/HostBubbles.tsx — host-side response renderer for CoPaw-specific
  * Markdown, media download, artifact, and plugin behavior.
@@ -51,7 +45,7 @@ import {
   type IAgentScopeRuntimeResponse,
 } from "@agentscope-ai/chat";
 import { useChatAnywhereOptions } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereOptionsContext";
-import { Avatar, Button, Flex, Spin } from "antd";
+import { Avatar, Flex } from "antd";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle } from "lucide-react";
 import { hasTruncatedModelOutput } from "./completionNotice";
@@ -611,30 +605,16 @@ function SteerResponseCard(
   );
   const metadata = (
     props.data as unknown as {
-      metadata?: SteerResponseMetadata;
+      metadata?: {
+        turn_id?: string;
+        initial_user_message_id?: string;
+      };
     }
   ).metadata;
   const turnId = metadata?.turn_id || props.messageId;
-  const retry = useSteerStore((s) => s.retry[metadata?.steer_scope || ""]);
-  const allReceipts = useSteerStore(
-    (s) => s.receipts[metadata?.steer_scope || ""] || EMPTY_STEERS,
-  );
-  const history =
-    Boolean(metadata?.qwenpaw_history) ||
-    props.data.output.some(
-      (m) =>
-        (m as unknown as { metadata?: Record<string, unknown> }).metadata
-          ?.qwenpaw_history,
-    );
-  const receipts = useMemo(
-    () =>
-      selectTurnSteerReceipts(allReceipts, turnId, metadata, props.data.output),
-    [allReceipts, turnId, metadata, props.data.output],
-  );
-  const hasSteer =
-    receipts.length > 0 || props.data.output.some((m) => m.role === "user");
   const timelineEnabled =
-    hasSteer || (!history && Boolean(metadata?.steer_scope));
+    Boolean(metadata?.initial_user_message_id) ||
+    props.data.output.some((message) => message.role === "user");
   const rows = useMemo((): TimelineRow<IAgentScopeRuntimeMessage>[] => {
     if (!timelineEnabled) return [];
     // Stream message-start envelopes can precede their first text delta.
@@ -651,8 +631,8 @@ function SteerResponseCard(
               Boolean(part.text?.trim()),
           )),
     );
-    const projected = projectTurnTimeline(output, receipts, turnId);
-    if (!projected.some((row) => row.kind === "assistant") && !output.length) {
+    const projected = projectTurnTimeline(output, turnId);
+    if (!projected.length) {
       projected.unshift({
         kind: "assistant",
         key: `${turnId}:${metadata?.initial_user_message_id || "initial"}`,
@@ -662,27 +642,18 @@ function SteerResponseCard(
     return projected;
   }, [
     props.data.output,
-    receipts,
     turnId,
     timelineEnabled,
     metadata?.initial_user_message_id,
   ]);
   if (!timelineEnabled) return <DefaultHostResponseCard {...props} />;
-  const lastAssistant = rows.reduce(
-    (last, row, index) => (row.kind === "assistant" ? index : last),
-    -1,
-  );
+  const lastAssistant = rows.length - 1;
   const actionSegment = rows.reduce(
     (last, row, index) =>
       row.kind === "assistant" &&
       filterThinkingMessages(row.messages, showThinking).length > 0
         ? index
         : last,
-    -1,
-  );
-  const emptyForkSegment = rows.reduce(
-    (last, row, index) =>
-      row.kind === "assistant" || row.status === "applied" ? index : last,
     -1,
   );
   return (
@@ -720,28 +691,7 @@ function SteerResponseCard(
                     typeof VendorRequestCard
                   >["data"]
                 }
-                contentAppend={
-                  row.status !== "applied" ? (
-                    <small role="status">
-                      {t(`chat.steer.${row.status}`)}
-                      {row.reason
-                        ? `：${t(`chat.steer.reason.${row.reason}`, {
-                            defaultValue: row.reason,
-                          })}`
-                        : ""}
-                    </small>
-                  ) : null
-                }
               />
-              {row.status === "sync_failed" && retry ? (
-                <Button
-                  type="text"
-                  size="small"
-                  onClick={() => void retry(turnId).catch(() => {})}
-                >
-                  {t("chat.steer.retry")}
-                </Button>
-              ) : null}
             </div>
           ) : (
             <React.Fragment key={row.key}>
@@ -770,7 +720,7 @@ function SteerResponseCard(
               ) : null}
             </React.Fragment>
           )}
-          {actionSegment < 0 && index === emptyForkSegment ? (
+          {actionSegment < 0 && index === lastAssistant ? (
             <EmptyResponseFork data={props.data} />
           ) : null}
         </React.Fragment>

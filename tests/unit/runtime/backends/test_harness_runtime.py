@@ -227,7 +227,9 @@ from agentscope.model._model_response import ChatResponse
 from fastapi import BackgroundTasks
 from qwenpaw.app import _app as actual_app
 from qwenpaw.plugins.testing import PluginTestHost
-from qwenpaw.app.chats.api import ChatSteerRequest, get_chat, get_chat_steer, post_chat_steer
+from qwenpaw.app.chats.api import get_chat
+from qwenpaw.runtime.session_input import SessionInput
+from qwenpaw.schemas import AgentRequest, Message
 steering = sys.argv[2] == "steer"
 steer_workspace = steer_chat = None
 
@@ -243,20 +245,17 @@ class Model(ChatModelBase):
     async def __call__(self, *args, **kwargs):
         self.calls += 1
         if steering and self.calls == 1:
-            capability = await get_chat_steer(
-                steer_chat.id, mgr=steer_workspace.chat_manager,
-                workspace=steer_workspace,
+            request = AgentRequest(
+                session_id=steer_chat.session_id, user_id=steer_chat.user_id,
+                channel="console", input=[Message(
+                    role="user", content=[{"type":"text","text":"native-correction"}],
+                )],
             )
-            assert capability["can_steer"]
-            receipt = await post_chat_steer(
-                steer_chat.id,
-                ChatSteerRequest(turn_id=capability["turn_id"],
-                                 client_message_id="native-steer",
-                                 content=[{"type": "text",
-                                           "text": "native-correction"}]),
-                steer_workspace.chat_manager, steer_workspace,
-            )
-            assert receipt["status"] == "accepted"
+            envelope = SessionInput.from_request(steer_chat.id, request)
+            envelope.intent = "steer"
+            envelope.expected_run_id = steer_workspace.sessions.active_run(steer_chat.id).run_id
+            receipt = await steer_workspace.deliver(envelope, native_request=request)
+            assert receipt.disposition == "steer_accepted", receipt
         return ChatResponse(
             content=[TextBlock(text="native-answer")], is_last=True
         )
@@ -270,6 +269,17 @@ async def main():
             assert host.list_harnesses() == ()
             if steering:
                 steer_workspace = await host._workspace("test")
+                from types import SimpleNamespace
+                from unittest.mock import AsyncMock
+                from qwenpaw.app.channels.console.channel import ConsoleChannel
+                channel = ConsoleChannel(
+                    process=steer_workspace.stream_query, enabled=True,
+                    bot_prefix="", workspace_dir=steer_workspace.workspace_dir,
+                )
+                steer_workspace._service_manager.services["channel_manager"] = SimpleNamespace(
+                    get_channel=AsyncMock(return_value=channel),
+                    stop_all=AsyncMock(),
+                )
                 manager = steer_workspace.chat_manager
                 steer_chat = await manager.get_or_create_chat(
                     "test", "test", "console",

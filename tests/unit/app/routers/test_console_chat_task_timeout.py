@@ -275,10 +275,11 @@ async def test_chat_task_is_tracked_and_reconnectable(
         tracker = console_workspace.sessions
         assert await tracker.get_status("chat-1") == "running"
 
-        reconnect_queue = await tracker.attach("chat-1")
-        assert reconnect_queue is not None
-        assert await reconnect_queue.get() == message_sse
-        assert await reconnect_queue.get() == REPLAY_END_SSE
+        prefix, queue = await tracker.attach_materialized("chat-1")
+        reader = queue.events(prefix)
+        assert await anext(reader) == message_sse
+        assert await anext(reader) == REPLAY_END_SSE
+        await reader.aclose()
 
         release.set()
         running = task_runtime.get(task_id)

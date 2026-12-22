@@ -57,11 +57,13 @@ async def test_background_task_tracks_until_completion_and_detaches():
                 owner=object(),
             )
         start.assert_called_once_with()
-        queue = await registry.attach("workflow:report")
+        prefix, queue = await registry.attach_materialized("workflow:report")
         release.set()
         await task
         assert await registry.snapshot_active_tasks() == {}
-        assert await _drain(queue, 2) == [REPLAY_END_SSE, None]
+        assert [event async for event in queue.events(prefix)] == [
+            REPLAY_END_SSE,
+        ]
     finally:
         release.set()
         await task
@@ -73,8 +75,8 @@ async def test_idle_session_has_no_work_to_stop_or_observe():
 
     assert await registry.get_status("missing") == "idle"
     assert await registry.has_active_tasks() is False
-    assert await registry.list_active_tasks() == []
-    assert await registry.attach("missing") is None
+    assert await registry.snapshot_active_tasks() == {}
+    assert await registry.attach_materialized("missing") is None
     assert not await registry.request_stop("missing")
     assert await registry.wait_all_done(timeout=0)
 
@@ -170,7 +172,7 @@ async def test_failed_task_creation_leaves_the_chat_available(monkeypatch):
         )
         with pytest.raises(RuntimeError, match="create failed"):
             registry.start_if_idle("chat", work)
-    assert await registry.attach("chat") is None
+    assert await registry.attach_materialized("chat") is None
     assert await registry.snapshot_active_tasks() == {}
     assert (await registry.get_global_status())["running_task_count"] == 0
     assert registry.start_if_idle("chat", work) is not None
@@ -233,13 +235,13 @@ async def test_closing_direct_stream_joins_its_foreground_tools():
     async with asyncio.timeout(1):
         try:
             assert await anext(direct) == "started"
-            [key] = await registry.list_active_tasks()
+            [key] = await registry.snapshot_active_tasks()
             run_id = registry.active_run(key).run_id
         finally:
             await direct.aclose()
     cancel_tools.assert_awaited_once()
     assert cancel_tools.await_args.kwargs["run_id"] == run_id
-    assert await registry.list_active_tasks() == []
+    assert await registry.snapshot_active_tasks() == {}
 
 
 async def test_waiting_direct_request_does_not_reopen_deleted_chat():
@@ -327,11 +329,10 @@ async def test_unaddressed_direct_stream_preserves_chat_replay(monkeypatch):
     [event] = await read_direct()
     assert event is completed
     assert runs[-1].outcome == "completed"
-    output = await registry.attach("chat")
-    assert output is not None
-    [response, marker, end] = await _drain(output, 3)
+    prefix, queue = await registry.attach_materialized("chat")
+    [response, marker] = [event async for event in queue.events(prefix)]
     assert json.loads(response.removeprefix("data:"))["status"] == "completed"
-    assert (marker, end) == (REPLAY_END_SSE, None)
+    assert marker == REPLAY_END_SSE
     serialize.assert_not_called()
 
 
@@ -420,7 +421,7 @@ async def test_completed_replay_can_expire_immediately():
     )
     live = run.events.subscribe()
     assert await _drain(live, 2) == [event, None]
-    assert await registry.attach("chat") is None
+    assert await registry.attach_materialized("chat") is None
 
 
 async def test_completed_replay_expires_by_age_and_completion_order(
@@ -434,8 +435,8 @@ async def test_completed_replay_expires_by_age_and_completion_order(
     for chat in ("first", "second"):
         registry.start_if_idle(chat, work)
         assert await registry.wait_all_done(1)
-    assert await registry.attach("first") is None
-    assert await registry.attach("second") is not None
+    assert await registry.attach_materialized("first") is None
+    assert await registry.attach_materialized("second") is not None
 
     # Let the loop run every callback due at each point in the grace period.
     loop = asyncio.get_running_loop()
@@ -653,8 +654,8 @@ async def test_cancel_subscriber_leaves_producer_and_detaches():
         "chat",
         RunRequest(None, producer, owner=object()),
     )
-    queue = await registry.attach("chat")
-    reader = queue.events()
+    prefix, queue = await registry.attach_materialized("chat")
+    reader = queue.events(prefix)
     try:
         assert await asyncio.wait_for(anext(reader), 1) == REPLAY_END_SSE
         pending_read = asyncio.create_task(anext(reader))
@@ -722,7 +723,7 @@ async def test_channel_handoff_excludes_only_transferable_runs_from_drain():
             reason=CancelReason.SHUTDOWN,
             run_id=inbound.run_id,
         )
-        assert set(await registry.list_active_tasks()) == {
+        assert set(await registry.snapshot_active_tasks()) == {
             "cron",
             "other-owner",
             "other-channel",
@@ -842,46 +843,6 @@ async def test_wait_tasks_done_ignores_runs_started_after_snapshot():
         pass
     async for _ in new_queue.events():
         pass
-
-
-@pytest.mark.asyncio
-async def test_attach_appends_replay_end_marker_after_buffer():
-    """Reconnect subscribers get the buffered events, then a
-    ``replay_end`` marker, then live events. The marker lets the client
-    render the replayed part instantly instead of re-animating it."""
-    registry = SessionRegistry()
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def slow_stream(_payload):
-        yield "data: first\n\n"
-        started.set()
-        await release.wait()
-        yield "data: second\n\n"
-
-    queue_a = registry.start_if_idle(
-        "run-replay",
-        RunRequest(None, slow_stream, owner=object()),
-    ).events.subscribe()
-    try:
-        await asyncio.wait_for(started.wait(), timeout=1)
-        queue_b = await registry.attach("run-replay")
-        assert queue_b is not None
-        first, marker = await _drain(queue_b, 2)
-        assert first == "data: first\n\n"
-        assert json.loads(marker.removeprefix("data: ")) == {
-            "type": "replay_end",
-        }
-    finally:
-        release.set()
-        assert await registry.wait_all_done(1)
-
-    assert await _drain(queue_b, 2) == ["data: second\n\n", None]
-    assert await _drain(queue_a, 3) == [
-        "data: first\n\n",
-        "data: second\n\n",
-        None,
-    ]
 
 
 async def test_same_session_name_in_two_agents_keeps_each_runs_usage():

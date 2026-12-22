@@ -475,7 +475,7 @@ async def test_control_restore_waits_for_active_agent(
     assert engine.query_gate.is_set()
     assert not engine.maintenance_lock.locked()
     assert not engine.lock.locked()
-    assert await tracker.list_active_tasks() == []
+    assert await tracker.snapshot_active_tasks() == {}
 
 
 @pytest.mark.asyncio
