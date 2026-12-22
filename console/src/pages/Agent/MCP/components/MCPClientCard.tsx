@@ -33,6 +33,7 @@ interface MCPClientCardProps {
   onUpdate: (key: string, updates: MCPClientUpdate) => Promise<boolean>;
   onUpdatePolicy: (key: string, policy: MCPAccessPolicy) => Promise<boolean>;
   onRefresh?: () => Promise<void>;
+  onRefreshConnection?: (client: MCPClientInfo) => Promise<void>;
   onReconnect?: (key: string) => Promise<MCPClientInfo["connection_status"]>;
   readOnly?: boolean;
 }
@@ -44,6 +45,7 @@ export const MCPClientCard = React.memo(function MCPClientCard({
   onUpdate,
   onUpdatePolicy,
   onRefresh,
+  onRefreshConnection,
   onReconnect,
   readOnly = false,
 }: MCPClientCardProps) {
@@ -143,7 +145,10 @@ export const MCPClientCard = React.memo(function MCPClientCard({
                 type="text"
                 aria-label={t("mcp.tools")}
                 icon={<ToolOutlined size={16} />}
-                onClick={() => setAccessModalOpen(true)}
+                onClick={() => {
+                  setAccessModalOpen(true);
+                  void onRefreshConnection?.(client);
+                }}
               />
             </Tooltip>
             {isRemote && (

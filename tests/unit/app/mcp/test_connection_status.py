@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 from qwenpaw.app import driver_config_service
 from qwenpaw.app.driver_connection import connection_error_code
+from qwenpaw.app.driver_runtime_service import LazyDriverService
 from qwenpaw.app.mcp.config_service import MCPConfigService
 from qwenpaw.drivers.contracts import DriverCard
 from qwenpaw.drivers.credentials.store import AsyncCredentialStore
@@ -129,6 +130,24 @@ async def test_late_failure_cannot_replace_new_status(workspace, monkeypatch):
 )
 def test_connection_diagnostics(error, expected):
     assert connection_error_code(error) == expected
+
+
+async def test_failed_close_does_not_block_later_refresh(workspace):
+    runtime = LazyDriverService(workspace)
+    runtime._guard = lambda: None
+    runtime._reconcile_watcher = AsyncMock()
+    runtime._manager = workspace.driver_manager
+    manager = workspace.driver_manager
+    manager.close_driver = AsyncMock(side_effect=RuntimeError("shutdown"))
+    manager.reload_driver = AsyncMock()
+    runtime._runtime = AsyncMock(return_value=manager)
+    card = await MCPConfigService(workspace).load_card("GitHub")
+    card.enabled = False
+    with pytest.raises(RuntimeError, match="shutdown"):
+        await runtime._refresh(card)
+    card.enabled = True
+    await asyncio.wait_for(runtime._refresh(card, reload=True), 2)
+    manager.reload_driver.assert_awaited_once_with("GitHub")
 
 
 async def test_disabled_client_cannot_reconnect(workspace):

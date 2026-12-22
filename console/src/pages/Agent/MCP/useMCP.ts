@@ -42,6 +42,7 @@ export function useMCP() {
   const capabilities = useBackendCapabilities(selectedAgentInfo);
   const canDiscoverProviderMCP = Boolean(capabilities?.provider_mcp_discovery);
   const [clients, setClients] = useState<MCPClientInfo[]>([]);
+  const policyChecks = useRef(new Map<string, number>());
   const [providerServers, setProviderServers] = useState<
     HarnessDiscoveredMCPServer[]
   >([]);
@@ -128,8 +129,10 @@ export function useMCP() {
   ]);
 
   useEffect(() => {
+    const checks = policyChecks.current;
     void loadClients();
     return () => {
+      checks.clear();
       requestGeneration.current += 1;
       mutationGeneration.current += 1;
     };
@@ -137,19 +140,36 @@ export function useMCP() {
 
   // Refresh connection state without unmounting an open policy editor.
   useEffect(() => {
-    if (
-      loadedIdentity !== identity ||
-      !clients.some((client) => client.connection_status === "connecting")
-    ) {
-      return;
+    if (loadedIdentity !== identity) return;
+    const checks = policyChecks.current;
+    const targets = new Set(
+      clients
+        .filter((client) => client.connection_status === "connecting")
+        .map((client) => client.key),
+    );
+    const connecting = targets.size > 0;
+    for (const key of checks.keys()) {
+      const client = clients.find((item) => item.key === key);
+      const status = client?.connection_status;
+      if (client?.enabled && (status === "failed" || status === "inactive")) {
+        targets.add(key);
+      } else {
+        checks.delete(key);
+      }
     }
+    if (!targets.size) return;
     let cancelled = false;
     let delay = 1000;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       const latest = await api.listMCPClients(agentId).catch(() => null);
       if (cancelled || !isCurrent()) return;
+      for (const [key, remaining] of checks) {
+        if (remaining === 1) checks.delete(key);
+        else checks.set(key, remaining - 1);
+      }
       if (latest === null) {
+        if (!connecting && !checks.size) return;
         delay = Math.min(delay * 2, 8000);
         timer = setTimeout(poll, delay);
         return;
@@ -158,7 +178,7 @@ export function useMCP() {
       setClients((current) => {
         if (current !== clients) return current;
         return current.map((client) =>
-          client.connection_status === "connecting"
+          targets.has(client.key)
             ? byKey.get(client.key) ?? {
                 ...client,
                 connection_status: "inactive",
@@ -173,6 +193,21 @@ export function useMCP() {
       clearTimeout(timer);
     };
   }, [agentId, clients, identity, isCurrent, loadedIdentity]);
+
+  const refreshConnection = useCallback(
+    async (client: MCPClientInfo) => {
+      const owner = captureMutationOwner();
+      if (!owner || !client.enabled) return;
+      const latest = await api.getMCPClient(client.key).catch(() => null);
+      if (!latest || !ownsMutation(owner)) return;
+      setClients((current) =>
+        current.includes(client)
+          ? current.map((item) => (item === client ? latest : item))
+          : current,
+      );
+    },
+    [captureMutationOwner, ownsMutation],
+  );
 
   const reconnectClient = useCallback(
     async (key: string) => {
@@ -318,6 +353,8 @@ export function useMCP() {
       try {
         const saved = await api.updateMCPPolicy(clientKey, policy);
         if (!ownsMutation(owner)) return false;
+        // Allow two watcher intervals for a failed client to start reconnecting.
+        policyChecks.current.set(clientKey, 4);
         const summary = {
           default_effect: saved.default_effect,
           overrides_count:
@@ -357,6 +394,7 @@ export function useMCP() {
     error,
     ready,
     createClient,
+    refreshConnection,
     reconnectClient,
     updateClient,
     updatePolicy,

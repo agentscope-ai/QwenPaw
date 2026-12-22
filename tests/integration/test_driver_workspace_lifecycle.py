@@ -1,14 +1,19 @@
 # -*- coding: utf-8 -*-
 # Imported pytest fixtures are explicit re-exports for fixture discovery.
 # pylint: disable=redefined-outer-name
+import asyncio
 from pathlib import Path
 
 import pytest
 
+from qwenpaw.app.driver_runtime_service import LazyDriverService
+from qwenpaw.app.mcp.config_service import MCPConfigService
+from qwenpaw.app.mcp.schemas import MCPClientCreateRequest
 from qwenpaw.app.workspace import Workspace
 from qwenpaw.drivers.contracts import DriverCard
 from qwenpaw.drivers.storage import card_path, dump_card
 from tests.integration.driver_mcp_fakes import (
+    FakeStdIOClient,
     mcp_runtime_host as _mcp_runtime_host,
     patch_mcp_runtime_clients,
 )
@@ -71,3 +76,78 @@ async def test_driver_manager_uses_per_workspace_storage(
 
     assert await _active_driver_names(manager_one) == ["driver-one"]
     assert await _active_driver_names(manager_two) == ["driver-two"]
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.p1
+@pytest.mark.parametrize("delay_reload", [False, True])
+async def test_reenable_during_mcp_shutdown(
+    monkeypatch: pytest.MonkeyPatch,
+    mcp_runtime_host,
+    delay_reload: bool,
+) -> None:
+    # pylint: disable=protected-access
+    patch_mcp_runtime_clients(monkeypatch)
+    workspace = mcp_runtime_host._workspaces["test"]
+    runtime = LazyDriverService(workspace)
+    workspace._service_manager.services["driver_manager"] = runtime
+    mcp_runtime_host.test_driver_managers.append(runtime)
+    await runtime.start()
+    service = MCPConfigService(workspace)
+    await service.create_client(
+        "echo",
+        MCPClientCreateRequest(name="echo", command="fake-mcp"),
+    )
+    await asyncio.gather(*service._driver_config._reload_tasks)
+    await runtime.watcher.stop()
+    closing = asyncio.Event()
+    release_close = asyncio.Event()
+    loading = asyncio.Event()
+    release_load = asyncio.Event()
+    original_load = runtime._load
+    watcher = None
+
+    async def close(client, **_kwargs):
+        closing.set()
+        await release_close.wait()
+        client.is_connected = False
+
+    async def load(name):
+        card = await original_load(name)
+        loading.set()
+        if delay_reload:
+            await release_load.wait()
+        return card
+
+    monkeypatch.setattr(FakeStdIOClient, "close", close)
+    try:
+        await service.toggle_client("echo")
+        await asyncio.wait_for(closing.wait(), 5)
+        old = workspace.driver_connections["echo"]
+        monkeypatch.setattr(runtime, "_load", load)
+        await service.toggle_client("echo")
+        new = workspace.driver_connections["echo"]
+        await asyncio.wait_for(loading.wait(), 5)
+        if not delay_reload:
+            # The watcher observes the same enable before shutdown finishes.
+            loading.clear()
+            watcher = asyncio.create_task(runtime.refresh_driver("echo"))
+            await asyncio.wait_for(loading.wait(), 5)
+            assert not new.finished.is_set()
+        release_close.set()
+        await asyncio.wait_for(old.finished.wait(), 5)
+        if delay_reload:
+            assert workspace.driver_connections.get("echo") is new
+            (info,) = await service.list_clients()
+            assert info.connection_status == "connecting"
+    finally:
+        release_load.set()
+        release_close.set()
+        await asyncio.gather(*service._driver_config._reload_tasks)
+        if watcher is not None:
+            await watcher
+
+    (info,) = await service.list_clients()
+    assert (info.connection_status, info.connection_error) == ("active", None)
+    assert len(FakeStdIOClient.instances) == 2
