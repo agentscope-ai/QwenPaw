@@ -82,7 +82,10 @@ class IMessageDriver(SharedResponseDriver):
         if session.startswith("imessage:"):
             sender = session.removeprefix("imessage:")
         if not sender.strip():
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
+            raise IMessageDeliveryError(
+                f"OUTBOUND_TARGET_UNKNOWN",
+                side_effect_possible=False,
+            )
         return {
             "sender": sender,
             "bot_prefix": str(meta.get("bot_prefix") or ""),
@@ -93,12 +96,14 @@ class IMessageDriver(SharedResponseDriver):
     async def _open(self, params, request):
         self._identity(params)
         self._require_connected()
-        handle = "imessage:reply:" + uuid.uuid4().hex
-        await self._persist_route(
-            handle,
-            self._target(params["to_handle"], params.get("meta") or {}),
-        )
-        return {"response_handle": handle}
+        handle = f"imessage:reply:{uuid.uuid4().hex}"
+        with self.target_resolution():
+            route = self._target(
+                params[f"to_handle"],
+                params.get(f"meta") or {},
+            )
+        await self._persist_route(handle, route)
+        return {f"response_handle": handle}
 
     async def _message(self, value):
         self._require_connected()

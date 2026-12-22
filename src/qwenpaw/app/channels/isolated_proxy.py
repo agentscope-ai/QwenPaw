@@ -146,6 +146,7 @@ class ChannelDeliveryError(RuntimeError):
         self.state = result.state.value
         self.reason_code = result.reason_code or "PLATFORM_SEND_FAILED"
         self.side_effect_possible = self.state in {"unknown", "timeout"}
+        self.retryable = bool(result.retryable)
         super().__init__(self.reason_code)
 
 
@@ -153,7 +154,7 @@ class _ChannelLifecycleError(ChannelDeliveryError):
     """A host lifecycle fence, never a recoverable platform delivery error."""
 
 
-class _ResponseOpenDeliveryError(RpcError):
+class _ResponseOpenDeliveryError(ChannelDeliveryError):
     """A closed, determinate refusal from this response.open RPC only."""
 
     def __init__(self, error):
@@ -185,7 +186,7 @@ class _ResponseOpenDeliveryError(RpcError):
             )
         self.result = result
         self.continue_on_delivery_error = data["continue_on_delivery_error"]
-        super().__init__(error.code, error.message, data=data)
+        super().__init__(result)
 
 
 class IsolatedChannelProxy(BaseChannel):
@@ -1436,7 +1437,10 @@ class IsolatedChannelProxy(BaseChannel):
         scope = self._response_context.get()
         if scope is not None:
             scope["meta"] = meta
-        route = await self._route(to_handle, meta)
+        try:
+            route = await self._route(to_handle, meta)
+        except _ResponseOpenDeliveryError as exc:
+            raise ChannelDeliveryError(exc.result) from exc
         deferred_format = None
         if _format_entry is not None:
             response_policy = await self._response_policy(to_handle, meta)
@@ -2188,7 +2192,10 @@ class IsolatedChannelProxy(BaseChannel):
         return await self._send_parts_owned(to_handle, normalized, meta)
 
     async def _send_parts_owned(self, to_handle, parts, meta):
-        response_policy = await self._response_policy(to_handle, meta)
+        try:
+            response_policy = await self._response_policy(to_handle, meta)
+        except _ResponseOpenDeliveryError as exc:
+            raise ChannelDeliveryError(exc.result) from exc
         policy = response_policy.send_format or SendFormatPolicy()
         if policy.parts_preserve_order:
             outgoing = self._ordered_content_parts(
@@ -2300,10 +2307,33 @@ class IsolatedChannelProxy(BaseChannel):
             and isinstance(cached[1], ResponsePolicy)
         ):
             return cached[1]
-        value = await self.channel_process.call(
-            "channel.response.describe",
-            {**self._identity().to_mapping(), "response_handle": route},
-        )
+        try:
+            value = await self.channel_process.call(
+                f"channel.response.describe",
+                {
+                    **self._identity().to_mapping(),
+                    f"response_handle": route,
+                },
+            )
+        except RpcError as exc:
+            reason_code = (
+                exc.data.get(f"reason_code")
+                if isinstance(exc.data, dict)
+                else None
+            )
+            if reason_code in {
+                f"RESPONSE_CLOSED",
+                f"RESPONSE_HANDLE_UNKNOWN",
+            }:
+                raise ChannelDeliveryError(
+                    OutboundResult(
+                        f"unroutable",
+                        DeliveryState.FAILED,
+                        reason_code,
+                        retryable=False,
+                    ),
+                ) from exc
+            raise
         capabilities = self.descriptor.capabilities
         if (
             isinstance(value, dict)
@@ -2680,7 +2710,7 @@ class IsolatedChannelProxy(BaseChannel):
             policy = await self._response_policy(to_handle, send_meta)
         except _ResponseOpenDeliveryError as exc:
             if not isolated and not exc.continue_on_delivery_error:
-                raise
+                raise ChannelDeliveryError(exc.result) from exc
             self._require_enabled()
             if self._identity() != identity:
                 raise _ChannelLifecycleError(
