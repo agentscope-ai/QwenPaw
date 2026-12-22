@@ -16,9 +16,9 @@ import {
   conversationTargetKey,
   type ConversationTarget,
 } from "../../features/conversation/runtime/activation";
-import { lazyWithRetry } from "../../utils/lazyWithRetry";
+import { activePage } from "../../features/conversation-host/chatNextModules";
 
-const ActiveConversation = lazyWithRetry(() => import("./ActiveConversation"));
+const ActiveConversation = activePage.Page;
 type Activation = ReturnType<typeof createConversationActivation>;
 
 export interface ChatNextProps {

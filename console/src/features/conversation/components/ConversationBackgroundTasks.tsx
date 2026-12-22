@@ -199,7 +199,13 @@ export function ConversationBackgroundTasks({ owner }: { owner: Owner }) {
         <div className={styles.popover} id={panelId}>
           <div className={styles.heading}>
             <strong>{t("tool.control.bgQueue.title")}</strong>
-            <label>
+            <label
+              onMouseDown={(event) => {
+                // Keep focus off the surrounding main until label activation.
+                if (event.target === event.currentTarget)
+                  event.preventDefault();
+              }}
+            >
               <input
                 type="checkbox"
                 checked={showFinished}

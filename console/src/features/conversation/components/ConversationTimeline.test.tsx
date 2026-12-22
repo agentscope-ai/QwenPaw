@@ -1756,6 +1756,28 @@ it("checks capability before confirmation and forks the captured reply only on c
   expect(forkButton).toHaveFocus();
 });
 
+it("keeps the pressed tool under the pointer before the scroll event arrives", () => {
+  const view = (version: number) => (
+    <ConversationViewport>
+      <button type="button">Move to background {version}</button>
+    </ConversationViewport>
+  );
+  const { rerender } = render(view(0));
+  const scroll = screen.getByRole("region");
+  Object.defineProperties(scroll, {
+    scrollHeight: { value: 580 },
+    clientHeight: { value: 459 },
+  });
+  fireEvent.scroll(scroll);
+  // Bringing the button into view can precede the queued scroll callback.
+  scroll.scrollTop = 121;
+  fireEvent.pointerDown(screen.getByRole("button", { name: /Move to/ }));
+  rerender(view(1));
+  expect(scroll.scrollTop).toBe(121);
+  expect(scroll.nextElementSibling).toBeVisible();
+  fireEvent.pointerUp(window);
+});
+
 it("exposes stable loaded-row anchors and releases resize observation with the view", () => {
   const disconnect = vi.fn();
   const observe = vi.fn();

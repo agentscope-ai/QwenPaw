@@ -1,5 +1,24 @@
 # main 对话页面功能保留与新版验收清单
 
+### §789 复核后 FC01–30 通过 20 项，未签收 10 项
+
+FC15 已通过。页面目录迁移、真实 PTY 与文件双向读写、409 保存冲突、聊天和智能体隔离见 §777。下表保留本轮复核的 12 项。
+
+| 编号 | 已核对 | 仍需验证 |
+| --- | --- | --- |
+| FC05 | 菜单补全与提交 | 原生中文候选与窄屏快捷键 |
+| FC06 | §781 非空压缩中刷新、摘要读回、自动记忆落盘和清除通过 | 真实供应商自主摘要及记忆决策 |
+| FC07 | 输入召回和编辑回归 | Safari 原生合成与多行边界 |
+| FC10 | 实际上限与超限、§783 部分失败重试通过 | 系统文件选择、拖放和多模态模型 |
+| FC11 | 语音回填取消回归 | 麦克风权限、转写与浏览器回退 |
+| FC12 | 两智能体双槽配置跨进程保存 | 真实供应商双模型与页面绑定 |
+| FC14 | 审批服务、插件事件桥及组件 | 真实审批权限和会话归属 |
+| FC15 | §777 页面双向读写与隔离通过 | 已通过 |
+| FC19 | §778、§785、§789 下载、长内容、并行失败和运行中恢复通过 | 已通过 |
+| FC22 | 两份 OpenUI 源码均缺入口产物 | 安装版与 Computer Use 联合运行 |
+| FC23 | §789 首次鼠标转后台、取消和刷新通过 | 真实插件审批、设备与权限 |
+| FC24 | §783、§789 无障碍名称、窄屏菜单焦点和标签点击通过 | 原生 200% 缩放、触屏和辅助技术 |
+
 日期：2026-12-10。基线：main / 3585145b0d047d50e2d23c985c94d006fc5ae86f。
 性质：main 源码基线与持续验收清单。下方运行证据记录已执行的测试及浏览器验收；“存在测试”不等于通过，部分能力通过不等于整项通过。已列项目不可在实现中默默删减。
 范围：保留当前启用能力和现有条件开关；已明确排除的新版草稿持久化、跨版本交接除外。布局和实现可变，用户行为、后端语义与插件公开契约不得无说明退化。
@@ -11,12 +30,12 @@
 | ID | 当前能力与源码证据 | 新版归属 | 必须验证的保留行为 | 状态 |
 | --- | --- | --- | --- | --- |
 | FC01 | pages/Chat/index.tsx:4963 指令建议构建 | Composer 指令提供器 | /new、/clear；QwenPaw 下 /compact、/skills；其他后端声明 commands；不硬编码成唯一命令列表 | 已通过（§197） |
-| FC02 | loopSlashSuggestions.ts、stores/loopStore、LoopModeSelector | 指令提供器与模式控制 | 动态 loop/plugin 模式、描述和语言、空 slash_command 跳过、保留字冲突过滤、模式参数随请求生效 | 待验证 |
-| FC03 | index.tsx:907、技能加载及 skillSuggestions | 技能建议提供器 | enabled 与 console/all channel 筛选、agent 切换刷新、名称排序、与宿主/loop 命令冲突过滤 | 待验证 |
+| FC02 | loopSlashSuggestions.ts、stores/loopStore、LoopModeSelector | 指令提供器与模式控制 | 动态 loop/plugin 模式、描述和语言、空 slash_command 跳过、保留字冲突过滤、模式参数随请求生效 | 通过。§773 OMP 五模式真实目录、中英文说明、斜杠及选择器两条帮助回执 |
+| FC03 | index.tsx:907、技能加载及 skillSuggestions | 技能建议提供器 | enabled 与 console/all channel 筛选、agent 切换刷新、名称排序、与宿主/loop 命令冲突过滤 | 通过。§769 真实接口与隔离技能目录动态切换、频道过滤、排序和冲突验证 |
 | FC04 | sender.suggestions、plugins/registry | 插件建议 | 按现有顺序和注册生命周期加入建议，卸载生效；与内置冲突的实际语义先核对再迁移 | 已通过（§196） |
-| FC05 | slashKeyboardUtils.ts、useMessageHistoryNavigation.ts、SDK sender | Composer 键盘策略 | / 菜单触发、方向键、Tab 补全、空格后的参数输入、选中与提交的区别；不被输入历史抢键 | 待验证 |
+| FC05 | slashKeyboardUtils.ts、useMessageHistoryNavigation.ts、SDK sender | Composer 键盘策略 | / 菜单触发、方向键、Tab 补全、空格后的参数输入、选中与提交的区别；不被输入历史抢键 | §769、773 键盘选择、Tab 留焦和提交通过，原生 IME 待验 |
 | FC06 | index.tsx:3305、handleBeforeSubmit/customFetch | 指令分派与提交 | /compact 按当前真实身份执行；/new 不等同无条件前端导航；/clear 不猜测为仅清空界面；副作用沿用真实处理链路 | 待验证 |
-| FC07 | useIMEComposition、inputMessageRecall/inputMessageHistory | Editor | 中文 IME/Safari 事件顺序、换行、多行边界、历史上下翻查、回来后的当前输入、迟到查询不覆盖新编辑 | 待验证 |
+| FC07 | useIMEComposition、inputMessageRecall/inputMessageHistory | Editor | 中文 IME/Safari 事件顺序、换行、多行边界、历史上下翻查、回来后的当前输入、迟到查询不覆盖新编辑 | §769 Chrome 历史回填与草稿恢复通过，Safari 和原生 IME 待验 |
 | FC08 | LongTextPaste.tsx、RichFileReferenceInput.tsx、fileReferenceFormatting.ts | Editor 内容扩展 | 长文本粘贴表示与实际提交一致；富文件引用展示、序列化、删除、光标行为；不能退化为只支持纯文本 | 已通过（§184、§206、§212、§233；§238 复核） |
 | FC09 | QuoteSelection.tsx、plugins/hostSdk/composer | Editor 公开操作 | 选择引用、填充/追加输入、聚焦及作用域；沿用公开接口，避免新旧页面重复绑定 | 已通过（§204） |
 | FC10 | handleFileUpload、useMultimodalCapabilities、uploadLimitStore | AttachmentTray | 多附件、类型/大小限制、粘贴拖拽、进度失败、模型多模态提示；不支持后端正确禁用，不静默丢附件 | 待验证 |
@@ -24,16 +43,16 @@
 | FC12 | SessionThinking、BackendModelSelector、AdvisorModelsPill | ComposerToolbar | QwenPaw 与其他后端模型配置分支、思考配置、advisor 特殊展示、pending 设置在创建会话后正确绑定 | 待验证 |
 | FC13 | LoopModeSelector、submissionBizParams、prepareLoopModeMessage | 模式与请求准备 | 模式选择、参数和请求 context、提交与运行状态对应；不能只保留按钮 | 已通过（§239） |
 | FC14 | ApprovalLevelToggle、BackendApprovalToggle、ApprovalCard、ApprovalQueueOverlay | 审批与控制 | 后端能力差异、级别选择、待审批队列、允许/拒绝、作用域及插件 renderer；只读 viewer 无审批动作 | 待验证 |
-| FC15 | SessionProjectDirectory、pendingProjectDirectory、FilesDrawer、TerminalDock | 页级配套面板 | 工作目录、创建前配置迁移、文件/终端开关、内部链接与产物定位、agent/chat 隔离；保持已有能力限制 | 待验证 |
+| FC15 | SessionProjectDirectory、pendingProjectDirectory、FilesDrawer、TerminalDock | 页级配套面板 | 工作目录、创建前配置迁移、文件/终端开关、内部链接与产物定位、agent/chat 隔离；保持已有能力限制 | §777 通过 |
 | FC16 | ChatRouteGate、useChatRouteResolution、sessionSwitchStore、ChatSessionActivation | 路由与版本宿主 | 新建、已归档/跨 agent 会话解析、404/错误、预取、切换中发送互斥；新版不能绕过归属解析 | 通过（§208–216） |
 | FC17 | useSteerSender、chatRunLifecycle、sdkRequestSnapshot | 新版执行核心 | 普通发送、忙碌 steer、回执、停止、断线/回放恢复、身份冻结、unknown 反馈；不扩大后端保证 | 通过（§209、218–219，§746–748 补同 ID 工具停止） |
 | FC18 | sessionApi、chatHistoryRefresh、HistoryMessageWindow、ChatUserMessageNavigation | 历史服务与 Timeline | 服务端分页、长历史有界窗口、用户消息导航、返回最新、锚点、快照收敛；不按文本猜测身份 | 通过（§150、213–214、220） |
-| FC19 | HostBubbles、工具卡片、MediaDownload | 消息 renderer | Markdown、代码与现有富内容、工具输入输出、媒体下载、产物、错误与停止展示、折叠和长内容性能 | 待验证 |
+| FC19 | HostBubbles、工具卡片、MediaDownload | 消息 renderer | Markdown、代码与现有富内容、工具输入输出、媒体下载、产物、错误与停止展示、折叠和长内容性能 | §778、§789 下载、合成长消息、真实并行失败及运行中恢复通过 |
 | FC20 | TurnForkAction、actions/requestActions、QuoteSelection | 消息操作 | 复制用户/回复内容、时间、后端支持的 fork、引用与插件动作；保留作用范围与权限条件 | 已通过（§259） |
 | FC21 | turnUsage、ContextUsageIndicator、fallbackNotice、headlineFilter | 指标与反馈 | 使用量/上下文、压缩/新对话快捷入口、模型回退与媒体省略提示、限流错误及既有内容过滤 | 已通过（§221、§223；非空压缩行为仍归 FC06） |
-| FC22 | bindChatSubmit、pluginSubmission、applyChatPayloadTransforms | 插件运行入口 | 程序化提交、输入操作、payload 转换、request/response 插槽、cards/tool renderer；统一版本门禁覆盖这些入口 | 待验证 |
-| FC23 | ChatSenderTabsPanel、backgroundTasksStore、background watcher | 后台任务展示 | 实际启用的后台任务/审批可见性、会话过滤与清理；普通 queue 仍按关闭状态，不能因存在代码而启用 | 待验证 |
-| FC24 | ComposerToolsMenu、响应式控制、chatLayoutPreference、ThemeContext | 新版布局 | 窄屏工具菜单、宽布局、主题变量、无障碍标签、国际化、焦点；不是复活旧 ui-suites 分支 | 待验证 |
+| FC22 | bindChatSubmit、pluginSubmission、applyChatPayloadTransforms | 插件运行入口 | 程序化提交、输入操作、payload 转换、request/response 插槽、cards/tool renderer；统一版本门禁覆盖这些入口 | §771 Chrome 和 Computer Use 现有产物联合注册通过，OpenUI 缺产物，组合实机仍待验 |
+| FC23 | ChatSenderTabsPanel、backgroundTasksStore、background watcher | 后台任务展示 | 实际启用的后台任务/审批可见性、会话过滤与清理；普通 queue 仍按关闭状态，不能因存在代码而启用 | §749 同 ID 子进程隔离通过，展示与重连为模拟测试，§752 实机转后台、输出、取消通过，刷新后已完成列表为空，§766 原实例 22 秒可查、62 秒过期，§767–768 同标签取消、刷新恢复、原实例输出和清除通过，§772 迟到与重试回归通过，真实插件审批与移动设备待验 |
+| FC24 | ComposerToolsMenu、响应式控制、chatLayoutPreference、ThemeContext | 新版布局 | 窄屏工具菜单、宽布局、主题变量、无障碍标签、国际化、焦点；不是复活旧 ui-suites 分支 | §771、773 中文窄屏菜单和媒体宽度通过，实体触屏与原生缩放待验 |
 | FC25 | ChatWelcome、插件 welcome/header | 欢迎与页头 | 空会话、加载中、欢迎建议、标题和插件替换；不可在历史未就绪时误显示可发送欢迎页 | 已通过（§171） |
 
 新增/细化交互要求：
@@ -98,7 +117,7 @@ P0 继续核对 SDK 默认提供但宿主没有显式声明的能力。静态 im
 
 | ID | 新增要求 | 新版归属 | 验收行为 | 状态 |
 | --- | --- | --- | --- | --- |
-| FC31 | 点击会话与刷新首屏秒开 | 路由定位、历史加载、渲染、资源加载 | 优先验收真实首批历史正文可读 ≤ 1,000 ms，输入区可操作时间单独记录；按主方案补充规范分别记录切换/刷新、冷/热缓存、短/长/执行中/跨 agent 场景及 P50/P95/最大值；骨架屏不算通过 | §739–740 首屏重试、重复读取已修复。模拟 125/127 达标，强制延迟两项超时，真实部署未签收。[逐次证据](fc31/740-samples.csv) |
+| FC31 | 点击会话与刷新首屏秒开 | 路由定位、历史加载、渲染、资源加载 | 优先验收真实首批历史正文可读 ≤ 1,000 ms，输入区可操作时间单独记录；按主方案补充规范分别记录切换/刷新、冷/热缓存、短/长/执行中/跨 agent 场景及 P50/P95/最大值；骨架屏不算通过 | §739–740 首屏重试、重复读取已修复。模拟 125/127 达标，强制延迟两项超时，§750 [本机 Chrome](fc31/750-samples.csv) 20 次刷新表格检测均超 1 秒，实际绘制待测，真实部署未签收。[逐次证据](fc31/740-samples.csv) §751 [专用样本](fc31/751-samples.csv) 刷新 20/20、切换 3/20 检测超时。 §753 [隔离刷新](fc31/753-samples.csv) 开发超时 46/80，生产超时 0/80，未覆盖真实插件。 §754–756 [完整后端与四插件](fc31/754-samples.csv) 刷新 80/80、切换 20/20 达标，进程首次访问 1344、1288 ms，未签收。 §757–759 [预热后](fc31/758-samples.csv) 刷新 80/80、切换 20/20，首访 1953、1303、1158 ms，仍未通过。 §760–763 [正式包](fc31/761-samples.csv)刷新 160/160、切换 40/40、[跨智能体直达](fc31/763-cross.csv) 40/40，五次进程首访最大 835 ms。§764–765 已同步。[页内跨智能体与输入](fc31/765-input.csv)原生光标 63/63 达标，保留全选探针 1055 ms 慢样本，真实部署未签收。 |
 
 FC31 是完整交付门槛，不以功能单测或旧版兜底豁免。性能场景及失败登记规则见主方案“首屏秒开验收补充”。
 

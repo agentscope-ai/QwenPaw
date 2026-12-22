@@ -63,6 +63,24 @@ function setup() {
   return { owner, transport };
 }
 
+it("keeps focus in the panel while pressing the completed label", async () => {
+  const { owner } = setup();
+  const view = render(<ConversationBackgroundTasks owner={owner} />);
+  try {
+    await waitFor(() => expect(owner.getSnapshot().tasks).toHaveLength(3));
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    const checkbox = screen.getByRole("checkbox");
+    const label = checkbox.closest("label")!;
+    expect(fireEvent.mouseDown(label)).toBe(false);
+    fireEvent.click(label);
+    expect(checkbox).toBeChecked();
+    expect(screen.getByText("finished-tool")).toBeVisible();
+  } finally {
+    view.unmount();
+    owner.dispose();
+  }
+});
+
 it("backs off failed queries, wakes on focus, and stops reading while hidden or unmounted", async () => {
   vi.useFakeTimers();
   const visibility = vi

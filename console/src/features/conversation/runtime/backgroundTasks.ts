@@ -51,7 +51,7 @@ export function createBackgroundTasks(
   transport: Pick<
     ReturnType<typeof createBackgroundTaskTransport>,
     "list" | "cancel" | "readStream" | "getOutput"
-  >,
+  > & { forgetFinished?(id: string): void },
   gate: ReturnType<typeof createActivityGate> = conversationActivity,
   toolCount: () => number = () => 0,
 ) {
@@ -260,6 +260,7 @@ export function createBackgroundTasks(
     withdraw(id: string) {
       if (disposed || withdrawn.has(id)) return;
       withdrawn.add(id);
+      transport.forgetFinished?.(id);
       if (snapshot.output?.id === id) closeOutput();
       if (snapshot.tasks.some((task) => task.info.tool_call_id === id))
         update(id, { available: false });
@@ -351,8 +352,10 @@ export function createBackgroundTasks(
     },
     removeFinished() {
       for (const task of snapshot.tasks) {
-        if (task.info.status === "completed")
+        if (task.info.status === "completed") {
           dismissed.add(task.info.tool_call_id);
+          transport.forgetFinished?.(task.info.tool_call_id);
+        }
       }
       if (snapshot.output && dismissed.has(snapshot.output.id)) closeOutput();
       publish({

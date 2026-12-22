@@ -1,4 +1,4 @@
-import { request } from "../../../api/request";
+import { ApiError, request } from "../../../api/request";
 import { buildAuthHeaders } from "../../../api/authHeaders";
 import { getApiUrl } from "../../../api/config";
 import type {
@@ -7,6 +7,7 @@ import type {
   ToolCallOutput,
 } from "../../../api/modules/toolCalls";
 import type { ConversationSession } from "./execution";
+import { backgroundTaskHints } from "./backgroundTaskHints";
 import { consumeConversationStream, discardResponseBody } from "./stream";
 
 export class BackgroundCancelNotSent extends Error {
@@ -32,6 +33,7 @@ export function createBackgroundTaskTransport(
   const agentId = session.agentId;
   const chatId = session.chatId;
   const sessionId = session.runtimeSessionId;
+  const hints = backgroundTaskHints(session);
   const base = `/tool-calls/${encodeURIComponent(sessionId)}`;
   const options = (signal: AbortSignal) => ({
     headers: { "X-Agent-Id": agentId },
@@ -70,6 +72,7 @@ export function createBackgroundTaskTransport(
       (previous?.start !== undefined && previous.start !== start)
     ) {
       observed.set(id, null);
+      hints.forget(id);
       onConflict?.(id);
       return false;
     }
@@ -101,6 +104,7 @@ export function createBackgroundTaskTransport(
   }
 
   return {
+    forgetFinished: hints.forget,
     clearEvidence: () => observed.clear(),
     ownsToolCall: known,
     async list(signal: AbortSignal, tracked: readonly string[] = []) {
@@ -139,6 +143,49 @@ export function createBackgroundTaskTransport(
             items.push(detail.value);
         }
       }
+      hints.remember(items);
+      // A reload loses the tracked set. Only query absent, locally owned
+      // calls, and never let a saved instance override a live observation.
+      const candidates = hints
+        .read()
+        .filter(
+          ({ id, name }) =>
+            !present.has(id) && !observed.has(id) && ownsToolCall(id, name),
+        );
+      if (!candidates.length) return { items, unassignedCount };
+      const recovered = await Promise.allSettled(
+        candidates.map(({ id, instance }) =>
+          request<ToolCallInfo>(path(id, "", instance), options(signal)),
+        ),
+      );
+      signal.throwIfAborted();
+      recovered.forEach((result, index) => {
+        const { id, name, instance } = candidates[index];
+        if (result.status === "rejected") {
+          if (
+            result.reason instanceof ApiError &&
+            [404, 409].includes(result.reason.status)
+          )
+            hints.forget(id);
+          return;
+        }
+        const info = result.value;
+        if (
+          !observed.has(id) &&
+          Date.now() < candidates[index].expires &&
+          info.agent_id === agentId &&
+          info.session_id === sessionId &&
+          info.chat_id === chatId &&
+          info.tool_call_id === id &&
+          info.instance_id === instance &&
+          info.tool_name === name &&
+          info.status === "completed" &&
+          info.offload_reason &&
+          belongs(info)
+        )
+          items.push(info);
+        else hints.forget(id);
+      });
       return { items, unassignedCount };
     },
     getInfo,

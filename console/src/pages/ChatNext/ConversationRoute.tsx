@@ -33,8 +33,12 @@ import { initialConversationVersion } from "../../features/conversation-host/ver
 import { NextChatNavigation } from "../../features/conversation-host/ConsoleRouter";
 import { useConversationRoute } from "../../features/conversation-host/useConversationRoute";
 import { useApprovalContext } from "../../contexts/ApprovalContext";
+import {
+  activePage,
+  nextPage,
+} from "../../features/conversation-host/chatNextModules";
 
-const NextPage = lazyWithRetry(() => import("./index"), "ChatNext/index");
+const NextPage = nextPage.Page;
 const LegacyPage = lazyWithRetry(
   () => import("../../features/conversation-host/LegacyConversationPage"),
   "Chat/ChatRouteGate",
@@ -85,8 +89,8 @@ function NextRouteContent({
   useEffect(() => {
     // Load alongside identity resolution; mounting still requires its result.
     // The lazy boundary handles a failed import when the page is rendered.
-    void import("./index").catch(() => undefined);
-    void import("./ActiveConversation").catch(() => undefined);
+    nextPage.preload();
+    activePage.preload();
   }, []);
   useEffect(() => {
     window.addEventListener("qwenpaw:sidebar-new-chat", onNewChat);

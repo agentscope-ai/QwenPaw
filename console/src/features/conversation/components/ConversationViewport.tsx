@@ -51,6 +51,19 @@ export const ConversationViewport = forwardRef<
   const content = useRef<HTMLDivElement>(null);
   const position = useRef<ReturnType<typeof createReadingPosition>>();
   const [atBottom, setAtBottom] = useState(true);
+  const [holdingLatest, setHoldingLatest] = useState(false);
+  useLayoutEffect(() => {
+    if (!holdingLatest) return;
+    const release = () => setHoldingLatest(false);
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
+      window.removeEventListener("blur", release);
+    };
+  }, [holdingLatest]);
   const activeCallback = useRef(onActiveUser);
   activeCallback.current = onActiveUser;
   const activeKey = useRef<string>();
@@ -139,7 +152,15 @@ export const ConversationViewport = forwardRef<
       className={[styles.root, className].filter(Boolean).join(" ")}
       onWheel={interact}
       onTouchStart={interact}
-      onPointerDown={interact}
+      onPointerDown={({ target }) => {
+        // Removing the latest row moves a bottom-aligned button mid-press.
+        if (!atBottom && target instanceof Element && target.closest("button"))
+          setHoldingLatest(true);
+        // The browser can scroll a control into view before dispatching
+        // scroll. Use its current position for the interaction render.
+        position.current?.onScroll();
+        interact();
+      }}
       onKeyDown={interact}
     >
       <div
@@ -168,7 +189,7 @@ export const ConversationViewport = forwardRef<
       >
         <div ref={content}>{children}</div>
       </div>
-      {!welcome && (!atBottom || onLatest) && (
+      {!welcome && (!atBottom || holdingLatest || onLatest) && (
         <Button
           className={styles.latest}
           type="text"
