@@ -313,6 +313,45 @@ describe("MCPAccessModal", () => {
     expect(screen.queryByTestId("client-panel")).not.toBeInTheDocument();
   });
 
+  it("waits for a connection and preserves the policy during a retry", async () => {
+    const reconnect = vi.fn();
+    const dialog = (status: string) => (
+      <MCPAccessModal
+        open
+        client={
+          makeClient({
+            connection_status: status,
+            connection_error: status === "failed" ? "authentication" : null,
+          }) as never
+        }
+        onReconnect={reconnect}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />
+    );
+    const { rerender } = render(dialog("failed"));
+    await screen.findByText("mcp.connection.authentication");
+    await userEvent.click(screen.getByText("mcp.connection.retry"));
+    expect(reconnect).toHaveBeenCalledWith("fs-client");
+    rerender(dialog("connecting"));
+    expect(screen.getByText("mcp.connection.connecting")).toBeInTheDocument();
+    expect(apiMocks.listMCPTools).not.toHaveBeenCalled();
+    rerender(dialog("active"));
+    await screen.findByTestId("tool-panel");
+    expect(apiMocks.listMCPTools).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getMCPPolicy).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the server message without the repeated JSON response", async () => {
+    apiMocks.listMCPTools.mockRejectedValue(
+      new Error('MCP unavailable - {"detail":"MCP unavailable"}'),
+    );
+    renderModal();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /^MCP unavailable$/,
+    );
+  });
+
   it("flags disabled clients and skips tool loading", async () => {
     renderModal(makeClient({ enabled: false }));
     await waitFor(() =>

@@ -135,6 +135,54 @@ export function useMCP() {
     };
   }, [loadClients]);
 
+  // Refresh connection state without unmounting an open policy editor.
+  useEffect(() => {
+    if (
+      loadedIdentity !== identity ||
+      !clients.some((client) => client.connection_status === "connecting")
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const latest = await api.listMCPClients(agentId).catch(() => []);
+      if (cancelled || !isCurrent()) return;
+      const byKey = new Map(latest.map((client) => [client.key, client]));
+      setClients((current) => {
+        if (current !== clients) return current;
+        return current.map((client) =>
+          client.connection_status === "connecting"
+            ? byKey.get(client.key) ?? {
+                ...client,
+                connection_status: "inactive",
+              }
+            : client,
+        );
+      });
+    }, 1000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [agentId, clients, identity, isCurrent, loadedIdentity]);
+
+  const reconnectClient = useCallback(
+    async (key: string) => {
+      const owner = captureMutationOwner();
+      if (!owner) return;
+      try {
+        const updated = await api.reconnectMCPClient(key);
+        if (!ownsMutation(owner)) return;
+        setClients((current) =>
+          current.map((item) => (item.key === key ? updated : item)),
+        );
+      } catch {
+        if (ownsMutation(owner)) message.error(t("mcp.connection.retryError"));
+      }
+    },
+    [captureMutationOwner, message, ownsMutation, t],
+  );
+
   const createClient = useCallback(
     async (
       key: string,
@@ -195,11 +243,11 @@ export function useMCP() {
       const owner = captureMutationOwner();
       if (!owner) return false;
       try {
-        await api.updateMCPClient(key, updates);
+        const updated = await api.updateMCPClient(key, updates);
         if (!ownsMutation(owner)) return false;
         setClients((current) =>
           current.map((item) =>
-            item.key === key ? { ...item, ...updates } : item,
+            item.key === key ? updated ?? { ...item, ...updates } : item,
           ),
         );
         return true;
@@ -219,12 +267,12 @@ export function useMCP() {
       const owner = captureMutationOwner();
       if (!owner) return;
       try {
-        await api.toggleMCPClient(client.key);
+        const updated = await api.toggleMCPClient(client.key);
         if (!ownsMutation(owner)) return;
         setClients((current) =>
           current.map((item) =>
             item.key === client.key
-              ? { ...item, enabled: !client.enabled }
+              ? updated ?? { ...item, enabled: !client.enabled }
               : item,
           ),
         );
@@ -288,6 +336,7 @@ export function useMCP() {
     error,
     ready,
     createClient,
+    reconnectClient,
     updateClient,
     updatePolicy,
     toggleEnabled,

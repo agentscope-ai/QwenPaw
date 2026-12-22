@@ -944,8 +944,11 @@ class DriverManager:  # pylint: disable=too-many-public-methods
             validator(card)
         return card
 
+    def is_driver_active(self, name: str) -> bool:
+        return name in self._handlers
+
     def _runtime_info_from_card(self, card: DriverCard) -> DriverRuntimeInfo:
-        active = card.name in self._handlers
+        active = self.is_driver_active(card.name)
         if active:
             status = "active"
         elif card.enabled:

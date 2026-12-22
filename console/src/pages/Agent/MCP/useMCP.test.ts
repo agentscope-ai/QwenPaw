@@ -19,6 +19,7 @@ const hoisted = vi.hoisted(() => {
   const apiMocks = {
     listMCPClients: vi.fn(),
     createMCPClient: vi.fn(),
+    reconnectMCPClient: vi.fn(),
     updateMCPClient: vi.fn(),
     toggleMCPClient: vi.fn(),
     deleteMCPClient: vi.fn(),
@@ -110,6 +111,36 @@ describe("useMCP", () => {
     expect(result.current.error).toBeNull();
     expect(apiMocks.listMCPClients).toHaveBeenCalledTimes(1);
     expect(apiMocks.listMCPClients).toHaveBeenCalledWith("agent-1");
+  });
+
+  it("polls a reconnect until active without remounting the cards", async () => {
+    const client = makeClient({ enabled: true, connection_status: "failed" });
+    const active = { ...client, connection_status: "active" };
+    apiMocks.listMCPClients
+      .mockResolvedValueOnce([client])
+      .mockResolvedValue([active]);
+    apiMocks.reconnectMCPClient.mockResolvedValue({
+      ...client,
+      connection_status: "connecting",
+    });
+    const { result } = renderHook(() => useMCP());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    vi.useFakeTimers();
+    try {
+      await act(() => result.current.reconnectClient(client.key));
+      expect(result.current.loading).toBe(false);
+      expect(result.current.clients[0].connection_status).toBe("connecting");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(result.current.clients).toEqual([active]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(apiMocks.listMCPClients).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("message.error('mcp.loadError') when loadClients fails", async () => {

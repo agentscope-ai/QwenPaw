@@ -32,6 +32,7 @@ from ..plugins._drivers import (
 from ..plugins.registry import PluginRegistry
 from ..utils.io_utils import run_async_to_completion, run_sync_io
 from .driver_config_watcher import DriverConfigWatcher
+from .driver_connection import DriverConnection
 from .mcp_plugin_migration import configured_mcp_card
 
 logger = logging.getLogger(__name__)
@@ -383,7 +384,8 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
                         ensure=False,
                         preparing=True,
                     )
-                    await manager.refresh_driver(card.name)
+                    attempt = DriverConnection(self._workspace, card.name)
+                    await attempt.run(manager.refresh_driver(card.name))
                 else:
                     await self._refresh(card, ensure=False)
             except Exception as exc:
@@ -631,9 +633,11 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
                 manager = await self._runtime(card.protocol, ensure=ensure)
                 if reload:
                     return await manager.reload_driver(card.name)
-                return await manager.refresh_driver(card.name)
+                attempt = DriverConnection(self._workspace, card.name)
+                return await attempt.run(manager.refresh_driver(card.name))
             if self._manager:
                 await self._manager.close_driver(card.name)
+            self._workspace.driver_connections.pop(card.name, None)
             return self._info(card)
 
     async def reload_driver(self, name):
@@ -656,6 +660,7 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
 
     async def delete_driver(self, name):
         self._guard()
+        self._workspace.driver_connections.pop(name, None)
         for protocol in tuple(self._monitoring):
             await self.request_monitoring(protocol)
         if self._manager:
@@ -682,6 +687,11 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
         if self._manager:
             await self._manager.close_driver(name, session_scope=session_scope)
             await self._reclaim()
+
+    def is_driver_active(self, name):
+        return self._manager is not None and self._manager.is_driver_active(
+            name,
+        )
 
     async def list_drivers(self, protocol=None):
         if self._manager:
