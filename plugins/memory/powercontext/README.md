@@ -35,17 +35,28 @@ wrapper, in UTF-8 bytes; a response that cannot fit is not injected.
 `context_assembly.sections` defines the included families and their order. Each
 family can appear once, with a limit of 1–8; Experience is limited to 1–2. An empty
 list skips the automatic Prepare request entirely. Explicit `prepare_context`
-calls still reach the server. The default server allows a total section limit of 8;
-a server may configure a different total, which it validates. The plugin accepts
-per-family limits without imposing the default server's total. Optional `show`
+calls still reach the server. The Console shows the sum of the section limits
+and warns above the server default of 8. You can still save a higher total
+because the server enforces its own configured limit. Optional `show`
 fields are `recall_rank` and `confidence`, each at most once. The output format is
 `markdown`.
+
+After saving, run Prepare and click **Check last Prepare result**. This reads
+the running agent's last result without sending another PowerContext request.
+If the server rejected the request (HTTP 422), check the total against the
+server limit and review the other request parameters. The status contains no
+query or response content and resets when the memory manager is replaced.
 
 To use PowerContext v0.2, explicitly set `auto_memory_search_config.mode` to
 `memory` (Legacy memory search in the Console). This mode uses `max_results`
 (1–50); Prepare uses the limits in `context_assembly`. A Prepare error never
 silently falls back to memory search. Legacy mode does not add Artifact or
 Prepare support to a server that lacks those endpoints.
+
+`memory_remember` checks for an Atomic Memory mutation result or a legacy
+memory reference. If a successful HTTP response lacks confirmation, the
+plugin reports an unconfirmed write. It does not automatically retry the
+write, since the server may already have saved it.
 
 ### Agent tools
 
@@ -210,8 +221,9 @@ create a fresh manager and retry binding, even if the QwenPaw configuration is
 unchanged. Healthy managers and managers still retrying a transient failure are
 reused on reload. Closing the manager cancels and waits for the initial Scope
 lookup and any pending retry. If client cleanup fails, the manager reports
-failure and keeps the client for another close attempt. Recovery enables
-future turns; turns skipped during the outage are not backfilled.
+failure and retains the transports and connections for another close attempt,
+even if HTTPX has already marked the client closed. Recovery enables future
+turns. Turns skipped during the outage are not backfilled.
 
 Default Scope creation and replay of the creation request require
 `server.admin`. Reading an explicit Scope requires `scope.read`; remembering
@@ -252,7 +264,7 @@ qwenpaw plugin install plugins/memory/powercontext --force
 All 15 real HTTP tests passed against the published
 [PowerContext v1.6.2 package](https://pypi.org/project/powercontext/1.6.2/), using
 a fresh, isolated SQLite database with authentication and inference models
-disabled. The 265 non-integration plugin tests and six host memory-backend
+disabled. The non-integration plugin tests and six host memory-backend
 contract tests also passed. This verifies adapter compatibility with a new
 server database, not migration of an existing database.
 
@@ -265,7 +277,7 @@ without changing the server's content. These checks do not run a live-model
 conversation.
 
 The four legacy memory tests also passed on
-[v0.2 (`685b31dd`)](https://github.com/oceanbase/powercontext/commit/685b31dd2961df5e31daa565f87d004755ebd2cf)
+[PowerContext v0.2.0](https://pypi.org/project/powercontext/0.2.0/)
 with `mode="memory"`.
 
 The current-server tests cover default Scope creation and reuse, explicit

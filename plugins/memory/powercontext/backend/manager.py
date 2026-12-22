@@ -149,6 +149,7 @@ class PowerContextMemoryManager(BaseMemoryManager):
         self._initial_scope_task: asyncio.Task[None] | None = None
         self._scope_retry_task: asyncio.Task | None = None
         self._closing = False
+        self.last_prepare_status = "not_run"
 
     def can_reuse_on_reload(self) -> bool:
         """Restart terminal Scope failures through a fresh host-owned instance."""
@@ -522,6 +523,7 @@ class PowerContextMemoryManager(BaseMemoryManager):
             or empty content when no context is available.
         """
         if self._client is None or self._config is None:
+            self.last_prepare_status = "unavailable"
             return self._tool_error(
                 self._binding_error or "PowerContext is not configured.",
             )
@@ -531,10 +533,17 @@ class PowerContextMemoryManager(BaseMemoryManager):
                 max_bytes=max_bytes,
                 assembly=self._config.context_assembly.model_dump(),
             )
+            self.last_prepare_status = "ready"
             return self._tool_success(
                 "" if prepared["status"] == "empty" else prepared["content"],
             )
         except Exception as exc:
+            self.last_prepare_status = (
+                "invalid_request"
+                if isinstance(exc, PowerContextHTTPError)
+                and exc.status_code == 422
+                else "unavailable"
+            )
             summary = self._safe_exception_summary(exc)
             logger.warning(
                 "PowerContext context preparation failed: %s",

@@ -7,21 +7,26 @@ the live PowerContext service are outside this controlled lifecycle check.
 """
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from agentscope.message import ToolResultState
+from fastapi import FastAPI
 
 from plugins.memory.powercontext.backend.client import PowerContextMemoryClient
 from plugins.memory.powercontext.backend.config import PowerContextMemoryConfig
 from qwenpaw.app.multi_agent_manager import MultiAgentManager
 from qwenpaw.app.workspace.workspace import Workspace
 from qwenpaw.config.config import AgentProfileConfig
-from qwenpaw.memory import BaseMemoryManager
+from qwenpaw.memory import BaseMemoryManager, MemoryBackendRegistry
+from qwenpaw.plugins.api import PluginApi
+from qwenpaw.plugins.registry import PluginRegistry
 
 # pylint: disable-next=unused-import
 from .test_scope_recovery import fault_server  # noqa: F401
-from .test_scope_recovery import wait_until
+from .test_scope_recovery import make_manager, message, wait_until
 
 
 def test_registration_rejects_host_without_reload_support(
@@ -35,6 +40,71 @@ def test_registration_rejects_host_without_reload_support(
     with pytest.raises(RuntimeError, match="can_reuse_on_reload"):
         register_plugin_contract.register(api)
     api.register_memory_backend.assert_not_called()
+    api.register_http_router.assert_not_called()
+
+
+def test_backend_registration_without_http_app(
+    register_plugin_contract,
+    monkeypatch,
+):
+    memory_registry = MemoryBackendRegistry()
+    monkeypatch.setattr("qwenpaw.memory.memory_registry", memory_registry)
+    api = PluginApi("memory-powercontext", config={})
+    api.set_registry(PluginRegistry())
+    register_plugin_contract.register(api)
+    assert memory_registry.get("powercontext") is not None
+
+
+async def test_console_reports_only_the_selected_agents_last_prepare(
+    register_plugin_contract,
+    tmp_path,
+    scope_server,
+):
+    app = FastAPI()
+    registry = PluginRegistry()
+    registry.set_plugin_http_app(app)
+    api = PluginApi("memory-powercontext", config={})
+    api.set_registry(registry)
+    register_plugin_contract.register(api)
+    scope_server.healthy.set()
+    manager = make_manager(tmp_path, scope_server, token="private-token")
+    workspace = SimpleNamespace(memory_manager=manager)
+    agents = {"scope-recovery-test": workspace}
+    app.state.multi_agent_manager = SimpleNamespace(
+        get_loaded_agent=agents.get,
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://console",
+    ) as browser:
+
+        async def status(agent="scope-recovery-test"):
+            response = await browser.get(
+                "/api/powercontext/prepare-status",
+                headers={"X-Agent-Id": agent},
+            )
+            assert response.status_code == 200
+            assert response.headers["cache-control"] == "no-store"
+            return response.json()
+
+        try:
+            await manager.start()
+            assert await status() == {"status": "not_run"}
+            scope_server.prepare_failure = 422
+            assert await manager.auto_memory_search([message()]) is None
+            assert await status() == {"status": "invalid_request"}
+            assert await status("not-loaded") == {"status": "unavailable"}
+            assert len(scope_server.operations) == 1
+            scope_server.prepare_failure = 503
+            await manager.prepare_context("private query")
+            assert await status() == {"status": "unavailable"}
+            scope_server.prepare_failure = None
+            await manager.prepare_context("private query")
+            assert await status() == {"status": "ready"}
+            assert len(scope_server.operations) == 3
+        finally:
+            await manager.close()
 
 
 @pytest.fixture

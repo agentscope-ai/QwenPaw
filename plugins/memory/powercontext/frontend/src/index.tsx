@@ -11,6 +11,7 @@ const {
   Select,
   Space,
   Switch,
+  Typography,
 } = window.QwenPaw.host.antd;
 const root = ["memory_backend_configs", "powercontext"];
 
@@ -163,6 +164,8 @@ const messages = {
   },
 } as const;
 
+const defaultAssemblyLimit = 8;
+
 const contextMessages = {
   en: {
     mode: "Retrieval mode",
@@ -171,8 +174,20 @@ const contextMessages = {
     modeHelp:
       "Use Legacy memory search for PowerContext v0.2. Prepare errors never switch modes automatically.",
     sections: "Context sections (in order)",
-    sectionHelp:
-      "Add, remove, or reorder sections. An empty list includes no sections. The server's default total limit is 8; its configured limit is authoritative.",
+    sectionTotal: (total: number) =>
+      `Total requested ${total} · Default server limit ${defaultAssemblyLimit}`,
+    emptySections: "Automatic Prepare is off when no sections are selected.",
+    overLimit: "Reduce the total or confirm that your server allows more.",
+    checkPrepare: "Check last Prepare result",
+    prepareHelp:
+      "Shows the running agent’s last result. After editing, save and run Prepare again to check the new settings.",
+    prepareStatus: {
+      not_run: "The agent has not run Prepare yet.",
+      ready: "The last Prepare request succeeded.",
+      invalid_request:
+        "The server rejected the last Prepare request (HTTP 422). Check the total against the server limit and review the other request settings.",
+      unavailable: "The last Prepare result is unavailable.",
+    },
     family: "Family",
     limit: "Result limit",
     add: "Add section",
@@ -195,8 +210,20 @@ const contextMessages = {
     modeHelp:
       "PowerContext v0.2 请选择旧版记忆搜索。Prepare 出错时不会自动切换模式。",
     sections: "上下文区块（按顺序）",
-    sectionHelp:
-      "可添加、移除或调整区块顺序。列表为空时不包含任何区块。服务端默认总条数上限为 8，实际以上游服务配置为准。",
+    sectionTotal: (total: number) =>
+      `合计 ${total} 条 · 服务端默认上限 ${defaultAssemblyLimit} 条`,
+    emptySections: "未选择区块，已停用自动 Prepare。",
+    overLimit: "已超过默认上限。请减少总条数或确认服务端已调高上限。",
+    checkPrepare: "查看上次 Prepare 结果",
+    prepareHelp:
+      "这里显示当前 Agent 上一次请求的结果。修改配置后，请保存并重新执行 Prepare，再查看结果。",
+    prepareStatus: {
+      not_run: "当前 Agent 尚未执行 Prepare。",
+      ready: "上次 Prepare 请求成功。",
+      invalid_request:
+        "服务端拒绝了上次 Prepare 请求（HTTP 422）。请核对总条数、服务端上限和其他请求参数。",
+      unavailable: "暂时无法获取上次 Prepare 结果。",
+    },
     family: "类型",
     limit: "条数上限",
     add: "添加区块",
@@ -219,8 +246,22 @@ const contextMessages = {
     modeHelp:
       "Gunakan pencarian lama untuk PowerContext v0.2. Kesalahan Prepare tidak mengganti mode secara otomatis.",
     sections: "Bagian konteks (berurutan)",
-    sectionHelp:
-      "Tambah, hapus, atau urutkan bagian. Daftar kosong tidak menyertakan bagian apa pun. Batas total bawaan server adalah 8; konfigurasi server menentukan batas sebenarnya.",
+    sectionTotal: (total: number) =>
+      `Total ${total} · Batas bawaan server ${defaultAssemblyLimit}`,
+    emptySections:
+      "Prepare otomatis nonaktif jika tidak ada bagian yang dipilih.",
+    overLimit:
+      "Kurangi total atau pastikan server mengizinkan lebih banyak hasil.",
+    checkPrepare: "Periksa hasil Prepare terakhir",
+    prepareHelp:
+      "Menampilkan hasil terakhir dari agen aktif. Simpan perubahan dan jalankan Prepare lagi untuk memeriksa pengaturan baru.",
+    prepareStatus: {
+      not_run: "Agen belum menjalankan Prepare.",
+      ready: "Permintaan Prepare terakhir berhasil.",
+      invalid_request:
+        "Server menolak permintaan Prepare terakhir (HTTP 422). Periksa total, batas server, dan parameter permintaan lainnya.",
+      unavailable: "Hasil Prepare terakhir tidak tersedia.",
+    },
     family: "Jenis",
     limit: "Batas hasil",
     add: "Tambah bagian",
@@ -243,8 +284,21 @@ const contextMessages = {
     modeHelp:
       "PowerContext v0.2 では旧版メモリ検索を選択してください。Prepare のエラー時に自動切替は行いません。",
     sections: "コンテキストのセクション（順序指定）",
-    sectionHelp:
-      "セクションの追加・削除・並べ替えができます。空のリストにはセクションが含まれません。サーバーの合計上限は既定で 8 件で、実際の設定が優先されます。",
+    sectionTotal: (total: number) =>
+      `合計 ${total} 件 · サーバーの既定の上限 ${defaultAssemblyLimit} 件`,
+    emptySections: "セクションが未選択のため、自動 Prepare は無効です。",
+    overLimit:
+      "合計件数を減らすか、サーバーの上限が引き上げられていることを確認してください。",
+    checkPrepare: "前回の Prepare 結果を確認",
+    prepareHelp:
+      "実行中のエージェントの前回の結果を表示します。新しい設定を確認するには、変更を保存して Prepare を再実行してください。",
+    prepareStatus: {
+      not_run: "このエージェントはまだ Prepare を実行していません。",
+      ready: "前回の Prepare リクエストは成功しました。",
+      invalid_request:
+        "前回の Prepare リクエストは拒否されました（HTTP 422）。合計件数、サーバーの上限、その他のリクエスト設定を確認してください。",
+      unavailable: "前回の Prepare 結果を取得できません。",
+    },
     family: "種類",
     limit: "件数の上限",
     add: "セクションを追加",
@@ -267,8 +321,22 @@ const contextMessages = {
     modeHelp:
       "Use a pesquisa legada no PowerContext v0.2. Erros do Prepare não alteram o modo automaticamente.",
     sections: "Seções de contexto (em ordem)",
-    sectionHelp:
-      "Adicione, remova ou reordene seções. Uma lista vazia não inclui seções. O limite total padrão do servidor é 8; prevalece a configuração do servidor.",
+    sectionTotal: (total: number) =>
+      `Total solicitado ${total} · Limite padrão do servidor ${defaultAssemblyLimit}`,
+    emptySections:
+      "Sem seções selecionadas, o Prepare automático fica desativado.",
+    overLimit:
+      "Reduza o total ou confirme se o servidor permite mais resultados.",
+    checkPrepare: "Ver último resultado do Prepare",
+    prepareHelp:
+      "Mostra o último resultado do agente ativo. Salve as alterações e execute o Prepare novamente para verificar as novas configurações.",
+    prepareStatus: {
+      not_run: "O agente ainda não executou o Prepare.",
+      ready: "A última solicitação do Prepare teve sucesso.",
+      invalid_request:
+        "O servidor rejeitou a última solicitação do Prepare (HTTP 422). Verifique o total, o limite do servidor e os demais parâmetros da solicitação.",
+      unavailable: "O último resultado do Prepare está indisponível.",
+    },
     family: "Tipo",
     limit: "Limite de resultados",
     add: "Adicionar seção",
@@ -291,8 +359,20 @@ const contextMessages = {
     modeHelp:
       "Для PowerContext v0.2 выберите устаревший поиск. Ошибки Prepare не переключают режим автоматически.",
     sections: "Разделы контекста (по порядку)",
-    sectionHelp:
-      "Добавляйте, удаляйте и перемещайте разделы. Пустой список не содержит разделов. Общий лимит сервера по умолчанию — 8; действует настройка сервера.",
+    sectionTotal: (total: number) =>
+      `Всего запрошено ${total} · Лимит сервера по умолчанию ${defaultAssemblyLimit}`,
+    emptySections: "Без выбранных разделов автоматический Prepare отключён.",
+    overLimit: "Уменьшите сумму или убедитесь, что лимит сервера увеличен.",
+    checkPrepare: "Проверить последний результат Prepare",
+    prepareHelp:
+      "Отображается последний результат работающего агента. Чтобы проверить новые настройки, сохраните их и снова запустите Prepare.",
+    prepareStatus: {
+      not_run: "Агент ещё не запускал Prepare.",
+      ready: "Последний запрос Prepare выполнен успешно.",
+      invalid_request:
+        "Сервер отклонил последний запрос Prepare (HTTP 422). Проверьте сумму, лимит сервера и остальные параметры запроса.",
+      unavailable: "Последний результат Prepare недоступен.",
+    },
     family: "Тип",
     limit: "Лимит результатов",
     add: "Добавить раздел",
@@ -315,8 +395,20 @@ const contextMessages = {
     modeHelp:
       "Chọn tìm kiếm phiên bản cũ cho PowerContext v0.2. Lỗi Prepare không tự động chuyển chế độ.",
     sections: "Các phần ngữ cảnh (theo thứ tự)",
-    sectionHelp:
-      "Thêm, xóa hoặc sắp xếp các phần. Danh sách trống không bao gồm phần nào. Tổng giới hạn mặc định của máy chủ là 8; cấu hình máy chủ quyết định giới hạn thực tế.",
+    sectionTotal: (total: number) =>
+      `Tổng số mục ${total} · Giới hạn mặc định của máy chủ ${defaultAssemblyLimit}`,
+    emptySections: "Prepare tự động sẽ tắt khi không có phần nào được chọn.",
+    overLimit: "Giảm tổng số mục hoặc xác nhận máy chủ cho phép nhiều hơn.",
+    checkPrepare: "Xem kết quả Prepare gần nhất",
+    prepareHelp:
+      "Hiển thị kết quả gần nhất của tác nhân đang chạy. Hãy lưu thay đổi và chạy lại Prepare để kiểm tra cài đặt mới.",
+    prepareStatus: {
+      not_run: "Tác nhân chưa chạy Prepare.",
+      ready: "Yêu cầu Prepare gần nhất đã thành công.",
+      invalid_request:
+        "Máy chủ đã từ chối yêu cầu Prepare gần nhất (HTTP 422). Hãy kiểm tra tổng số mục, giới hạn máy chủ và các tham số khác.",
+      unavailable: "Không thể lấy kết quả Prepare gần nhất.",
+    },
     family: "Loại",
     limit: "Giới hạn kết quả",
     add: "Thêm phần",
@@ -358,11 +450,66 @@ function useMessages() {
   };
 }
 
+type PrepareStatus = keyof typeof contextMessages.en.prepareStatus;
+
+function LastPrepareResult({ agentId }: { agentId: string }) {
+  const text = useMessages();
+  const [status, setStatus] = React.useState<PrepareStatus>();
+  const [loading, setLoading] = React.useState(false);
+
+  async function refresh() {
+    setLoading(true);
+    try {
+      const response = await window.QwenPaw.host.fetch?.(
+        "/powercontext/prepare-status",
+        { cache: "no-store", headers: { "X-Agent-Id": agentId } },
+      );
+      const result = response?.ok ? (await response.json()).status : null;
+      setStatus(
+        result === "not_run" ||
+          result === "ready" ||
+          result === "invalid_request"
+          ? result
+          : "unavailable",
+      );
+    } catch {
+      setStatus("unavailable");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <Form.Item extra={text.prepareHelp}>
+      <Space direction="vertical">
+        <Button loading={loading} onClick={refresh}>
+          {text.checkPrepare}
+        </Button>
+        <div role="status">
+          {status && (
+            <Typography.Text
+              type={status === "invalid_request" ? "danger" : undefined}
+            >
+              {text.prepareStatus[status]}
+            </Typography.Text>
+          )}
+        </div>
+      </Space>
+    </Form.Item>
+  );
+}
+
 function ContextAssemblyEditor() {
   const text = useMessages();
   const form = Form.useFormInstance();
+  const agent = window.QwenPaw.host.useSelectedAgent?.();
   const sections: AssemblySection[] =
     Form.useWatch([...assemblyPath, "sections"], form) ?? defaultSections;
+  const total = sections.reduce(
+    (sum, section) => sum + (section.limit ?? 0),
+    0,
+  );
+  const exceedsDefault = total > defaultAssemblyLimit;
   const familyOptions = [
     { value: "profile", label: text.profile },
     { value: "topic-memory", label: text.topicMemory },
@@ -378,7 +525,21 @@ function ContextAssemblyEditor() {
       >
         <Input />
       </Form.Item>
-      <Form.Item label={text.sections} extra={text.sectionHelp}>
+      <Form.Item
+        label={text.sections}
+        extra={
+          <div role="status">
+            <Typography.Text
+              strong
+              type={exceedsDefault ? "warning" : undefined}
+            >
+              {text.sectionTotal(total)}
+            </Typography.Text>
+            {exceedsDefault && <div>{text.overLimit}</div>}
+            {sections.length === 0 && <div>{text.emptySections}</div>}
+          </div>
+        }
+      >
         <Form.List
           name={[...assemblyPath, "sections"]}
           initialValue={defaultSections}
@@ -507,6 +668,9 @@ function ContextAssemblyEditor() {
           ]}
         />
       </Form.Item>
+      {agent?.id && window.QwenPaw.host.fetch && (
+        <LastPrepareResult key={agent.id} agentId={agent.id} />
+      )}
     </>
   );
 }

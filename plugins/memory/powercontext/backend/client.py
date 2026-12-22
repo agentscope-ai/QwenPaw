@@ -359,6 +359,82 @@ def _validate_search_hit(hit: Any, *, index: int) -> dict[str, Any]:
     return validated
 
 
+def _valid_memory_ref(ref: Any, family: str) -> bool:
+    if not isinstance(ref, dict) or set(ref) != {
+        "family",
+        "artifact_id",
+        "revision",
+    }:
+        return False
+    revision = ref["revision"]
+    return (
+        ref["family"] == family
+        and _is_visible_ascii(ref["artifact_id"], max_length=128)
+        and isinstance(revision, int)
+        and not isinstance(revision, bool)
+        and revision >= 1
+    )
+
+
+def _invalid_atomic_record_field(memory: Any) -> str | None:
+    """Remember and search both return active Atomic Memory records."""
+    if not isinstance(memory, dict) or set(memory) != {
+        "artifact",
+        "state_version",
+        "kind",
+        "text",
+        "state",
+        "merged_into_id",
+    }:
+        return "memory"
+    for field in ("kind", "text"):
+        if not isinstance(memory[field], str) or not memory[field]:
+            return f"memory {field}"
+    if memory["state"] != "active" or memory["merged_into_id"] is not None:
+        return "memory state"
+    if not _valid_memory_ref(memory["artifact"], "atomic-memory"):
+        return "artifact"
+    state_version = memory["state_version"]
+    if (
+        isinstance(state_version, bool)
+        or not isinstance(state_version, int)
+        or state_version < 0
+    ):
+        return "state_version"
+    return None
+
+
+def _confirms_memory_write(payload: dict[str, Any]) -> bool:
+    if set(payload) == {"changed", "records"}:
+        # /remember creates exactly one Atomic Memory.
+        records = payload["records"]
+        return (
+            payload["changed"] is True
+            and isinstance(records, list)
+            and len(records) == 1
+            and _invalid_atomic_record_field(records[0]) is None
+        )
+
+    # v0.2 acknowledges an unchanged write with a reference and no entry.
+    if set(payload) - {"memory", "entry"} or not _valid_memory_ref(
+        payload.get("memory"),
+        "memory",
+    ):
+        return False
+    entry = payload.get("entry")
+    if entry is None:
+        return True
+    if not isinstance(entry, dict):
+        return False
+    citation = entry.get("citation")
+    return (
+        isinstance(citation, dict)
+        and citation.get("memory_ref") == payload["memory"]
+        and _is_visible_ascii(citation.get("entry_id"), max_length=128)
+        and _is_visible_ascii(citation.get("entry_version_id"), max_length=128)
+    )
+
+
 def _validate_atomic_search_hit(
     hit: dict[str, Any],
     *,
@@ -368,44 +444,9 @@ def _validate_atomic_search_hit(
     if set(hit) != {"memory", "score", "matched_by"}:
         raise _invalid_search_hit(index, "fields")
     memory = hit["memory"]
-    if not isinstance(memory, dict) or set(memory) != {
-        "artifact",
-        "state_version",
-        "kind",
-        "text",
-        "state",
-        "merged_into_id",
-    }:
-        raise _invalid_search_hit(index, "memory")
-    for field in ("kind", "text"):
-        if not isinstance(memory[field], str) or not memory[field]:
-            raise _invalid_search_hit(index, f"memory {field}")
-    if memory["state"] != "active" or memory["merged_into_id"] is not None:
-        raise _invalid_search_hit(index, "memory state")
-
-    artifact = memory["artifact"]
-    if not isinstance(artifact, dict) or set(artifact) != {
-        "family",
-        "artifact_id",
-        "revision",
-    }:
-        raise _invalid_search_hit(index, "artifact")
-    revision = artifact["revision"]
-    if (
-        artifact["family"] != "atomic-memory"
-        or not _is_visible_ascii(artifact["artifact_id"], max_length=128)
-        or isinstance(revision, bool)
-        or not isinstance(revision, int)
-        or revision < 1
-    ):
-        raise _invalid_search_hit(index, "artifact")
-    state_version = memory["state_version"]
-    if (
-        isinstance(state_version, bool)
-        or not isinstance(state_version, int)
-        or state_version < 0
-    ):
-        raise _invalid_search_hit(index, "state_version")
+    invalid = _invalid_atomic_record_field(memory)
+    if invalid:
+        raise _invalid_search_hit(index, invalid)
 
     score = hit["score"]
     if (
@@ -425,10 +466,18 @@ def _validate_atomic_search_hit(
         "score": float(score),
         "matched_by": matched_by,
         "citation": {
-            "artifact": dict(artifact),
-            "state_version": state_version,
+            "artifact": dict(memory["artifact"]),
+            "state_version": memory["state_version"],
         },
     }
+
+
+def _pool_connections(transport: httpx.AsyncBaseTransport) -> list[Any]:
+    # httpcore removes connections from its pool before closing their streams.
+    # Keep the snapshot until cleanup succeeds, including for proxy pools.
+    if isinstance(transport, httpx.AsyncHTTPTransport):
+        return transport._pool.connections  # pylint: disable=protected-access
+    return []
 
 
 class PowerContextMemoryClient:
@@ -442,6 +491,7 @@ class PowerContextMemoryClient:
             headers=headers,
             timeout=config.timeout,
         )
+        self._pending_close: dict[httpx.AsyncBaseTransport, list[Any]] = {}
 
     async def resolve_scope(self, *, create_default: bool = False) -> str:
         """Reuse an existing scope, or idempotently create a host default."""
@@ -538,7 +588,14 @@ class PowerContextMemoryClient:
                 "text": _validate_memory_text(text),
             },
         )
-        return self._json_response(response, operation="memory remember")
+        operation = "memory remember"
+        payload = self._json_response(response, operation=operation)
+        if not _confirms_memory_write(payload):
+            raise PowerContextProtocolError(
+                operation=operation,
+                summary="response did not confirm the memory write",
+            )
+        return payload
 
     async def search(
         self,
@@ -1000,7 +1057,27 @@ class PowerContextMemoryClient:
         return _artifact_schema_bundle(document, stem=stem)
 
     async def close(self) -> None:
-        await self._http.aclose()
+        if not self._http.is_closed:
+            # HTTPX marks itself closed before closing its default and mounted
+            # transports. It exposes no public iterator or retry for these.
+            # pylint: disable-next=protected-access
+            transports = (self._http._transport, *self._http._mounts.values())
+            self._pending_close = {
+                transport: _pool_connections(transport)
+                for transport in transports
+                if transport is not None
+            }
+            await self._http.aclose()
+            self._pending_close.clear()
+            return
+
+        for transport, connections in list(self._pending_close.items()):
+            attached = _pool_connections(transport)
+            await transport.aclose()
+            for connection in connections:
+                if connection not in attached:
+                    await connection.aclose()
+            del self._pending_close[transport]
 
     def _raise_for_status(
         self,

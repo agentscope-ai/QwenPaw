@@ -17,8 +17,35 @@ from plugins.memory.powercontext.backend.client import (
 )
 
 
+def _legacy_memory_ref():
+    return {"family": "memory", "artifact_id": "memory", "revision": 1}
+
+
 @pytest.mark.asyncio
-async def test_client_maps_remember_and_search_requests():
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        {"memory": _legacy_memory_ref()},
+        {"memory": _legacy_memory_ref(), "entry": None},
+        {
+            "memory": _legacy_memory_ref(),
+            "entry": {
+                "citation": {
+                    "memory_ref": _legacy_memory_ref(),
+                    "entry_id": "entry-1",
+                    "entry_version_id": "version-1",
+                },
+                "version": 1,
+                "kind": "decision",
+                "text": "use A",
+                "state": "active",
+                "source_refs": [],
+                "artifact_refs": [],
+            },
+        },
+    ],
+)
+async def test_client_maps_remember_and_search_requests(receipt):
     requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -45,7 +72,7 @@ async def test_client_maps_remember_and_search_requests():
                     ],
                 },
             )
-        return httpx.Response(200, json={"memory": {"id": "m1"}})
+        return httpx.Response(200, json=receipt)
 
     transport = httpx.MockTransport(
         handler,
@@ -59,7 +86,7 @@ async def test_client_maps_remember_and_search_requests():
         base_url="http://pc",
         headers={"Authorization": "Bearer tok"},
     )
-    await client.remember(kind="decision", text="use A")
+    assert await client.remember(kind="decision", text="use A") == receipt
     hits = await client.search(query="choice", limit=2)
     assert hits[0]["text"] == "decision"
     assert hits[0]["citation"] == {
@@ -104,6 +131,49 @@ def _atomic_hit():
         "score": 0.03,
         "matched_by": ["text", "vector"],
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"error": {"code": "upstream_error", "message": "private-body"}},
+        {"memory": _legacy_memory_ref(), "error": {"code": "unexpected"}},
+        {"memory": {"id": "private-body"}},
+        {"memory": {**_legacy_memory_ref(), "revision": True}},
+        {"memory": _atomic_hit()["memory"]["artifact"]},
+        {"memory": _legacy_memory_ref(), "entry": {}},
+        {"changed": False, "records": [_atomic_hit()["memory"]]},
+        {"changed": 1, "records": [_atomic_hit()["memory"]]},
+        {"changed": True, "records": []},
+        {"changed": True, "records": [{"text": "private-body"}]},
+        {"changed": True, "records": [_atomic_hit()["memory"]] * 2},
+    ],
+)
+async def test_remember_rejects_unconfirmed_writes_without_retry(payload):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json=payload)
+
+    client = PowerContextMemoryClient(
+        PowerContextConfig("http://pc", scope_id="agent:test"),
+    )
+    await client._http.aclose()
+    client._http = httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
+        base_url="http://pc",
+    )
+    try:
+        with pytest.raises(PowerContextProtocolError) as error:
+            await client.remember(kind="decision", text="private-body")
+        assert error.value.operation == "memory remember"
+        assert "private-body" not in str(error.value)
+        assert len(requests) == 1
+    finally:
+        await client.close()
 
 
 @pytest.mark.asyncio
@@ -184,6 +254,13 @@ async def test_client_creates_default_scope_idempotently_and_uses_server_id():
             payloads.append(payload)
             return httpx.Response(200, json={"scope_id": actual_id})
         memory_payloads.append(payload)
+        if request.url.path == "/v1/memory/remember":
+            record = _atomic_hit()["memory"]
+            record.update(kind=payload["kind"], text=payload["text"])
+            return httpx.Response(
+                200,
+                json={"changed": True, "records": [record]},
+            )
         return httpx.Response(200, json={"hits": []})
 
     # A fresh client models a restart where the host derives the same old ID.
@@ -198,7 +275,8 @@ async def test_client_creates_default_scope_idempotently_and_uses_server_id():
         )
         assert await client.resolve_scope(create_default=True) == actual_id
         assert client.config.scope_id == actual_id
-        await client.remember(kind="fact", text="memory")
+        receipt = await client.remember(kind="fact", text="memory")
+        assert receipt["records"][0]["text"] == "memory"
         await client.search(query="memory")
         await client.close()
 

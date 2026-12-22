@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import unquote
 
+import httpcore
 import httpx
 import pytest
 from agentscope.message import Msg, TextBlock, ToolResultState
@@ -105,6 +106,12 @@ class ScopeFaultHandler(BaseHTTPRequestHandler):
             return
         state.operations.append(("POST", self.path, payload))
         if self.path == "/v1/context/prepare":
+            if state.prepare_failure:
+                self.send_json(
+                    state.prepare_failure,
+                    {"error": {"code": "invalid_request"}},
+                )
+                return
             content = "Scope recovery context."
             self.send_json(
                 200,
@@ -117,6 +124,18 @@ class ScopeFaultHandler(BaseHTTPRequestHandler):
             )
         elif self.path == "/v1/memory/search":
             self.send_json(200, {"hits": []})
+        elif self.path == "/v1/memory/remember":
+            self.send_json(
+                200,
+                {
+                    "memory": {
+                        "family": "memory",
+                        "artifact_id": "memory",
+                        "revision": 1,
+                    },
+                    "entry": None,
+                },
+            )
         else:
             self.send_json(200, {"saved": True})
 
@@ -145,6 +164,7 @@ def fault_server(monkeypatch):
         connection_closed=threading.Event(),
         scope_id="scp_existing",
         failure=503,
+        prepare_failure=None,
         lookups=[],
         operations=[],
         default_creation=False,
@@ -408,6 +428,47 @@ async def test_close_retries_failed_connection_cleanup(
         )
         for client in attempted_clients:
             await close(client)
+        assert await manager.close()
+
+
+@pytest.mark.parametrize("bound", [True, False], ids=["bound", "unbound"])
+@pytest.mark.parametrize(
+    "layer",
+    [httpx.AsyncHTTPTransport, httpcore.AsyncHTTP11Connection],
+)
+async def test_close_retries_after_httpx_marks_client_closed(
+    tmp_path,
+    scope_server,
+    monkeypatch,
+    bound,
+    layer,
+):
+    if bound:
+        scope_server.healthy.set()
+    manager = make_manager(tmp_path, scope_server)
+    await manager.start()
+    original = layer.aclose
+    failed = None
+
+    async def fail_once(resource):
+        nonlocal failed
+        if failed is None:
+            failed = resource
+            raise OSError("interrupted transport cleanup")
+        await original(resource)
+
+    monkeypatch.setattr(layer, "aclose", fail_once)
+    try:
+        assert bool(manager.list_memory_tools()) is bound
+        assert not await manager.close()
+        assert not scope_server.connection_closed.is_set()
+        assert not manager.list_memory_tools()
+        assert await manager.close()
+        await wait_until(scope_server.connection_closed.is_set)
+    finally:
+        monkeypatch.setattr(layer, "aclose", original)
+        if failed is not None and not scope_server.connection_closed.is_set():
+            await original(failed)
         assert await manager.close()
 
 

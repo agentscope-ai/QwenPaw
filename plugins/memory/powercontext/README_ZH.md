@@ -30,15 +30,22 @@ PowerContext Memory 插件将 QwenPaw 连接到单独部署的
 
 `context_assembly.sections` 决定包含哪些类型及其顺序。每种类型只能出现一次，每个区块
 允许 1–8 条，经验区块允许 1–2 条。空列表会跳过自动 Prepare 请求。显式调用
-`prepare_context` 仍会访问服务端。服务端默认要求各区块条数上限
-之和不超过 8，也可配置其他总上限，最终由服务端校验。插件仅校验各类型的范围，不把服务端
-默认总上限写死。`show` 可选 `recall_rank` 和 `confidence`，每项最多出现一次。输出格式
+`prepare_context` 仍会访问服务端。Console 显示各区块条数上限之和，超过服务端默认的
+8 条时会提示。服务端根据自身配置校验总数，因此仍可保存更高的值。
+`show` 可选 `recall_rank` 和 `confidence`，每项最多出现一次。输出格式
 为 `markdown`。
+
+保存后运行一次 Prepare，再点击**查看上次 Prepare 结果**。此操作只读取当前运行的 Agent
+上次执行的状态，不会再次请求 PowerContext。如果服务端拒绝请求（HTTP 422），请核对总数、
+服务端上限及其他请求参数。状态不包含查询或响应正文，更换记忆管理器后会重置。
 
 使用 PowerContext v0.2 时，需要显式设置 `auto_memory_search_config.mode` 为 `memory`，
 或在 Console 中选择“旧版记忆搜索”。该模式使用 `max_results`，范围为 1–50；Prepare
 模式使用 `context_assembly` 中的条数设置。Prepare 请求失败时不会静默切换到记忆搜索。
 旧版模式也不会让旧服务获得其本身不支持的 Artifact 或 Prepare 接口。
+
+`memory_remember` 会检查 Atomic Memory 写入结果或旧版记忆引用。如果 HTTP 请求成功，
+但响应无法确认写入，插件会报告写入未确认。由于服务端可能已经保存了记忆，插件不会自动重发。
 
 ### Agent 工具
 
@@ -181,7 +188,8 @@ QwenPaw 规范工作目录下的 `plugin-state/memory-powercontext/installation-
 访问权限后，重新加载 Agent 即会创建新管理器并重新绑定，即使 QwenPaw 配置没有变化。
 健康的管理器和仍在重试暂态故障的管理器会继续复用。
 关闭管理器时，会取消首次作用域查询和待执行的重试，并等待相关任务结束。如果客户端清理失败，
-管理器会报告失败并保留客户端，供下次关闭时重试。恢复后，从后续回合开始正常工作，
+即使 HTTPX 已将客户端标记为关闭，管理器也会报告失败并保留传输层和连接，供下次关闭时重试。
+恢复后，从后续回合开始正常工作，
 不会补写故障期间跳过的回合。
 
 创建默认作用域和重放创建请求都需要 `server.admin` 权限。读取显式作用域需要
@@ -216,7 +224,7 @@ qwenpaw plugin install plugins/memory/powercontext --force
 
 已使用正式发布的 [PowerContext v1.6.2 包](https://pypi.org/project/powercontext/1.6.2/)，
 在全新、隔离的 SQLite 数据库上通过全部 15 项真实 HTTP 测试，测试服务关闭认证且未配置
-推理模型。265 项非集成插件测试和 6 项宿主 memory-backend 契约测试也全部通过。
+推理模型。非集成插件测试和 6 项宿主 memory-backend 契约测试也全部通过。
 该结果验证适配器与新建服务数据库的兼容性，不代表现有数据库迁移通过验收。
 
 其中 5 项插件测试通过受控 HTTP 故障服务运行真实的工作区记忆服务生命周期：作用域绑定
@@ -225,7 +233,7 @@ qwenpaw plugin install plugins/memory/powercontext --force
 并以服务端原文传递给模型。这些检查不包含真实模型会话。
 
 旧版
-[v0.2（`685b31dd`）](https://github.com/oceanbase/powercontext/commit/685b31dd2961df5e31daa565f87d004755ebd2cf)
+[PowerContext v0.2.0](https://pypi.org/project/powercontext/0.2.0/)
 使用 `mode="memory"`，4 项旧版记忆测试通过。
 
 当前服务版本的测试覆盖默认作用域创建与复用、显式作用域、记忆持久化与召回、七种 Artifact
