@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agentscope.event import ReplyEndEvent
+from agentscope.message import TextBlock
 from agentscope.middleware import MiddlewareBase
 from agentscope.types import ReplyFinishedReason
 
@@ -59,7 +60,8 @@ class SteerControl:
             return "iteration_limit"
         return None
 
-    async def accept(self, client_message_id, content):
+    async def accept(self, client_message_id, content, *, context=""):
+        """Admit input. Only the model reads ``context``, not the chat."""
         fields = {
             "text": "text",
             "image": "image_url",
@@ -90,7 +92,7 @@ class SteerControl:
                     r["client_message_id"] == client_message_id
                     for r in self.pending
                 ):
-                    self.pending.append(receipt)
+                    self.pending.append({**receipt, "context": context})
                 return receipt
 
             return await run_async_to_completion(persist())
@@ -121,8 +123,10 @@ class SteerControl:
             ):
                 await self._close("unsupported_content")
                 return
-            for msg, source in zip(converted, messages):
+            for receipt, msg, source in zip(batch, converted, messages):
                 msg.id = source.id
+                if receipt["context"]:
+                    msg.content.insert(0, TextBlock(text=receipt["context"]))
             context = [*agent.state.context, *converted]
 
             async def commit():

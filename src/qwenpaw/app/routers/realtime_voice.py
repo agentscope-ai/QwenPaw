@@ -1,0 +1,460 @@
+# -*- coding: utf-8 -*-
+"""Short-lived Console grants and one isolated voice worker per call."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import re
+import secrets
+import time
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from fastapi import (
+    APIRouter,
+    HTTPException,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from pydantic import BaseModel
+
+from ...plugins.execution import PluginLaunchSpec, PluginProcess
+from ...plugins.execution.bootstrap import _hash_code_root
+from ...plugins.voice import VOICE
+from ...utils.io_utils import run_sync_io
+from ..agent_context import get_agent_for_request
+from ..auth import AuthMiddleware, owns_default_console_chat, verify_token
+from ..chats.resolver import is_app_owned_chat
+from ..realtime_voice import VoiceCall, history_text
+from ..voice_dialogue import Conversation, VoiceDialogue, context_generation
+
+router = APIRouter(prefix="/realtime-voice", tags=["console"])
+logger = logging.getLogger(__name__)
+
+PLUGIN = "voice-chat"
+GPT_LIVE = "gpt_live:OpenAILiveWorker"
+TOKEN_SECONDS = 30
+
+
+class StartCall(BaseModel):
+    chat_id: str
+    # The destination shown in the tab. It must match, never override.
+    provider_id: str
+    model: str
+
+
+@dataclass(frozen=True)
+class LiveEndpoint:
+    url: str
+    worker: str
+    input_rate: int
+
+
+# Provider selection
+
+
+def _live_endpoint(provider: Any, model: str) -> LiveEndpoint | None:
+    """Bind a supported wire protocol to its own Provider origin."""
+    try:
+        url = urlsplit(provider.base_url or "")
+        host, port = url.hostname, url.port
+    except ValueError:
+        return None
+    if (
+        not host
+        or url.scheme != "https"
+        or url.username is not None
+        or url.query
+        or url.fragment
+        or "\\" in provider.base_url
+    ):
+        return None
+    if provider.id == "dashscope":
+        if port not in (None, 443) or not re.fullmatch(
+            r"qwen-audio-[0-9.]+-realtime(?:-preview)?(?:-\d{4}-\d{2}-\d{2})?",
+            model,
+        ):
+            return None
+        if host == "dashscope.aliyuncs.com":
+            path = "realtime"
+        elif re.fullmatch(
+            r"[a-z0-9-]+\.cn-beijing\.maas\.aliyuncs\.com",
+            host,
+        ):
+            path = "live"
+        else:
+            return None
+        return LiveEndpoint(
+            f"wss://{host}/api-ws/v1/{path}?model=qwen-audio-3.1-live",
+            "live:LiveWorker",
+            16000,
+        )
+    if provider.id in ("openai", "openai-response"):
+        if host != "api.openai.com" or port not in (None, 443):
+            return None
+    elif not provider.is_custom:
+        return None
+    # Custom OpenAI-compatible gateways must implement the Live endpoint.
+    if not re.fullmatch(r"gpt-live(?:-[A-Za-z0-9._-]+)?", model):
+        return None
+    return LiveEndpoint(url.geturl().rstrip("/"), GPT_LIVE, 24000)
+
+
+def _available(provider: Any):
+    if not provider or not provider.enabled or not provider.api_key:
+        return
+    for model in provider.configured_models():
+        if (
+            model.id not in provider.hidden_model_ids
+            and provider.model_available(model)
+            and (endpoint := _live_endpoint(provider, model.id))
+        ):
+            yield model, endpoint
+
+
+def _providers(manager: Any) -> dict[str, Any]:
+    return {**manager.custom_providers, **manager.builtin_providers}
+
+
+def _selection(state: Any, spec: Any) -> tuple[Any, LiveEndpoint | None]:
+    provider = _providers(state.provider_manager).get(spec.provider_id)
+    for model, endpoint in _available(provider):
+        if model.id == spec.model:
+            return provider, endpoint
+    return provider, None
+
+
+def _extension(state: Any) -> Any:
+    registry = getattr(state, "plugin_registry", None)
+    refs = registry.get_extensions(VOICE, plugin_id=PLUGIN) if registry else ()
+    return next(iter(refs), None)
+
+
+# Grants
+
+
+def _owns(chat: Any, username: str) -> bool:
+    return bool(
+        chat
+        and chat.channel == "console"
+        and chat.source == "chat"
+        and not chat.archived
+        and not is_app_owned_chat(chat)
+        and (
+            chat.user_id == username
+            or (
+                chat.user_id == "default"
+                and (not username or owns_default_console_chat(username))
+            )
+        ),
+    )
+
+
+@dataclass
+class Grant:
+    """One user's permission to talk in one chat with one model."""
+
+    username: str
+    workspace: Any
+    ref: Any
+    chat: Conversation
+    endpoint: LiveEndpoint
+    login: str = field(repr=False)
+    token: str = field(
+        default_factory=lambda: secrets.token_urlsafe(32),
+        repr=False,
+    )
+    expires: float = field(
+        default_factory=lambda: time.monotonic() + TOKEN_SECONDS,
+    )
+    key: str = field(default_factory=lambda: uuid4().hex)
+    connection: asyncio.Task | None = None
+
+    async def check(self, state: Any) -> None:
+        """Raise once the login, chat, workspace or plugin is revoked."""
+        ws = state.multi_agent_manager.get_loaded_agent(self.chat.agent_id)
+        if (
+            ws is not self.workspace
+            or ws.config.backend != "qwenpaw"
+            or (self.username and verify_token(self.login) != self.username)
+            or not _owns(await self.chat.current(ws), self.username)
+        ):
+            raise PermissionError
+        _ = self.ref.spec  # raises if the plugin was unloaded meanwhile
+
+
+def _grants(state: Any) -> dict[str, Grant]:
+    """Return the current grant of every user."""
+    if not hasattr(state, "voice_grants"):
+        state.voice_grants = {}
+    return state.voice_grants
+
+
+# HTTP
+
+
+@router.get("/capabilities")
+async def capabilities(request: Request) -> dict:
+    state = request.app.state
+    ref = _extension(state)
+    if (
+        ref is None
+        or (await get_agent_for_request(request)).config.backend != "qwenpaw"
+    ):
+        return {"enabled": False, "configured": False, "models": []}
+    spec = ref.spec
+    provider, endpoint = _selection(state, spec)
+    return {
+        "enabled": True,
+        "configured": endpoint is not None,
+        "provider_id": spec.provider_id,
+        "provider_name": provider.name if provider else "",
+        "model": spec.model,
+        # Configured models only, without remote discovery.
+        "models": [
+            {
+                "provider_id": item.id,
+                "provider_name": item.name,
+                "model": model.id,
+                "name": model.name,
+            }
+            for item in _providers(state.provider_manager).values()
+            for model, _ in _available(item)
+        ],
+    }
+
+
+@router.post("/sessions")
+async def create(body: StartCall, request: Request) -> dict:
+    state = request.app.state
+    ws = await get_agent_for_request(request)
+    ref = _extension(state)
+    if ws.config.backend != "qwenpaw" or not ref:
+        raise HTTPException(409, "Voice Chat is unavailable")
+    _, endpoint = _selection(state, ref.spec)
+    if endpoint is None or (body.provider_id, body.model) != (
+        ref.spec.provider_id,
+        ref.spec.model,
+    ):
+        raise HTTPException(
+            409,
+            "Voice model changed. Refresh before calling.",
+        )
+    username = getattr(request.state, "user", "")
+    parent = await ws.chat_manager.get_chat(body.chat_id)
+    if not _owns(parent, username):
+        raise HTTPException(404, "Chat not found")
+    await ref.admit()
+    await ref.activate()
+    identity = {
+        "session_id": parent.session_id,
+        "user_id": parent.user_id,
+        "channel": "console",
+    }
+    await ws.session.ensure_legacy_migrated(**identity)
+    grant = Grant(
+        username,
+        ws,
+        ref,
+        Conversation(
+            ws.agent_id,
+            parent.id,
+            parent.session_id,
+            parent.user_id,
+            await context_generation(ws, identity),
+        ),
+        endpoint,
+        # pylint: disable-next=protected-access
+        AuthMiddleware._extract_token(request) if username else "",
+    )
+    previous = _grants(state).get(username)
+    _grants(state)[username] = grant
+    if previous and previous.connection:
+        previous.connection.cancel()
+    return {
+        "session_id": grant.key,
+        "token": grant.token,
+        "input_rate": endpoint.input_rate,
+    }
+
+
+# The call
+
+
+def _launch(loader: Any, grant: Grant) -> PluginLaunchSpec:
+    plugin = loader.get_loaded_plugin(PLUGIN)
+    if not plugin or not plugin.enabled:
+        raise PermissionError
+    # pylint: disable-next=protected-access
+    env = loader._dependency_environment()
+    root = plugin.source_path
+    paths = env.dependency_paths
+    if grant.endpoint.worker == GPT_LIVE:
+        # Its newer AgentScope and MCP packages stay inside this worker.
+        paths = (root / "dist" / "live", *paths)
+    return PluginLaunchSpec(
+        python_executable=env.python_executable,
+        support_root=env.support_root,
+        code_root=root,
+        dependency_paths=paths,
+        source_revision=_hash_code_root(root),
+        plugin_id=PLUGIN,
+        instance_id=grant.key,
+        generation=1,
+        entrypoint=grant.endpoint.worker,
+        config={"url": grant.endpoint.url},
+        startup_timeout=15,
+    )
+
+
+async def _listen(
+    call: VoiceCall,
+    audio: asyncio.Queue,
+    frame_bytes: int,
+) -> None:
+    while True:
+        frame = await call.socket.receive()
+        if frame["type"] == "websocket.disconnect":
+            return
+        raw = frame.get("bytes")
+        if raw is not None:
+            if not 0 < len(raw) <= frame_bytes or len(raw) % 2:
+                raise ValueError("invalid voice input")
+            audio.put_nowait({"pcm": base64.b64encode(raw).decode()})
+            continue
+        msg = json.loads(frame["text"])
+        if msg["type"] == "stop":
+            await audio.join()
+            return
+        if msg["type"] == "input.discard":
+            # Keep the mute boundary between the old and new PCM frames.
+            audio.put_nowait({"discard": True})
+        await call.control(msg)
+
+
+async def _upload(call: VoiceCall, audio: asyncio.Queue) -> None:
+    while True:
+        frame = await audio.get()
+        await call.worker.call("voice.audio", frame, timeout=2)
+        audio.task_done()
+
+
+async def _monitor(call: VoiceCall) -> None:
+    while True:
+        await call.validate()
+        health = call.worker.health_snapshot()
+        if health["state"] != "ready" or health["component_state"] != "ready":
+            raise ConnectionError("voice worker stopped")
+        for _ in range(4):
+            await call.refresh()
+            await asyncio.sleep(0.25)
+
+
+async def _attached(call: VoiceCall, input_rate: int) -> None:
+    """Run until the browser stops or any part of the call fails."""
+    audio: asyncio.Queue = asyncio.Queue(maxsize=50)
+    jobs = [
+        asyncio.create_task(job)
+        for job in (
+            _listen(call, audio, input_rate // 25),  # 20 ms of PCM16
+            _upload(call, audio),
+            _monitor(call),
+        )
+    ]
+    try:
+        done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+        for job in done:
+            job.result()
+    finally:
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+
+
+async def _serve(socket: WebSocket, grant: Grant) -> None:
+    state, ws, chat = socket.app.state, grant.workspace, grant.chat
+    zh = str(getattr(ws.config, "language", "zh")).startswith("zh")
+    process = PluginProcess()
+    dialogue = VoiceDialogue(ws, chat, zh)
+    call = VoiceCall(socket, process, dialogue, lambda: grant.check(state))
+    process.register_method("host.event", call.event)
+    try:
+        await call.validate()
+        await process.start(
+            await run_sync_io(_launch, state.plugin_loader, grant),
+        )
+        async with asyncio.timeout(15):
+            while process.health_snapshot()["component_state"] != "ready":
+                if process.health_snapshot()["state"] == "failed":
+                    raise ConnectionError("voice worker failed to start")
+                await asyncio.sleep(0.02)
+        snapshot = await ws.session.get_session_state_dict(**chat.identity)
+        await call.validate()
+        provider, endpoint = _selection(state, grant.ref.spec)
+        if endpoint != grant.endpoint:
+            raise PermissionError("Voice model changed during connection")
+        await process.call(
+            "voice.open",
+            {
+                "api_key": provider.api_key,
+                "model": grant.ref.spec.model,
+                "history": history_text(snapshot) + dialogue.history(),
+                "language": "zh" if zh else "en",
+            },
+            timeout=20,
+        )
+        await call.send("ready")
+        await _attached(call, grant.endpoint.input_rate)
+    finally:
+        try:
+            await call.close()
+        finally:
+            await process.stop()
+
+
+@router.websocket("/sessions/{session_id}/stream")
+async def stream(socket: WebSocket, session_id: str) -> None:
+    await socket.accept()
+    grants = _grants(socket.app.state)
+    grant = None
+    code = 1008
+    try:
+        auth = await asyncio.wait_for(socket.receive_json(), 5)
+        offered = next(
+            (g for g in grants.values() if g.key == session_id),
+            None,
+        )
+        if (
+            offered is None
+            or offered.connection
+            or offered.expires < time.monotonic()
+            or auth.get("type") != "auth"
+            or not secrets.compare_digest(
+                offered.token,
+                str(auth.get("token", "")),
+            )
+        ):
+            return
+        grant = offered
+        grant.connection = asyncio.current_task()
+        code = 1000
+        with grant.ref.invocation():
+            await _serve(socket, grant)
+    except (WebSocketDisconnect, asyncio.CancelledError):
+        pass  # hung up, or replaced by a newer call
+    except Exception as exc:  # pylint: disable=broad-except
+        code = 1011
+        logger.warning("Voice call ended (%s)", type(exc).__name__)
+    finally:
+        if grant and grants.get(grant.username) is grant:
+            grants.pop(grant.username)
+        try:
+            await socket.close(code=code)
+        except (RuntimeError, OSError, WebSocketDisconnect):
+            pass

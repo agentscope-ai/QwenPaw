@@ -214,6 +214,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
         self._manager = None  # Reference to MultiAgentManager
         self._task_tracker = TaskTracker()
         self.steer_runs: dict[tuple, Any] = {}
+        self.voice_context: dict[tuple, Any] = {}
         self._app_services: Any = None
         self._backend_runtime = None
 
