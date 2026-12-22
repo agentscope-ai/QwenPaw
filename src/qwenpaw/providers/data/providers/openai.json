@@ -2430,7 +2430,45 @@
       "supports_video": false,
       "billing": "paid",
       "is_free": false,
-      "released_at": "2026-12-11"
+      "released_at": "2026-12-11",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+          "updated_at": "2026-12-22",
+          "note": "Tool calling requires Responses; Chat Completions supports requests without tools."
+        }
+      }
     },
     {
       "id": "gpt-6.2-sol-healthcare",
@@ -2446,7 +2484,45 @@
       "supports_video": false,
       "billing": "paid",
       "is_free": false,
-      "released_at": "2026-11-24"
+      "released_at": "2026-11-24",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+          "updated_at": "2026-12-22",
+          "note": "Tool calling requires Responses; Chat Completions supports requests without tools."
+        }
+      }
     },
     {
       "id": "gpt-6.2-astra-healthcare",
@@ -2462,7 +2538,45 @@
       "supports_video": false,
       "billing": "paid",
       "is_free": false,
-      "released_at": "2026-11-24"
+      "released_at": "2026-11-24",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+          "updated_at": "2026-12-22",
+          "note": "Tool calling requires Responses; Chat Completions supports requests without tools."
+        }
+      }
     },
     {
       "id": "gpt-6.1-terra-healthcare",
@@ -2478,7 +2592,45 @@
       "supports_video": false,
       "billing": "paid",
       "is_free": false,
-      "released_at": "2026-12-11"
+      "released_at": "2026-12-11",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+          "updated_at": "2026-12-22",
+          "note": "Tool calling requires Responses; Chat Completions supports requests without tools."
+        }
+      }
     },
     {
       "id": "gpt-6.1-sol-healthcare",
@@ -2494,7 +2646,45 @@
       "supports_video": false,
       "billing": "paid",
       "is_free": false,
-      "released_at": "2026-11-24"
+      "released_at": "2026-11-24",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+          "updated_at": "2026-12-22",
+          "note": "Tool calling requires Responses; Chat Completions supports requests without tools."
+        }
+      }
     },
     {
       "id": "gpt-6-astra-healthcare",
@@ -2510,7 +2700,45 @@
       "supports_video": false,
       "billing": "paid",
       "is_free": false,
-      "released_at": "2026-11-24"
+      "released_at": "2026-11-24",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6-astra",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6-astra",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6-astra",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6-astra",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6-astra",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6-astra",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6-astra",
+          "updated_at": "2026-12-22",
+          "note": "Tool calling requires Responses; Chat Completions supports requests without tools."
+        }
+      }
     },
     {
       "id": "gpt-6-luna-healthcare",
@@ -2526,7 +2754,45 @@
       "supports_video": false,
       "billing": "paid",
       "is_free": false,
-      "released_at": "2026-12-11"
+      "released_at": "2026-12-11",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6-luna",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6-luna",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6-luna",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6-luna",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6-luna",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6-luna",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-6-luna",
+          "updated_at": "2026-12-22",
+          "note": "Tool calling requires Responses; Chat Completions supports requests without tools."
+        }
+      }
     }
   ]
 }

@@ -702,8 +702,8 @@ def test_builtin_providers_resolve_glm_and_preserve_azure_bounds() -> None:
 
     tokenplan = manager.get_provider(f"aliyun-tokenplan")
     assert tokenplan is not None
-    assert tokenplan.get_context_size(f"glm-5.4") == 1_000_000
-    assert tokenplan.get_context_size(f"glm-5.3") == 1_000_000
+    assert tokenplan.get_context_size(f"glm-5.4") == 1_048_576
+    assert tokenplan.get_context_size(f"glm-5.3") == 1_048_576
     assert tokenplan.get_context_size(f"tokenplan/glm-5.3") == 1_000_000
 
     azure = manager.get_provider(f"azure-openai")
@@ -1067,6 +1067,15 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
         ModelInfo(id=f"kimi-k3.1-pro", name=f"Kimi K3.1 Pro (Team)"),
     )
     assert tp_kimi.max_output_length is None
+    assert tp_kimi.supports_video is False
+    tp_glm54 = tokenplan.resolve_model_info(f"glm-5.4")
+    assert tp_glm54.max_input_length == 1_048_576
+    assert tp_glm54.supports_video is True
+    tp_intl = manager.get_provider(f"aliyun-tokenplan-intl")
+    assert tp_intl is not None
+    tp_intl_glm54 = tp_intl.resolve_model_info(f"glm-5.4")
+    assert tp_intl_glm54.max_input_length == 1_048_576
+    assert tp_intl_glm54.supports_video is True
     auto = tokenplan.resolve_model_info(f"auto")
     assert auto.supports_image is False
     assert auto.supports_video is False

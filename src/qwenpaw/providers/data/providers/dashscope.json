@@ -229,6 +229,36 @@
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -418,6 +448,31 @@
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -457,6 +512,36 @@
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -588,6 +673,36 @@
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -771,7 +886,34 @@
       "released_at": "2026-10-23",
       "probe_source": "documentation",
       "source": "builtin",
-      "relay_reasoning": false
+      "relay_reasoning": false,
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-22"
+        }
+      }
     },
     {
       "id": "MiniMax/MiniMax-M4",
@@ -896,7 +1038,39 @@
       "released_at": "2026-12-01",
       "probe_source": "documentation",
       "source": "builtin",
-      "relay_reasoning": false
+      "relay_reasoning": false,
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+          "updated_at": "2026-12-22"
+        }
+      }
     },
     {
       "id": "antdigital/ling-3.2-air",
@@ -913,7 +1087,39 @@
       "released_at": "2026-11-24",
       "probe_source": "documentation",
       "source": "builtin",
-      "relay_reasoning": false
+      "relay_reasoning": false,
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+          "updated_at": "2026-12-22"
+        }
+      }
     },
     {
       "id": "qwen3.6-plus",

@@ -176,7 +176,7 @@
     },
     "dashscope": {
       "path": "providers/dashscope.json",
-      "sha256": "1547496e76f9eeda4a716d532267428ccc0ae0ef2f286d64f278dbcdc55a47b8",
+      "sha256": "e51bd3389ffe4ddc8e24a26bb51f7da709a4e4298c6647c5ce28364f6b3d595d",
       "api_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
       ],
@@ -478,6 +478,36 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -667,6 +697,31 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -706,6 +761,36 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -837,6 +922,36 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -1020,7 +1135,34 @@
             "released_at": "2026-10-23",
             "probe_source": "documentation",
             "source": "builtin",
-            "relay_reasoning": false
+            "relay_reasoning": false,
+            "capability_provenance": {
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+                "updated_at": "2026-12-22"
+              }
+            }
           },
           {
             "id": "MiniMax/MiniMax-M4",
@@ -1145,7 +1287,39 @@
             "released_at": "2026-12-01",
             "probe_source": "documentation",
             "source": "builtin",
-            "relay_reasoning": false
+            "relay_reasoning": false,
+            "capability_provenance": {
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+                "updated_at": "2026-12-22"
+              }
+            }
           },
           {
             "id": "antdigital/ling-3.2-air",
@@ -1162,7 +1336,39 @@
             "released_at": "2026-11-24",
             "probe_source": "documentation",
             "source": "builtin",
-            "relay_reasoning": false
+            "relay_reasoning": false,
+            "capability_provenance": {
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+                "updated_at": "2026-12-22"
+              }
+            }
           }
         ],
         "template_families": [
@@ -1704,7 +1910,7 @@
     },
     "aliyun-tokenplan": {
       "path": "providers/aliyun-tokenplan.json",
-      "sha256": "e0143afa6d396bfa5ccc52792bdb4fa4413238d5343c3b3483d7e7a37d0ed954",
+      "sha256": "c04e481ddac22f4bd13393122ba096996c139fe117bcb8ebe2cab1f9128c48bf",
       "api_urls": [
         "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
       ],
@@ -1926,6 +2132,36 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -1971,6 +2207,31 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-22"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -1989,7 +2250,7 @@
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
-            "max_output_length": 65536,
+            "max_output_length": 131072,
             "max_output_length_source": "catalog",
             "billing": "paid",
             "supports_tool_calling": true,
@@ -2005,6 +2266,36 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2039,6 +2330,36 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2073,6 +2394,36 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-6-flash",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-6-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-6-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-6-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-6-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-6-flash",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2118,6 +2469,31 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-22"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2144,6 +2520,36 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2189,6 +2595,31 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-22"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2215,6 +2646,36 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2249,6 +2710,36 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2275,6 +2766,36 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2289,7 +2810,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 1000000,
+            "max_input_length": 1048576,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -2330,6 +2851,31 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-22"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2344,7 +2890,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 1000000,
+            "max_input_length": 1048576,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -2375,6 +2921,31 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-22"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2389,7 +2960,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 1000000,
+            "max_input_length": 1048576,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -2409,6 +2980,36 @@
                 "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-2",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-2",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-2",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-2",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-2",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-2",
+                "updated_at": "2026-12-22"
               }
             }
           }
@@ -2418,7 +3019,7 @@
     },
     "aliyun-tokenplan-intl": {
       "path": "providers/aliyun-tokenplan-intl.json",
-      "sha256": "7d18841bdce2bbd54ff3e4ef9aa8b5f0d553c7aff19b6f572b0de0eb0bd96d5a",
+      "sha256": "54c8bde42fa31c298d9899a0979a5852b9809da1387682cc1d09934c81abb884",
       "api_urls": [
         "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
       ],
@@ -2640,6 +3241,36 @@
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2685,6 +3316,31 @@
                 "source": "documentation",
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-22"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-flash",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2703,7 +3359,7 @@
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
-            "max_output_length": 65536,
+            "max_output_length": 131072,
             "max_output_length_source": "catalog",
             "billing": "paid",
             "supports_tool_calling": true,
@@ -2719,6 +3375,36 @@
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2753,6 +3439,36 @@
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2787,6 +3503,36 @@
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-flash",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-flash",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2832,6 +3578,31 @@
                 "source": "documentation",
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-22"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2858,6 +3629,36 @@
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2903,6 +3704,31 @@
                 "source": "documentation",
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-22"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2929,6 +3755,36 @@
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2963,6 +3819,36 @@
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -2989,6 +3875,36 @@
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-api",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-api",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-api",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -3003,7 +3919,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 1000000,
+            "max_input_length": 1048576,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -3044,6 +3960,31 @@
                 "source": "documentation",
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-22"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-4",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-4",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-4",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-4",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-4",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -3058,7 +3999,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 1000000,
+            "max_input_length": 1048576,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -3089,6 +4030,31 @@
                 "source": "documentation",
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-22"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-3",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-3",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-3",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-3",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-3",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -3103,7 +4069,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 1000000,
+            "max_input_length": 1048576,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -3123,6 +4089,36 @@
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
                 "updated_at": "2026-12-21",
                 "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-2",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-2",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-2",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-2",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-2",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-2",
+                "updated_at": "2026-12-22"
               }
             }
           }
@@ -4046,7 +5042,7 @@
     },
     "openai": {
       "path": "providers/openai.json",
-      "sha256": "7dc1d24485ab7fec81306e1f25836a903c40e5cd55cbfea45716b32f75415ed8",
+      "sha256": "fdab3f60207e57e405717040aa5be002fd614d0124ae31f9dd777da877a4724f",
       "api_urls": [
         "https://api.openai.com/v1"
       ],
@@ -5908,7 +6904,7 @@
     },
     "openai-response": {
       "path": "providers/openai-response.json",
-      "sha256": "e22f2e517720f742cb905630ad4bf6964886c56e1667cdb1f21fa0d888f3fbdb",
+      "sha256": "8ef3242b42cebe3fb484886f3d497f9c29e438a33b4b54cf538d2c4332c48160",
       "api_urls": [
         "https://api.openai.com/v1"
       ],
@@ -8732,7 +9728,7 @@
     },
     "deepseek": {
       "path": "providers/deepseek.json",
-      "sha256": "c0521b309a07393c5025996d1e338b0bb93ea0048a1db34a44dff31198609e21",
+      "sha256": "589d1dd5f359cd83e29ec20407ffaafab05c35ba16b4a98cb81b5a501b6f2139",
       "api_urls": [
         "https://api.deepseek.com"
       ],
@@ -8798,6 +9794,16 @@
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://api-docs.deepseek.com/quick_start/pricing/",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://api-docs.deepseek.com/quick_start/pricing/",
+                "updated_at": "2026-12-22"
               }
             },
             "released_at": "2026-08-13",
@@ -11891,7 +12897,7 @@
     },
     "volcengine-cn-codingplan": {
       "path": "providers/volcengine-cn-codingplan.json",
-      "sha256": "ad5efa3fb9ea77e17adad3680f92992847637b9d4370651c4bd1e877869598fc",
+      "sha256": "18622c75d5f6ad8e1ebc9b56fed6c5e220e7ddcaa3a02144172270332c29d679",
       "api_urls": [
         "https://ark.cn-beijing.volces.com/api/coding/v3"
       ],
@@ -12514,6 +13520,36 @@
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -12548,6 +13584,36 @@
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -12643,6 +13709,36 @@
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
               }
             }
           },
@@ -12677,6 +13773,36 @@
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-22"
               }
             }
           },

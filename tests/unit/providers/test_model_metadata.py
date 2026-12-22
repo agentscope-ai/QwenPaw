@@ -601,3 +601,257 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
     assert ac_intl.resolve_model_info(f"MiniMax-M2.5").input_token_limit is (
         None
     )
+
+
+def _capability_snapshot(model: ModelInfo) -> tuple:
+    """Capture resolved limits and modality/tool flags for diff checks."""
+    return (
+        model.max_input_length,
+        model.input_token_limit,
+        model.effective_max_input_length,
+        model.max_output_length,
+        model.supports_image,
+        model.supports_video,
+        model.supports_audio,
+        model.supports_tool_calling,
+    )
+
+
+def test_remote_update_preserves_documented_capabilities_consistency(
+    tmp_path,
+    monkeypatch,
+):
+    """Capabilities stay identical before and after conflicting refresh."""
+    cache_path = tmp_path / f"consistency_cache.json"
+    monkeypatch.setattr(model_catalog, f"METADATA_CACHE_PATH", cache_path)
+
+    targets = (
+        (f"aliyun-tokenplan", f"glm-5.4"),
+        (f"aliyun-tokenplan", f"qwen4-max"),
+        (f"aliyun-tokenplan", f"qwen3.8-flash"),
+        (f"aliyun-tokenplan", f"deepseek-v4.1-flash-1214"),
+        (f"aliyun-tokenplan", f"kimi-k3.1-pro"),
+        (f"aliyun-tokenplan", f"auto"),
+        (f"aliyun-tokenplan-intl", f"glm-5.4"),
+        (f"aliyun-tokenplan-intl", f"qwen4-max"),
+        (f"aliyun-tokenplan-intl", f"deepseek-v4.1-flash-1214"),
+        (f"aliyun-tokenplan-intl", f"kimi-k3.1-pro"),
+        (f"dashscope", f"qwen4-max"),
+        (f"dashscope", f"qwen4-35b-a3b"),
+        (f"dashscope", f"qwen3.8-flash"),
+        (f"dashscope", f"qwen3.8-omni-flash"),
+        (f"dashscope", f"deepseek-v4-pro"),
+        (f"dashscope", f"glm-5.4"),
+        (f"dashscope", f"kimi-k3.1-pro"),
+        (f"dashscope", f"kimi/kimi-k3.1-pro-highspeed"),
+        (f"dashscope", f"stepfun/step-5"),
+        (f"dashscope", f"antdigital/ling-3.2-air"),
+        (f"openai", f"gpt-6.3-astra-healthcare"),
+        (f"openai-response", f"gpt-6.3-astra-healthcare"),
+        (f"volcengine-cn-codingplan", f"glm-5.3"),
+        (f"volcengine-cn-codingplan", f"glm-5.4"),
+        (f"volcengine-cn-codingplan", f"ark-code-latest"),
+        (f"deepseek", f"deepseek-v4-pro"),
+        (f"deepseek", f"deepseek-flash"),
+        (f"anthropic", f"claude-fable-5-2"),
+        (f"gemini", f"gemini-4-neon"),
+        (f"zhipu-cn", f"glm-4.6v-flash"),
+        (f"zhipu-intl", f"glm-4.6v-flash"),
+    )
+
+    def collect_snapshots() -> dict[tuple[str, str], tuple]:
+        mgr = ProviderManager()
+        snaps: dict[tuple[str, str], tuple] = {}
+        for provider_id, model_id in targets:
+            provider = mgr.get_provider(provider_id)
+            assert provider is not None
+            resolved = (
+                provider.resolve_model_info(model_id)
+                if provider.has_model(model_id)
+                else resolve_model_info(
+                    provider,
+                    ModelInfo(id=model_id, name=model_id),
+                )
+            )
+            snaps[(provider_id, model_id)] = _capability_snapshot(resolved)
+        return snaps
+
+    before = collect_snapshots()
+    # Sanity-check key official Token Plan and OpenAI baseline expectations.
+    assert before[(f"aliyun-tokenplan", f"glm-5.4")] == (
+        1_048_576,
+        None,
+        1_048_576,
+        131_072,
+        True,
+        True,
+        False,
+        True,
+    )
+    assert (
+        before[(f"aliyun-tokenplan-intl", f"glm-5.4")]
+        == before[(f"aliyun-tokenplan", f"glm-5.4")]
+    )
+    assert before[(f"aliyun-tokenplan", f"kimi-k3.1-pro")][5] is False
+    assert before[(f"openai", f"gpt-6.3-astra-healthcare")][7] is False
+    assert before[(f"openai-response", f"gpt-6.3-astra-healthcare")][7] is True
+
+    corrupt_row = {
+        f"tool_call": False,
+        f"modalities": {f"input": [f"text"]},
+        f"limit": {f"context": 200_000, f"output": 16_384},
+    }
+    corrupt_row_with_input = {
+        f"tool_call": False,
+        f"modalities": {f"input": [f"text"]},
+        f"limit": {f"context": 200_000, f"input": 77_777, f"output": 16_384},
+    }
+    sim_remote = {
+        f"alibaba-token-plan-cn": {
+            f"models": {
+                f"glm-5.4": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text", f"image"]},
+                    f"limit": {
+                        f"context": 1_000_000,
+                        f"input": 900_000,
+                        f"output": 65_536,
+                    },
+                },
+                f"qwen4-max": corrupt_row_with_input,
+                f"qwen3.8-flash": corrupt_row_with_input,
+                f"deepseek-v4.1-flash-1214": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text"]},
+                    f"limit": {
+                        f"context": 1_000_000,
+                        f"input": 900_000,
+                        f"output": 384_000,
+                    },
+                },
+                f"kimi-k3.1-pro": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text", f"video"]},
+                    f"limit": {
+                        f"context": 262_144,
+                        f"input": 200_000,
+                        f"output": 32_768,
+                    },
+                },
+                f"auto": corrupt_row_with_input,
+            },
+        },
+        f"alibaba-token-plan": {
+            f"models": {
+                f"glm-5.4": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text", f"image"]},
+                    f"limit": {
+                        f"context": 1_000_000,
+                        f"input": 900_000,
+                        f"output": 65_536,
+                    },
+                },
+                f"qwen4-max": corrupt_row_with_input,
+                f"deepseek-v4.1-flash-1214": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text"]},
+                    f"limit": {
+                        f"context": 1_000_000,
+                        f"input": 900_000,
+                        f"output": 384_000,
+                    },
+                },
+                f"kimi-k3.1-pro": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text", f"video"]},
+                    f"limit": {
+                        f"context": 262_144,
+                        f"input": 200_000,
+                        f"output": 32_768,
+                    },
+                },
+            },
+        },
+        f"alibaba-cn": {
+            f"models": {
+                f"qwen4-max": corrupt_row_with_input,
+                f"qwen4-35b-a3b": corrupt_row_with_input,
+                f"qwen3.8-flash": corrupt_row_with_input,
+                f"qwen3.8-omni-flash": corrupt_row_with_input,
+                f"deepseek-v4-pro": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text", f"video"]},
+                    f"limit": {f"context": 1_000_000, f"output": 384_000},
+                },
+                f"glm-5.4": corrupt_row,
+                f"kimi-k3.1-pro": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text", f"video"]},
+                    f"limit": {f"context": 262_144, f"output": 32_768},
+                },
+                f"kimi/kimi-k3.1-pro-highspeed": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text", f"video"]},
+                    f"limit": {f"context": 262_144},
+                },
+                f"stepfun/step-5": corrupt_row,
+                f"antdigital/ling-3.2-air": corrupt_row,
+            },
+        },
+        f"openai": {
+            f"models": {
+                f"gpt-6.3-astra-healthcare": {
+                    f"tool_call": True,
+                    f"modalities": {f"input": [f"text"]},
+                    f"limit": {
+                        f"context": 200_000,
+                        f"input": 100_000,
+                        f"output": 32_768,
+                    },
+                },
+            },
+        },
+        f"volcengine-coding-plan": {
+            f"models": {
+                f"glm-5.3": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text", f"video"]},
+                    f"limit": {
+                        f"context": 1_000_000,
+                        f"input": 900_000,
+                        f"output": 32_768,
+                    },
+                },
+                f"glm-5.4": corrupt_row_with_input,
+                f"ark-code-latest": corrupt_row_with_input,
+            },
+        },
+        f"deepseek": {
+            f"models": {
+                f"deepseek-v4-pro": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text", f"audio", f"video"]},
+                    f"limit": {f"context": 128_000, f"output": 8_192},
+                },
+                f"deepseek-flash": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text", f"audio", f"video"]},
+                    f"limit": {f"context": 128_000, f"output": 8_192},
+                },
+            },
+        },
+        f"anthropic": {f"models": {f"claude-fable-5-2": corrupt_row}},
+        f"google": {f"models": {f"gemini-4-neon": corrupt_row}},
+        f"zhipuai": {f"models": {f"glm-4.6v-flash": corrupt_row}},
+        f"zai": {f"models": {f"glm-4.6v-flash": corrupt_row}},
+    }
+    monkeypatch.setattr(
+        model_catalog,
+        f"_download_bytes",
+        lambda *args: json.dumps(sim_remote).encode(),
+    )
+    model_catalog.update_model_metadata()
+
+    after = collect_snapshots()
+    assert after == before
