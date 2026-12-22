@@ -63,7 +63,7 @@ export function ChatUserMessageNavigation({
   const [active, setActive] = useState<string>();
   const [open, setOpen] = useState(false);
   const [openVersion, setOpenVersion] = useState(0);
-  const pending = useRef<HistoryUserMessage>();
+  const pending = useRef<NavigationUser>();
   const locatedMessage = useRef<HistoryUserMessage>();
   const navigationIntent = useRef(0);
   const currentWindow = window?.sessionId === sessionId ? window : null;
@@ -151,13 +151,14 @@ export function ChatUserMessageNavigation({
 
   useEffect(() => {
     const scroll = getScroll();
-    if (
-      pending.current &&
-      scroll &&
-      currentWindow &&
-      !currentWindow.loading &&
-      currentWindow.canLoadOlder
-    ) {
+    if (pending.current && scroll && currentWindow && !currentWindow.loading) {
+      // Receipts belong to the tail of the restored turn. An older
+      // fragment cannot recover one missing from the returned window.
+      if (!pending.current.anchor) {
+        if (pending.current.restoreFrom) pending.current = undefined;
+        return;
+      }
+      if (!currentWindow.canLoadOlder) return;
       // Publish each bounded fragment before continuing a directory seek.
       // User interaction clears pending and cancels the in-flight request.
       currentWindow.onFillOlder(scroll);
@@ -280,7 +281,9 @@ export function ChatUserMessageNavigation({
     )
       return;
     if (!item.anchor) {
-      currentWindow?.onReturnToLatest?.();
+      if (currentWindow?.onReturnToLatest) currentWindow.onReturnToLatest();
+      else if (item.restoreFrom) onNavigate(item.restoreFrom);
+      else pending.current = undefined;
       return;
     }
     // A later turn may span many pages. Locate this turn first and let

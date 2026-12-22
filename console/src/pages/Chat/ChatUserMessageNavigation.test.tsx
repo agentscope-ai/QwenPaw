@@ -1032,3 +1032,218 @@ it.each(["order", "reveal"])(
     expect(onReturnToLatest).not.toHaveBeenCalled();
   },
 );
+
+describe("steer navigation across history requests", () => {
+  const entry = (i: number) => ({
+    messageId: "u-" + i,
+    preview: "msg",
+    anchor: "a-" + i,
+    createdAt: "",
+  });
+  const request = (i: number): IAgentScopeRuntimeWebUIMessage => ({
+    id: "u-" + i,
+    role: "user",
+    cards: [],
+  });
+  const receipt = {
+    turn_id: "t",
+    client_message_id: "c",
+    user_message_id: "",
+    status: "submitting",
+    append_seq: 1,
+    revision: 1,
+    content: [{ type: "text", text: "fix" }],
+  };
+  const response = (metadata: object): IAgentScopeRuntimeWebUIMessage =>
+    ({
+      id: "response",
+      role: "assistant",
+      cards: [
+        {
+          code: "AgentScopeRuntimeResponseCard",
+          data: {
+            metadata: { turn_id: "t", steer_scope: "scope", ...metadata },
+            output: [],
+          },
+        },
+      ],
+    }) as IAgentScopeRuntimeWebUIMessage;
+  const click = (name: string) =>
+    fireEvent.click(screen.getByRole("button", { name }));
+  const view = (navigate: () => void, ids: string[]) => (
+    <div className="qwenpaw-chat-anywhere-layout-right">
+      <div data-history-message-window="true">
+        {ids.map((id) => (
+          <div key={id} id={id} data-role="user" />
+        ))}
+      </div>
+      <ChatUserMessageNavigation
+        sessionId="chat"
+        onNavigate={navigate}
+        onCancel={vi.fn()}
+      />
+    </div>
+  );
+  it.each(["refresh first", "older first"])(
+    "keeps the preceding page through acknowledgement (%s)",
+    async (order) => {
+      state.messages = [request(99), response({})];
+      useSteerStore.getState().merge("scope", [receipt]);
+      const latest = {
+        items: [entry(98), entry(99)],
+        total: 100,
+        before: "older",
+      };
+      let finishOlder!: () => void;
+      let finishRefresh!: () => void;
+      state.load
+        .mockResolvedValueOnce(latest)
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finishOlder = () =>
+                resolve({ items: [entry(97)], total: 100, before: "more" });
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finishRefresh = () =>
+                resolve({
+                  ...latest,
+                  items: [entry(99), entry(100)],
+                  total: 101,
+                  before: "new",
+                });
+            }),
+        );
+      const navigate = vi.fn();
+      render(view(navigate, ["u-98"]));
+      await screen.findByRole("button", { name: "select-u-98" });
+      click("Previous user message");
+      const [, cursor, signal] = state.load.mock.calls[1];
+      expect(cursor).toBe("older");
+      act(() =>
+        useSteerStore.getState().merge("scope", [
+          {
+            ...receipt,
+            status: "accepted",
+            revision: 2,
+            user_message_id: "server",
+          },
+        ]),
+      );
+      expect(signal.aborted).toBe(false);
+      expect(
+        screen.getByRole("button", { name: "Previous user message" }),
+      ).toBeDisabled();
+      for (const finish of order === "refresh first"
+        ? [finishRefresh, finishOlder]
+        : [finishOlder, finishRefresh])
+        await act(async () => {
+          finish();
+        });
+      expect(navigate).toHaveBeenCalledExactlyOnceWith(entry(97));
+      expect(screen.getByTestId("directory-ids").textContent).toBe(
+        "u-97,u-98,u-99,server,u-100",
+      );
+    },
+  );
+  it("discards an outstanding page when the refreshed index replaces its boundary", async () => {
+    let finish!: () => void;
+    state.load
+      .mockResolvedValueOnce({
+        items: [entry(98), entry(99)],
+        total: 100,
+        before: "older",
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () =>
+              resolve({ items: [entry(97)], total: 100, before: "more" });
+          }),
+      )
+      .mockResolvedValueOnce({
+        items: [entry(10), entry(11), entry(12)],
+        total: 3,
+      });
+    const navigate = vi.fn();
+    const { rerender } = render(view(navigate, ["u-98"]));
+    await screen.findByRole("button", { name: "select-u-98" });
+    click("Previous user message");
+    state.messages = [request(12)];
+    rerender(view(navigate, ["u-98"]));
+    await screen.findByRole("button", { name: "select-u-12" });
+    await act(async () => {
+      finish();
+    });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(screen.getByTestId("directory-ids").textContent).toBe(
+      "u-10,u-11,u-12",
+    );
+  });
+
+  it("restores the owning turn after eviction and targets the nested receipt", async () => {
+    const failed = { ...receipt, status: "failed", user_message_id: "failed" };
+    const latest = [
+      request(99),
+      response({
+        qwenpaw_history: true,
+        steer_receipts_loaded: true,
+        steer_receipts: [
+          failed,
+          {
+            ...failed,
+            client_message_id: "c2",
+            user_message_id: "retry",
+            append_seq: 2,
+          },
+        ],
+      }),
+    ];
+    state.messages = latest;
+    const items = [entry(25), entry(98), entry(99)];
+    state.load.mockResolvedValue(items);
+    const fill = vi.fn();
+    const navigate = vi.fn();
+    historyMessageWindow.begin({
+      sessionId: "chat",
+      turnRows: [latest],
+      userMessages: items,
+      canLoadOlder: true,
+      onLoadOlder: vi.fn(),
+      onFillOlder: fill,
+    });
+    historyMessageWindow.setLoading("chat", false);
+    const ids = ["u-99", "failed", "retry"];
+    const { rerender } = render(view(navigate, ids));
+    await screen.findByRole("button", { name: "select-retry" });
+    click("select-u-25");
+    expect(navigate).toHaveBeenCalledWith(entry(25));
+    act(() => {
+      historyMessageWindow.setTurnRows("chat", [[request(25)]], true);
+      rerender(view(navigate, ["u-25"]));
+    });
+    navigate.mockClear();
+    fill.mockClear();
+    click("select-retry");
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(entry(99));
+    // A failed restore must not drain older pages or block retry.
+    act(() => historyMessageWindow.setLoading("chat", true));
+    act(() => historyMessageWindow.setLoading("chat", false));
+    expect(fill).not.toHaveBeenCalled();
+    click("select-retry");
+    expect(navigate).toHaveBeenCalledTimes(2);
+    act(() => {
+      historyMessageWindow.setTurnRows("chat", [latest], true);
+      rerender(view(navigate, [...ids, "u-100"]));
+    });
+    expect(screen.getByTestId("active-user").textContent).toBe("retry");
+    click("Previous user message");
+    expect(screen.getByTestId("active-user").textContent).toBe("failed");
+    click("Next user message");
+    expect(screen.getByTestId("active-user").textContent).toBe("retry");
+    expect(fill).not.toHaveBeenCalled();
+  });
+});

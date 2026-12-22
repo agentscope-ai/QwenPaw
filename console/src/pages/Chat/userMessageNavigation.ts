@@ -27,6 +27,7 @@ export type NavigationUser = HistoryUserMessage & {
   responseId?: string;
   after?: string;
   receiptOnly?: boolean;
+  restoreFrom?: HistoryUserMessage;
 };
 
 export function getNavigationUsers(
@@ -185,7 +186,17 @@ export function navigationDirectory(
       );
       if (later >= 0) position = later;
     }
-    items.splice(position, 0, item);
+    // Only an explicit predecessor belongs to this turn. Never borrow an
+    // anchor from a neighbour inferred by timestamp or across a page gap.
+    const predecessor = items[previous];
+    const restoreFrom = predecessor?.anchor
+      ? predecessor
+      : predecessor?.restoreFrom;
+    items.splice(
+      position,
+      0,
+      item.responseId && restoreFrom ? { ...item, restoreFrom } : item,
+    );
     if (
       item.receiptOnly ||
       (isLive &&
