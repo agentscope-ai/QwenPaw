@@ -6,9 +6,13 @@ Vendored from Qwen-MM-Plugins commit 077aea6
 License: Apache-2.0; see backend/vendor/NOTICE.md.
 Modifications: CLI entry point, ``*.memory`` directory scanning and
 embeddings-file IO are removed (the Creator source-memory service owns
-artifact discovery, caching and index construction); the pure functions
-keep the upstream semantics — ID prefixing across every graph surface,
-mechanical root synthesis and embedding-node ID rewriting.
+artifact discovery, caching and index construction). The pure functions
+keep the upstream graph semantics (ID prefixing across every graph
+surface, mechanical root synthesis, embedding-node ID rewriting) except
+``merged_graph_payload``, which now degrades malformed LLM roots instead
+of aborting the whole merge: a non-dict root becomes ``{}`` and the
+``themes`` / ``key_entities`` lists are normalized by ``_string_items``
+(null, bare scalars and dict items are stringified or dropped).
 """
 
 from __future__ import annotations
@@ -73,6 +77,29 @@ def prefix_index_nodes(nodes: list[dict], prefix: str) -> None:
             node["macro_id"] = p + str(node["macro_id"])
 
 
+def _string_items(value: Any) -> list[str]:
+    """Normalize one root list field into non-empty strings.
+
+    LLM-produced roots may be null, a bare scalar, or a list mixing dicts
+    and numbers; every shape must stay mergeable instead of aborting the
+    whole video-memory merge.
+    """
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value.strip()] if value.strip() else []
+    if isinstance(value, (list, tuple, set)):
+        return [
+            str(item).strip()
+            for item in value
+            if item is not None and str(item).strip()
+        ]
+    # Bare non-string scalar (int/bool): keep it mergeable like the
+    # string and list branches instead of silently dropping it.
+    text = str(value).strip()
+    return [text] if text else []
+
+
 def merged_graph_payload(
     sources: list[tuple[str, dict]],
     merged_key: str = "merged",
@@ -110,11 +137,13 @@ def merged_graph_payload(
         merged["macro_relations"].extend(data.get("macro_relations", []))
         merged["super_relations"].extend(data.get("super_relations", []))
 
-        root = data.get("root", {})
+        root = data.get("root")
+        if not isinstance(root, dict):
+            root = {}
         if root.get("title"):
             titles.append(f"{prefix}: {root['title']}")
-        all_themes.update(root.get("themes", []))
-        all_entities.update(str(e) for e in root.get("key_entities", []))
+        all_themes.update(_string_items(root.get("themes")))
+        all_entities.update(_string_items(root.get("key_entities")))
 
     merged["root"]["title"] = f"Merged memory: {len(sources)} sources"
     merged["root"]["description"] = "; ".join(titles[:20])

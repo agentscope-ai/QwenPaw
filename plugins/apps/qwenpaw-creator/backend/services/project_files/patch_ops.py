@@ -24,7 +24,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .commit import is_protected_pointer
-from .json_pointer import split_pointer
+from .json_pointer import _parse_array_index, split_pointer
 
 
 class PatchOpError(ValueError):
@@ -132,9 +132,13 @@ def _list_index(
     *,
     insert: bool,
 ) -> int:
-    if not token.isdigit():
-        raise PatchOpError(index, f"数组下标必须是数字：{token!r}")
-    position = int(token)
+    try:
+        position = _parse_array_index(token)
+    except ValueError as exc:
+        raise PatchOpError(
+            index,
+            f"数组下标必须是数字：{token!r}",
+        ) from exc
     limit = length if insert else length - 1
     if position > limit:
         raise PatchOpError(
