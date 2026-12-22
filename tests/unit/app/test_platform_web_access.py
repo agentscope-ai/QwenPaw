@@ -464,6 +464,66 @@ def test_platform_managed_detection_uses_sandbox_marker_and_cache(
 
 
 @pytest.mark.asyncio
+async def test_platform_session_snapshot_and_forced_refresh(
+    tmp_path,
+    monkeypatch,
+):
+    connection = PlatformRuntimeConnection(tmp_path, "http://127.0.0.1")
+    state = replace(
+        connection.store.create(
+            platform_url="https://platform.test",
+            qwenpaw_id="device",
+            name="Office",
+        ),
+        account_id="user-1",
+        account_name="Alice",
+        session=PlatformSession(
+            "user-1",
+            "Alice",
+            "old-access",
+            "old-refresh",
+            time.time() + 3600,
+        ),
+    )
+    connection.store.save(state)
+    refreshes = []
+
+    class Platform:
+        base_url = "https://platform.test"
+
+        def __init__(self, _url):
+            pass
+
+        async def refresh_session(self, session):
+            refreshes.append(session.access_token)
+            return replace(
+                session,
+                access_token="new-access",
+                refresh_token="new-refresh",
+                expires_at=time.time() + 3600,
+            )
+
+    monkeypatch.setattr(
+        connection.account,
+        "_client_factory",
+        Platform,
+    )
+    snapshot = await connection.account.platform_session()
+    assert snapshot is not None
+    assert snapshot[0].access_token == "old-access"
+    assert snapshot[1] == "https://platform.test"
+    assert not refreshes
+
+    refreshed = await connection.account.active_session(force_refresh=True)
+    assert refreshed.access_token == "new-access"
+    assert refreshes == ["old-access"]
+    saved = connection.store.load()
+    assert saved.session.access_token == "new-access"
+    assert saved.session.refresh_token == "new-refresh"
+    assert saved.account_id == "user-1"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "zone",
     [None, "platform.agentscope.io"],

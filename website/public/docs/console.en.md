@@ -715,11 +715,11 @@ python -c "import whisper; print('openai-whisper installed')"
 
 ## Community account connection
 
-When QwenPaw is signed in to Platform (locally through the Console Platform account or in a hosted Console), Community reuses that Platform session automatically; no second login is needed.
+When QwenPaw is signed in to Platform (locally through the Console Platform account or in a hosted Console), Community reuses that Platform session automatically; no second login is needed. This shared-session behavior covers standalone QwenPaw and the official hosted Console; each Hub user runtime keeps its own community connection.
 
 For standalone use without a Platform account connection, open **Settings → Community & Messages**, enter your Platform account and password, and select **Save and connect**. Replacement credentials are validated before changing the existing connection. Leaving the password blank reuses the saved password only for the same account. Disconnecting pauses automatic login; **Forget saved credentials** removes the stored account and password.
 
-Credentials are encrypted in `SECRET_DIR/community_credentials.json`. They are not exported to tool process environments or exposed in general environment settings. The credential file and encryption key reside in the private directory protected by File Guard; POSIX permissions are `0600` for the file and `0700` for the directory. File Guard does not provide OS-level isolation against arbitrary code running as the same user. Keep it enabled and use an appropriate sandbox for untrusted tools.
+Credentials are encrypted in `SECRET_DIR/community_credentials.json`, and hosted Platform community tokens are encrypted in `SECRET_DIR/community_platform_session.json`. They are not exported to tool process environments or exposed in general environment settings. The credential file and encryption key reside in the private directory protected by File Guard; POSIX permissions are `0600` for the file and `0700` for the directory. File Guard does not provide OS-level isolation against arbitrary code running as the same user. Keep it enabled and use an appropriate sandbox for untrusted tools.
 
 Persist the private directory and its key when recreating Docker containers, and retain the working directory to preserve the existing connection state. Save and update community credentials through the settings page; deployment environment variables are not used for login.
 

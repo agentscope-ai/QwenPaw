@@ -867,6 +867,20 @@ async def get_push_messages(
     }
 
 
+def _community_connection_service(request: Request | None):
+    if request is not None:
+        service = getattr(
+            request.app.state,
+            "community_connection_service",
+            None,
+        )
+        if service is not None:
+            return service
+    from ..community_connection import current_service
+
+    return current_service()
+
+
 @router.get("/inbox/events")
 async def get_inbox_events(
     limit: int = Query(50, ge=1, le=500),
@@ -878,6 +892,7 @@ async def get_inbox_events(
     unread_only: bool = Query(False),
     exclude_acl_pending: bool = Query(False),
     event_id: str | None = Query(None),
+    request: Request = None,
 ):
     from ..inbox_store import query_events
     from .. import community_store
@@ -901,10 +916,16 @@ async def get_inbox_events(
         not selected_sources or "community" in selected_sources
     ):
         try:
+            service = _community_connection_service(request)
+            snapshot = (
+                service.inbox_snapshot
+                if service is not None
+                else community_store.inbox_snapshot
+            )
             (
                 community_events,
                 community_scope,
-            ) = await community_store.inbox_snapshot()
+            ) = await snapshot()
             if any(
                 not isinstance(event, dict)
                 or not isinstance(event.get("created_at"), (int, float))
@@ -951,7 +972,10 @@ async def get_inbox_events(
 
 
 @router.post("/inbox/read")
-async def post_mark_inbox_read(payload: MarkInboxReadRequest):
+async def post_mark_inbox_read(
+    payload: MarkInboxReadRequest,
+    request: Request = None,
+):
     from ..inbox_store import mark_all_read, mark_read, query_events
     from .. import community_store
 
@@ -971,7 +995,13 @@ async def post_mark_inbox_read(payload: MarkInboxReadRequest):
             updated = await mark_read([e["id"] for e in events])
         if not payload.agent_id and (not sources or "community" in sources):
             try:
-                updated += await community_store.mark_read()
+                service = _community_connection_service(request)
+                mark_community = (
+                    service.mark_read
+                    if service is not None
+                    else community_store.mark_read
+                )
+                updated += await mark_community()
             except Exception as exc:
                 if sources == {"community"}:
                     raise HTTPException(
@@ -995,7 +1025,13 @@ async def post_mark_inbox_read(payload: MarkInboxReadRequest):
         updated = await mark_read(local_ids) if local_ids else 0
         if community_ids:
             try:
-                updated += await community_store.mark_read(community_ids)
+                service = _community_connection_service(request)
+                mark_community = (
+                    service.mark_read
+                    if service is not None
+                    else community_store.mark_read
+                )
+                updated += await mark_community(community_ids)
             except Exception as exc:
                 if not local_ids:
                     raise HTTPException(
@@ -1014,13 +1050,19 @@ async def post_mark_inbox_read(payload: MarkInboxReadRequest):
 
 
 @router.delete("/inbox/events/{event_id}")
-async def delete_inbox_event(event_id: str):
+async def delete_inbox_event(event_id: str, request: Request = None):
     from ..inbox_store import delete_event
     from ..inbox_trace_store import delete_trace
     from .. import community_store
 
     if event_id.startswith("community:"):
-        if not await community_store.delete_event(event_id):
+        service = _community_connection_service(request)
+        delete_community = (
+            service.delete_event
+            if service is not None
+            else community_store.delete_event
+        )
+        if not await delete_community(event_id):
             raise HTTPException(status_code=404, detail="event not found")
         return {"deleted": True, "trace_deleted": False, "run_id": None}
     deleted, run_id, run_id_still_referenced = await delete_event(event_id)

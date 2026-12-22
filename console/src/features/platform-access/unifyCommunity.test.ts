@@ -18,7 +18,12 @@ vi.mock("./api", () => ({
   platformAccessApi: { communitySession: mocks.communitySession },
 }));
 
-import { syncHostedCommunityAccount } from "./unifyCommunity";
+import {
+  COMMUNITY_ACCOUNT_CHANGED_EVENT,
+  resetCommunityBridge,
+  syncHostedCommunityAccount,
+  useCommunityBridge,
+} from "./unifyCommunity";
 
 const connection = {
   status: "connected" as const,
@@ -35,6 +40,7 @@ const connection = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetCommunityBridge();
   mocks.communitySession.mockResolvedValue({
     access_token: "access",
     refresh_token: "refresh",
@@ -45,20 +51,33 @@ beforeEach(() => {
 });
 
 describe("syncHostedCommunityAccount", () => {
-  it("links community with a token minted by the hosted Platform account", async () => {
-    mocks.status.mockResolvedValue({
-      status: "disconnected",
-      sync_enabled: false,
-      messages_enabled: true,
-    });
-    await syncHostedCommunityAccount(connection);
-    expect(mocks.connectPlatform).toHaveBeenCalledWith({
-      access_token: "access",
-      refresh_token: "refresh",
-      expires_in: 3600,
-      token_type: "Bearer",
-      platform_url: "https://platform.agentscope.io",
-    });
+  it("links community and notifies community surfaces once", async () => {
+    const changed = vi.fn();
+    window.addEventListener(COMMUNITY_ACCOUNT_CHANGED_EVENT, changed);
+    try {
+      mocks.status.mockResolvedValue({
+        status: "disconnected",
+        sync_enabled: false,
+        messages_enabled: true,
+      });
+      await syncHostedCommunityAccount(connection);
+      expect(mocks.connectPlatform).toHaveBeenCalledWith({
+        access_token: "access",
+        refresh_token: "refresh",
+        expires_in: 3600,
+        token_type: "Bearer",
+        platform_url: "https://platform.agentscope.io",
+      });
+      expect(useCommunityBridge.getState()).toMatchObject({
+        status: "ready",
+        accountId: "alice",
+        platformUrl: "https://platform.agentscope.io",
+        error: null,
+      });
+      expect(changed).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(COMMUNITY_ACCOUNT_CHANGED_EVENT, changed);
+    }
   });
 
   it("does not mint another token when the same Platform account is linked", async () => {
@@ -73,6 +92,30 @@ describe("syncHostedCommunityAccount", () => {
     await syncHostedCommunityAccount(connection);
     expect(mocks.communitySession).not.toHaveBeenCalled();
     expect(mocks.connectPlatform).not.toHaveBeenCalled();
+    expect(useCommunityBridge.getState().status).toBe("ready");
+  });
+
+  it("records a failed bridge and allows a retry to succeed", async () => {
+    mocks.status.mockRejectedValueOnce(new Error("bridge offline"));
+    await expect(syncHostedCommunityAccount(connection)).rejects.toThrow(
+      "bridge offline",
+    );
+    expect(useCommunityBridge.getState()).toMatchObject({
+      status: "error",
+      accountId: "alice",
+      error: "bridge offline",
+    });
+    mocks.status.mockResolvedValue({
+      status: "disconnected",
+      sync_enabled: false,
+      messages_enabled: true,
+    });
+    await syncHostedCommunityAccount(connection);
+    expect(mocks.connectPlatform).toHaveBeenCalledTimes(1);
+    expect(useCommunityBridge.getState()).toMatchObject({
+      status: "ready",
+      error: null,
+    });
   });
 
   it("does nothing without a signed-in hosted Platform account", async () => {

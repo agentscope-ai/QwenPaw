@@ -272,15 +272,30 @@ class RelayEnrollmentService:
         self._pending = None
         self._unsaved_node = None
 
-    async def active_session(self) -> PlatformSession:
+    async def active_session(
+        self,
+        *,
+        force_refresh: bool = False,
+    ) -> PlatformSession:
         """Refresh a user login without exposing it over the Console API."""
+        snapshot = await self.platform_session(force_refresh=force_refresh)
+        if snapshot is None:
+            raise ValueError("Sign in to Platform first")
+        return snapshot[0]
+
+    async def platform_session(
+        self,
+        *,
+        force_refresh: bool = False,
+    ) -> tuple[PlatformSession, str] | None:
+        """Return one consistent session snapshot for shared consumers."""
         async with self._lock:
             state = await asyncio.to_thread(self.store.load)
             if state is None or state.session is None:
-                raise ValueError("Sign in to Platform first")
+                return None
             client = self._client_factory(state.platform_url)
             session = state.session
-            if session.expires_at <= time.time() + 30:
+            if force_refresh or session.expires_at <= time.time() + 30:
                 try:
                     session = await client.refresh_session(
                         session,
@@ -295,7 +310,7 @@ class RelayEnrollmentService:
                     raise ValueError("Platform returned a different account")
                 state = replace(state, session=session)
                 await self.store.save_async(state)
-            return session
+            return session, state.platform_url
 
     async def account_request(self, method: str, path: str, body=None):
         """Call a fixed account endpoint using the protected user login."""

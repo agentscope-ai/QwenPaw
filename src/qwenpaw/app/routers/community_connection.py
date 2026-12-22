@@ -14,10 +14,7 @@ from ..community_connection import (
     CommunityConnectionError,
     CommunityConnectionService,
 )
-from .remote_access import (
-    is_hosted_platform_request,
-    platform_base_for_request,
-)
+from .remote_access import is_hosted_platform_request
 
 router = APIRouter(prefix="/community/connection", tags=["community"])
 
@@ -28,9 +25,6 @@ def get_service(request: Request) -> CommunityConnectionService:
     if service is None:
         service = CommunityConnectionService()
         request.app.state.community_connection_service = service
-    platform_url = platform_base_for_request(request)
-    if platform_url is not None:
-        service.set_platform_origin(platform_url)
     return service
 
 

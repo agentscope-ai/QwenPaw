@@ -34,6 +34,7 @@ from ..constant import (
 from ..envs import load_envs_into_environ
 from ..providers.provider_manager import ProviderManager
 from ..process_ownership import backend_instance
+from ..remote_access.platform_client import RelayPlatformError
 from ..remote_access.run_state import RelayRuns
 from ..shutdown import WORKSPACE_SHUTDOWN_SECONDS
 from ..utils.daily_telemetry import start_daily_telemetry
@@ -843,15 +844,18 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     platform_managed = await asyncio.to_thread(detect_platform_managed)
     app.state.platform_managed = platform_managed
 
-    async def _local_platform_session():
+    async def _local_platform_session(*, force_refresh: bool = False):
         connection = getattr(app.state, "platform_connection", None)
         if connection is None:
             return None
-        state = await asyncio.to_thread(connection.store.load)
-        if state is None or state.session is None:
-            return None
-        session = await connection.account.active_session()
-        return session, state.platform_url
+        try:
+            return await connection.account.platform_session(
+                force_refresh=force_refresh,
+            )
+        except RelayPlatformError as exc:
+            if exc.status_code in {401, 403}:
+                return None
+            raise
 
     community_service = CommunityConnectionService(
         platform_session_provider=_local_platform_session,

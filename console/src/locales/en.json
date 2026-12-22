@@ -6267,6 +6267,7 @@
     "title": "Community & messages",
     "settingsDescription": "Community account and inbox sync",
     "account": "Community account",
+    "platformBridgeFailed": "Could not connect your Platform account to QwenPaw Community.",
     "platformManaged": "Community uses your Platform account.",
     "platformLoginRequired": "Reopen this QwenPaw from Platform to use QwenPaw Community.",
     "platformConnecting": "Connecting with your Platform account…",
