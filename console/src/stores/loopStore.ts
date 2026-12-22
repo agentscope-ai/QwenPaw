@@ -36,6 +36,22 @@ export const DEFAULT_LOOP_MODE: LoopModeInfo = {
 let catalogRequestId = 0;
 let statusRequestId = 0;
 
+function preferenceKey(agentId: string) {
+  return "qwenpaw.loop.default." + agentId;
+}
+
+export function readDefaultMode(agentId?: string | null): string {
+  try {
+    if (agentId)
+      return (
+        localStorage.getItem(preferenceKey(agentId)) || DEFAULT_LOOP_MODE.id
+      );
+  } catch {
+    // The composer must also work when storage is unavailable.
+  }
+  return DEFAULT_LOOP_MODE.id;
+}
+
 interface LoopState {
   selectedModeId: string;
   availableModes: LoopModeInfo[];
@@ -51,7 +67,8 @@ interface LoopState {
     mode: LoopModeInfo,
     state: "running" | "awaiting_user",
   ) => void;
-  resetSessionMode: () => void;
+  saveDefaultMode: (agentId: string, modeId: string) => boolean;
+  resetSessionMode: (newChatAgent?: string | null) => void;
   setCatalogLoading: (loading: boolean) => void;
   setCatalogError: (error: boolean) => void;
 }
@@ -87,11 +104,21 @@ export const useLoopStore = create<LoopState>((set, get) => ({
       activeMode: mode,
       selectedModeId: DEFAULT_LOOP_MODE.id,
     }),
-  resetSessionMode: () =>
+  saveDefaultMode: (agentId, modeId) => {
+    if (!agentId || !get().availableModes.some((mode) => mode.id === modeId))
+      return false;
+    try {
+      localStorage.setItem(preferenceKey(agentId), modeId);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  resetSessionMode: (newChatAgent) =>
     set({
       sessionState: "idle",
       activeMode: null,
-      selectedModeId: DEFAULT_LOOP_MODE.id,
+      selectedModeId: readDefaultMode(newChatAgent),
     }),
   setCatalogLoading: (loading) => set({ catalogLoading: loading }),
   setCatalogError: (error) => set({ catalogError: error }),

@@ -4379,6 +4379,9 @@
     }
   },
   "loop": {
+    "setDefault": "Dùng {{mode}} cho cuộc trò chuyện mới",
+    "savedDefault": "Trò chuyện mới dùng {{mode}}",
+    "saveDefaultFailed": "Không lưu được tùy chọn.",
     "gotoSettings": "Cài đặt Loop Agent",
     "selectorTitle": "Chế độ Loop",
     "selectorHint": "Chọn cách agent tiếp tục công việc",
@@ -4394,7 +4397,7 @@
     "retry": "Thử lại",
     "modes": {
       "default": {
-        "name": "Mặc định",
+        "name": "Tiêu chuẩn",
         "description": "Loop agent được kiểm soát tiêu chuẩn."
       },
       "goal": {

@@ -1868,7 +1868,11 @@ export default function ChatPage() {
 
   useEffect(() => {
     const controller = new AbortController();
-    useLoopStore.getState().resetSessionMode();
+    useLoopStore
+      .getState()
+      .resetSessionMode(
+        !chatId && !isSessionTransition ? selectedAgent : undefined,
+      );
     void fetchAvailableLoopModes(controller.signal);
     const verifiedChatId = resolveBackendChatId(chatId);
     if (verifiedChatId && !isSessionTransition) {

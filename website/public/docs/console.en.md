@@ -118,6 +118,8 @@ Do not combine the two modes.
 
 ## Chat
 
+To start new chats in a particular Loop mode, choose the mode, reopen the menu and select **Use … for new chats**. The preference applies to this agent in this browser. Switching modes during a chat leaves the preference unchanged. Choose **Standard** and save it to restore normal behavior.
+
 > Sidebar: **Chat → Chat**
 
 This is where you talk to QwenPaw. It is the default page when the Console opens.

@@ -6171,6 +6171,9 @@
     }
   },
   "loop": {
+    "setDefault": "Use {{mode}} for new chats",
+    "savedDefault": "New chats use {{mode}}",
+    "saveDefaultFailed": "Could not save this preference.",
     "budget": {
       "low": "Low",
       "medium": "Med",
@@ -6196,7 +6199,7 @@
     "retry": "Retry",
     "modes": {
       "default": {
-        "name": "Default",
+        "name": "Standard",
         "description": "The standard guarded agent loop."
       },
       "goal": {

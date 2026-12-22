@@ -337,3 +337,19 @@
 .advisorSelect {
   width: 100%;
 }
+
+.defaultChoice {
+  padding: 4px 12px 8px;
+  font-size: 13px;
+  button {
+    cursor: pointer;
+    background: none;
+    border: 0;
+    padding: 4px 0;
+    color: var(--ant-color-primary);
+    &:disabled {
+      cursor: default;
+      color: var(--ant-color-text-secondary);
+    }
+  }
+}

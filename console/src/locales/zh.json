@@ -6186,6 +6186,9 @@
     }
   },
   "loop": {
+    "setDefault": "将「{{mode}}」设为新对话默认模式",
+    "savedDefault": "新对话默认使用「{{mode}}」",
+    "saveDefaultFailed": "无法保存默认模式。",
     "budget": {
       "low": "低",
       "medium": "中",
@@ -6211,7 +6214,7 @@
     "retry": "重试",
     "modes": {
       "default": {
-        "name": "默认",
+        "name": "标准",
         "description": "标准的受控智能体 Loop。"
       },
       "goal": {

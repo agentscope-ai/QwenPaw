@@ -5359,6 +5359,9 @@
     "executeDefault": "Executar ferramenta"
   },
   "loop": {
+    "setDefault": "Usar {{mode}} em novos chats",
+    "savedDefault": "Novos chats usam {{mode}}",
+    "saveDefaultFailed": "Não foi possível salvar a preferência.",
     "gotoSettings": "Configurações de Loop do Agente",
     "selectorTitle": "Modo de Loop",
     "selectorHint": "Escolha como o agente deve continuar",

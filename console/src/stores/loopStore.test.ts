@@ -176,3 +176,24 @@ describe("loopStore state transitions (A#85096690)", () => {
     expect(beginLoopModeSubmission("continue")).toBe("continue");
   });
 });
+
+describe("new chat default", () => {
+  it("applies only on a new chat and keeps temporary changes separate", () => {
+    const store = useLoopStore.getState();
+    store.setAvailableModes([DEFAULT_LOOP_MODE, goalMode]);
+    store.saveDefaultMode("alpha", goalMode.id);
+    store.resetSessionMode("alpha");
+    expect(prepareLoopModeMessage("start")).toBe("/goal start");
+    store.setSelectedMode(DEFAULT_LOOP_MODE.id);
+    expect(prepareLoopModeMessage("start")).toBe("start");
+    store.resetSessionMode();
+    expect(prepareLoopModeMessage("existing")).toBe("existing");
+    store.resetSessionMode("beta");
+    expect(prepareLoopModeMessage("other")).toBe("other");
+    store.resetSessionMode("alpha");
+    expect(prepareLoopModeMessage("again")).toBe("/goal again");
+    store.setAvailableModes([DEFAULT_LOOP_MODE]);
+    expect(prepareLoopModeMessage("missing")).toBe("missing");
+    store.saveDefaultMode("alpha", DEFAULT_LOOP_MODE.id);
+  });
+});

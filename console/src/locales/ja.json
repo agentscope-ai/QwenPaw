@@ -5307,6 +5307,9 @@
     "executeDefault": "ツールを実行"
   },
   "loop": {
+    "setDefault": "新規チャットで「{{mode}}」を使う",
+    "savedDefault": "新規チャットは「{{mode}}」",
+    "saveDefaultFailed": "設定を保存できませんでした。",
     "gotoSettings": "エージェント Loop 設定",
     "selectorTitle": "Loop モード",
     "selectorHint": "エージェントの進め方を選択",
@@ -5322,7 +5325,7 @@
     "retry": "再試行",
     "modes": {
       "default": {
-        "name": "デフォルト",
+        "name": "標準",
         "description": "標準の制御されたエージェント Loop。"
       },
       "goal": {

@@ -5324,6 +5324,9 @@
     "executeDefault": "Запустить инструмент"
   },
   "loop": {
+    "setDefault": "Использовать {{mode}} для новых чатов",
+    "savedDefault": "Для новых чатов выбран {{mode}}",
+    "saveDefaultFailed": "Не удалось сохранить настройку.",
     "gotoSettings": "Настройки Loop агента",
     "selectorTitle": "Режим Loop",
     "selectorHint": "Выберите способ продолжения работы агента",
@@ -5339,7 +5342,7 @@
     "retry": "Повторить",
     "modes": {
       "default": {
-        "name": "По умолчанию",
+        "name": "Стандартный",
         "description": "Стандартный управляемый цикл агента."
       },
       "goal": {

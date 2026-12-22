@@ -18,6 +18,7 @@ import { useNavigate } from "react-router-dom";
 
 import {
   DEFAULT_LOOP_MODE,
+  readDefaultMode,
   fetchAvailableLoopModes,
   selectLoopModeAfterExit,
   type LoopModeInfo,
@@ -68,6 +69,14 @@ export function LoopModeSelector({
   const navigate = useNavigate();
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
+  const [defaultMode, setDefaultMode] = useState(() =>
+    readDefaultMode(agentId),
+  );
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => {
+    setDefaultMode(readDefaultMode(agentId));
+    setSaveFailed(false);
+  }, [agentId, open]);
   // Opens by itself right after Advisor is picked. The chat header's
   // Advisor pill opens its own copy of the panel.
   const [advisorSetupOpen, setAdvisorSetupOpen] = useState(false);
@@ -263,6 +272,31 @@ export function LoopModeSelector({
           )}
         </div>
       </div>
+      {agentId && !canSwitchAdvisor && !catalogLoading && !catalogError && (
+        <div className={styles.defaultChoice}>
+          <button
+            type="button"
+            disabled={defaultMode === selectedMode.id}
+            onClick={() => {
+              const ok = useLoopStore
+                .getState()
+                .saveDefaultMode(agentId, selectedMode.id);
+              setSaveFailed(!ok);
+              if (ok) setDefaultMode(selectedMode.id);
+            }}
+          >
+            {t(
+              defaultMode === selectedMode.id
+                ? "loop.savedDefault"
+                : "loop.setDefault",
+              { mode: resolveLoopModeName(selectedMode, t, lang) },
+            )}
+          </button>
+          {saveFailed && (
+            <span role="alert">{t("loop.saveDefaultFailed")}</span>
+          )}
+        </div>
+      )}
       <div className={styles.modeList} role="listbox">
         {renderGroup(t("loop.builtInModes"), builtInModes)}
         {renderGroup(t("loop.customModes"), extendedModes)}

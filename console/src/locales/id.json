@@ -5076,6 +5076,9 @@
     "memoryAutoRecordTitle": "Aktifkan memori percakapan"
   },
   "loop": {
+    "setDefault": "Gunakan {{mode}} untuk obrolan baru",
+    "savedDefault": "Obrolan baru memakai {{mode}}",
+    "saveDefaultFailed": "Gagal menyimpan preferensi.",
     "gotoSettings": "Pengaturan Loop Agen",
     "selectorTitle": "Mode Loop",
     "selectorHint": "Pilih cara agen melanjutkan pekerjaan",
@@ -5091,7 +5094,7 @@
     "retry": "Coba lagi",
     "modes": {
       "default": {
-        "name": "Default",
+        "name": "Standar",
         "description": "Loop agen terkontrol standar."
       },
       "goal": {
