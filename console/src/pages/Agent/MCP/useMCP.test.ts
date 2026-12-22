@@ -96,6 +96,7 @@ describe("useMCP", () => {
     apiMocks.listMCPClients.mockReset();
     apiMocks.getMCPClient.mockReset();
     apiMocks.createMCPClient.mockReset();
+    apiMocks.reconnectMCPClient.mockReset();
     apiMocks.updateMCPClient.mockReset();
     apiMocks.toggleMCPClient.mockReset();
     apiMocks.deleteMCPClient.mockReset();
@@ -152,6 +153,30 @@ describe("useMCP", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(["resolve", "reject"])(
+    "ignores a late reconnect after disabling the client (%s)",
+    async (outcome) => {
+      const client = makeClient({ enabled: true, connection_status: "failed" });
+      const disabled = makeClient({ connection_status: "disabled" });
+      const pending = deferred<MCPClientInfo>();
+      apiMocks.listMCPClients.mockResolvedValue([client]);
+      apiMocks.reconnectMCPClient.mockReturnValue(pending.promise);
+      apiMocks.toggleMCPClient.mockResolvedValue(disabled);
+      const { result } = renderHook(() => useMCP());
+      await waitFor(() => expect(result.current.ready).toBe(true));
+      const reconnect = result.current.reconnectClient(client.key);
+      await act(() => result.current.toggleEnabled(client));
+      await act(async () => {
+        if (outcome === "resolve")
+          pending.resolve({ ...client, connection_status: "active" });
+        else pending.reject(new Error("late error"));
+        expect(await reconnect).toBeUndefined();
+      });
+      expect(result.current.clients).toEqual([disabled]);
+      expect(messageMock.error).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps polling after a failed request until the client is active", async () => {
     const client = makeClient({
@@ -237,6 +262,59 @@ describe("useMCP", () => {
           expect(result.current.clients[0].connection_status).toBe(expected);
           expect(result.current.loading).toBe(false);
         }
+        expect(apiMocks.reconnectMCPClient).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each(["create", "update", "enable"])(
+    "follows watcher recovery after a failed connection on %s",
+    async (action) => {
+      const client = makeClient({ enabled: action !== "enable" });
+      const failed = makeClient({ enabled: true, connection_status: "failed" });
+      const connecting = { ...failed, connection_status: "connecting" };
+      const active = { ...failed, connection_status: "active" };
+      apiMocks.listMCPClients.mockResolvedValueOnce(
+        action === "create" ? [] : [client],
+      );
+      const { result } = renderHook(() => useMCP());
+      await waitFor(() => expect(result.current.ready).toBe(true));
+      vi.useFakeTimers();
+      try {
+        await act(async () => {
+          if (action === "create") {
+            apiMocks.listMCPClients.mockResolvedValueOnce([failed]);
+            await result.current.createClient(client.key, {
+              name: client.name,
+              command: client.command,
+              enabled: true,
+            });
+          } else if (action === "enable") {
+            apiMocks.toggleMCPClient.mockResolvedValue(failed);
+            await result.current.toggleEnabled(client);
+          } else {
+            apiMocks.updateMCPClient.mockResolvedValue(connecting);
+            await result.current.updateClient(client.key, { enabled: true });
+          }
+        });
+        // A slow connection must retain the full recovery window.
+        if (action === "update") {
+          for (let i = 0; i < 4; i++)
+            apiMocks.listMCPClients.mockResolvedValueOnce([connecting]);
+          apiMocks.listMCPClients.mockResolvedValueOnce([failed]);
+        }
+        apiMocks.listMCPClients
+          .mockResolvedValueOnce([failed])
+          .mockResolvedValue([active]);
+        const polls = action === "update" ? 7 : 2;
+        for (let i = 0; i < polls; i++) {
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(1000);
+          });
+        }
+        expect(result.current.clients).toEqual([active]);
         expect(apiMocks.reconnectMCPClient).not.toHaveBeenCalled();
       } finally {
         vi.useRealTimers();

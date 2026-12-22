@@ -15,6 +15,9 @@ type MutationOwner = {
   generation: number;
 };
 
+// Allow two watcher intervals for a saved client to start reconnecting.
+const RECOVERY_CHECKS = 4;
+
 export function useMCP() {
   const { t } = useTranslation();
   const { selectedAgent, agents } = useAgentStore();
@@ -42,7 +45,8 @@ export function useMCP() {
   const capabilities = useBackendCapabilities(selectedAgentInfo);
   const canDiscoverProviderMCP = Boolean(capabilities?.provider_mcp_discovery);
   const [clients, setClients] = useState<MCPClientInfo[]>([]);
-  const policyChecks = useRef(new Map<string, number>());
+  const recoveryChecks = useRef(new Map<string, number>());
+  const pendingReconnects = useRef(new Map<string, MutationOwner>());
   const [providerServers, setProviderServers] = useState<
     HarnessDiscoveredMCPServer[]
   >([]);
@@ -129,10 +133,12 @@ export function useMCP() {
   ]);
 
   useEffect(() => {
-    const checks = policyChecks.current;
+    const checks = recoveryChecks.current;
+    const reconnects = pendingReconnects.current;
     void loadClients();
     return () => {
       checks.clear();
+      reconnects.clear();
       requestGeneration.current += 1;
       mutationGeneration.current += 1;
     };
@@ -141,14 +147,15 @@ export function useMCP() {
   // Refresh connection state without unmounting an open policy editor.
   useEffect(() => {
     if (loadedIdentity !== identity) return;
-    const checks = policyChecks.current;
-    const targets = new Set(
+    const checks = recoveryChecks.current;
+    const connecting = new Set(
       clients
         .filter((client) => client.connection_status === "connecting")
         .map((client) => client.key),
     );
-    const connecting = targets.size > 0;
+    const targets = new Set(connecting);
     for (const key of checks.keys()) {
+      if (connecting.has(key)) continue;
       const client = clients.find((item) => item.key === key);
       const status = client?.connection_status;
       if (client?.enabled && (status === "failed" || status === "inactive")) {
@@ -165,11 +172,12 @@ export function useMCP() {
       const latest = await api.listMCPClients(agentId).catch(() => null);
       if (cancelled || !isCurrent()) return;
       for (const [key, remaining] of checks) {
+        if (connecting.has(key)) continue;
         if (remaining === 1) checks.delete(key);
         else checks.set(key, remaining - 1);
       }
       if (latest === null) {
-        if (!connecting && !checks.size) return;
+        if (!connecting.size && !checks.size) return;
         delay = Math.min(delay * 2, 8000);
         timer = setTimeout(poll, delay);
         return;
@@ -213,15 +221,29 @@ export function useMCP() {
     async (key: string) => {
       const owner = captureMutationOwner();
       if (!owner) return;
+      const reconnects = pendingReconnects.current;
+      reconnects.set(key, owner);
+      const isLatest = () =>
+        reconnects.get(key) === owner && ownsMutation(owner);
       try {
         const updated = await api.reconnectMCPClient(key);
-        if (!ownsMutation(owner)) return;
+        if (!isLatest()) return;
         setClients((current) =>
-          current.map((item) => (item.key === key ? updated : item)),
+          current.map((item) =>
+            item.key === key && item.enabled
+              ? {
+                  ...item,
+                  connection_status: updated.connection_status,
+                  connection_error: updated.connection_error,
+                }
+              : item,
+          ),
         );
         return updated.connection_status;
       } catch {
-        if (ownsMutation(owner)) message.error(t("mcp.connection.retryError"));
+        if (isLatest()) message.error(t("mcp.connection.retryError"));
+      } finally {
+        if (reconnects.get(key) === owner) reconnects.delete(key);
       }
     },
     [captureMutationOwner, message, ownsMutation, t],
@@ -246,12 +268,14 @@ export function useMCP() {
     ) => {
       const owner = captureMutationOwner();
       if (!owner) return false;
+      pendingReconnects.current.delete(key);
       try {
         await api.createMCPClient({
           client_key: key,
           client: clientData,
         });
         if (!ownsMutation(owner)) return false;
+        recoveryChecks.current.set(key, RECOVERY_CHECKS);
         message.success(t("mcp.createSuccess"));
         await loadClients();
         if (!ownsMutation(owner)) return false;
@@ -286,9 +310,11 @@ export function useMCP() {
     ) => {
       const owner = captureMutationOwner();
       if (!owner) return false;
+      pendingReconnects.current.delete(key);
       try {
         const updated = await api.updateMCPClient(key, updates);
         if (!ownsMutation(owner)) return false;
+        recoveryChecks.current.set(key, RECOVERY_CHECKS);
         setClients((current) =>
           current.map((item) =>
             item.key === key ? updated ?? { ...item, ...updates } : item,
@@ -310,9 +336,12 @@ export function useMCP() {
     async (client: MCPClientInfo) => {
       const owner = captureMutationOwner();
       if (!owner) return;
+      pendingReconnects.current.delete(client.key);
       try {
         const updated = await api.toggleMCPClient(client.key);
         if (!ownsMutation(owner)) return;
+        if (updated?.enabled ?? !client.enabled)
+          recoveryChecks.current.set(client.key, RECOVERY_CHECKS);
         setClients((current) =>
           current.map((item) =>
             item.key === client.key
@@ -332,6 +361,7 @@ export function useMCP() {
     async (client: MCPClientInfo) => {
       const owner = captureMutationOwner();
       if (!owner) return;
+      pendingReconnects.current.delete(client.key);
       try {
         await api.deleteMCPClient(client.key);
         if (!ownsMutation(owner)) return;
@@ -353,8 +383,7 @@ export function useMCP() {
       try {
         const saved = await api.updateMCPPolicy(clientKey, policy);
         if (!ownsMutation(owner)) return false;
-        // Allow two watcher intervals for a failed client to start reconnecting.
-        policyChecks.current.set(clientKey, 4);
+        recoveryChecks.current.set(clientKey, RECOVERY_CHECKS);
         const summary = {
           default_effect: saved.default_effect,
           overrides_count:

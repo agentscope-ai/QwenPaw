@@ -10,7 +10,10 @@ import pytest
 from fastapi import HTTPException
 
 from qwenpaw.app import driver_config_service
-from qwenpaw.app.driver_connection import connection_error_code
+from qwenpaw.app.driver_connection import (
+    DriverConnection,
+    connection_error_code,
+)
 from qwenpaw.app.driver_runtime_service import LazyDriverService
 from qwenpaw.app.mcp.config_service import MCPConfigService
 from qwenpaw.drivers.contracts import DriverCard
@@ -114,6 +117,61 @@ async def test_late_failure_cannot_replace_new_status(workspace, monkeypatch):
         "failed",
         "command",
     )
+
+
+@pytest.mark.parametrize("old_finishes_first", [True, False])
+async def test_tool_wait_follows_replacement(workspace, old_finishes_first):
+    config = MCPConfigService(workspace)._driver_config
+    first = DriverConnection(workspace, "GitHub")
+    query = asyncio.create_task(
+        config.ensure_driver_active("GitHub", protocol="mcp"),
+    )
+    await asyncio.sleep(0)
+    latest = DriverConnection(workspace, "GitHub")
+    if old_finishes_first:
+        await first.run(asyncio.sleep(0))
+        await asyncio.wait([query], timeout=0.05)
+    workspace.driver_manager.is_driver_active = lambda name: name == "GitHub"
+    await latest.run(asyncio.sleep(0))
+    await asyncio.wait_for(query, 1)
+    assert first.finished.is_set() is old_finishes_first
+
+
+async def test_replacements_share_one_tool_wait_budget(workspace, monkeypatch):
+    monkeypatch.setattr(driver_config_service, "_CONNECTION_WAIT_SECONDS", 0.3)
+    config = MCPConfigService(workspace)._driver_config
+    first = DriverConnection(workspace, "GitHub")
+    query = asyncio.create_task(
+        config.ensure_driver_active("GitHub", protocol="mcp"),
+    )
+    await asyncio.sleep(0.15)
+    second = DriverConnection(workspace, "GitHub")
+    await asyncio.sleep(0.05)
+    latest = DriverConnection(workspace, "GitHub")
+    with pytest.raises(HTTPException) as caught:
+        await asyncio.wait_for(query, 0.2)
+    assert (caught.value.status_code, caught.value.detail) == (
+        503,
+        "MCP client is connecting",
+    )
+    assert not any(a.finished.is_set() for a in (first, second, latest))
+
+
+async def test_cancelled_tool_wait_leaves_connection_running(workspace):
+    config = MCPConfigService(workspace)._driver_config
+    attempt = DriverConnection(workspace, "GitHub")
+    release = asyncio.Event()
+    connection = asyncio.create_task(attempt.run(release.wait()))
+    query = asyncio.create_task(
+        config.ensure_driver_active("GitHub", protocol="mcp"),
+    )
+    await asyncio.sleep(0)
+    query.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await query
+    assert not connection.done()
+    release.set()
+    assert await connection
 
 
 async def test_superseded_reload_never_starts(workspace):

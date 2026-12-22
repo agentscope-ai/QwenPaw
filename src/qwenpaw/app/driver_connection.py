@@ -43,8 +43,13 @@ class DriverConnection:
         self.name = name
         self.error: str | None = None
         self.finished = asyncio.Event()
+        # Wake tool queries on completion or replacement.
+        self.changed = asyncio.Event()
         self._attempts = workspace.driver_connections
+        previous = self._attempts.get(name)
         self._attempts[name] = self
+        if previous is not None:
+            previous.changed.set()
 
     async def run(self, operation):
         try:
@@ -54,5 +59,6 @@ class DriverConnection:
             raise
         finally:
             self.finished.set()
+            self.changed.set()
             if not self.error and self._attempts.get(self.name) is self:
                 self._attempts.pop(self.name)

@@ -190,17 +190,16 @@ class DriverConfigService:
         return "inactive", None
 
     async def ensure_driver_active(self, name: str, *, protocol: str) -> None:
-        # A direct tools request can race the post-save background reload.
-        # Timing out this wait must not cancel the shared connection.
-        attempt = getattr(self._workspace, "driver_connections", {}).get(name)
-        if attempt and not attempt.finished.is_set():
-            try:
-                await asyncio.wait_for(
-                    attempt.finished.wait(),
-                    timeout=_CONNECTION_WAIT_SECONDS,
-                )
-            except TimeoutError:
-                pass
+        # Follow replacements within a single timeout for this query.
+        attempts = getattr(self._workspace, "driver_connections", {})
+        try:
+            async with asyncio.timeout(_CONNECTION_WAIT_SECONDS):
+                while (attempt := attempts.get(name)) is not None:
+                    if attempt.finished.is_set():
+                        break
+                    await attempt.changed.wait()
+        except TimeoutError:
+            pass
         status, error = self.connection_status(name)
         if status != "active":
             reason = (
