@@ -621,31 +621,37 @@ class SessionRuntime:
 
     def reserve_next(self, work):
         """Preserve send order while the old execution drains its resources."""
+        work.receipt.disposition = "interrupt_accepted"
+        work.receipt.run_id = None
+        if self.active.successor is not None:
+            self._queue_selection(work)
+            return
         if work.envelope.requires_active_run:
             # Send now takes responsibility for executing this input independently.
             work.envelope = work.envelope.model_copy(
                 update={"intent": "auto", "expected_run_id": None},
             )
-        work.receipt.disposition = "interrupt_accepted"
-        work.receipt.run_id = None
-        if self.active.successor is None:
-            self.active.successor = work
-            work.receipt.status = "claimed"
-            return
-        # Subsequent selections remain owned by pending until the new inbox opens.
+        self.active.successor = work
+        work.receipt.status = "claimed"
+
+    def _queue_selection(self, work):
+        # A selection keeps its priority even if the run cannot steer and
+        # its receipt changes to followup_queued.
+        work.envelope = work.envelope.model_copy(
+            update={"intent": "interrupt", "expected_run_id": None},
+        )
         work.receipt.status = "pending"
         index = 0
         for entry in self.pending:
-            if entry.receipt.disposition != "interrupt_accepted":
+            if entry.envelope.intent != "interrupt":
                 break
             index += 1
         self.pending.insert(index, work)
 
     def join_handoff(self, work):
         """Offer another selection without cancelling the new run's initial input."""
-        work.receipt.status = "pending"
+        self._queue_selection(work)
         self._offer_selected(self.active, work)
-        self.pending.append(work)
 
     @staticmethod
     def _offer_selected(run, work):

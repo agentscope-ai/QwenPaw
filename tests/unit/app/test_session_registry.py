@@ -757,6 +757,25 @@ async def test_wait_all_done_times_out_when_task_runs():
 
 
 @pytest.mark.asyncio
+async def test_wait_all_done_waits_for_other_session_writers():
+    registry = SessionRegistry()
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def writer():
+        with registry.session_execution(object()):
+            entered.set()
+            await release.wait()
+
+    async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+        tasks.create_task(writer())
+        await entered.wait()
+        assert not await registry.wait_all_done(timeout=0)
+        release.set()
+        with registry.session_execution(object()):
+            assert await registry.wait_all_done(timeout=1)
+
+
+@pytest.mark.asyncio
 async def test_snapshot_active_tasks_filters_by_owner():
     registry = SessionRegistry()
     owner_a = object()

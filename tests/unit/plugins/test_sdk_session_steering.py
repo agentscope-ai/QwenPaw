@@ -176,15 +176,7 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
         "image",
         attachment=Attachment(image_path.as_uri(), "image/png"),
     )
-    async with PluginTestHost(tmp_path / "host") as host:
-        ctx = await host.load(
-            make_plugin(
-                tmp_path,
-                SOURCE,
-                ["channels", "providers", "tools", "storage"],
-            ),
-        )
-
+    async with sdk_channel(tmp_path) as (host, ctx, workspace):
         tool_calls = []
 
         async def read_sales(call):
@@ -197,11 +189,7 @@ async def test_blocked_tool_accepts_channel_inputs_before_release(
                 await release_second.wait()
             return ToolResult.text("sales table")
 
-        # Bind the barrier to the registered tool using the loaded plugin instance.
-        monkeypatch.setattr(ctx, "read_sales", read_sales, raising=False)
-        await host.configure_chat_model("steering-provider", "steering-model")
-        await host.start_channel(CHANNEL, {})
-        workspace = await host._workspace("test")
+        ctx.read_sales = read_sales
         async with asyncio.timeout(20):
             try:
                 await host.receive_channel(
@@ -1625,18 +1613,8 @@ async def test_foreground_stop_joins_actual_sdk_tool_cleanup(
         await original(producer, label)
 
     monkeypatch.setattr(custody, "stop_task", stop)
-    async with PluginTestHost(tmp_path / "host") as host:
-        plugin = await host.load(
-            make_plugin(
-                tmp_path,
-                SOURCE,
-                ["channels", "providers", "tools", "storage"],
-            ),
-        )
-        monkeypatch.setattr(plugin, "read_sales", read_sales, raising=False)
-        await host.configure_chat_model("steering-provider", "steering-model")
-        await host.start_channel(CHANNEL, {})
-        workspace = await host._workspace("test")
+    async with sdk_channel(tmp_path) as (host, plugin, workspace):
+        plugin.read_sales = read_sales
         coordinator = host._app_services.tool_coordinator
         async with asyncio.timeout(12):
             try:
@@ -1751,29 +1729,14 @@ async def test_late_tool_result_keeps_original_run_ownership(
         return ContentBlock(text="B finished")
 
     async with (
-        PluginTestHost(tmp_path / "host") as host,
         httpx.AsyncClient(
             transport=httpx.MockTransport(business_service),
             base_url="http://business.test",
         ) as client,
+        sdk_channel(tmp_path) as (host, plugin, workspace),
     ):
-        plugin = await host.load(
-            make_plugin(
-                tmp_path,
-                SOURCE,
-                ["channels", "providers", "tools", "storage"],
-            ),
-        )
-        monkeypatch.setattr(plugin, "read_sales", read_sales, raising=False)
-        monkeypatch.setattr(
-            plugin,
-            "choose_output",
-            choose_output,
-            raising=False,
-        )
-        await host.configure_chat_model("steering-provider", "steering-model")
-        await host.start_channel(CHANNEL, {})
-        workspace = await host._workspace("test")
+        plugin.read_sales = read_sales
+        plugin.choose_output = choose_output
         coordinator = host._app_services.tool_coordinator
         coordinator.set_agent_tool_timeout(
             workspace.agent_id,
@@ -2051,7 +2014,10 @@ async def test_private_reply_is_scoped_to_one_console_submission(
             assert plugin.storage.read_json("sent.json") == before
 
 
-@pytest.mark.parametrize("action", ["apply", "stop_all", "interrupt"])
+@pytest.mark.parametrize(
+    "action",
+    ["apply", "stop_all", "interrupt", "fallback"],
+)
 async def test_second_promotion_during_handoff(
     tmp_path,
     admissions,
@@ -2061,6 +2027,16 @@ async def test_second_promotion_during_handoff(
     """Both selections reach the host during A. The second is processed during B."""
     stock, dinner, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
     travel = asyncio.Event()
+
+    if action == "fallback":
+        from qwenpaw.app.sessions import delivery
+
+        prepare = delivery.prepare_channel_run
+
+        def without_steering(*args, **kwargs):
+            return replace(prepare(*args, **kwargs), steering=False)
+
+        monkeypatch.setattr(delivery, "prepare_channel_run", without_steering)
 
     async def generate(call, index):
         if index < 2:
@@ -2098,20 +2074,27 @@ async def test_second_promotion_during_handoff(
                 await stock.wait()
                 b = await submit("dinner", "b")
                 c = await submit("vegetarian", "c")
+                selections = [b, c]
+                if action == "fallback":
+                    await submit("ordinary", "other")
+                    selections.append(await submit("dessert", "dessert"))
                 number = c.queue_number
                 before = plugin.storage.read_json("sent.json")
-                for item in (b, c):
+                for item in selections:
                     channel._sdk_context.receive(
                         incoming(
                             f"/sendnow #{item.queue_number}",
                             item.input_id,
                         ),
                     )
-                await admissions.get()
-                promotion = await admissions.get()
-                assert promotion.status == "completed"
-                assert b.run_id and b.run_id == c.run_id
-                assert c.disposition == "steer_accepted"
+                for _ in selections:
+                    promotion = await admissions.get()
+                    assert promotion.status == "completed"
+                if action == "fallback":
+                    assert c.disposition == "followup_queued"
+                else:
+                    assert b.run_id and b.run_id == c.run_id
+                    assert c.disposition == "steer_accepted"
                 assert plugin.storage.read_json("sent.json") == before
                 if action == "stop_all":
                     await submit("/stop all", "stop")
@@ -2129,7 +2112,15 @@ async def test_second_promotion_during_handoff(
                 finish.set()
             assert await workspace.sessions.wait_all_done(3)
             calls = plugin.storage.read_json("requests.json")
-            if action == "stop_all":
+            if action == "fallback":
+                assert [call["texts"][-1] for call in calls] == [
+                    "stocks",
+                    "dinner",
+                    "vegetarian",
+                    "dessert",
+                    "ordinary",
+                ]
+            elif action == "stop_all":
                 assert b.status == c.status == "cancelled"
                 assert len(calls) == 2
             elif action == "interrupt":

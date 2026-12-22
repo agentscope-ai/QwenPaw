@@ -1312,15 +1312,15 @@ class SessionRegistry:
         return not pending
 
     async def wait_all_done(self, timeout=300.0):
-        deadline = asyncio.get_running_loop().time() + timeout
-        while self._active_sessions():
-            snapshot = await self.snapshot_active_tasks()
-            if not await self.wait_tasks_done(
-                list(snapshot.values()),
-                deadline - asyncio.get_running_loop().time(),
-            ):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            snapshot = await self.snapshot_active_tasks(drain=True)
+            tasks = set(snapshot.values()) - {asyncio.current_task()}
+            if not tasks:
+                return True
+            if not await self.wait_tasks_done(tasks, deadline - loop.time()):
                 return False
-        return True
 
     def _forget_replay(self, chat_id):
         entry = self._completed_streams.pop(chat_id, None)
