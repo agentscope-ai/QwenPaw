@@ -475,6 +475,10 @@ Commands for viewing and managing conversation history.
 
 ---
 
+### /history compact
+
+Use `/history compact` to see why Scroll did or did not compress the current session. Scroll shows its latest completed check and the last check above the trigger. The input estimate includes formatted input and a safety margin after provider overflow. Equality does not trigger compression. A forced check uses a lower threshold for manual compaction or overflow recovery. Check the after count, decision preview, folded blocks, evicted messages and summary outcome to see what changed. These are saved estimates. They can differ from current history and provider billing. Older sessions may have no record.
+
 ### /history - View Current Conversation History
 
 Display a list of all uncompressed messages in the current conversation, along with detailed **context usage information**.
