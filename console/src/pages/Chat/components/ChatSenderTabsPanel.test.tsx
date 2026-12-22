@@ -627,7 +627,7 @@ describe("ChatSenderTabsPanel prop forwarding", () => {
       (panel().onWithdraw as (id: string) => Promise<void>)("q1"),
     );
     expect(props.onWithdraw).not.toHaveBeenCalled();
-    expect(panel().editingId).toBe("q1");
+    expect(panel().editingDraft).toMatchObject({ id: "q1" });
   });
 
   it("uses the dark finished-only badge palette", () => {

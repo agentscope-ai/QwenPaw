@@ -3122,8 +3122,12 @@ export default function ChatPage() {
   );
 
   const handleQueueEdit = useCallback(
-    (id: string, text: string) => {
-      useMessageQueueStore.getState().editDraft(queueKey, id, () => ({ text }));
+    (draft: QueueItem, text: string) => {
+      useMessageQueueStore
+        .getState()
+        .editDraft(queueKey, draft.id, (current) =>
+          current.text === draft.text ? { text } : undefined,
+        );
     },
     [queueKey],
   );

@@ -26,11 +26,11 @@ interface MessageQueuePanelProps {
   items: QueueItem[];
   handoff?: QueueHandoff;
   withdrawingIds?: ReadonlySet<string>;
-  editingId?: string;
+  editingDraft?: QueueItem;
   onFinishEdit: () => void;
   onWithdraw: (id: string) => void;
   onDelete: (id: string) => void;
-  onEdit: (id: string, text: string) => void;
+  onEdit: (draft: QueueItem, text: string) => void;
   onUploadDraftFiles?: (id: string, files: File[]) => void;
   onRemoveDraftFile: (id: string, file: QueueAttachment) => void;
   uploadingDraftIds: ReadonlySet<string>;
@@ -83,7 +83,7 @@ export default function MessageQueuePanel({
   items,
   handoff,
   withdrawingIds,
-  editingId,
+  editingDraft,
   onFinishEdit,
   onWithdraw,
   onDelete,
@@ -162,7 +162,7 @@ export default function MessageQueuePanel({
           handoff?.kind === "selecting" && handoff.selected.has(item.id);
         const busy = withdrawingIds?.has(item.id) || selected;
         const isDraft = item.status === "draft";
-        const isEditing = isDraft && editingId === item.id;
+        const isEditing = isDraft && editingDraft?.id === item.id;
         const draggable =
           !isEditing && !item.hostInput && item.status !== "sending";
         const uploading = uploadingDraftIds.has(item.id);
@@ -277,10 +277,10 @@ export default function MessageQueuePanel({
                 data-queue-editor
                 autoSize={{ minRows: 1 }}
                 autoFocus
-                defaultValue={item.text}
+                defaultValue={editingDraft.text}
                 onBlur={(e) => {
                   const text = e.currentTarget.value;
-                  if (text !== item.text) onEdit(item.id, text);
+                  if (text !== editingDraft.text) onEdit(editingDraft, text);
                   onFinishEdit();
                 }}
                 onKeyDown={(e) => {
@@ -288,7 +288,7 @@ export default function MessageQueuePanel({
                   if (e.key !== "Escape") return;
                   e.preventDefault();
                   e.stopPropagation();
-                  e.currentTarget.value = item.text;
+                  e.currentTarget.value = editingDraft.text;
                   e.currentTarget.blur();
                 }}
                 style={{ flex: 1, fontSize: 12 }}

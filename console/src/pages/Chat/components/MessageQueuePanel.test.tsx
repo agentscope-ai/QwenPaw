@@ -78,6 +78,22 @@ beforeEach(() => {
 });
 
 describe("MessageQueuePanel actions", () => {
+  it("does not revert a peer's draft when an unchanged editor blurs", () => {
+    const draft = item("draft");
+    const props = { ...handlers, editingDraft: draft };
+    const view = render(<MessageQueuePanel {...props} items={[draft]} />);
+    const editor = screen.getByRole("textbox");
+    view.rerender(
+      <MessageQueuePanel
+        {...props}
+        items={[{ ...draft, text: "peer edit" }]}
+      />,
+    );
+    fireEvent.blur(editor);
+    expect(handlers.onEdit).not.toHaveBeenCalled();
+    expect(handlers.onFinishEdit).toHaveBeenCalledOnce();
+  });
+
   it("moves a local waiting row without making a host-owned row draggable", () => {
     const first = item("pending");
     const second = { ...first, id: "second", text: "second local" };
@@ -116,7 +132,7 @@ describe("MessageQueuePanel actions", () => {
       onUploadDraftFiles,
       items: [draft],
     };
-    const view = render(<MessageQueuePanel {...props} editingId={draft.id} />);
+    const view = render(<MessageQueuePanel {...props} editingDraft={draft} />);
     const editor = screen.getByRole("textbox");
     await user.type(editor, "unsaved changes");
     await user.click(

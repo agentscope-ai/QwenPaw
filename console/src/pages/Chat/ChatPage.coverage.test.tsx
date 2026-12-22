@@ -5105,7 +5105,7 @@ describe("ChatPage coverage", () => {
     }
   });
 
-  it.each(["save", "cancel", "attachment only"] as const)(
+  it.each(["save", "cancel", "attachment only", "peer edit"] as const)(
     "withdraws a local attachment before editing and submits only on explicit send (%s)",
     async (action) => {
       const chatId = "75590000-0000-4000-8000-000000000001";
@@ -5142,9 +5142,21 @@ describe("ChatPage coverage", () => {
       mockGetChatStatus.mockResolvedValue({ status: "idle" });
       await act(async () => window.dispatchEvent(new Event("online")));
       expect(store.getDispatchQueue(chatId)).toEqual([]);
+      if (action === "peer edit") {
+        act(() => {
+          store.editDraft(chatId, original.id, () => ({
+            text: "saved elsewhere",
+          }));
+        });
+      }
       if (action === "cancel") fireEvent.keyDown(editor, { key: "Escape" });
       else fireEvent.blur(editor);
-      const text = action === "cancel" ? "warranty\nsecond question" : revised;
+      const text =
+        action === "peer edit"
+          ? "saved elsewhere"
+          : action === "cancel"
+          ? original.text
+          : revised;
       expect(store.getDispatchQueue(chatId)).toEqual([]);
       expect(store.getQueue(chatId)[0]?.text).toBe(text);
       expect(mockSubmitChatInput).not.toHaveBeenCalled();

@@ -44,7 +44,7 @@ interface ChatSenderTabsPanelProps {
   queueSessionId: string;
   onWithdraw: (id: string) => Promise<QueueItem | undefined>;
   onDelete: (id: string) => void;
-  onEdit: (id: string, text: string) => void;
+  onEdit: (draft: QueueItem, text: string) => void;
   onUploadDraftFiles?: (id: string, files: File[]) => Promise<void>;
   onRemoveDraftFile: (id: string, file: QueueAttachment) => void;
   onReorder: (items: QueueItem[]) => void;
@@ -112,7 +112,7 @@ export default function ChatSenderTabsPanel({
   );
 
   const panelRef = useRef<HTMLDivElement>(null);
-  const [editingId, setEditingId] = useState<string>();
+  const [editingDraft, setEditingDraft] = useState<QueueItem>();
   const [uploadingDraftIds, setUploadingDraftIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -143,7 +143,7 @@ export default function ChatSenderTabsPanel({
         const draft = item?.status === "draft" ? item : await onWithdraw(id);
         if (draft) {
           setActiveTab("queue");
-          setEditingId(draft.id);
+          setEditingDraft(draft);
         }
       } finally {
         pendingWithdrawals.current.delete(id);
@@ -532,8 +532,8 @@ export default function ChatSenderTabsPanel({
         {activeTab === "queue" && hasQueue && (
           <MessageQueuePanel
             items={queueItems}
-            editingId={editingId}
-            onFinishEdit={() => setEditingId(undefined)}
+            editingDraft={editingDraft}
+            onFinishEdit={() => setEditingDraft(undefined)}
             onWithdraw={withdrawForEditing}
             onDelete={onDelete}
             onEdit={onEdit}
