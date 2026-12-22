@@ -45,6 +45,42 @@ async def replace(host, root, candidate, mode):
 
 
 @pytest.mark.parametrize(
+    "change",
+    [
+        {"endpoint": {"url": "https://changed.invalid"}},
+        {"credentials": {"token": {"kind": "static", "ref": "other"}}},
+        {"enabled": False},
+        {"config": {"wait_open": True, "tools": []}},
+    ],
+)
+async def test_opening_rejects_policy_edit_with_source_change(
+    tmp_path,
+    change,
+):
+    root = tmp_path / "host"
+    async with PluginTestHost(root) as host:
+        context = await host.load(
+            driver_plugin(tmp_path),
+            config={"directory": str(tmp_path)},
+        )
+        source = card(config={"wait_open": True})
+        pending = asyncio.create_task(host.open_driver(source))
+        try:
+            await wait_until(lambda: events(context, "open"))
+            updated = {
+                **source,
+                **change,
+                "policy": {"default_effect": "deny"},
+            }
+            seed_card(root, "test", updated)
+        finally:
+            (tmp_path / "release-open").touch()
+        with pytest.raises(SDKError, match="source configuration changed"):
+            await pending
+        assert len(events(context, "closed")) == 1
+
+
+@pytest.mark.parametrize(
     "mode",
     ["register", "reload", "refresh", "transient"],
 )

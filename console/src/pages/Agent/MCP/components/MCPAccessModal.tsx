@@ -38,7 +38,7 @@ import { MCPAccessToolPanel } from "./MCPAccessToolPanel";
 interface MCPAccessModalProps {
   client: MCPClientInfo;
   open: boolean;
-  onReconnect?: (key: string) => Promise<void>;
+  onReconnect?: (key: string) => Promise<MCPClientInfo["connection_status"]>;
   onClose: () => void;
   onSave: (policy: MCPAccessPolicy) => Promise<boolean>;
 }
@@ -63,6 +63,7 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [, setSaving] = useState(false);
   const [toolsError, setToolsError] = useState("");
+  const [retryGeneration, setRetryGeneration] = useState(0);
   const [loadingTools, setLoadingTools] = useState(false);
   const [initialPolicySignature, setInitialPolicySignature] = useState("");
 
@@ -146,7 +147,15 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, client.key, client.enabled, connecting, unavailable, t]);
+  }, [
+    open,
+    client.key,
+    client.enabled,
+    connecting,
+    unavailable,
+    retryGeneration,
+    t,
+  ]);
 
   const toolsMessage = !client.enabled
     ? t("mcp.access.disabledTools")
@@ -291,7 +300,11 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
               {client.enabled && onReconnect && (
                 <Button
                   type="link"
-                  onClick={() => void onReconnect(client.key)}
+                  onClick={async () => {
+                    if ((await onReconnect(client.key)) === "active") {
+                      setRetryGeneration((value) => value + 1);
+                    }
+                  }}
                 >
                   {t("mcp.connection.retry")}
                 </Button>

@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
 from ..drivers.capabilities import (
     DriverInvocationResult,
@@ -633,6 +634,8 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
                 manager = await self._runtime(card.protocol, ensure=ensure)
                 if reload:
                     return await manager.reload_driver(card.name)
+                if manager.is_preparing(card):
+                    return replace(self._info(card), status="connecting")
                 attempt = DriverConnection(self._workspace, card.name)
                 return await attempt.run(manager.refresh_driver(card.name))
             if self._manager:

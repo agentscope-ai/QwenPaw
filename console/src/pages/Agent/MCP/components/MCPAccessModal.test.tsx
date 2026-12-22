@@ -342,6 +342,25 @@ describe("MCPAccessModal", () => {
     expect(apiMocks.getMCPPolicy).toHaveBeenCalledTimes(1);
   });
 
+  it("reloads tools after an immediate active reconnect", async () => {
+    apiMocks.listMCPTools.mockRejectedValueOnce(new Error("network down"));
+    const reconnect = vi.fn().mockResolvedValue("active");
+    render(
+      <MCPAccessModal
+        open
+        client={makeClient({ connection_status: "active" }) as never}
+        onReconnect={reconnect}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />,
+    );
+    await userEvent.click(await screen.findByText("mcp.connection.retry"));
+    await screen.findByTestId("tool-panel");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(apiMocks.listMCPTools).toHaveBeenCalledTimes(2);
+    expect(apiMocks.getMCPPolicy).toHaveBeenCalledTimes(1);
+  });
+
   it("shows the server message without the repeated JSON response", async () => {
     apiMocks.listMCPTools.mockRejectedValue(
       new Error('MCP unavailable - {"detail":"MCP unavailable"}'),

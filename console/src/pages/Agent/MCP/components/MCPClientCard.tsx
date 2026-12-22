@@ -33,7 +33,7 @@ interface MCPClientCardProps {
   onUpdate: (key: string, updates: MCPClientUpdate) => Promise<boolean>;
   onUpdatePolicy: (key: string, policy: MCPAccessPolicy) => Promise<boolean>;
   onRefresh?: () => Promise<void>;
-  onReconnect?: (key: string) => Promise<void>;
+  onReconnect?: (key: string) => Promise<MCPClientInfo["connection_status"]>;
   readOnly?: boolean;
 }
 

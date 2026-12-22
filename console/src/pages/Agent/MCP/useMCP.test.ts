@@ -143,6 +143,65 @@ describe("useMCP", () => {
     }
   });
 
+  it("keeps polling after a failed request until the client is active", async () => {
+    const client = makeClient({
+      enabled: true,
+      connection_status: "connecting",
+    });
+    const active = { ...client, connection_status: "active" };
+    apiMocks.listMCPClients
+      .mockResolvedValueOnce([client])
+      .mockRejectedValueOnce(new Error("network down"))
+      .mockResolvedValue([active]);
+    vi.useFakeTimers();
+    try {
+      const { result } = renderHook(() => useMCP());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(apiMocks.listMCPClients).toHaveBeenCalledTimes(2);
+      expect(result.current.clients).toEqual([client]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(result.current.clients).toEqual([active]);
+      expect(apiMocks.listMCPClients).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("updates the saved policy summary without reloading the client list", async () => {
+    const client = makeClient({
+      enabled: true,
+      connection_status: "connecting",
+    });
+    apiMocks.listMCPClients.mockResolvedValue([client]);
+    const policy = {
+      default_effect: "deny" as const,
+      client_overrides: [],
+      tool_defaults: [{ tool_name: "echo", effect: "allow" as const }],
+      tool_overrides: [],
+      unmanaged_rules_count: 0,
+    };
+    apiMocks.updateMCPPolicy.mockResolvedValue(policy);
+    const { result } = renderHook(() => useMCP());
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await act(async () => {
+      expect(await result.current.updatePolicy(client.key, policy)).toBe(true);
+    });
+    expect(apiMocks.listMCPClients).toHaveBeenCalledTimes(1);
+    expect(result.current.clients).toEqual([
+      {
+        ...client,
+        access_summary: { default_effect: "deny", overrides_count: 1 },
+      },
+    ]);
+  });
+
   it("message.error('mcp.loadError') when loadClients fails", async () => {
     apiMocks.listMCPClients.mockRejectedValue(new Error("network down"));
 

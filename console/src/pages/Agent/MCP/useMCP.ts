@@ -144,9 +144,16 @@ export function useMCP() {
       return;
     }
     let cancelled = false;
-    const timer = setTimeout(async () => {
-      const latest = await api.listMCPClients(agentId).catch(() => []);
+    let delay = 1000;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      const latest = await api.listMCPClients(agentId).catch(() => null);
       if (cancelled || !isCurrent()) return;
+      if (latest === null) {
+        delay = Math.min(delay * 2, 8000);
+        timer = setTimeout(poll, delay);
+        return;
+      }
       const byKey = new Map(latest.map((client) => [client.key, client]));
       setClients((current) => {
         if (current !== clients) return current;
@@ -159,7 +166,8 @@ export function useMCP() {
             : client,
         );
       });
-    }, 1000);
+    };
+    timer = setTimeout(poll, delay);
     return () => {
       cancelled = true;
       clearTimeout(timer);
@@ -176,6 +184,7 @@ export function useMCP() {
         setClients((current) =>
           current.map((item) => (item.key === key ? updated : item)),
         );
+        return updated.connection_status;
       } catch {
         if (ownsMutation(owner)) message.error(t("mcp.connection.retryError"));
       }
@@ -307,11 +316,23 @@ export function useMCP() {
       const owner = captureMutationOwner();
       if (!owner) return false;
       try {
-        await api.updateMCPPolicy(clientKey, policy);
+        const saved = await api.updateMCPPolicy(clientKey, policy);
         if (!ownsMutation(owner)) return false;
+        const summary = {
+          default_effect: saved.default_effect,
+          overrides_count:
+            saved.client_overrides.length +
+            saved.tool_defaults.length +
+            saved.tool_overrides.length,
+        };
+        setClients((current) =>
+          current.map((client) =>
+            client.key === clientKey
+              ? { ...client, access_summary: summary }
+              : client,
+          ),
+        );
         message.success(t("mcp.access.saveSuccess"));
-        await loadClients();
-        if (!ownsMutation(owner)) return false;
         return true;
       } catch (error) {
         if (!ownsMutation(owner)) return false;
@@ -321,7 +342,7 @@ export function useMCP() {
         return false;
       }
     },
-    [captureMutationOwner, loadClients, message, ownsMutation, t],
+    [captureMutationOwner, message, ownsMutation, t],
   );
 
   const ready = loadedAgent === agentId && loadedIdentity === identity;

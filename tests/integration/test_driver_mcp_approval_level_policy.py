@@ -10,10 +10,12 @@ import pytest
 from qwenpaw.app.approvals.driver_gate import QwenPawDriverApprovalGate
 from qwenpaw.app.approvals.service import ApprovalService
 from qwenpaw.app.driver_config_watcher import DriverConfigWatcher
+from qwenpaw.app.driver_runtime_service import LazyDriverService
 from qwenpaw.app.mcp.config_service import MCPConfigService
 from qwenpaw.app.mcp.schemas import (
     MCPAccessPolicy,
     MCPAccessRule,
+    MCPClientCreateRequest,
     MCPToolDefaultPolicy,
 )
 from qwenpaw.config.utils import load_config, save_config
@@ -114,6 +116,72 @@ async def test_driver_mcp_policy_deny_blocks_client_call(
 
     assert result.error_type == "driver_policy_denied"
     assert FakeStdIOClient.instances[0].calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+@pytest.mark.p1
+@pytest.mark.parametrize("check_watcher", [False, True])
+async def test_policy_saved_during_mcp_handshake(
+    monkeypatch: pytest.MonkeyPatch,
+    mcp_runtime_host,
+    check_watcher: bool,
+) -> None:
+    patch_mcp_runtime_clients(monkeypatch)
+    workspace = mcp_runtime_host._workspaces["test"]
+    runtime = LazyDriverService(workspace)
+    workspace._service_manager.services["driver_manager"] = runtime
+    mcp_runtime_host.test_driver_managers.append(runtime)
+    await runtime.start()
+    service = MCPConfigService(workspace)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def connect(client, **_kwargs):
+        if not started.is_set():
+            started.set()
+            await release.wait()
+        client.is_connected = True
+
+    monkeypatch.setattr(FakeStdIOClient, "connect", connect)
+    await service.create_client(
+        "policy_echo",
+        MCPClientCreateRequest(
+            name="echo",
+            transport="stdio",
+            command="fake",
+        ),
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        attempt = workspace.driver_connections["policy_echo"]
+        await service.update_policy(
+            "policy_echo",
+            MCPAccessPolicy(default_effect="deny"),
+        )
+        if check_watcher:
+            await runtime.watcher._check_once()
+        assert workspace.driver_connections.get("policy_echo") is attempt
+    finally:
+        release.set()
+        await asyncio.gather(*service._driver_config._reload_tasks)
+
+    (client,) = await service.list_clients()
+    assert (client.connection_status, client.connection_error) == (
+        "active",
+        None,
+    )
+    (transport,) = FakeStdIOClient.instances
+    capability = next(
+        item
+        for item in await runtime.list_capabilities(kind="tool")
+        if item.name == "echo"
+    )
+    result = await runtime.invoke_capability(
+        DriverInvocation(capability.capability_id, {"text": "blocked"}),
+    )
+    assert result.error_type == "driver_policy_denied"
+    assert transport.calls == []
 
 
 @pytest.mark.asyncio
