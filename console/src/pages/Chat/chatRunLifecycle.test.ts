@@ -739,6 +739,31 @@ describe("persisted sending recovery", () => {
   });
 });
 
+it.each(["previous_stop_failed", "start_failed", undefined])(
+  "retries with a new identity only for a confirmed failure before start (%s)",
+  async (reason) => {
+    const store = useMessageQueueStore.getState();
+    const item = store.enqueue(key, {
+      text: "follow-up",
+      hostInput: "submitting",
+      agentId: "agent-a",
+    })!;
+    vi.mocked(request).mockResolvedValue([
+      reason
+        ? { input_id: item.clientMessageId, status: "failed", reason }
+        : null,
+    ]);
+    await refreshHostInputs(key, undefined, "agent-a", key, [item], "failed");
+    expect(store.getRunState(key)).toBe("error");
+    await resumeChatQueue(key, key, "agent-a", "failed");
+    const retry = store.claimLocalInput(key, item.id)!;
+    expect(retry.text).toBe(item.text);
+    expect(retry.clientMessageId).toBeTruthy();
+    if (reason) expect(retry.clientMessageId).not.toBe(item.clientMessageId);
+    else expect(retry.clientMessageId).toBe(item.clientMessageId);
+  },
+);
+
 it.each(["paused", "pending"] as const)(
   "reconciles a missing receipt with a %s host input before retry",
   async (status) => {

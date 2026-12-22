@@ -92,11 +92,18 @@ export function applyHostInputReceipt(
       store.setItemStatus(queueKey, itemId, "sending", undefined, phase);
     }
   } else {
+    const message = receipt.reason || errorMessage;
+    const unstarted =
+      receipt.status === "failed" &&
+      (receipt.reason === "previous_stop_failed" ||
+        receipt.reason === "start_failed");
     store.setItemStatus(
       queueKey,
       itemId,
       "failed",
-      receipt.reason || errorMessage,
+      unstarted && item.clientMessageId
+        ? { message, unstartedInputId: item.clientMessageId }
+        : message,
     );
   }
 }

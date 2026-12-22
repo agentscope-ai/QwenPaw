@@ -52,6 +52,8 @@ export function queueAttachments(
   return files;
 }
 
+type QueueFailure = string | { message: string; unstartedInputId: string };
+
 export interface QueueItem extends QueueRichContent {
   id: string;
   clientMessageId?: string;
@@ -680,7 +682,7 @@ interface MessageQueueStore {
     sessionId: string,
     id: string,
     status: QueueItemStatus,
-    errorMessage?: string,
+    failure?: QueueFailure,
     hostInput?: HostInputStatus,
   ) => QueueItem | undefined;
   /** Set run state for a specific session (persists to localStorage). */
@@ -972,7 +974,7 @@ export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
     sessionId: string,
     id: string,
     status: QueueItemStatus,
-    errorMessage?: string,
+    failure?: QueueFailure,
     hostInput?: HostInputStatus,
   ) => {
     const { items, runState: previousRunState } = queueForMutation(
@@ -994,10 +996,16 @@ export const useMessageQueueStore = create<MessageQueueStore>((set, get) => ({
     const updated = {
       ...current,
       status,
-      errorMessage,
+      errorMessage: typeof failure === "string" ? failure : failure?.message,
       hostInput,
       retryCount: current.retryCount + (status === "failed" ? 1 : 0),
     };
+    if (typeof failure === "object") {
+      // The host settled this ID without running it. Reserve one new ID for
+      // a manual retry, shared by all tabs. Ignore stale receipts.
+      if (current.clientMessageId !== failure.unstartedInputId) return;
+      updated.clientMessageId = createClientMessageId();
+    }
     if (status === "draft" && current.images?.length) {
       // The editor has a single removable file list.
       updated.attachments = queueAttachments(current);
