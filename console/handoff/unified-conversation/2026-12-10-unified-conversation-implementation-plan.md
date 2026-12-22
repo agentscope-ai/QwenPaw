@@ -1609,7 +1609,7 @@ FC16 仍待真实浏览器路由与主页面验收。后续 FC24 核对发现新
 - [x] 扩展已有回放用例，验证后端累计值在重复事件、重连及旧连接迟到时保持正确。
 - [x] 复验历史先于编辑器、状态、后台任务就绪的既有行为；浏览器秒开指标单独验收，不以单测替代。
 
-源码确认 finalize*turn_usage / add_session_cache_usage 已提供 session_cache*\* 累计字段，新版直接采用快照；不复制旧 wrapper 的缺字段累计降级逻辑。本轮不新增后端或用量请求。
+源码确认 `finalize_turn_usage` / `add_session_cache_usage` 已提供 `session_cache_*` 累计字段，新版直接采用快照；不复制旧 wrapper 的缺字段累计降级逻辑。本轮不新增后端或用量请求。
 
 用量/执行核心/历史首屏三文件 30 项通过，定向 lint 通过。累计缓存值直接取后端快照，重复事件及第二次回放不累加；编辑器、状态和后台任务未就绪时历史仍可读。尚未做浏览器首屏计时。
 
@@ -6979,7 +6979,7 @@ dee5df0d1，node stdin + playwright-core，Chrome 159.0.8154.107，独立 1280×
 
 - [x] 用户已确认 §668。dee5df0d1 工作树，先独立完成 B15。Console 使用解析后的 chat.id 绑定工具归属，通过 AgentRequest 和现有 HookContext.request 传给 builder，合并外部参数后重新绑定，未重复扩展 HookContext。前台跨智能体流式请求通过活跃父工具随机标记向同一协调器核实根二元组，不接受客户端指定根聊天。没有可验证的父工具时不推断外部根。插件原 session 取消入口保留。
 - [x] 旧 session 回退要求唯一，歧义 409；只取消明确匹配的直属或根前台工具，缺归属疑似匹配时记录并返回 tool_scope_incomplete，新版七种语言提示，保持 stopped 含义。覆盖同 session 不同聊天、其他智能体、子工具、后台化、伪造参数、过期标记和未知归属。未修改 B01 的跨轮协议。
-- [x] §666 隔离环境，.venv/bin/python -B -m pytest -q -p no:cacheprovider，tests/unit 下 app/chats/test*manager、app/routers/test_console_chat*{stop,reconnect,task,task_timeout}、tool_calls/test_coordinator_completion、agents/tools/test_agent_management、runtime/test_builder_helpers，8 文件 235 项通过。/tmp/copaw-654.cIroNZ/b15.log。
+- [x] §666 隔离环境，.venv/bin/python -B -m pytest -q -p no:cacheprovider，tests/unit 下 `app/chats/test_manager`、`app/routers/test_console_chat_{stop,reconnect,task,task_timeout}`、`tool_calls/test_coordinator_completion`、`agents/tools/test_agent_management`、`runtime/test_builder_helpers`，8 文件 235 项通过。/tmp/copaw-654.cIroNZ/b15.log。
 - [x] console 下 node node_modules/vitest/vitest.mjs run --maxWorkers=1，ChatNext、transport/execution、runtime/execution、conversationLocales 共 4 文件 156 项通过；tsc -p tsconfig.app.json --noEmit、定向 ESLint 无诊断，git diff --check main 通过。日志 front669.log、types669.log、lint669.log。jsdom 有样式模拟警告。
 - [ ] 未操作真实会话、跨进程部署或实体设备。根委托需要同一活跃协调器，缺证据时只按可证实归属处理。未构建或提交。
 
@@ -6987,7 +6987,7 @@ dee5df0d1，node stdin + playwright-core，Chrome 159.0.8154.107，独立 1280×
 
 - [x] §669 独立验收后开始。dee5df0d1 工作树。runtime/backends/tool_result.py 统一映射追加和导入结果。明确中断、拒绝、失败优先，外层完成与正文均不判成功。Qoder 实时、SDK 历史与本地导入只认布尔 is_error。Codex 导入保留显式 status 和耗时。按当前块 metadata 存取可信来源和非负安全整数毫秒，第三方历史读取只附加这两个字段。没有数据库迁移，旧记录不回填。
 - [x] §666 隔离环境。项目虚拟环境缺 qoder_agent_sdk，PYTHONPATH 额外使用本机 uv 缓存内匹配 requirements 的 1.0.9，未安装依赖。修正测试读取时漏传 console 频道后，改业务代码前 red670sel.log 四项失败，含追加重读、导入和 Qoder 缺失或非法布尔。修复后均通过。
-- [x] /tmp/copaw-654.cIroNZ/final670.log，pytest 同 §666，tests/unit 下 agents/test*response_completion_integrity、runtime/backends/test_harness_runtime、app/chats/test*{msg*block_conversion,utils,attachment_history}、harnesses/test_session{,\_gap_paths}、portability/test*{codex*rollout_reader,qoder_sessions,qoder_plugin_adapter}，以及 plugins/harness/{codex,qoder}/tests 下各自 test*\*\_harness.py。301 项通过，覆盖数据库重读、复用 ID、冲突状态、零耗时与非法值、原生消息不附加耗时、截断及插件事件。
+- [x] /tmp/copaw-654.cIroNZ/final670.log，pytest 同 §666，tests/unit 下 `agents/test_response_completion_integrity`、`runtime/backends/test_harness_runtime`、`app/chats/test_{msg_block_conversion,utils,attachment_history}`、`harnesses/test_session{,_gap_paths}`、`portability/test_{codex_rollout_reader,qoder_sessions,qoder_plugin_adapter}`，以及 plugins/harness/{codex,qoder}/tests 下各自 `test_*_harness.py`。301 项通过，覆盖数据库重读、复用 ID、冲突状态、零耗时与非法值、原生消息不附加耗时、截断及插件事件。
 - [ ] 上述命令使用 -k 'not actual_zip and not migrated_session and not discovery_accounts' 排除 8 项。先前 red670core.log 中 Codex 缺 CLI、插件 ZIP，迁移续聊模拟 CodexProcess 缺 pid 导致依赖进程启动失败。对应 Qoder 三类场景也未签收。未构建或改动打包流程。
 - [x] 隔离 Chrome + 模拟 API，实际 \_history_messages → Msg.model_validate → agentscope_msg_to_message 的 JSON 经 stdin 交给 node roundtrip.cjs。两会话分别刷新、展开，确认输出 QA654_RESULT 和各自草稿。roundtrip.log 中 failed/0ms 显示执行失败及 0.0 s，interrupted/2456ms 显示已中断及 2.5 s。未访问真实供应商。
 
@@ -7099,7 +7099,7 @@ dee5df0d1，node stdin + playwright-core，Chrome 159.0.8154.107，独立 1280×
 
 ## 692. 审批、工具、收件箱及插件事件（2026-12-18）
 
-- [x] 2e8056bfa，沿用 §681 环境和 pytest 参数。tests/unit 下 app/{inbox,approvals,routers/test*tool_calls_router.py,routers/test_tool_calls_stream_headers.py,test_approval_scope.py,test_community_inbox_isolation.py}、runtime/test_approval_command\*.py、plugins/test_sdk*{channel_approvals,approval_event_bridge}.py、security/tool_guard/test_approval.py 共 219 项通过，见 /tmp/copaw-654.cIroNZ/scope692.log。
+- [x] 2e8056bfa，沿用 §681 环境和 pytest 参数。tests/unit 下 `app/{inbox,approvals,routers/test_tool_calls_router.py,routers/test_tool_calls_stream_headers.py,test_approval_scope.py,test_community_inbox_isolation.py}`、`runtime/test_approval_command*.py`、`plugins/test_sdk_{channel_approvals,approval_event_bridge}.py`、`security/tool_guard/test_approval.py` 共 219 项通过，见 /tmp/copaw-654.cIroNZ/scope692.log。
 
 ## 693. B08、B09 与 B15 的范围对照（2026-12-18）
 
