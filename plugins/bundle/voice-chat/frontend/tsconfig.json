@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react",
+    "strict": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "typeRoots": ["./node_modules/@types", "./node_modules"],
+    "types": ["node", "vite/client", "@testing-library/jest-dom"],
+    "paths": {
+      "@qwenpaw/plugin-sdk": [
+        "../../../../src/qwenpaw/plugins/frontend/index.d.ts"
+      ],
+      "react": ["./node_modules/@types/react"]
+    }
+  },
+  "include": ["src", "../../../../src/qwenpaw/plugins/frontend/globals.d.ts"]
+}

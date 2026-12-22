@@ -46,6 +46,13 @@ jobs:
           npm --prefix plugins/bundle/qwenpaw-openui/frontend ci
           npm --prefix plugins/bundle/qwenpaw-openui/frontend test
 
+      - name: Build and test Voice Chat plugin
+        run: |
+          npm --prefix plugins/bundle/voice-chat/frontend ci
+          npm --prefix plugins/bundle/voice-chat/frontend test
+          python -m pip install --no-deps --only-binary=:all: --no-compile --require-hashes \
+            -r plugins/bundle/voice-chat/live-requirements.txt --target plugins/bundle/voice-chat/dist/live
+
       - name: Build memory plugin frontends
         shell: bash
         run: |
