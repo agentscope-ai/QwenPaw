@@ -22,6 +22,7 @@ from qwenpaw.runtime.session_input import (
     SessionInput,
 )
 from qwenpaw.schemas import AgentRequest, Event, Message, RunStatus
+from qwenpaw.tool_calls import CancelReason
 
 DONE = Event(object="response", status=RunStatus.Completed)
 
@@ -702,6 +703,85 @@ async def test_parallel_chats_admit_independent_runs():
     finally:
         release.set()
         assert await sessions.wait_all_done(3)
+
+
+@pytest.mark.parametrize(
+    ("action", "web_status", "im_status", "expected"),
+    [
+        ("console", "paused", "completed", ["A", "IM"]),
+        ("stop", "completed", "completed", ["A", "Web", "IM"]),
+        ("stop_all", "completed", "cancelled", ["A", "Web"]),
+        ("reload", "paused", "cancelled", ["A"]),
+        ("delete", "cancelled", "cancelled", ["A"]),
+    ],
+)
+async def test_stop_preserves_independent_work_by_source(
+    tmp_path,
+    action,
+    web_status,
+    im_status,
+    expected,
+):
+    sessions = SessionRegistry()
+    owner = SimpleNamespace(workspace_dir=tmp_path)
+    entered = asyncio.Event()
+    executed = []
+
+    async def stream(request):
+        text = request.input[0].content[0].text
+        executed.append(text)
+        if text == "A":
+            entered.set()
+            await asyncio.Event().wait()
+        yield DONE
+
+    def work(channel, text, intent="follow_up", target=None):
+        request = AgentRequest(
+            session_id="room",
+            channel=channel,
+            user_id="alice",
+            input=[
+                Message(role="user", content=[{"type": "text", "text": text}]),
+            ],
+        )
+        envelope = SessionInput.from_request("chat", request)
+        envelope.intent = intent
+        envelope.expected_run_id = target
+        return RunRequest(request, stream, owner, channel, envelope=envelope)
+
+    async with asyncio.timeout(3):
+        current, _ = await sessions.admit(work("im", "A"))
+        await entered.wait()
+        web, _ = await sessions.admit(work("console", "Web"))
+        im, _ = await sessions.admit(work("im", "IM"), numbered=True)
+        assert web.status == im.status == "pending"
+        if action in ("console", "reload", "delete"):
+            run = sessions.begin_stop(
+                "chat",
+                current.run_id,
+                pause_followups=True,
+            )
+            run.stop(CancelReason.USER)
+            if action == "reload":
+                await sessions.stop_owned_runs(owner, CancelReason.SHUTDOWN)
+            elif action == "delete":
+                async with sessions.close_chats(["chat"]):
+                    pass
+        else:
+            caller = work("im", action, "stop", current.run_id)
+            if action == "stop":
+                await sessions.admit(caller)
+            else:
+                await sessions.control_numbered_inputs(
+                    caller,
+                    action,
+                    None,
+                    AsyncMock(return_value=None),
+                )
+        assert await sessions.wait_all_done(2)
+        assert current.status == "cancelled"
+        assert (web.status, im.status) == (web_status, im_status)
+        assert executed == expected
 
 
 async def test_stale_native_stop_cannot_stop_the_next_run():

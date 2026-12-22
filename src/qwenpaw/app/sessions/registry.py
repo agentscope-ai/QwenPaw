@@ -392,7 +392,7 @@ class SessionRegistry:
                     await run_async_to_completion(cleanup)
                 except (Exception, asyncio.CancelledError):
                     logger.exception("Foreground tools did not stop")
-                    run.pending_on_stop = "discard"
+                    run.continue_followups = False
                     for waiting in session.pending:
                         if (
                             not waiting.passive
@@ -439,7 +439,7 @@ class SessionRegistry:
             except Exception:
                 logger.exception("Could not launch queued run")
                 run.stopping = True
-                run.pending_on_stop = "discard"
+                run.continue_followups = False
                 work.receipt.status = "failed"
                 work.receipt.reason = "start_failed"
                 session.pending.appendleft(work)
@@ -668,7 +668,7 @@ class SessionRegistry:
             if (
                 run.stopping
                 and not run.successor
-                and run.pending_on_stop != "continue"
+                and not run.accepts_input_during_stop
             ):
                 return self.reject_targeted_input(envelope, "busy"), ()
             # No await since selection. Claim the exact request, including its route.
@@ -1226,8 +1226,8 @@ class SessionRegistry:
         ):
             return None
         run.begin_stop()
-        if pause_followups and run.pending_on_stop != "pause_console":
-            run.pending_on_stop = "pause_console"
+        if pause_followups and run.accepts_input_during_stop:
+            run.pause_console = True
             if run.request.channel_id == "console":
                 self._stopped_console_runs[key, run.run_id] = None
                 if len(self._stopped_console_runs) > _RECENT_CONSOLE_STOPS:
@@ -1251,8 +1251,7 @@ class SessionRegistry:
         return True
 
     def _cancel_reserved_input(self, session, run):
-        if run.pending_on_stop == "continue":
-            run.pending_on_stop = "discard"
+        run.continue_followups = False
         work = run.successor
         if work is not None:
             run.successor = None

@@ -125,6 +125,25 @@ async def sdk_channel(tmp_path):
         yield host, plugin, await host._workspace("test")
 
 
+def console_client(workspace, monkeypatch):
+    from fastapi import FastAPI
+    from qwenpaw.app.chats import api as chats
+    from qwenpaw.app.routers import console
+
+    async def resolve(_):
+        return workspace
+
+    monkeypatch.setattr(console, "get_agent_for_request", resolve)
+    app = FastAPI()
+    app.include_router(console.router)
+    app.include_router(chats.router)
+    app.dependency_overrides[chats.get_workspace] = lambda: workspace
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://localhost",
+    )
+
+
 async def test_blocked_tool_accepts_channel_inputs_before_release(
     tmp_path,
     monkeypatch,
@@ -1134,6 +1153,7 @@ async def test_stop_all_preempts_blocked_queue_listing(
         ("promote", "group"),
         ("cancel all", "group"),
         ("stop all", "group"),
+        ("console stop", "sender"),
     ],
 )
 async def test_native_waiting_inputs_keep_their_own_identity(
@@ -1271,6 +1291,20 @@ async def test_native_waiting_inputs_keep_their_own_identity(
                     assert stale.reason == "unknown_input"
                     assert current.status != "cancelled"
                     await send(f"/sendnow #{second}", "now")
+                elif action == "console stop":
+                    async with console_client(
+                        workspace,
+                        monkeypatch,
+                    ) as client:
+                        response = await client.post(
+                            "/console/chat/stop",
+                            params={
+                                "chat_id": current.session_id,
+                                "expected_run_id": current.run_id,
+                            },
+                        )
+                        assert response.json()["stopped"]
+                    assert current.status == "cancelled"
                 elif action.endswith("all"):
                     await send("/" + action, "clear")
                     assert dinner.status == travel.status == "cancelled"
@@ -1297,6 +1331,7 @@ async def test_native_waiting_inputs_keep_their_own_identity(
                         "Answer travel",
                     ],
                     "promote": ["Answer travel"],
+                    "console stop": ["Answer dinner", "Answer travel"],
                     "cancel all": ["Answer stocks", "Answer summary"],
                     "stop all": [],
                 }[action]
@@ -1841,10 +1876,7 @@ async def test_private_reply_is_scoped_to_one_console_submission(
 ):
     import re
 
-    from fastapi import FastAPI
     from qwenpaw.app.channels.console.channel import ConsoleChannel
-    from qwenpaw.app.chats import api as chats
-    from qwenpaw.app.routers import console
 
     async def answer(call, index):
         return ContentBlock(text=f"reply {index}\n\n⟦ internal checkpoint ⟧")
@@ -1860,17 +1892,9 @@ async def test_private_reply_is_scoped_to_one_console_submission(
         channel.set_workspace(workspace)
         workspace.channel_manager.channels.append(channel)
 
-        async def resolve(_):
-            return workspace
-
-        monkeypatch.setattr(console, "get_agent_for_request", resolve)
-        app = FastAPI()
-        app.include_router(console.router)
-        app.include_router(chats.router)
-        app.dependency_overrides[chats.get_workspace] = lambda: workspace
-        async with asyncio.timeout(12), httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app),
-            base_url="http://localhost",
+        async with asyncio.timeout(12), console_client(
+            workspace,
+            monkeypatch,
         ) as client:
             source = incoming("hi", "first", scope="sender")
             await host.receive_channel(CHANNEL, source)

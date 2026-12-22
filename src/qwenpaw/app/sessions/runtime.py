@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
 from time import monotonic_ns
-from typing import Any, AsyncIterator, Awaitable, Callable, Literal
+from typing import Any, AsyncIterator, Awaitable, Callable
 from uuid import uuid4
 
 from ...exceptions import ReplyDeliveryError
@@ -251,11 +251,10 @@ class AgentRun:
     run_id: str = field(default_factory=lambda: uuid4().hex)
     task: asyncio.Future | None = None
     inbox: RunInbox | None = field(default=None, init=False)
-    pending_on_stop: Literal[
-        "discard",
-        "pause_console",
-        "continue",
-    ] = "discard"
+    # A replacement workspace can retain paused Console inputs even when
+    # the retiring owner must not launch any more work.
+    continue_followups: bool = False
+    pause_console: bool = False
     stopping: bool = False
     error: BaseException | None = None
     outcome: str | None = None
@@ -320,10 +319,14 @@ class AgentRun:
             and self.inbox.starting_selection
         )
 
+    @property
+    def accepts_input_during_stop(self) -> bool:
+        return self.continue_followups and not self.pause_console
+
     def begin_stop(self):
         """Stopping one task preserves independent work unless the queue is closed."""
         if not self.stopping:
-            self.pending_on_stop = "continue"
+            self.continue_followups = True
             self.stopping = True
 
     def stop_work(self, reason):
@@ -545,7 +548,7 @@ class SessionRuntime:
                     or (
                         run.stopping
                         and run.successor is None
-                        and run.pending_on_stop != "continue"
+                        and not run.accepts_input_during_stop
                     )
                 )
             )
@@ -566,7 +569,7 @@ class SessionRuntime:
             successor = run.successor
             if compatible and (
                 not run.stopping
-                or (successor is None and run.pending_on_stop == "continue")
+                or (successor is None and run.accepts_input_during_stop)
                 or (
                     successor is not None
                     and successor.accepts_control_from(work)
@@ -880,11 +883,7 @@ class SessionRuntime:
 
     def reconcile(self, run, outcome):
         """Return resources no longer assigned to an execution."""
-        if (
-            run.pending_on_stop == "pause_console"
-            and run.successor is None
-            and (run.stopping or outcome == "cancelled")
-        ):
+        if run.pause_console and run.successor is None:
             self.pause_console_queue()
         for work in self.pending:
             receipt = work.receipt
@@ -900,7 +899,7 @@ class SessionRuntime:
                 if (
                     not run.stopping
                     or run.successor is not None
-                    or run.pending_on_stop == "continue"
+                    or run.continue_followups
                 ):
                     # An unread offer now waits for an independent turn.
                     if receipt.disposition == "steer_accepted":
