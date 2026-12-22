@@ -39,7 +39,6 @@ import logging
 from typing import Any
 
 from ..constant import TASK_NOTIFICATION_MESSAGE_TAG
-from ..security.tool_guard.execution_level import ToolExecutionLevel
 from .console_push_store import append as push_store_append
 from .task_store import list_notifiable, mark_notified, release_notification
 
@@ -171,10 +170,11 @@ def _build_request(
         user_id=user_id or "system",
         channel=channel,
         request_context={
+            # No approval_level override: the wake turn follows the same
+            # normal approval resolution as any other request (session
+            # override -> agent profile -> AUTO fallback), instead of
+            # silently forcing OFF.
             "source": "task_notification",
-            # Nobody is watching this turn: never block on an approval
-            # prompt that cannot be answered.
-            "approval_level": ToolExecutionLevel.OFF.value,
         },
     )
     # Private attribute, stripped from any client body by the request

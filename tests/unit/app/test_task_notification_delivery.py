@@ -266,7 +266,7 @@ def test_notification_text_reports_a_failure_once():
     assert text.count("boom") == 1
 
 
-def test_build_request_uses_trusted_tag_and_disables_approval():
+def test_build_request_uses_trusted_tag_without_approval_override():
     request = delivery._build_request(
         [_record("task-a")],
         session_id="session-1",
@@ -277,7 +277,10 @@ def test_build_request_uses_trusted_tag_and_disables_approval():
     assert request.session_id == "session-1"
     assert request.user_id == "user-1"
     assert request.channel == "console"
-    assert request.request_context["approval_level"] == "off"
+    assert request.request_context["source"] == "task_notification"
+    # No approval_level override: the wake turn must follow the same
+    # normal approval resolution as any other request.
+    assert "approval_level" not in request.request_context
     assert request._trusted_tag == TASK_NOTIFICATION_MESSAGE_TAG
 
 
