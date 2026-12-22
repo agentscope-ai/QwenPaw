@@ -912,8 +912,15 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
           "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-22"
         }
-      }
+      },
+      "max_output_length": 1048576,
+      "max_output_length_source": "catalog"
     },
     {
       "id": "MiniMax/MiniMax-M4",
@@ -3352,8 +3359,15 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
           "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-22"
         }
-      }
+      },
+      "max_output_length": 1048576,
+      "max_output_length_source": "catalog"
     },
     {
       "id": "vanchin/deepseek-v4.1-flash-1214",

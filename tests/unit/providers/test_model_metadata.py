@@ -659,10 +659,13 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         (f"volcengine-cn-codingplan", f"glm-5.3"),
         (f"volcengine-cn-codingplan", f"glm-5.4"),
         (f"volcengine-cn-codingplan", f"ark-code-latest"),
+        (f"volcengine-cn", f"glm-5-3-flash-260828"),
         (f"deepseek", f"deepseek-v4-pro"),
         (f"deepseek", f"deepseek-flash"),
         (f"anthropic", f"claude-fable-5-2"),
         (f"gemini", f"gemini-4-neon"),
+        (f"gemini", f"gemini-3.6-flash"),
+        (f"gemini", f"gemini-3.1-flash-lite"),
         (f"zhipu-cn", f"glm-4.6v-flash"),
         (f"zhipu-intl", f"glm-4.6v-flash"),
     )
@@ -704,6 +707,10 @@ def test_remote_update_preserves_documented_capabilities_consistency(
     assert before[(f"aliyun-codingplan", f"qwen3.5-plus")][5] is True
     assert before[(f"aliyun-codingplan", f"kimi-k2.5")][5] is True
     assert before[(f"dashscope", f"MiniMax/MiniMax-M3")][3] is None
+    assert (
+        before[(f"dashscope", f"kimi/kimi-k3.1-pro-highspeed")][3] == 1_048_576
+    )
+    assert before[(f"dashscope", f"kimi/kimi-k3.1-pro")][3] == 1_048_576
     assert before[(f"dashscope", f"kimi/kimi-k3.1-pro")][5] is False
     assert before[(f"openai", f"gpt-6.3-astra-healthcare")][7] is False
     assert before[(f"openai-response", f"gpt-6.3-astra-healthcare")][7] is True
@@ -817,12 +824,12 @@ def test_remote_update_preserves_documented_capabilities_consistency(
                 f"kimi/kimi-k3.1-pro-highspeed": {
                     f"tool_call": False,
                     f"modalities": {f"input": [f"text", f"video"]},
-                    f"limit": {f"context": 262_144},
+                    f"limit": {f"context": 262_144, f"output": 32_768},
                 },
                 f"kimi/kimi-k3.1-pro": {
                     f"tool_call": False,
                     f"modalities": {f"input": [f"text", f"video"]},
-                    f"limit": {f"context": 262_144},
+                    f"limit": {f"context": 262_144, f"output": 32_768},
                 },
                 f"MiniMax/MiniMax-M3": corrupt_row,
                 f"ZHIPU/GLM-5.4": corrupt_row,
@@ -859,6 +866,9 @@ def test_remote_update_preserves_documented_capabilities_consistency(
                 f"ark-code-latest": corrupt_row_with_input,
             },
         },
+        f"volcengine": {
+            f"models": {f"glm-5-3-flash-260828": corrupt_row},
+        },
         f"deepseek": {
             f"models": {
                 f"deepseek-v4-pro": {
@@ -874,7 +884,13 @@ def test_remote_update_preserves_documented_capabilities_consistency(
             },
         },
         f"anthropic": {f"models": {f"claude-fable-5-2": corrupt_row}},
-        f"google": {f"models": {f"gemini-4-neon": corrupt_row}},
+        f"google": {
+            f"models": {
+                f"gemini-4-neon": corrupt_row,
+                f"gemini-3.6-flash": corrupt_row,
+                f"gemini-3.1-flash-lite": corrupt_row,
+            },
+        },
         f"zhipuai": {f"models": {f"glm-4.6v-flash": corrupt_row}},
         f"zai": {f"models": {f"glm-4.6v-flash": corrupt_row}},
     }
