@@ -750,7 +750,19 @@
       "max_output_length": 262000,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/glm-5-3-flash",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/glm-5-3-flash",
+          "updated_at": "2026-12-23"
+        }
+      }
     },
     {
       "id": "zai-org/GLM-5.3",
@@ -764,7 +776,19 @@
       "max_output_length": 262000,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/glm-5-3",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/glm-5-3",
+          "updated_at": "2026-12-23"
+        }
+      }
     },
     {
       "id": "moonshotai/Kimi-K2.7-Code",
@@ -778,7 +802,19 @@
       "max_output_length": 262144,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/kimi-k2-7-code",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/kimi-k2-7-code",
+          "updated_at": "2026-12-23"
+        }
+      }
     },
     {
       "id": "moonshotai/Kimi-K3",
@@ -792,7 +828,19 @@
       "max_output_length": 262000,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/kimi-k3",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/kimi-k3",
+          "updated_at": "2026-12-23"
+        }
+      }
     },
     {
       "id": "deepseek-ai/DeepSeek-V4-Flash-0731",
@@ -806,7 +854,19 @@
       "max_output_length": 384000,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-flash-0731",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-flash-0731",
+          "updated_at": "2026-12-23"
+        }
+      }
     },
     {
       "id": "deepseek-ai/DeepSeek-V4-Flash-Vision-Exp",
@@ -820,7 +880,19 @@
       "max_output_length": 384000,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-flash-vision-exp",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-flash-vision-exp",
+          "updated_at": "2026-12-23"
+        }
+      }
     },
     {
       "id": "deepseek-ai/DeepSeek-V4-Pro-0813",
@@ -834,7 +906,19 @@
       "max_output_length": 384000,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-pro-0813",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-pro-0813",
+          "updated_at": "2026-12-23"
+        }
+      }
     },
     {
       "id": "meituan-longcat/LongCat-2.0",
@@ -848,7 +932,19 @@
       "max_output_length": 131072,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/longcat-2-0",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/longcat-2-0",
+          "updated_at": "2026-12-23"
+        }
+      }
     },
     {
       "id": "tencent/Hy3",
@@ -878,7 +974,19 @@
       "max_output_length": 131000,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-8-2-4t-a95b",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-8-2-4t-a95b",
+          "updated_at": "2026-12-23"
+        }
+      }
     },
     {
       "id": "google/gemma-4-12B-it",
@@ -906,7 +1014,19 @@
       "max_output_length": 131000,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/minimax-m3",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/minimax-m3",
+          "updated_at": "2026-12-23"
+        }
+      }
     }
   ]
 }

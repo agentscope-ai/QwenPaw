@@ -95,6 +95,11 @@
           "source": "documentation",
           "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
           "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+          "updated_at": "2026-12-23"
         }
       },
       "released_at": "2026-09-22"

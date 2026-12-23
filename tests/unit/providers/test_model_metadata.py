@@ -748,6 +748,53 @@ def test_agent_plan_audio_references():
         )
 
 
+def test_siliconflow_model_references():
+    """Each region cites its own model pages for documented fields."""
+    common = (
+        f"zai-org/GLM-5.3-Flash",
+        f"zai-org/GLM-5.3",
+        f"moonshotai/Kimi-K2.7-Code",
+        f"meituan-longcat/LongCat-2.0",
+    )
+    cases = {
+        f"siliconflow-cn": (
+            *common,
+            f"deepseek-ai/DeepSeek-V4.1-Flash",
+            f"Qwen/Qwen3.6-27B",
+            f"Qwen/Qwen3.8-27B",
+        ),
+        f"siliconflow-intl": (
+            *common,
+            f"moonshotai/Kimi-K3",
+            f"deepseek-ai/DeepSeek-V4-Flash-0731",
+            f"deepseek-ai/DeepSeek-V4-Flash-Vision-Exp",
+            f"deepseek-ai/DeepSeek-V4-Pro-0813",
+            f"Qwen/Qwen3.8-2.4T-A95B",
+            f"MiniMaxAI/MiniMax-M3",
+        ),
+    }
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        tuple(cases),
+    )
+    for key, ids in cases.items():
+        models = {m.id: m for m in catalog.providers[key].models}
+        fields = (f"supports_image", f"supports_tool_calling")
+        if key == f"siliconflow-cn":
+            fields = (*fields, f"max_input_length")
+        for model_id in ids:
+            if key == f"siliconflow-cn":
+                slug = model_id.replace(f"/", f"%2F")
+                url = f"https://www.siliconflow.cn/models/{slug}"
+            else:
+                slug = model_id.split(f"/")[-1].lower().replace(f".", f"-")
+                url = f"https://www.siliconflow.com/models/{slug}"
+            for field in fields:
+                origin = models[model_id].capability_provenance[field]
+                assert origin[f"source"] == f"documentation"
+                assert origin[f"reference"] == url
+
+
 def test_documented_default_model_fields():
     """The model card's spec table also backs each declared field."""
     context = f"max_input_length"
@@ -755,7 +802,7 @@ def test_documented_default_model_fields():
     vision = (f"supports_image", f"supports_video")
     modalities = (*vision, f"supports_audio")
     mimo = (f"mimo-v2.6-pro-ultraspeed",)
-    mimo_fields = (*modalities, f"supports_tool_calling")
+    mimo_fields = (output, *modalities, f"supports_tool_calling")
     cases = {
         f"azure-openai": (
             (
@@ -800,6 +847,8 @@ def test_documented_default_model_fields():
         models = {m.id: m for m in catalog.providers[key].models}
         for model_id in ids:
             origins = models[model_id].capability_provenance
+            if key in (f"mimo", f"mimo-tokenplan"):
+                assert models[model_id].max_output_length == 131_072
             expected = fields
             if key == f"azure-openai" and model_id.startswith(f"gpt-5."):
                 expected = (*fields, f"supports_tool_calling")
@@ -906,7 +955,10 @@ def test_remote_update_preserves_documented_capabilities_consistency(
     cache_path = tmp_path / f"consistency_cache.json"
     monkeypatch.setattr(model_catalog, f"METADATA_CACHE_PATH", cache_path)
 
+    deepseek_id = f"deepseek-ai/DeepSeek-V4.1-Flash"
     targets = (
+        (f"siliconflow-cn", deepseek_id),
+        (f"siliconflow-intl", f"moonshotai/Kimi-K3"),
         (f"aliyun-tokenplan", f"glm-5.4"),
         (f"aliyun-tokenplan", f"qwen4-max"),
         (f"aliyun-tokenplan", f"qwen3.8-flash"),
@@ -990,6 +1042,7 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         return snaps
 
     before = collect_snapshots()
+    assert before[(f"siliconflow-cn", deepseek_id)][2] == 1_048_576
     # Sanity-check key official Token Plan and OpenAI baseline expectations.
     assert before[(f"aliyun-tokenplan", f"glm-5.4")] == (
         1_048_576,
@@ -1052,7 +1105,17 @@ def test_remote_update_preserves_documented_capabilities_consistency(
     }
     m3 = {f"limit": {f"output": 131_072}}
     glm_5v = {f"modalities": {f"input": [f"text", f"image"]}}
+    text_only = {
+        f"tool_call": False,
+        f"modalities": {f"input": [f"text"]},
+    }
     sim_remote = {
+        f"siliconflow-cn": {
+            f"models": {
+                deepseek_id: {**text_only, f"limit": {f"context": 1_000_000}},
+            },
+        },
+        f"siliconflow": {f"models": {f"moonshotai/Kimi-K3": text_only}},
         f"alibaba-token-plan-cn": {
             f"models": {
                 f"glm-5.4": {

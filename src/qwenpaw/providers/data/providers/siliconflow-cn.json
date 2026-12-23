@@ -882,7 +882,24 @@
       "max_output_length": 131072,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/zai-org%2FGLM-5.3-Flash",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/zai-org%2FGLM-5.3-Flash",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/zai-org%2FGLM-5.3-Flash",
+          "updated_at": "2026-12-23"
+        }
+      }
     },
     {
       "id": "zai-org/GLM-5.3",
@@ -896,7 +913,24 @@
       "max_output_length": 131072,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/zai-org%2FGLM-5.3",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/zai-org%2FGLM-5.3",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/zai-org%2FGLM-5.3",
+          "updated_at": "2026-12-23"
+        }
+      }
     },
     {
       "id": "moonshotai/Kimi-K2.7-Code",
@@ -910,12 +944,29 @@
       "max_output_length": 262144,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/moonshotai%2FKimi-K2.7-Code",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/moonshotai%2FKimi-K2.7-Code",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/moonshotai%2FKimi-K2.7-Code",
+          "updated_at": "2026-12-23"
+        }
+      }
     },
     {
       "id": "deepseek-ai/DeepSeek-V4.1-Flash",
       "name": "DeepSeek V4.1 Flash",
-      "max_input_length": 1000000,
+      "max_input_length": 1048576,
       "supports_tool_calling": true,
       "supports_image": true,
       "supports_audio": false,
@@ -924,7 +975,24 @@
       "max_output_length": 384000,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/deepseek-ai%2FDeepSeek-V4.1-Flash",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/deepseek-ai%2FDeepSeek-V4.1-Flash",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/deepseek-ai%2FDeepSeek-V4.1-Flash",
+          "updated_at": "2026-12-23"
+        }
+      }
     },
     {
       "id": "meituan-longcat/LongCat-2.0",
@@ -938,7 +1006,24 @@
       "max_output_length": 131072,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/meituan-longcat%2FLongCat-2.0",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/meituan-longcat%2FLongCat-2.0",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/meituan-longcat%2FLongCat-2.0",
+          "updated_at": "2026-12-23"
+        }
+      }
     },
     {
       "id": "Qwen/Qwen3.6-27B",
@@ -952,7 +1037,24 @@
       "max_output_length": 65536,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/Qwen%2FQwen3.6-27B",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/Qwen%2FQwen3.6-27B",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/Qwen%2FQwen3.6-27B",
+          "updated_at": "2026-12-23"
+        }
+      }
     },
     {
       "id": "Qwen/Qwen3.8-27B",
@@ -966,7 +1068,24 @@
       "max_output_length": 131072,
       "max_output_length_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/Qwen%2FQwen3.8-27B",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/Qwen%2FQwen3.8-27B",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/Qwen%2FQwen3.8-27B",
+          "updated_at": "2026-12-23"
+        }
+      }
     }
   ]
 }

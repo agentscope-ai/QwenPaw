@@ -12768,7 +12768,7 @@
     },
     "siliconflow-cn": {
       "path": "providers/siliconflow-cn.json",
-      "sha256": "a1395d3c2b53e7899e38ad12c8af0b30759e0f91bc258bb0c8332c2aeeaa3f4e",
+      "sha256": "402456973a21bf8565cb9bbe7f5c60f7b4ead38a2b0cee8aa2e1d9c1a3a67cb6",
       "api_urls": [
         "https://api.siliconflow.cn/v1"
       ],
@@ -12792,7 +12792,7 @@
     },
     "siliconflow-intl": {
       "path": "providers/siliconflow-intl.json",
-      "sha256": "f5b57ea600cf10422befffc0f09b31e511ca758fd8a07a6184732fbbd1a64d38",
+      "sha256": "30e0ed632eeb4986841ba1a97edd9c829de839a02b128496e94fbd5e0fc4cae9",
       "api_urls": [
         "https://api.siliconflow.com/v1"
       ],
@@ -15544,7 +15544,7 @@
     },
     "mimo-tokenplan": {
       "path": "providers/mimo-tokenplan.json",
-      "sha256": "8918480a966fa604b42bbe5bb307eadd84df5e0085b2c08669d621b7f6b59a30",
+      "sha256": "03a8d5c7a3a896dc68536c74e70f51aa10a64e07448066a1de51545c3a9b5c34",
       "api_urls": [
         "https://token-plan-cn.xiaomimimo.com/v1"
       ],
@@ -15646,6 +15646,11 @@
                 "source": "documentation",
                 "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
                 "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+                "updated_at": "2026-12-23"
               }
             },
             "released_at": "2026-09-22"
@@ -15656,7 +15661,7 @@
     },
     "mimo": {
       "path": "providers/mimo.json",
-      "sha256": "e06fa635186d24c655181f3dfe4857754353d4929da37a81be77be1b437f36bb",
+      "sha256": "acfbe4cf0b7b710df375779bbd25eb8f2b1ba07cfa6c02d6fd2c6ed8d3a3c858",
       "api_urls": [
         "https://api.xiaomimimo.com/v1"
       ],
@@ -15759,6 +15764,11 @@
                 "updated_at": "2026-12-23"
               },
               "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
                 "source": "documentation",
                 "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
                 "updated_at": "2026-12-23"
