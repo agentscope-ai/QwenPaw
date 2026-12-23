@@ -79,7 +79,7 @@ from .routers.voice import voice_router
 from .routers.remote_access import (
     callback_router as platform_callback_router,
     create_local_platform_connection,
-    detect_platform_managed,
+    hosted_platform_origin,
     runtime_router as platform_runtime_router,
 )
 from .routers.console_frontend import create_console_frontend_router
@@ -858,8 +858,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
 
     from .community_connection import CommunityConnectionService
 
-    platform_managed = await asyncio.to_thread(detect_platform_managed)
-    app.state.platform_managed = platform_managed
+    app.state.hosted_platform_origin = hosted_platform_origin()
     community_service = CommunityConnectionService()
     app.state.community_connection_service = community_service
     community_task = asyncio.create_task(community_service.poll_loop())
@@ -878,7 +877,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     api_address = read_last_api()
     app.state.relay_runs = RelayRuns()
     app.state.platform_connection = None
-    if api_address is not None and not platform_managed:
+    if api_address is not None and not app.state.hosted_platform_origin:
         host, port = api_address
         app.state.platform_connection = create_local_platform_connection(
             host,

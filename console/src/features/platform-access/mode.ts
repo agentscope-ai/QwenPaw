@@ -1,19 +1,16 @@
+import type { AuthStatusResponse } from "../../api/modules/auth";
 import { isPlatformWebApp } from "../platform-web/client";
 
-export function hostedPlatformOrigin(origin: string): string | null {
-  const match =
-    /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.qwenpaw\.(platform(?:-pre)?\.agentscope\.io)$/.exec(
-      origin,
-    );
-  return match ? `https://${match[1]}` : null;
-}
-
-// An isolated Web App frame can share the hosted deployment suffix.
-export const hostedOrigin = isPlatformWebApp
-  ? null
-  : hostedPlatformOrigin(window.location.origin);
-export const accessMode = isPlatformWebApp
+export let accessMode: "platform-web" | "hosted" | "local" = isPlatformWebApp
   ? "platform-web"
-  : hostedOrigin
-  ? "hosted"
   : "local";
+export let hostedOrigin: string | null = null;
+
+// Called during bootstrap, before mounting any Console account controls.
+export function configurePlatformAccess(status: AuthStatusResponse) {
+  if (isPlatformWebApp) return;
+  if (status.deployment_type === "cloud" && !status.platform_origin)
+    throw new Error("Missing hosted Platform origin");
+  accessMode = status.deployment_type === "cloud" ? "hosted" : "local";
+  hostedOrigin = accessMode === "hosted" ? status.platform_origin! : null;
+}

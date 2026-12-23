@@ -3,11 +3,8 @@
 
 from __future__ import annotations
 
-import re
-import sys
 from dataclasses import asdict
 from datetime import datetime
-from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -17,13 +14,15 @@ from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, ValidationError
 
 from ...constant import EnvVarLoader, SECRET_DIR
-from ...remote_access.platform_client import RelayPlatformError
+from ...remote_access.platform_client import (
+    RelayPlatformError,
+    normalize_platform_url,
+)
 from ...remote_access.run_state import RelayRuns
 from ...remote_access.runtime import PlatformRuntimeConnection
 from ...tauri.env import DESKTOP_APP_ENV, DESKTOP_CORS_ORIGINS
 from ...utils.http import is_loopback_host, probe_host_for_bind_host
 from ..auth import (
-    is_trusted_proxy,
     platform_runtime_headers,
     runtime_token_matches,
 )
@@ -87,46 +86,25 @@ def create_local_platform_connection(
     )
 
 
-def detect_platform_managed() -> bool:
-    # Resumed Linux sandboxes can predate the launch environment variable.
-    if EnvVarLoader.get_bool("QWENPAW_PLATFORM_MANAGED"):
-        return True
-    return (
-        sys.platform.startswith("linux")
-        and Path("/tmp/qwenpaw-platform-managed").is_file()
+def platform_url() -> str:
+    return EnvVarLoader.get_str(
+        "QWENPAW_PLATFORM_URL",
+        "https://platform.agentscope.io",
     )
 
 
-def is_platform_managed() -> bool:
-    return detect_platform_managed()
-
-
-def app_platform_managed(app) -> bool:
-    cached = getattr(getattr(app, "state", None), "platform_managed", None)
-    if cached is None:
-        return EnvVarLoader.get_bool("QWENPAW_PLATFORM_MANAGED")
-    return bool(cached)
-
-
-def _via_platform_gateway(request: Request) -> bool:
-    hosts = request.headers.getlist("x-forwarded-host")
-    if len(hosts) != 1 or not is_trusted_proxy(request):
-        return False
-    console = re.fullmatch(
-        r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.qwenpaw\."
-        r"(platform(?:-pre)?\.agentscope\.io)",
-        hosts[0].lower(),
-    )
-    return bool(
-        console and (request.url.hostname or "").endswith(f".{console[1]}"),
-    )
+def hosted_platform_origin() -> str | None:
+    """Read the deployment environment once during Runtime startup."""
+    if not EnvVarLoader.get_bool("QWENPAW_PLATFORM_MANAGED"):
+        return None
+    return normalize_platform_url(platform_url())
 
 
 async def _service(request: Request) -> PlatformRuntimeConnection:
     scoped = getattr(request.state, "platform_connection", None)
     if scoped is not None:
         return scoped
-    if app_platform_managed(request.app) or _via_platform_gateway(request):
+    if getattr(request.app.state, "hosted_platform_origin", None):
         raise HTTPException(
             status_code=403,
             detail="Use the hosted Platform session instead of a Relay node",
@@ -215,10 +193,7 @@ async def login(body: LoginBody, request: Request) -> dict:
     mount = request.scope.get("root_path", "").rstrip("/")
     try:
         result = await (await _service(request)).account.start(
-            platform_url=EnvVarLoader.get_str(
-                "QWENPAW_PLATFORM_URL",
-                "https://platform.agentscope.io",
-            ),
+            platform_url=platform_url(),
             name=body.name.strip(),
             callback_origin=str(request.base_url).removesuffix(f"{mount}/"),
             callback_base_path=mount,

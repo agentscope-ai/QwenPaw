@@ -16,12 +16,13 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from websockets.asyncio.server import serve
 from websockets.exceptions import InvalidProxyStatus
 
 from qwenpaw.app import auth, base_path
 from qwenpaw.app.routers import remote_access
+from qwenpaw.app.routers.auth import router as auth_router
 from qwenpaw.app.routers.console_frontend import (
     create_console_frontend_router,
 )
@@ -519,74 +520,48 @@ def platform_login_app(tmp_path, monkeypatch):
     return app, platform
 
 
-def test_platform_managed_detection_uses_sandbox_marker_and_cache(
-    monkeypatch,
-):
-    monkeypatch.delenv("QWENPAW_PLATFORM_MANAGED", raising=False)
-    monkeypatch.setattr(remote_access.sys, "platform", "darwin")
-    monkeypatch.setattr(
-        remote_access.Path,
-        "is_file",
-        Mock(side_effect=AssertionError("unexpected filesystem probe")),
-    )
-    assert not remote_access.detect_platform_managed()
-
-    seen = []
-
-    def probe(path):
-        seen.append(path.name)
-        return True
-
-    monkeypatch.setattr(remote_access.sys, "platform", "linux")
-    monkeypatch.setattr(remote_access.Path, "is_file", probe)
-    assert remote_access.detect_platform_managed()
-    assert seen == ["qwenpaw-platform-managed"]
-
-    app = FastAPI()
-    monkeypatch.setattr(
-        remote_access.Path,
-        "is_file",
-        Mock(side_effect=AssertionError("unexpected per-request probe")),
-    )
-    app.state.platform_managed = False
-    assert not remote_access.app_platform_managed(app)
-    app.state.platform_managed = True
-    assert remote_access.app_platform_managed(app)
+@pytest.mark.parametrize(
+    "url",
+    ["https://@example.org", "https://example.org:0", "https://a:b@host"],
+)
+def test_hosted_origin_rejects_invalid_configuration(monkeypatch, url):
+    monkeypatch.setenv("QWENPAW_PLATFORM_MANAGED", "true")
+    monkeypatch.setenv("QWENPAW_PLATFORM_URL", url)
+    with pytest.raises(ValueError):
+        remote_access.hosted_platform_origin()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "zone",
-    [None, "platform.agentscope.io", "platform-pre.agentscope.io"],
+    "origin",
+    [None, "https://platform-pre.agentscope.io", "https://private.test"],
 )
-async def test_hosted_console_cannot_start_local_relay(monkeypatch, zone):
-    if zone:
-        monkeypatch.delenv("QWENPAW_PLATFORM_MANAGED", raising=False)
-    else:
-        monkeypatch.setenv("QWENPAW_PLATFORM_MANAGED", "true")
-        assert remote_access.is_platform_managed()
-    networks = auth._parse_networks(["172.16.0.0/12"])
-    monkeypatch.setattr(auth, "_get_config_cached", lambda: (None, networks))
+async def test_deployment_is_fixed_at_startup(monkeypatch, origin):
+    monkeypatch.setenv("QWENPAW_PLATFORM_MANAGED", str(bool(origin)))
+    monkeypatch.setenv("QWENPAW_PLATFORM_URL", origin or "https://unused.test")
+    app = FastAPI()
+    app.state.hosted_platform_origin = remote_access.hosted_platform_origin()
+    monkeypatch.setenv("QWENPAW_PLATFORM_MANAGED", str(not origin))
+    app.include_router(auth_router, prefix="/api")
+    app.include_router(platform_router, prefix="/api")
+    app.include_router(remote_access.callback_router)
     create = Mock(side_effect=AssertionError("must not create a local Relay"))
     monkeypatch.setattr(
         remote_access,
         "create_local_platform_connection",
         create,
     )
-    app = FastAPI()
-    app.state.relay_runs = None
-    app.include_router(platform_router, prefix="/api")
-    app.include_router(remote_access.callback_router)
-    app.add_middleware(auth.TrustedProxySchemeMiddleware)
     api = "/api/remote-access/platform"
-    headers = {"X-Forwarded-Proto": "https"}
-    if zone:
-        headers["X-Forwarded-Host"] = f"deployment-1.qwenpaw.{zone}"
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app, client=("172.16.2.3", 54321)),
-        base_url=f"http://8088-default--sandbox.{zone or 'test'}",
-        headers=headers,
+        transport=httpx.ASGITransport(app=app),
+        base_url="https://custom.example",
+        headers={"X-Forwarded-Host": "demo.qwenpaw.platform.agentscope.io"},
     ) as client:
+        status = (await client.get("/api/auth/status")).json()
+        assert status["deployment_type"] == ("cloud" if origin else "local")
+        assert status["platform_origin"] == origin
+        if not origin:
+            return
         for path in ("/login", "/bind", "/reconnect", "/mobile", "/logout"):
             result = await client.post(api + path, json={"name": "Office"})
             assert result.status_code == 403, result.text
@@ -743,34 +718,6 @@ async def test_platform_callback_retries_node_save_without_registering_twice(
         platform.register_node.assert_awaited_once()
         assert connection.store.load().registered_node == node
         assert "node-secret" not in connection.store.path.read_text()
-
-
-@pytest.mark.parametrize(
-    "peer,hosts",
-    [
-        ("203.0.113.5", ["app.qwenpaw.platform.agentscope.io"]),
-        ("172.16.2.3", ["other.test"]),
-        ("172.16.2.3", ["app.qwenpaw.platform.agentscope.io"] * 2),
-        ("172.16.2.3", ["a,b.qwenpaw.platform.agentscope.io"]),
-        ("172.16.2.3", ["a@b.qwenpaw.platform.agentscope.io"]),
-        ("172.16.2.3", ["app.qwenpaw.platform.agentscope.io/path"]),
-    ],
-)
-def test_platform_gateway_ignores_untrusted_hosts(monkeypatch, peer, hosts):
-    networks = auth._parse_networks(["172.16.0.0/12"])
-    monkeypatch.setattr(auth, "_get_config_cached", lambda: (None, networks))
-    backend = "8088-sandbox.platform.agentscope.io"
-    request = Request(
-        {
-            "type": "http",
-            "scheme": "https",
-            "path": "/",
-            "client": (peer, 54321),
-            "headers": [(b"host", backend.encode())]
-            + [(b"x-forwarded-host", value.encode()) for value in hosts],
-        },
-    )
-    assert not remote_access._via_platform_gateway(request)
 
 
 @pytest.mark.asyncio

@@ -30,8 +30,6 @@ import {
   reserveExternalPopup,
 } from "../../utils/openExternalLink";
 
-const isHostedConsole = accessMode === "hosted";
-
 function failure(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -39,7 +37,7 @@ function failure(error: unknown): string {
 function mobileReady(connection: PlatformConnection | null): boolean {
   return !!(
     connection?.logged_in &&
-    (isHostedConsole ? connection.deployment_id : connection.node_id)
+    (accessMode === "hosted" ? connection.deployment_id : connection.node_id)
   );
 }
 
@@ -56,7 +54,11 @@ export function PlatformAccount({
     return <WorkspaceSwitcher className={className} />;
   const label = connection?.logged_in
     ? connection.account_name
-    : t(isHostedConsole ? "platformAccess.account" : "platformAccess.signIn");
+    : t(
+        accessMode === "hosted"
+          ? "platformAccess.account"
+          : "platformAccess.signIn",
+      );
   return (
     <button
       id="platform-account"
@@ -99,6 +101,7 @@ function PlatformAccessDialog() {
   const { message } = useAppMessage();
   const { panel, open, connection, refresh, localAccount } =
     usePlatformAccess();
+  const isHostedConsole = accessMode === "hosted";
   const recoveryRequired = connection?.status === "recovery_required";
   const canDisconnect = recoveryRequired || !!connection?.node_id;
   const ready = mobileReady(connection);
