@@ -35,6 +35,7 @@ interface Props {
   children: (index: number) => ReactNode;
   gap?: number;
   estimate?: number;
+  fragmented?: boolean;
   initialEnd?: boolean;
   maxItems?: number;
 }
@@ -50,12 +51,16 @@ export class MeasuredMessageWindow extends Component<
 > {
   static contextType = MessageWindowStateContext;
   declare context: ContextType<typeof MessageWindowStateContext>;
-  state: { first?: string; count?: number } = {};
+  state: { first?: string; count?: number } = {
+    // A response can gain earlier blocks before the reader first scrolls.
+    first: this.props.fragmented ? this.props.ids[0] : undefined,
+  };
   private root: HTMLElement | null = null;
   private scroll: HTMLElement | null = null;
   private observer?: ResizeObserver;
   private heights = new Map<string, number>();
   private offsets: number[] = [];
+  private fragmentEstimate?: number;
   private start = 0;
   private end = 0;
   private frame = 0;
@@ -122,6 +127,15 @@ export class MeasuredMessageWindow extends Component<
       }
     }
     if (changed) {
+      // Freeze the initial sample. Re-estimating every scroll would resize
+      // the entire unmounted prefix while the reader moves through it.
+      if (this.props.fragmented && this.fragmentEstimate === undefined) {
+        const heights = Array.from(this.heights.values());
+        this.fragmentEstimate = Math.min(
+          this.props.estimate ?? 240,
+          heights.reduce((sum, height) => sum + height, 0) / heights.length,
+        );
+      }
       // The update lifecycle restores its pre-commit anchor before it notifies
       // the parent. A second restore here would overwrite the parent's jump.
       this.forceUpdate(this.onScroll);
@@ -257,7 +271,7 @@ export class MeasuredMessageWindow extends Component<
     ids.forEach((id, index) =>
       this.offsets.push(
         this.offsets[this.offsets.length - 1] +
-          (this.heights.get(id) ?? estimate) +
+          (this.heights.get(id) ?? this.fragmentEstimate ?? estimate) +
           (index + 1 < ids.length ? gap : 0),
       ),
     );

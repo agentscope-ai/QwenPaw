@@ -28,6 +28,8 @@ export type NavigationUser = HistoryUserMessage & {
   after?: string;
   receiptOnly?: boolean;
   restoreFrom?: HistoryUserMessage;
+  ownerMessageId?: string;
+  historyReceipt?: boolean;
 };
 
 export function getNavigationUsers(
@@ -58,23 +60,45 @@ export function getNavigationUsers(
       const initial =
         metadata?.initial_user_message_id ??
         (request?.role === "user" ? request.id : undefined);
-      return projectTurnTimeline(output, receipts, turnId)
-        .filter((row) => row.kind === "user" && row.content?.length)
-        .map((row, index, users) => ({
-          messageId: row.messageId || row.key,
-          clientMessageId: row.key,
-          responseId: item.id,
-          after: users[index - 1]?.messageId ?? initial,
-          receiptOnly: !row.messages.length && row.status !== "syncing",
-          preview: ((row.content || []) as SteerContent)
-            .map((c) => c.text || c.file_name || c.filename || "")
-            .join(" ")
-            .slice(0, 160),
-          createdAt: row.createdAt
-            ? new Date(row.createdAt * 1000).toISOString()
-            : "",
-          anchor: "",
-        }));
+      // A receipt can follow another unindexed receipt. Keep its display
+      // predecessor separate from the last durable user owning this segment.
+      let owner = initial;
+      let previous: string | undefined;
+      return projectTurnTimeline(output, receipts, turnId).flatMap(
+        (row): NavigationUser[] => {
+          if (row.kind === "assistant") {
+            const id = row.messages[0]?.metadata?.after_user_message_id;
+            if (typeof id === "string" && id) owner = id;
+            return [];
+          }
+          if (!row.content?.length) return [];
+          const receiptOnly = !row.messages.length && row.status !== "syncing";
+          const after = previous ?? owner;
+          previous = row.messageId || row.key;
+          if (!receiptOnly) owner = previous;
+          return [
+            {
+              messageId: previous,
+              clientMessageId: row.key,
+              responseId: item.id,
+              after,
+              receiptOnly,
+              ...(receiptOnly && owner ? { ownerMessageId: owner } : {}),
+              ...(receiptOnly && metadata?.qwenpaw_history
+                ? { historyReceipt: true }
+                : {}),
+              preview: ((row.content || []) as SteerContent)
+                .map((c) => c.text || c.file_name || c.filename || "")
+                .join(" ")
+                .slice(0, 160),
+              createdAt: row.createdAt
+                ? new Date(row.createdAt * 1000).toISOString()
+                : "",
+              anchor: "",
+            },
+          ];
+        },
+      );
     }
 
     const request = item.cards?.find(

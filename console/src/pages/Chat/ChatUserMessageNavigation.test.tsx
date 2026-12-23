@@ -1247,3 +1247,88 @@ describe("steer navigation across history requests", () => {
     expect(fill).not.toHaveBeenCalled();
   });
 });
+
+it.each([
+  { created_at: undefined, cancel: false },
+  { created_at: 123, cancel: false },
+  { created_at: 123, cancel: true },
+])(
+  "restores a failed follow-up from a response-only tail ($created_at, cancel=$cancel)",
+  async ({ created_at, cancel }) => {
+    const owner = {
+      messageId: "u-99",
+      anchor: "cursor99",
+      preview: "owner",
+      createdAt: "",
+    };
+    state.load
+      .mockResolvedValueOnce({ items: [], before: "older", total: 1 })
+      .mockResolvedValueOnce({ items: [owner], total: 1 });
+    state.messages = [
+      {
+        id: "sdk-a",
+        role: "assistant",
+        cards: [
+          {
+            code: "AgentScopeRuntimeResponseCard",
+            data: {
+              output: [
+                {
+                  id: "a",
+                  role: "assistant",
+                  metadata: { after_user_message_id: "u-99" },
+                },
+              ],
+              metadata: {
+                turn_id: "t",
+                qwenpaw_history: true,
+                steer_receipts_loaded: true,
+                steer_receipts: [1, 2].map((i) => ({
+                  turn_id: "t",
+                  client_message_id: "c" + i,
+                  user_message_id: "s" + i,
+                  append_seq: i,
+                  revision: 1,
+                  status: "failed",
+                  created_at,
+                  content: [{ type: "text", text: "failed " + i }],
+                })),
+              },
+            },
+          },
+        ],
+      },
+    ];
+    const onNavigate = vi.fn();
+    const view = (mounted: boolean) => (
+      <div className="qwenpaw-chat-anywhere-layout-right">
+        <div data-history-message-window="">
+          <div data-role="user" id="u-25" />
+          {mounted && <div data-role="user" id="s2" />}
+        </div>
+        <ChatUserMessageNavigation
+          sessionId="chat"
+          onNavigate={onNavigate}
+          onCancel={vi.fn()}
+        />
+      </div>
+    );
+    const { rerender } = render(view(false));
+    await act(async () => {});
+    fireEvent.click(await screen.findByRole("button", { name: "select-s2" }));
+    if (cancel) {
+      fireEvent.wheel(
+        document.querySelector("[data-history-message-window]")!,
+        { deltaY: -100 },
+      );
+      await act(async () => {});
+      expect(state.load).toHaveBeenCalledTimes(2);
+      expect(onNavigate).not.toHaveBeenCalled();
+      return;
+    }
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(owner));
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    rerender(view(true));
+    expect(screen.getByTestId("active-user").textContent).toBe("s2");
+  },
+);

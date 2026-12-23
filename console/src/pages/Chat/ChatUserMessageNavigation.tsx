@@ -264,9 +264,40 @@ export function ChatUserMessageNavigation({
     };
   }, [host, onCancel, currentWindow, getScroll, usersKey, matchesMessage]);
 
+  const restoreReceipt = async (item: NavigationUser, intent: number) => {
+    const predecessor = item.ownerMessageId;
+    if (!predecessor) return;
+    let page = directory;
+    const visited = new Set<string>();
+    while (
+      intent === navigationIntent.current &&
+      sessionRef.current === sessionId &&
+      pending.current === item
+    ) {
+      const owner = (page?.items ?? persisted).find(
+        (entry) => entry.anchor && matchesMessage(entry, predecessor),
+      );
+      if (owner) {
+        // Keep the receipt pending. The owner only supplies the page cursor.
+        pending.current = { ...item, restoreFrom: owner };
+        onNavigate(owner);
+        return;
+      }
+      if (!page?.before || visited.has(page.before)) break;
+      visited.add(page.before);
+      page = await loadOlder();
+      if (!page) break;
+    }
+    if (pending.current === item && navigationIntent.current === intent) {
+      // A missing index page must not move the reader to another turn.
+      pending.current = undefined;
+    }
+  };
+
   const select = (item: NavigationUser) => {
     navigationIntent.current += 1;
     onCancel();
+    locatedMessage.current = undefined;
     pending.current = undefined;
     setOpen(false);
     if (locate(item)) return;
@@ -281,9 +312,21 @@ export function ChatUserMessageNavigation({
     )
       return;
     if (!item.anchor) {
-      if (currentWindow?.onReturnToLatest) currentWindow.onReturnToLatest();
-      else if (item.restoreFrom) onNavigate(item.restoreFrom);
-      else pending.current = undefined;
+      if (currentWindow?.onReturnToLatest && !item.historyReceipt) {
+        currentWindow.onReturnToLatest();
+      } else if (
+        item.restoreFrom &&
+        (!item.ownerMessageId ||
+          matchesMessage(item.restoreFrom, item.ownerMessageId))
+      ) {
+        onNavigate(item.restoreFrom);
+      } else if (item.ownerMessageId) {
+        void restoreReceipt(item, navigationIntent.current);
+      } else if (currentWindow?.onReturnToLatest) {
+        currentWindow.onReturnToLatest();
+      } else {
+        pending.current = undefined;
+      }
       return;
     }
     // A later turn may span many pages. Locate this turn first and let

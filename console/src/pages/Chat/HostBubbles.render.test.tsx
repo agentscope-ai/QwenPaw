@@ -124,11 +124,17 @@ vi.mock("./LazyAccordion", () => ({
   default: ({
     renderChildren,
     defaultOpen,
+    stateKey,
   }: {
+    stateKey?: string[];
     renderChildren: () => ReactNode;
     defaultOpen: boolean;
   }) => (
-    <section data-testid="steps" data-open={String(defaultOpen)}>
+    <section
+      data-testid="steps"
+      data-state-key={JSON.stringify(stateKey)}
+      data-open={String(defaultOpen)}
+    >
       {renderChildren()}
     </section>
   ),
@@ -396,6 +402,62 @@ describe("merged host bubbles behavior", () => {
       }
     },
   );
+
+  it("retains the same step group and expansion key when history prepends reasoning", () => {
+    setAssistantMessageDisplayPreference("result-collapsed");
+    setShowThinkingPreference(true);
+    const output = [
+      {
+        id: "reason",
+        type: AgentScopeRuntimeMessageType.REASONING,
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "text", text: "earlier" }],
+      },
+      {
+        id: "tool",
+        type: AgentScopeRuntimeMessageType.FUNCTION_CALL,
+        role: "assistant",
+        status: "completed",
+        content: [
+          {
+            type: "data",
+            data: {
+              name: "execute_shell_command",
+              call_id: "T",
+              arguments: "{}",
+            },
+          },
+        ],
+      },
+    ];
+    const card = (start: number) =>
+      provider(
+        <EagerHistoryContent>
+          <HostResponseCard
+            id="history-turn:B"
+            data={
+              {
+                id: "B",
+                metadata: { turn_id: "B", qwenpaw_history: true },
+                status: "completed",
+                output: output.slice(start),
+              } as never
+            }
+          />
+        </EagerHistoryContent>,
+      );
+    const view = render(card(1));
+    const group = screen.getByTestId("steps");
+    const key = group.dataset.stateKey;
+    expect(key).toBeTruthy();
+    view.rerender(card(0));
+    expect(screen.getByText("earlier")).toBeInTheDocument();
+    expect(screen.getByTestId("steps")).toBe(group);
+    expect(JSON.parse(group.dataset.stateKey!)).toEqual(
+      expect.arrayContaining(JSON.parse(key!)),
+    );
+  });
 
   it.each(["expanded", "result-collapsed", "process-collapsed"] as const)(
     "keeps a truncation warning visible with %s messages",

@@ -16,6 +16,22 @@ export function historyPagingId(bubble?: Bubble): string | undefined {
   return typeof input?.id === "string" && input.id ? input.id : undefined;
 }
 
+// The server indexes both primary questions and applied follow-ups. A
+// follow-up lives inside a response, never at the top-level paging boundary.
+export function hasHistoryQuestion(messages: Bubble[], target: string) {
+  return messages.some((item) =>
+    item.role === "user"
+      ? historyPagingId(item) === target
+      : item.cards?.some(
+          (card) =>
+            card.data?.output?.some(
+              (part: { role?: string; id?: string }) =>
+                part.role === "user" && part.id === target,
+            ),
+        ),
+  );
+}
+
 function userReceipt(bubble: Bubble): string | undefined {
   if (bubble.role !== "user") return;
   const card = bubble.cards?.find(
@@ -44,16 +60,11 @@ function isReceiptReply(
   );
 }
 
-/** Keep the SDK's visible bubble IDs when a live turn becomes history. */
-export function preserveLiveBubbleIds(
-  previous: Bubble[],
-  history: Bubble[],
-): Bubble[] {
-  const historyIds = new Set<string>();
+/** Index the last bubble of each submission, excluding ambiguous receipts. */
+export function receiptIndexes(history: Bubble[]) {
   const userByReceipt = new Map<string, number>();
   const conflictingReceipts = new Set<string>();
   history.forEach((bubble, index) => {
-    historyIds.add(bubble.id);
     const receipt = userReceipt(bubble);
     // A stored user message can contain multiple bubbles; its reply follows
     // the last one. Keep their existing canonical IDs when already present.
@@ -69,10 +80,20 @@ export function preserveLiveBubbleIds(
     }
   });
 
+  for (const receipt of conflictingReceipts) userByReceipt.delete(receipt);
+  return userByReceipt;
+}
+
+/** Keep the SDK's visible bubble IDs when a live turn becomes history. */
+export function preserveLiveBubbleIds(
+  previous: Bubble[],
+  history: Bubble[],
+): Bubble[] {
+  const historyIds = new Set(history.map((bubble) => bubble.id));
+  const userByReceipt = receiptIndexes(history);
   const replacements = new Map<number, string>();
   previous.forEach((bubble, index) => {
     const receipt = userReceipt(bubble);
-    if (receipt && conflictingReceipts.has(receipt)) return;
     const savedIndex = receipt ? userByReceipt.get(receipt) : undefined;
     if (savedIndex === undefined) return;
     if (!historyIds.has(bubble.id)) replacements.set(savedIndex, bubble.id);
@@ -113,13 +134,46 @@ export interface LiveTurnOwner {
   visit: object;
   freshUser: boolean;
 }
-type OwnedBubble = Bubble & { [liveTurn]?: LiveTurnOwner };
+type OwnedBubble = Bubble & {
+  [liveTurn]?: LiveTurnOwner;
+  [submittedUser]?: LiveTurnOwner;
+};
 
 export function responseTurnId(bubble: Bubble): string | undefined {
   const id = bubble.cards?.find(
     ({ code }) => code === "AgentScopeRuntimeResponseCard",
   )?.data?.metadata?.turn_id;
   return typeof id === "string" && id ? id : undefined;
+}
+
+/** Follow a stored reply when a question fragment restores its SDK ID. */
+export function historyAnchorId(
+  id: string,
+  previous: Bubble[],
+  next: Bubble[],
+): string {
+  if (next.some((message) => message.id === id)) return id;
+  const before = previous.find((message) => message.id === id);
+  const turn = before && responseTurnId(before);
+  if (!turn || id !== `history-turn:${turn}`) return id;
+  const matches = next.filter((message) => responseTurnId(message) === turn);
+  return matches.length === 1 ? matches[0].id : id;
+}
+
+/** Before the first event, only the captured writer links a reply to its question. */
+export function ownsLiveReply(
+  user: Bubble | undefined,
+  reply: Bubble,
+): boolean {
+  const owner = (reply as OwnedBubble)[liveTurn];
+  return Boolean(
+    user &&
+      owner &&
+      owner.userId === user.id &&
+      owner.responseId === reply.id &&
+      owner.receipt &&
+      owner.receipt === userReceipt(user),
+  );
 }
 
 export function captureLiveTurn(
@@ -200,6 +254,20 @@ export function captureResumedTurn(
   };
   response[liveTurn] = owner;
   return owner;
+}
+
+/** A finished SDK-only predecessor may still be visible when a later
+ * submission is confirmed. The cached view must not retain writer tokens. */
+export function withoutWriter(message: Bubble): Bubble {
+  if (
+    !(message as OwnedBubble)[liveTurn] &&
+    !(message as OwnedBubble)[submittedUser]
+  )
+    return message;
+  const copy: OwnedBubble = { ...message };
+  delete copy[liveTurn];
+  delete copy[submittedUser];
+  return copy;
 }
 
 export function hasPendingLiveTurn(messages: Bubble[]): boolean {
