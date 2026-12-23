@@ -9,6 +9,7 @@ ReMe's application/job framework.
 import asyncio
 from collections.abc import AsyncIterator
 from copy import deepcopy
+from dataclasses import dataclass
 import hashlib
 import json
 from inspect import signature
@@ -77,6 +78,7 @@ from ...config.config import (
     load_agent_config_async,
     update_agent_config_async,
     AgentProfileConfig,
+    AutoMemorySearchConfig,
     EmbeddingModelConfig,
     ModelSlotConfig,
     RerankerConfig,
@@ -278,6 +280,47 @@ def _tool_chunk(text: str, *, ok: bool = True) -> ToolChunk:
         state=ToolResultState.SUCCESS if ok else ToolResultState.ERROR,
         content=[TextBlock(type="text", text=text)],
     )
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ReMeSearchOptions(AutoMemorySearchOptions):
+    config: AutoMemorySearchConfig
+
+
+_ACKNOWLEDGEMENTS = frozenset(
+    {"ok", "okay", "thanks", "thank you", "可以", "好的", "收到", "谢谢"},
+)
+
+
+def _shorten_recall(results: list[dict], budget: int) -> str:
+    """Reserve every source before distributing bytes among excerpts."""
+    parts = []
+    for hit in results:
+        body = hit["text"].strip()
+        if body:
+            label = f"[{hit['path']}:{hit['start_line']}-{hit['end_line']}]"
+            parts.append((label, body.encode("utf-8")))
+    if not parts:
+        return ""
+
+    # Each hit needs a newline after its label and between adjacent hits.
+    available = budget - sum(len(label.encode()) + 2 for label, _ in parts) + 1
+    if available < 7 * len(parts):  # One UTF-8 code point and an ellipsis.
+        return ""
+
+    excerpts = [""] * len(parts)
+    # Short hits donate their spare bytes without changing result order.
+    order = sorted(range(len(parts)), key=lambda i: len(parts[i][1]))
+    for remaining, index in zip(range(len(parts), 0, -1), order):
+        label, data = parts[index]
+        limit = available // remaining
+        if len(data) > limit:
+            text = data[: limit - 3].decode("utf-8", errors="ignore") + "…"
+        else:
+            text = data.decode("utf-8")
+        excerpts[index] = f"{label}\n{text}"
+        available -= len(text.encode())
+    return "\n".join(excerpts)
 
 
 @memory_registry.register("remelight", label="ReMe Light")
@@ -568,7 +611,8 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         search_config = memory_config.auto_memory_search_config
         if not search_config.enabled:
             return None
-        return AutoMemorySearchOptions(
+        return _ReMeSearchOptions(
+            config=search_config,
             max_results=max(1, int(search_config.max_results)),
             estimate_divisor=self._resolve_token_estimate_divisor(
                 agent_config,
@@ -996,6 +1040,29 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
         if not query:
             return _tool_chunk("Error: query cannot be empty", ok=False)
 
+        response = await self._search_response(
+            "search",
+            query,
+            max_results,
+            min_score,
+            tags,
+        )
+        if response is None:
+            return _tool_chunk("ReMe is not started.", ok=False)
+
+        answer = str(response.answer or "").strip()
+        if not answer:
+            answer = NO_MEMORY_RESULTS
+        return _tool_chunk(answer, ok=response.success)
+
+    async def _search_response(
+        self,
+        job: str,
+        query: str,
+        max_results: int,
+        min_score: float = 0,
+        tags: list[str] | None = None,
+    ) -> "Response | None":
         reranker_config = await self._get_reranker_config()
         cap = max(1, max_results)
 
@@ -1009,15 +1076,14 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
 
         tag_filter: dict[str, Any] = {"tags": tags} if tags is not None else {}
         response = await self._run_reme_job(
-            "search",
+            job,
             query=query,
             limit=effective_limit,
             min_score=max(0.0, min_score),
             **tag_filter,
         )
         if response is None:
-            return _tool_chunk("ReMe is not started.", ok=False)
-
+            return None
         await self._rerank_and_cap_response(
             query,
             response,
@@ -1025,10 +1091,63 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
             reranker_config,
         )
 
-        answer = str(response.answer or "").strip()
-        if not answer:
-            answer = NO_MEMORY_RESULTS
-        return _tool_chunk(answer, ok=response.success)
+        return response
+
+    async def _search_for_auto_memory(
+        self,
+        *,
+        query: str,
+        options: AutoMemorySearchOptions,
+    ) -> ToolChunk | None:
+        if not isinstance(options, _ReMeSearchOptions):
+            return await super()._search_for_auto_memory(
+                query=query,
+                options=options,
+            )
+        cfg = options.config
+        if (
+            cfg.skip_acknowledgements
+            and query.casefold().rstrip(".!。！ ").strip() in _ACKNOWLEDGEMENTS
+        ):
+            return None
+
+        shared_budget = getattr(super(), "_auto_search_result_budget", None)
+        if shared_budget is not None:
+            budget = shared_budget(
+                query=query,
+                max_results=options.max_results,
+                estimate_divisor=options.estimate_divisor,
+                max_context_bytes=cfg.max_context_bytes,
+            )
+        else:
+            # Same conservative wrapper allowance as the shared helper
+            # proposed in #9339, including the empty-result placeholder.
+            wrapper = self._build_auto_memory_search_msg(
+                query=query,
+                max_results=options.max_results,
+                text="",
+                estimate_divisor=options.estimate_divisor,
+            )
+            overhead = sum(len(b.hint.encode()) for b in wrapper.content)
+            budget = cfg.max_context_bytes - overhead
+        if budget <= 0:
+            return None
+
+        response = await self._search_response(
+            "search" if cfg.expand_links else "auto_search",
+            query,
+            options.max_results,
+        )
+        if response is None or not response.success:
+            return None
+        text = str(response.answer or "").strip()
+        if len(text.encode()) > budget:
+            # Drop link expansion before shortening the original hits.
+            text = _shorten_recall(
+                response.metadata.get("results", []),
+                budget,
+            )
+        return _tool_chunk(text) if text else None
 
     async def memory_list_tags(
         self,

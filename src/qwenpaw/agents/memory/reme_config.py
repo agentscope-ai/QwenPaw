@@ -7,6 +7,7 @@ so it passes an equivalent configuration dict directly to
 ``reme.application.Application`` / ``reme.reme.ReMe``.
 """
 
+from copy import deepcopy
 from typing import Any
 
 from qwenpaw.config.config import AgentProfileConfig, EmbeddingModelConfig
@@ -62,7 +63,7 @@ def _base_config() -> dict[str, Any]:
     watch_dirs = ["daily_dir", "digest_dir"]
     watch_suffixes = ["md"]
 
-    return {
+    config: dict[str, Any] = {
         "plugins": ["auto-fin", "daily-paper"],
         "service": {"backend": "http"},
         "jobs": {
@@ -611,6 +612,13 @@ def _base_config() -> dict[str, Any]:
         },
         "components": _base_components(),
     }
+    # ReMe reads expand_links from step settings, not run_job kwargs.
+    # Never mutate the shared search job while requests are in flight.
+    auto_search = deepcopy(config["jobs"]["search"])
+    auto_search["enable_serve"] = False
+    auto_search["steps"][0]["expand_links"] = False
+    config["jobs"]["auto_search"] = auto_search
+    return config
 
 
 def _base_components() -> dict[str, Any]:
