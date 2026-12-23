@@ -424,6 +424,7 @@ async def test_mobile_origin(monkeypatch, platform, origin, expected):
         monkeypatch.delenv("QWENPAW_PLATFORM_URL", raising=False)
     else:
         monkeypatch.setenv("QWENPAW_PLATFORM_URL", platform)
+    monkeypatch.setattr(remote_access, "CORS_ORIGINS", origin or "")
     app = FastAPI()
     mobile_login = AsyncMock(return_value={"request_id": "test"})
     app.state.platform_connection = SimpleNamespace(mobile_login=mobile_login)
@@ -442,6 +443,51 @@ async def test_mobile_origin(monkeypatch, platform, origin, expected):
         mobile_login.assert_not_awaited()
     else:
         mobile_login.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("cors", "expected"),
+    [
+        ("", 403),
+        ("*", 403),
+        ("https://other.test", 403),
+        ("https://other.test, https://platform.test", 200),
+    ],
+)
+async def test_platform_origin_scope(monkeypatch, cors, expected):
+    origin = "https://platform.test"
+    monkeypatch.setenv("QWENPAW_PLATFORM_URL", origin)
+    monkeypatch.setattr(remote_access, "CORS_ORIGINS", cors)
+    app = FastAPI()
+    app.include_router(platform_router, prefix="/api")
+    app.state.platform_connection = SimpleNamespace(
+        mobile_login=AsyncMock(return_value={}),
+        account=SimpleNamespace(account_request=AsyncMock(return_value={})),
+    )
+    api = "/api/remote-access/platform"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://127.0.0.1:8088",
+        headers={"Origin": origin},
+    ) as client:
+        mobile = f"{api}/mobile"
+        path = f"{mobile}/89d70541-db48-4bbb-9a18-9e1976832276"
+        assert (await client.post(mobile, json={})).status_code == expected
+        assert (await client.get(path)).status_code == expected
+        approval = await client.post(
+            f"{path}/approve",
+            json={"verification_code": "123456"},
+        )
+        assert approval.status_code == expected
+        assert (await client.delete(path)).status_code == expected
+        for route in ("login", "bind", "logout", "reconnect"):
+            response = await client.post(
+                f"{api}/{route}",
+                json={"name": "Office"},
+            )
+            assert response.status_code == 403
+        assert (await client.delete(api)).status_code == 403
 
 
 @pytest.mark.asyncio

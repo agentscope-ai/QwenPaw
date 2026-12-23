@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
-from ...constant import EnvVarLoader, SECRET_DIR
+from ...constant import CORS_ORIGINS, EnvVarLoader, SECRET_DIR
 from ...remote_access.platform_client import (
     RelayPlatformError,
     normalize_platform_url,
@@ -125,10 +125,22 @@ def _same_origin(request: Request) -> None:
         and is_loopback_host(expected.hostname or "")
     ):
         return
-    if origin is None or origin == f"{expected.scheme}://{expected.netloc}":
-        return
-    if origin.lower() != _platform_origin():
+    if origin is not None and origin != (
+        f"{expected.scheme}://{expected.netloc}"
+    ):
         raise HTTPException(status_code=403, detail="Invalid request origin")
+
+
+def _require_mobile_origin(request: Request) -> None:
+    """Allow the Platform only when explicitly listed for browser access."""
+    origin = request.headers.get("origin")
+    if (
+        origin
+        and origin in (item.strip() for item in CORS_ORIGINS.split(","))
+        and origin == _platform_origin()
+    ):
+        return
+    _same_origin(request)
 
 
 def _error(exc: Exception) -> HTTPException:
@@ -200,7 +212,7 @@ async def bind(request: Request) -> dict:
 @router.post("/mobile")
 async def mobile(request: Request) -> dict:
     """Issue a short-lived, single-use QR login, never a Node token."""
-    _same_origin(request)
+    _require_mobile_origin(request)
     try:
         return await (await _service(request)).mobile_login()
     except (ValueError, RelayPlatformError) as exc:
@@ -210,7 +222,7 @@ async def mobile(request: Request) -> dict:
 @router.api_route("/mobile/{request_id}", methods=["GET", "DELETE"])
 async def mobile_status(request_id: UUID, request: Request) -> dict:
     """Read or cancel this user's pending mobile login."""
-    _same_origin(request)
+    _require_mobile_origin(request)
     try:
         return dict(
             await (await _service(request)).account.account_request(
@@ -229,7 +241,7 @@ async def approve(
     request: Request,
 ) -> dict:
     """Approve the phone shown in the current local Console session."""
-    _same_origin(request)
+    _require_mobile_origin(request)
     try:
         return dict(
             await (await _service(request)).account.account_request(
