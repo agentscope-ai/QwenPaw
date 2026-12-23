@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Display policy applies before raw completed text crosses the worker boundary."""
+"""Check display policy before raw completed text reaches the worker."""
 
 # pylint: disable=protected-access
 
@@ -18,7 +18,8 @@ from qwenpaw.schemas import Message, MessageType, RunStatus, TextContent
 @pytest.mark.parametrize("mode", ["content", "text_sources"])
 @pytest.mark.parametrize("show_thinking", [False, True])
 async def test_completed_reasoning_respects_display_setting(
-    mode, show_thinking
+    mode,
+    show_thinking,
 ):
     proxy = object.__new__(IsolatedChannelProxy)
     proxy.descriptor = SimpleNamespace(
@@ -49,17 +50,19 @@ async def test_completed_reasoning_respects_display_setting(
     )
 
     await proxy._send_completed_event(None, "sip:alice", reasoning, {})
-    if show_thinking:
-        assert len(sent) == 1
-        assert sent[0][2]["content_parts"] == [
-            {"type": "text", "text": "private reasoning", "role": "message"},
-        ]
-    else:
-        assert sent == []
+    expected = [f"private reasoning"] if show_thinking else []
+    assert len(sent) == len(expected)
 
     await proxy._send_completed_event(None, "sip:alice", final, {})
-    assert sent[-1][:2] == ("sip:alice", "message.create")
-    assert sent[-1][2]["content_parts"] == [
-        {"type": "text", "text": "final answer", "role": "message"},
-    ]
-    assert len(sent) == (2 if show_thinking else 1)
+    expected.append(f"final answer")
+    for (target, operation, fields), text in zip(sent, expected, strict=True):
+        assert (target, operation) == (f"sip:alice", f"message.create")
+        assert fields[f"content_source"] == f"event"
+        assert fields[f"content_parts"] == [
+            {f"type": f"text", f"text": text, f"role": f"message"},
+        ]
+        if mode == f"text_sources":
+            sources = fields[f"raw_completed_text_sources"]
+            assert sources[f"top_texts"] == [text]
+        else:
+            assert f"raw_completed_text_sources" not in fields
