@@ -70,6 +70,13 @@ export class MeasuredMessageWindow extends Component<
 
   private anchor(): Anchor | null {
     if (!this.scroll) return null;
+    // Reverse lists already keep the newest edge at zero. Restoring a row
+    // here pulls the reader away on each line break until bottom follow runs.
+    if (
+      this.scroll.className.includes("bubble-list-order-desc") &&
+      this.scroll.scrollTop >= -2
+    )
+      return null;
     const viewport = this.scroll.getBoundingClientRect();
     const top = viewport.top;
     const row = this.rows().find((node) => {
