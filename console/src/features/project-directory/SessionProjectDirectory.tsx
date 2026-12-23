@@ -373,12 +373,16 @@ export default function SessionProjectDirectory({
   useEffect(() => {
     const sequence = refreshSeq;
     setInfo(null);
+    editsRef.current = null;
+    promotedPathRef.current = null;
+    setAppliedDirs((current) => (current.length ? [] : current));
+    setDirs((current) => (current.length ? [] : current));
     const unsubscribe = listenForProjectDirectoryChanges(
       (changedScopeKey, options) => {
         if (changedScopeKey === scopeKey) loadDirectory(options.preserveTabs);
       },
     );
-    loadDirectory();
+    loadDirectory(true);
     return () => {
       unsubscribe();
       sequence.current++;
@@ -624,6 +628,9 @@ export default function SessionProjectDirectory({
    *  user selected. */
   const addPending = () => {
     if (!pendingIsAddable) return;
+    if (dirs.length === 0 || (isUntouchedFallback && !multiAgentDefault)) {
+      promotedPathRef.current = pendingPath.trim();
+    }
     setDirs(dirsWithPending);
     setPendingPath("");
   };
@@ -888,7 +895,7 @@ export default function SessionProjectDirectory({
    *  trigger keeps describing what the server has. Agent scope keeps its
    *  typed draft across a dismiss, as it always has. */
   const handleOpenChange = (next: boolean) => {
-    if (next && loadFailed) loadDirectory(!!info);
+    if (next && loadFailed) loadDirectory(true);
     setOpen(next);
     if (next) return;
     if (isListScope) {
@@ -1364,7 +1371,7 @@ export default function SessionProjectDirectory({
     requiresBindings && (!info || loadFailed || loadState === "retrying") ? (
       <div className={styles.emptyState}>
         {loadFailed ? (
-          <Button onClick={() => loadDirectory(!!info)}>
+          <Button onClick={() => loadDirectory(true)}>
             {t("common.retry")}
           </Button>
         ) : (
