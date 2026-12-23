@@ -1721,26 +1721,62 @@ def _normalize_batch(
     return coerced  # type: ignore[return-value]
 
 
+async def _resolve_subagent_choices(
+    agent_id: str,
+    names: list[Any],
+    *,
+    batch: bool = False,
+) -> list[dict[str, str] | None]:
+    """Resolve explicit choices once, before any submission or fork."""
+    if all(name is None for name in names):
+        return [None] * len(names)
+    try:
+        config = await asyncio.to_thread(load_agent_config, agent_id)
+        choices = config.subagent_model_choices
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        raise ValueError("cannot load subagent model choices") from exc
+
+    slots: list[dict[str, str] | None] = []
+    for index, name in enumerate(names):
+        if name is None:
+            slots.append(None)
+            continue
+        field = f"batch[{index}].model" if batch else "model"
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{field} must be a non-empty model alias")
+        slot = choices.get(name)
+        if not slot or not slot.provider_id.strip() or not slot.model.strip():
+            raise ValueError(
+                f"{field} must name a configured subagent_model_choices entry",
+            )
+        slots.append(slot.model_dump())
+    return slots
+
+
 async def _build_subagent_request_context(
     current_agent_id: str,
     allowed_tools: Optional[list[str]] = None,
     skills: Optional[list[str]] = None,
     extra: Optional[dict] = None,
+    model_slot: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Build request_context with approval routing + tool/skill filters."""
     rc = _build_spawn_request_context(current_agent_id)
-    try:
-        agent_config = await asyncio.to_thread(
-            load_agent_config,
-            current_agent_id,
-        )
-        subagent_model = agent_config.subagent_model
-        if subagent_model is not None:
-            rc["model_slot_override"] = subagent_model.model_dump()
-    except Exception:  # pylint: disable=broad-exception-caught
-        # Subagents must remain usable when an optional per-agent model
-        # override cannot be loaded from a stale or synthetic test identity.
-        pass
+    if model_slot is not None:
+        rc["model_slot_override"] = model_slot
+    else:
+        try:
+            agent_config = await asyncio.to_thread(
+                load_agent_config,
+                current_agent_id,
+            )
+            subagent_model = agent_config.subagent_model
+            if subagent_model is not None:
+                rc["model_slot_override"] = subagent_model.model_dump()
+        except Exception:  # pylint: disable=broad-exception-caught
+            # Subagents must remain usable when an optional per-agent model
+            # override cannot be loaded from a stale or synthetic test identity.
+            pass
     if extra:
         rc.update(extra)
     if allowed_tools is not None:
@@ -1765,6 +1801,7 @@ async def spawn_subagent(  # pylint: disable=too-many-return-statements
     allowed_tools: Optional[list[str] | str] = None,
     skills: Optional[list[str] | str] = None,
     batch: Optional[list[Dict[str, Any]] | str] = None,
+    model: Optional[str] = None,
 ) -> ToolChunk:
     """Spawn an ephemeral subagent within the CURRENT workspace.
 
@@ -1826,14 +1863,17 @@ async def spawn_subagent(  # pylint: disable=too-many-return-statements
         batch: List of task specs for batch mode.  When provided,
             ``task`` must be an empty string.  Each dict must contain a
             ``task`` key; optional keys: ``fork``, ``timeout``,
-            ``allowed_tools``, ``skills`` (top-level ``fork`` /
+            ``allowed_tools``, ``skills``, ``model`` (top-level ``fork`` /
             ``timeout`` / ``allowed_tools`` / ``skills`` /
-            ``background`` are ignored in batch mode).
+            ``background`` / ``model`` are ignored in batch mode).
             A JSON array string is also accepted so schema validation
             does not reject common LLM stringification.  All subagents
             run as background tasks.  Maximum length is
             ``MAX_SPAWN_BATCH_SIZE`` (10); concurrent dispatches are
             capped at ``MAX_SPAWN_BATCH_CONCURRENCY`` (3).
+        model: Optional alias in the agent's ``subagent_model_choices``.
+            Omit to use the configured default. In batch mode set this
+            per task. Unknown aliases reject the batch before dispatch.
 
     Returns:
         Foreground (single): subagent result text with [SESSION: <id>].
@@ -1892,6 +1932,14 @@ async def spawn_subagent(  # pylint: disable=too-many-return-statements
             "ERROR: unable to resolve current agent ID",
         )
 
+    try:
+        (model_slot,) = await _resolve_subagent_choices(
+            current_agent_id,
+            [model],
+        )
+    except ValueError as exc:
+        return _tool_text_response(f"ERROR: {exc}")
+
     subagent_session_id = _generate_subagent_session_id()
 
     if fork:
@@ -1902,12 +1950,14 @@ async def spawn_subagent(  # pylint: disable=too-many-return-statements
             background=background,
             timeout=parsed_timeout,
             allowed_tools=allowed_tools,
+            model_slot=model_slot,
             skills=skills,
         )
 
     request_context = await _build_subagent_request_context(
         current_agent_id,
         allowed_tools=allowed_tools,
+        model_slot=model_slot,
         skills=skills,
     )
     request_payload = {
@@ -2031,6 +2081,17 @@ async def _spawn_batch(
             "ERROR: unable to resolve current agent ID",
         )
 
+    try:
+        slots = await _resolve_subagent_choices(
+            current_agent_id,
+            [spec.get("model") for spec in normalized],
+            batch=True,
+        )
+    except ValueError as exc:
+        return _tool_text_response(f"ERROR: {exc}")
+    for spec, slot in zip(normalized, slots):
+        spec["model_slot"] = slot
+
     sem = asyncio.Semaphore(MAX_SPAWN_BATCH_CONCURRENCY)
 
     async def _dispatch_one(spec: Dict[str, Any]) -> str:
@@ -2050,6 +2111,7 @@ async def _spawn_batch(
                     background=True,
                     timeout=spec_timeout,
                     allowed_tools=spec_allowed,
+                    model_slot=spec["model_slot"],
                     skills=spec_skills,
                 )
                 return _chunk_text(chunk)
@@ -2057,6 +2119,7 @@ async def _spawn_batch(
             rc = await _build_subagent_request_context(
                 current_agent_id,
                 allowed_tools=spec_allowed,
+                model_slot=spec["model_slot"],
                 skills=spec_skills,
             )
             payload = {
@@ -2132,6 +2195,7 @@ async def _spawn_forked_subagent(
     timeout: Optional[int],
     allowed_tools: Optional[list[str]] = None,
     skills: Optional[list[str]] = None,
+    model_slot: dict[str, str] | None = None,
 ) -> ToolChunk:
     """Fork path: call /api/fork/agent then dispatch subagent."""
     # pylint: disable=too-many-branches,too-many-statements
@@ -2212,6 +2276,7 @@ async def _spawn_forked_subagent(
         current_agent_id,
         allowed_tools=allowed_tools,
         skills=skills,
+        model_slot=model_slot,
         extra=fork_extra,
     )
 

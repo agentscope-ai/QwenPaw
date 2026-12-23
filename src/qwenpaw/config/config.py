@@ -2606,6 +2606,10 @@ class AgentProfileConfig(BaseModel):
         default=None,
         description="Optional cheaper model used by spawned subagents",
     )
+    subagent_model_choices: Dict[str, ModelSlotConfig] = Field(
+        default_factory=dict,
+        description="Named model slots available to spawn_subagent",
+    )
     thinking_level: Literal[
         "inherit",
         "off",
