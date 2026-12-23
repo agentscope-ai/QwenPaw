@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 # flake8: noqa: E501
 # pylint: disable=line-too-long
-import os
 from codecs import BOM_UTF8
 from io import FileIO
 from pathlib import Path
@@ -30,27 +29,9 @@ from ...utils.io_utils import (
     run_sync_io,
     write_text_atomic_async,
 )
+from ...utils.media_paths import path_to_file_url as _path_to_file_url
 
 _USER_FILE_MODE = 0o644
-
-
-def _path_to_file_url(path: str) -> str:
-    """Convert a local file path to a ``file://`` URL.
-
-    Does NOT percent-encode non-ASCII characters because agentscope's
-    DashScope formatter extracts the local path from the URL without
-    ``unquote()``, causing ``FileNotFoundError`` for files with
-    non-ASCII names (e.g. Chinese characters).
-    """
-    abs_path = os.path.abspath(path)
-    if os.name == "nt":
-        abs_path = abs_path.replace("\\", "/")
-
-    if os.name == "nt":
-        if abs_path.startswith("//"):
-            return f"file:{abs_path}"
-        return f"file:///{abs_path}"
-    return f"file://{abs_path}"
 
 
 def _effective_project_roots() -> list[Path]:
