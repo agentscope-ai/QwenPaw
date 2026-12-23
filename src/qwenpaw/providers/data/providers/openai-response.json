@@ -345,10 +345,8 @@
       "availability_status": "unverified",
       "released_at": "2026-10-26",
       "is_recommended": false,
-      "input_token_limit_source": "catalog",
       "max_input_length": 1050000,
       "max_output_length": 128000,
-      "input_token_limit": 922000,
       "supports_image": true,
       "supports_audio": false,
       "supports_video": false,
@@ -391,7 +389,9 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
-          "updated_at": "2026-12-21"
+          "updated_at": "2026-12-23",
+          "status": "unknown",
+          "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6.1-terra."
         },
         "supports_image": {
           "source": "documentation",
@@ -2281,10 +2281,8 @@
       "availability_status": "unverified",
       "released_at": "2026-09-22",
       "is_recommended": false,
-      "input_token_limit_source": "catalog",
       "max_input_length": 1050000,
       "max_output_length": 128000,
-      "input_token_limit": 922000,
       "supports_image": true,
       "supports_audio": false,
       "supports_video": false,
@@ -2301,7 +2299,7 @@
           "xhigh",
           "max"
         ],
-        "supports_off": false,
+        "supports_off": true,
         "wire": "native"
       },
       "pricing": {
@@ -2327,7 +2325,9 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6-sol",
-          "updated_at": "2026-12-21"
+          "updated_at": "2026-12-23",
+          "status": "unknown",
+          "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6-sol."
         },
         "supports_image": {
           "source": "documentation",
@@ -2352,7 +2352,7 @@
         "thinking_control": {
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6-sol",
-          "updated_at": "2026-12-21"
+          "updated_at": "2026-12-23"
         },
         "pricing": {
           "source": "documentation",
@@ -2541,8 +2541,6 @@
       "id": "gpt-6.1-terra-healthcare",
       "name": "GPT-6.1 Terra Healthcare",
       "max_input_length": 1050000,
-      "input_token_limit": 922000,
-      "input_token_limit_source": "catalog",
       "max_output_length": 128000,
       "max_output_length_source": "catalog",
       "supports_tool_calling": true,
@@ -2561,7 +2559,9 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
-          "updated_at": "2026-12-22"
+          "updated_at": "2026-12-23",
+          "status": "unknown",
+          "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6.1-terra-healthcare."
         },
         "max_output_length": {
           "source": "documentation",
@@ -2594,8 +2594,6 @@
       "id": "gpt-6.1-sol-healthcare",
       "name": "GPT-6.1 Sol Healthcare",
       "max_input_length": 1050000,
-      "input_token_limit": 922000,
-      "input_token_limit_source": "catalog",
       "max_output_length": 128000,
       "max_output_length_source": "catalog",
       "supports_tool_calling": true,
@@ -2614,7 +2612,9 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
-          "updated_at": "2026-12-22"
+          "updated_at": "2026-12-23",
+          "status": "unknown",
+          "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6.1-sol-healthcare."
         },
         "max_output_length": {
           "source": "documentation",
@@ -2647,8 +2647,6 @@
       "id": "gpt-6-astra-healthcare",
       "name": "GPT-6 Astra Healthcare",
       "max_input_length": 1050000,
-      "input_token_limit": 922000,
-      "input_token_limit_source": "catalog",
       "max_output_length": 128000,
       "max_output_length_source": "catalog",
       "supports_tool_calling": true,
@@ -2667,7 +2665,9 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6-astra",
-          "updated_at": "2026-12-22"
+          "updated_at": "2026-12-23",
+          "status": "unknown",
+          "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6-astra-healthcare."
         },
         "max_output_length": {
           "source": "documentation",
@@ -2700,8 +2700,6 @@
       "id": "gpt-6-luna-healthcare",
       "name": "GPT-6 Luna Healthcare",
       "max_input_length": 1050000,
-      "input_token_limit": 922000,
-      "input_token_limit_source": "catalog",
       "max_output_length": 128000,
       "max_output_length_source": "catalog",
       "supports_tool_calling": true,
@@ -2720,7 +2718,9 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6-luna",
-          "updated_at": "2026-12-22"
+          "updated_at": "2026-12-23",
+          "status": "unknown",
+          "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6-luna-healthcare."
         },
         "max_output_length": {
           "source": "documentation",

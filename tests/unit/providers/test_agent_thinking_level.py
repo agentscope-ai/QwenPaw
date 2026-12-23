@@ -52,6 +52,20 @@ from qwenpaw.providers.thinking import (
             {f"reasoning": {f"effort": f"xhigh"}},
         ),
         (
+            PROVIDER_OPENAI,
+            f"gpt-6-sol",
+            f"off",
+            None,
+            {f"reasoning_effort": f"none"},
+        ),
+        (
+            PROVIDER_OPENAI_RESPONSE,
+            f"gpt-6-sol",
+            f"off",
+            None,
+            {f"reasoning": {f"effort": f"none"}},
+        ),
+        (
             PROVIDER_DASHSCOPE,
             f"qwen3.8-max",
             f"budget",

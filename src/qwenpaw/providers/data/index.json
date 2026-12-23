@@ -5368,7 +5368,7 @@
     },
     "openai": {
       "path": "providers/openai.json",
-      "sha256": "fdab3f60207e57e405717040aa5be002fd614d0124ae31f9dd777da877a4724f",
+      "sha256": "6c7a7315d392d1da540a23a8a9c5d8158021da8de149ba0f97a95798581eaf74",
       "api_urls": [
         "https://api.openai.com/v1"
       ],
@@ -5762,10 +5762,8 @@
             "availability_status": "unverified",
             "released_at": "2026-10-26",
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
             "max_input_length": 1050000,
             "max_output_length": 128000,
-            "input_token_limit": 922000,
             "supports_image": true,
             "supports_audio": false,
             "supports_video": false,
@@ -5808,7 +5806,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
-                "updated_at": "2026-12-21"
+                "updated_at": "2026-12-23",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6.1-terra."
               },
               "supports_image": {
                 "source": "documentation",
@@ -7126,10 +7126,8 @@
             "availability_status": "unverified",
             "released_at": "2026-09-22",
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
             "max_input_length": 1050000,
             "max_output_length": 128000,
-            "input_token_limit": 922000,
             "supports_image": true,
             "supports_audio": false,
             "supports_video": false,
@@ -7146,7 +7144,7 @@
                 "xhigh",
                 "max"
               ],
-              "supports_off": false,
+              "supports_off": true,
               "wire": "native"
             },
             "pricing": {
@@ -7172,7 +7170,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-6-sol",
-                "updated_at": "2026-12-21"
+                "updated_at": "2026-12-23",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6-sol."
               },
               "supports_image": {
                 "source": "documentation",
@@ -7192,13 +7192,13 @@
               "supports_tool_calling": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-6-sol",
-                "updated_at": "2026-12-21",
-                "note": "Tool calling requires Responses; Chat Completions supports requests without tools."
+                "updated_at": "2026-12-23",
+                "note": "Chat Completions supports function calling only with reasoning_effort=none. Use the Responses API for function calling with reasoning."
               },
               "thinking_control": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-6-sol",
-                "updated_at": "2026-12-21"
+                "updated_at": "2026-12-23"
               },
               "pricing": {
                 "source": "documentation",
@@ -7230,7 +7230,7 @@
     },
     "openai-response": {
       "path": "providers/openai-response.json",
-      "sha256": "8ef3242b42cebe3fb484886f3d497f9c29e438a33b4b54cf538d2c4332c48160",
+      "sha256": "d11808938442d6907e0e0b5fbb9d8f84f8c3b2adbbebc76caeb7aa86670a1c83",
       "api_urls": [
         "https://api.openai.com/v1"
       ],
@@ -7582,10 +7582,8 @@
             "availability_status": "unverified",
             "released_at": "2026-10-26",
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
             "max_input_length": 1050000,
             "max_output_length": 128000,
-            "input_token_limit": 922000,
             "supports_image": true,
             "supports_audio": false,
             "supports_video": false,
@@ -7628,7 +7626,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
-                "updated_at": "2026-12-21"
+                "updated_at": "2026-12-23",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6.1-terra."
               },
               "supports_image": {
                 "source": "documentation",
@@ -8928,10 +8928,8 @@
             "availability_status": "unverified",
             "released_at": "2026-09-22",
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
             "max_input_length": 1050000,
             "max_output_length": 128000,
-            "input_token_limit": 922000,
             "supports_image": true,
             "supports_audio": false,
             "supports_video": false,
@@ -8948,7 +8946,7 @@
                 "xhigh",
                 "max"
               ],
-              "supports_off": false,
+              "supports_off": true,
               "wire": "native"
             },
             "pricing": {
@@ -8974,7 +8972,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-6-sol",
-                "updated_at": "2026-12-21"
+                "updated_at": "2026-12-23",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6-sol."
               },
               "supports_image": {
                 "source": "documentation",
@@ -8999,7 +8999,7 @@
               "thinking_control": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-6-sol",
-                "updated_at": "2026-12-21"
+                "updated_at": "2026-12-23"
               },
               "pricing": {
                 "source": "documentation",

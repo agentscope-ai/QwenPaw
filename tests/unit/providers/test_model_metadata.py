@@ -662,6 +662,32 @@ def test_minimax_output_limit_references():
             assert origin[f"reference"] == url
 
 
+def test_openai_undeclared_input_limits():
+    """Context minus max output is not a documented input limit."""
+    keys = (f"openai", f"openai-response")
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        keys,
+    )
+    for key in keys:
+        models = {m.id: m for m in catalog.providers[key].models}
+        for model_id in (
+            f"gpt-6-sol",
+            f"gpt-6.1-terra",
+            f"gpt-6.1-terra-healthcare",
+            f"gpt-6.1-sol-healthcare",
+            f"gpt-6-astra-healthcare",
+            f"gpt-6-luna-healthcare",
+        ):
+            model = models[model_id]
+            assert model.input_token_limit is None
+            assert model.input_token_limit_source == f"unknown"
+            origin = model.capability_provenance[f"input_token_limit"]
+            assert origin[f"source"] == f"documentation"
+            assert origin[f"status"] == f"unknown"
+        assert models[f"gpt-6.2-sol"].input_token_limit == 922_000
+
+
 def _capability_snapshot(model: ModelInfo) -> tuple:
     """Capture resolved limits and modality/tool flags for diff checks."""
     return (
@@ -716,6 +742,8 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         (f"dashscope", f"vanchin/deepseek-v4.1-flash-1214"),
         (f"dashscope", f"stepfun/step-5"),
         (f"dashscope", f"antdigital/ling-3.2-air"),
+        (f"openai", f"gpt-6-sol"),
+        (f"openai-response", f"gpt-6-sol"),
         (f"openai", f"gpt-6.3-astra-healthcare"),
         (f"openai-response", f"gpt-6.3-astra-healthcare"),
         (f"volcengine-cn-codingplan", f"glm-5.3"),
@@ -788,6 +816,10 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         assert snapshot[5] is True
     assert before[(f"openai", f"gpt-6.3-astra-healthcare")][7] is False
     assert before[(f"openai-response", f"gpt-6.3-astra-healthcare")][7] is True
+    for key in (f"openai", f"openai-response"):
+        snapshot = before[(key, f"gpt-6-sol")]
+        assert snapshot[:4] == (1_050_000, None, 1_050_000, 128_000)
+        assert snapshot[7] is (key == f"openai-response")
     for key in (f"minimax", f"minimax-cn"):
         assert before[(key, f"MiniMax-M3")][3] == 524_288
     for key in (f"zhipu-cn", f"zhipu-intl"):
@@ -916,6 +948,7 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         },
         f"openai": {
             f"models": {
+                f"gpt-6-sol": corrupt_row_with_input,
                 f"gpt-6.3-astra-healthcare": {
                     f"tool_call": True,
                     f"modalities": {f"input": [f"text"]},
