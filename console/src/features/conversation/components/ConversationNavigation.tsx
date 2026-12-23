@@ -1,7 +1,9 @@
-import { List } from "lucide-react";
+import { createPortal } from "react-dom";
+import { ArrowUp, ArrowDown, List } from "lucide-react";
 import styles from "./ConversationNavigation.module.less";
 import { Button } from "antd";
 import {
+  type RefObject,
   useEffect,
   useId,
   useLayoutEffect,
@@ -22,9 +24,12 @@ import {
 } from "../transport/history";
 
 interface Props {
+  incomplete?: boolean;
+  menuSlot?: HTMLElement | null;
+  moreTrigger?: RefObject<HTMLButtonElement | null>;
   scope: ConversationRef;
   source?: UserMessageIndexSource;
-  onNavigate(item: NavigationItem): Promise<boolean>;
+  onNavigate(item: NavigationItem & { nearby?: boolean }): Promise<boolean>;
   onCancel(): void;
   activeMessageId?: string;
   interactionVersion?: number;
@@ -39,6 +44,9 @@ function Directory({
   onCancel,
   activeMessageId,
   interactionVersion = 0,
+  incomplete,
+  menuSlot,
+  moreTrigger,
   records = emptyRecords,
   activeRowKey,
 }: Props & { index: ReturnType<typeof createUserMessageIndex> }) {
@@ -82,25 +90,36 @@ function Directory({
       )
         setOpen(false);
     };
+    const dismissHover = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !navigation.current?.contains(document.activeElement)
+      )
+        setOpen(false);
+    };
+    document.addEventListener("keydown", dismissHover);
     document.addEventListener("pointerdown", outside);
     document.addEventListener("focusin", outside);
     return () => {
+      document.removeEventListener("keydown", dismissHover);
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("focusin", outside);
     };
   }, [open]);
-  const [active, setActive] = useState<string>();
-  const [pending, setPending] = useState(false);
+  const [selectedKey, setSelectedKey] = useState<string>();
+  const [pendingKey, setPending] = useState<string>();
+  const pending = pendingKey !== undefined;
   const [missing, setMissing] = useState(false);
   const intent = useRef(0);
   const cancelRef = useRef(onCancel);
   cancelRef.current = onCancel;
   useLayoutEffect(() => {
-    setActive(activeMessageId);
-  }, [activeMessageId]);
+    setSelectedKey(undefined);
+  }, [activeMessageId, activeRowKey, interactionVersion]);
   useLayoutEffect(() => {
     intent.current += 1;
-    setPending(false);
+    setPending(undefined);
     setMissing(false);
   }, [interactionVersion]);
   useEffect(
@@ -111,52 +130,72 @@ function Directory({
     [index],
   );
   const items = projectNavigationItems(snapshot.page?.items ?? [], records);
-  const isActive = (item: NavigationItem) =>
-    activeRowKey
-      ? item.rowKey === activeRowKey
-      : Boolean(active && (item.messageId === active || item.key === active));
+  const selectedPosition = selectedKey
+    ? items.findIndex((item) => item.key === selectedKey)
+    : -1;
   const position =
-    active || activeRowKey ? items.findIndex(isActive) : items.length - 1;
+    selectedPosition >= 0
+      ? selectedPosition
+      : activeRowKey || activeMessageId
+      ? items.findIndex((item) =>
+          activeRowKey
+            ? item.rowKey === activeRowKey
+            : item.messageId === activeMessageId,
+        )
+      : items.length - 1;
+  const isActive = (item: NavigationItem) => items[position] === item;
   const cancel = () => {
     intent.current += 1;
     onCancel();
-    setPending(false);
+    setPending(undefined);
   };
   const select = async (item: NavigationItem) => {
     cancel();
     const openedPanel = panel.current;
     const request = intent.current;
-    setPending(true);
+    setPending(item.key);
     setMissing(false);
     try {
-      const found = await onNavigate(item);
+      const firstLoaded = items.findIndex((entry) => entry.rowKey);
+      const targetIndex = items.findIndex((entry) => entry.key === item.key);
+      const nearby =
+        targetIndex >= 0 &&
+        targetIndex < firstLoaded &&
+        items.length - targetIndex <= 5;
+      const found = await onNavigate(nearby ? { ...item, nearby } : item);
       if (request !== intent.current) return;
       setMissing(!found);
       if (!found) return;
-      setActive(item.messageId ?? item.key);
+      setSelectedKey(item.key);
       if (
         openedPanel &&
         openedPanel === panel.current &&
-        window.matchMedia?.("(max-width: 640px)").matches
+        (menuSlot ||
+          (incomplete === undefined &&
+            window.matchMedia?.("(max-width: 640px)").matches))
       ) {
         if (openedPanel.contains(document.activeElement)) {
-          trigger.current?.focus({ preventScroll: true });
+          (moreTrigger?.current ?? trigger.current)?.focus({
+            preventScroll: true,
+          });
         }
         setOpen(false);
       }
     } catch {
       if (request === intent.current) setMissing(true);
     } finally {
-      if (request === intent.current) setPending(false);
+      if (request === intent.current) setPending(undefined);
     }
   };
   const adjacent = async (direction: -1 | 1) => {
     const request = intent.current;
     const current = items[position];
     const openedPanel = panel.current;
-    if (!current || !openedPanel || snapshot.loading || pending) return;
-    if (direction < 0 && position === 0 && snapshot.page?.has_more)
-      await index.loadOlder();
+    if (!current || snapshot.loading || pending) return;
+    if (direction < 0 && position === 0) {
+      if (!snapshot.page && incomplete) await index.refresh();
+      else if (snapshot.page?.has_more) await index.loadOlder();
+    }
     if (request !== intent.current || panel.current !== openedPanel) return;
     const entries = projectNavigationItems(
       index.getSnapshot().page?.items ?? [],
@@ -174,8 +213,133 @@ function Directory({
     const next = entries[anchor + direction];
     if (next) await select(next);
   };
+  const probed = useRef(false);
+  const insufficient = items.length < 2;
+  useEffect(() => {
+    if (
+      !incomplete ||
+      !insufficient ||
+      snapshot.loading ||
+      snapshot.page ||
+      snapshot.error
+    )
+      return;
+    probed.current = true;
+    void index.refresh();
+  }, [incomplete, insufficient, index, snapshot]);
+  const floating = incomplete !== undefined && !menuSlot;
+  const restore = () =>
+    (menuSlot ? moreTrigger?.current : trigger.current)?.focus({
+      preventScroll: true,
+    });
+  const reveal = () => {
+    if (!open) {
+      setOpen(true);
+      if (!snapshot.loading && (!probed.current || snapshot.error))
+        void index.refresh();
+      probed.current = false;
+    }
+  };
+  useLayoutEffect(() => {
+    if (!open) return;
+    const current = panel.current?.querySelector<HTMLButtonElement>(
+      '[aria-current="true"]',
+    );
+    if (menuSlot) (current ?? panel.current)?.focus({ preventScroll: true });
+    current?.scrollIntoView?.({ block: "nearest" });
+  }, [open, menuSlot]);
+  if (
+    incomplete !== undefined &&
+    insufficient &&
+    !snapshot.error &&
+    !snapshot.page?.has_more &&
+    !open
+  )
+    return null;
+  const more = snapshot.page?.has_more ?? incomplete;
+  const count = `${items.length}${more ? "+" : ""}`;
+  const dates = new Map(
+    snapshot.page?.items.map((entry) => [entry.message_id, entry.created_at]),
+  );
+  const formatTime = new Intl.DateTimeFormat(undefined, {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const label = t("chat.userDirectory", "用户消息目录");
+  const control = (
+    <button
+      ref={trigger}
+      className={styles.trigger}
+      type="button"
+      onPointerEnter={(event) => {
+        if (floating && event.pointerType === "mouse") reveal();
+      }}
+      title={floating ? undefined : label}
+      aria-label={label}
+      aria-expanded={open}
+      aria-controls={open ? directoryId : undefined}
+      onClick={() => {
+        if (!floating && open) setOpen(false);
+        else reveal();
+      }}
+      onKeyDown={(event) => {
+        if (
+          floating &&
+          (event.key === "ArrowDown" ||
+            event.key === "Enter" ||
+            event.key === " ")
+        ) {
+          event.preventDefault();
+          reveal();
+          panel.current?.focus({ preventScroll: true });
+        }
+      }}
+    >
+      <List size={16} aria-hidden="true" />
+      {floating && <span aria-hidden="true">{count}</span>}
+    </button>
+  );
+  const arrow = (direction: -1 | 1) => {
+    const up = direction === -1;
+    const title = up
+      ? t("chat.previousUser", "上一条用户消息")
+      : t("chat.nextUser", "下一条用户消息");
+    const Icon = up ? ArrowUp : ArrowDown;
+    return (
+      <button
+        className={styles.arrow}
+        type="button"
+        aria-label={title}
+        title={title}
+        aria-disabled={pending || snapshot.loading || undefined}
+        disabled={
+          position < 0 ||
+          (up ? position === 0 && !more : position >= items.length - 1)
+        }
+        onClick={() => void adjacent(direction)}
+      >
+        <Icon size={16} aria-hidden="true" />
+      </button>
+    );
+  };
+  const previous = arrow(-1),
+    next = arrow(1);
   return (
     <nav
+      data-compact={Boolean(menuSlot)}
+      onPointerLeave={() => {
+        if (floating && !navigation.current?.contains(document.activeElement))
+          setOpen(false);
+      }}
+      onFocus={(event) => {
+        if (floating && event.target === trigger.current && !open) reveal();
+      }}
+      onPointerDown={(event) => event.stopPropagation()}
+      onWheel={(event) => event.stopPropagation()}
+      onTouchStart={(event) => event.stopPropagation()}
       ref={navigation}
       className={styles.navigation}
       aria-label={t("chat.userNavigation", "用户消息导航")}
@@ -183,65 +347,68 @@ function Directory({
         if (open && event.key === "Escape") {
           event.stopPropagation();
           setOpen(false);
-          trigger.current?.focus();
+          restore();
         }
       }}
     >
-      <Button
-        autoInsertSpace={false}
-        ref={trigger}
-        type="text"
-        icon={<List size={18} aria-hidden="true" />}
-        title={t("chat.userDirectory", "用户消息目录")}
-        aria-label={t("chat.userDirectory", "用户消息目录")}
-        aria-controls={open ? directoryId : undefined}
-        htmlType="button"
-        aria-expanded={open}
-        onClick={() => {
-          setOpen(!open);
-          if (!open) void index.refresh();
-        }}
-      />
+      {floating ? (
+        <div className={styles.stack}>
+          {previous}
+          {control}
+          {next}
+        </div>
+      ) : menuSlot ? (
+        createPortal(control, menuSlot)
+      ) : (
+        control
+      )}
       {open && (
-        <div ref={panel} id={directoryId} className={styles.panel}>
-          {(items.length > 1 ||
-            (items.length === 1 && snapshot.page?.has_more)) && (
-            <div className={styles.adjacent}>
-              <Button
-                autoInsertSpace={false}
-                htmlType="button"
-                aria-disabled={pending || snapshot.loading || undefined}
-                disabled={
-                  position < 0 || (position === 0 && !snapshot.page?.has_more)
-                }
-                onClick={() => void adjacent(-1)}
-              >
-                {t("chat.previousUser", "上一条用户消息")}
-              </Button>
-              <Button
-                autoInsertSpace={false}
-                htmlType="button"
-                aria-disabled={pending || snapshot.loading || undefined}
-                disabled={position < 0 || position >= items.length - 1}
-                onClick={() => void adjacent(1)}
-              >
-                {t("chat.nextUser", "下一条用户消息")}
-              </Button>
-            </div>
-          )}
+        <div
+          tabIndex={-1}
+          ref={panel}
+          id={directoryId}
+          className={styles.panel}
+        >
+          <div className={styles.adjacent}>
+            <strong>
+              {label} ({count})
+            </strong>
+            {!floating &&
+              (items.length > 1 || (items.length === 1 && more)) && (
+                <>
+                  {previous}
+                  {next}
+                </>
+              )}
+          </div>
           <ol>
-            {items.map((item) => (
-              <li key={item.key}>
-                <Button
-                  autoInsertSpace={false}
-                  htmlType="button"
-                  aria-current={isActive(item) ? "true" : undefined}
-                  onClick={() => void select(item)}
-                >
-                  {item.preview || t("chat.emptyUserPreview", "无文本预览")}
-                </Button>
-              </li>
-            ))}
+            {items.map((item) => {
+              const value = dates.get(item.messageId ?? "");
+              const date = value ? new Date(value) : null;
+              const preview =
+                item.preview || t("chat.emptyUserPreview", "无文本预览");
+              return (
+                <li key={item.key}>
+                  <Button
+                    autoInsertSpace={false}
+                    htmlType="button"
+                    type="text"
+                    aria-current={isActive(item) ? "true" : undefined}
+                    aria-busy={pendingKey === item.key || undefined}
+                    onClick={() => void select(item)}
+                  >
+                    <span className={styles.preview} title={preview}>
+                      {preview}
+                    </span>
+                    {date && Number.isFinite(date.getTime()) && (
+                      <time dateTime={value} aria-hidden="true">
+                        {formatTime.format(date)}
+                      </time>
+                    )}
+                  </Button>
+                </li>
+              );
+            })}
           </ol>
           {snapshot.page?.has_more && (
             <Button

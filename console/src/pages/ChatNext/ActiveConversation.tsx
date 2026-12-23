@@ -35,10 +35,15 @@ import { SettingsFeedback } from "../../features/conversation/components/compose
 import { ConversationLoop } from "../../features/conversation/components/composer/ConversationLoop";
 import {
   ConversationViewport,
+  HistoryButton,
   type TimelineHandle,
 } from "../../features/conversation/components/ConversationViewport";
 import { ConversationErrorNotice } from "../../features/conversation/components/ConversationErrorNotice";
 import { ConversationNavigation } from "../../features/conversation/components/ConversationNavigation";
+import {
+  navigationRowKey,
+  type NavigationItem,
+} from "../../features/conversation/domain/navigation";
 import { conversationActivity } from "../../features/conversation-host/activityGate";
 import { useFileTrigger } from "../../features/conversation/hooks/useFileTrigger";
 import { lazyWithRetry } from "../../utils/lazyWithRetry";
@@ -188,7 +193,22 @@ export default function ActiveConversation({
     [versionSlot],
   );
   const [toolsOpen, setToolsOpen] = useState(false);
-  useEffect(() => {
+  const header = useRef<HTMLElement>(null);
+  const [directorySlot, setDirectorySlot] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const [taskSlot, setTaskSlot] = useState<HTMLDivElement | null>(null);
+  const [inlineTools, setInlineTools] = useState(false);
+  useLayoutEffect(() => {
+    const node = header.current;
+    if (!node) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setInlineTools(entry.contentRect.width >= 560);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
     if (!toolsOpen) return;
     // The version switch is portaled from the host. Listen on the DOM parent
     // so it shares the same dismissal and keyboard behavior as local buttons.
@@ -215,22 +235,19 @@ export default function ActiveConversation({
       )
         setToolsOpen(false);
     };
-    const resize = () => {
-      if (!toolsTrigger.current?.getClientRects().length) setToolsOpen(false);
-    };
+
     root?.addEventListener("keydown", escape);
     root?.addEventListener("click", select);
     document.addEventListener("pointerdown", dismiss);
     document.addEventListener("focusin", dismiss);
-    window.addEventListener("resize", resize);
+
     return () => {
       root?.removeEventListener("keydown", escape);
       root?.removeEventListener("click", select);
       document.removeEventListener("pointerdown", dismiss);
       document.removeEventListener("focusin", dismiss);
-      window.removeEventListener("resize", resize);
     };
-  }, [toolsOpen]);
+  }, [toolsOpen, inlineTools]);
   const terminal = useTerminalEnabled();
   const timeline = useRef<TimelineHandle>(null);
   const quoteContainer = useRef<HTMLDivElement>(null);
@@ -242,6 +259,7 @@ export default function ActiveConversation({
   const [activeUserKey, setActiveUserKey] = useState<string>();
   const [interactionVersion, setInteractionVersion] = useState(0);
   const [locateKey, setLocateKey] = useState<{ key: string }>();
+  const pendingTarget = useRef<NavigationItem>();
   useLayoutEffect(() => {
     if (locateKey) timeline.current?.locate(locateKey.key);
   }, [locateKey]);
@@ -664,6 +682,13 @@ export default function ActiveConversation({
     t,
   ]);
   const snapshot = state.conversation;
+  const navigationRecords = state.conversation?.navigationRecords;
+  useLayoutEffect(() => {
+    // The history store can commit before the async seek returns its key.
+    if (!pendingTarget.current || !navigationRecords) return;
+    const key = navigationRowKey(pendingTarget.current, navigationRecords);
+    if (key) timeline.current?.locate(key);
+  }, [navigationRecords]);
   const activeUserId = snapshot?.records.find(
     (record) => record.key === activeUserKey,
   )?.message.id;
@@ -813,6 +838,95 @@ export default function ActiveConversation({
   };
   const showWelcome = canShowWelcome();
   const submitDisabled = settingsBusy || state.inputBlocked;
+  const shortcuts = (
+    <>
+      <Button
+        type="text"
+        className={styles.headerTool}
+        aria-label={t("terminal.title", "终端")}
+        icon={<SquareTerminal size={16} aria-hidden="true" />}
+        autoInsertSpace={false}
+        htmlType="button"
+        disabled={!terminal.enabled}
+        aria-expanded={terminal.enabled && terminalOpen}
+        title={
+          terminal.enabled
+            ? t("terminal.title", "终端")
+            : t(
+                terminal.reason === "dependency_missing"
+                  ? "terminal.dependencyMissing"
+                  : terminal.reason
+                  ? "terminal.unavailable"
+                  : "terminal.authRequired",
+              )
+        }
+        onClick={() => setTerminalOpen(!terminalOpen)}
+      />
+      <Button
+        type="text"
+        className={styles.headerTool}
+        aria-label={t("files.workspace", "文件工作区")}
+        icon={<FolderOpen size={16} aria-hidden="true" />}
+        title={t("files.workspace", "文件工作区")}
+        autoInsertSpace={false}
+        htmlType="button"
+        aria-expanded={Boolean(workspaceTrigger)}
+        onClick={(event) =>
+          setWorkspaceTrigger(
+            workspaceTrigger
+              ? undefined
+              : !inlineTools && toolsTrigger.current
+              ? toolsTrigger.current
+              : event.currentTarget,
+          )
+        }
+      />
+    </>
+  );
+  const more = (
+    <div className={styles.toolsRoot} ref={toolsRoot}>
+      <Button
+        ref={toolsTrigger}
+        type="text"
+        htmlType="button"
+        className={styles.toolsTrigger}
+        icon={<Ellipsis size={18} aria-hidden="true" />}
+        aria-label={t("chat.conversationTools")}
+        title={t("chat.conversationTools")}
+        aria-expanded={toolsOpen}
+        aria-controls={toolsId}
+        onClick={() => setToolsOpen(!toolsOpen)}
+      />
+      <div
+        className={styles.headerTools}
+        id={toolsId}
+        data-open={toolsOpen}
+        role="group"
+        aria-label={t("chat.conversationTools")}
+      >
+        {!inlineTools && shortcuts}
+        {!inlineTools && (
+          <div className={styles.taskSlot} ref={setDirectorySlot} />
+        )}
+        <div ref={setTaskSlot} className={styles.taskSlot} />
+        {snapshot && (
+          <Button
+            type="text"
+            className={styles.headerTool}
+            aria-label={t("common.refresh", "刷新")}
+            icon={<RefreshCw size={17} aria-hidden="true" />}
+            title={t("common.refresh", "刷新")}
+            autoInsertSpace={false}
+            htmlType="button"
+            onClick={() => void activation.refresh()}
+          />
+        )}
+        {versionSlot && (
+          <div ref={bindVersionSlot} className={styles.versionSlot} />
+        )}
+      </div>
+    </div>
+  );
   return (
     <TerminalDock
       scope={{
@@ -863,125 +977,24 @@ export default function ActiveConversation({
               onClose={() => setPreview(undefined)}
             />
           )}
-          <header>
-            <ConversationPluginHeader
-              title={title ?? t("chat.newChat", "新对话")}
-            />
+          <header ref={header}>
+            <div className={styles.identity}>
+              <ConversationPluginHeader
+                title={title ?? t("chat.newChat", "新对话")}
+              />
+            </div>
             <ConversationPluginNodes field="header.rightHeader" />
-            {/* Keep the directory next to the fixed tools as task counts change. */}
             {snapshot?.history.phase === "ready" && state.backgroundTasks && (
               <Suspense fallback={null}>
-                <ConversationBackgroundTasks owner={state.backgroundTasks} />
+                <ConversationBackgroundTasks
+                  owner={state.backgroundTasks}
+                  menuSlot={taskSlot}
+                  moreTrigger={toolsTrigger}
+                />
               </Suspense>
             )}
-            {state.session && (
-              <ConversationNavigation
-                scope={state.session}
-                records={snapshot?.navigationRecords}
-                activeRowKey={activeUserKey}
-                activeMessageId={
-                  typeof activeUserId === "string" ? activeUserId : undefined
-                }
-                interactionVersion={interactionVersion}
-                onCancel={activation.cancelNavigation}
-                onNavigate={async (item) => {
-                  if (item.rowKey && timeline.current?.locate(item.rowKey))
-                    return true;
-                  const key =
-                    item.messageId && item.anchor
-                      ? await activation.seek({
-                          message_id: item.messageId,
-                          client_message_id: item.clientMessageId,
-                          anchor: item.anchor,
-                          preview: item.preview,
-                          created_at: "",
-                        })
-                      : await activation.locateLatest(item);
-                  if (!key) return false;
-                  setLocateKey({ key });
-                  return true;
-                }}
-              />
-            )}
-
-            <div className={styles.toolsRoot} ref={toolsRoot}>
-              <Button
-                ref={toolsTrigger}
-                type="text"
-                htmlType="button"
-                className={styles.toolsTrigger}
-                icon={<Ellipsis size={18} aria-hidden="true" />}
-                aria-label={t("chat.conversationTools")}
-                title={t("chat.conversationTools")}
-                aria-expanded={toolsOpen}
-                aria-controls={toolsId}
-                onClick={() => setToolsOpen(!toolsOpen)}
-              />
-              <div
-                className={styles.headerTools}
-                id={toolsId}
-                data-open={toolsOpen}
-                role="group"
-                aria-label={t("chat.conversationTools")}
-              >
-                <Button
-                  type="text"
-                  className={styles.headerTool}
-                  aria-label={t("files.workspace", "文件工作区")}
-                  icon={<FolderOpen size={17} aria-hidden="true" />}
-                  title={t("files.workspace", "文件工作区")}
-                  autoInsertSpace={false}
-                  htmlType="button"
-                  aria-expanded={Boolean(workspaceTrigger)}
-                  onClick={(event) =>
-                    setWorkspaceTrigger(
-                      workspaceTrigger
-                        ? undefined
-                        : toolsTrigger.current?.getClientRects().length
-                        ? toolsTrigger.current
-                        : event.currentTarget,
-                    )
-                  }
-                />
-                <Button
-                  type="text"
-                  className={styles.headerTool}
-                  aria-label={t("terminal.title", "终端")}
-                  icon={<SquareTerminal size={17} aria-hidden="true" />}
-                  autoInsertSpace={false}
-                  htmlType="button"
-                  disabled={!terminal.enabled}
-                  aria-expanded={terminal.enabled && terminalOpen}
-                  title={
-                    terminal.enabled
-                      ? t("terminal.title", "终端")
-                      : t(
-                          terminal.reason === "dependency_missing"
-                            ? "terminal.dependencyMissing"
-                            : terminal.reason
-                            ? "terminal.unavailable"
-                            : "terminal.authRequired",
-                        )
-                  }
-                  onClick={() => setTerminalOpen(!terminalOpen)}
-                />
-                {snapshot && (
-                  <Button
-                    type="text"
-                    className={styles.headerTool}
-                    aria-label={t("common.refresh", "刷新")}
-                    icon={<RefreshCw size={17} aria-hidden="true" />}
-                    title={t("common.refresh", "刷新")}
-                    autoInsertSpace={false}
-                    htmlType="button"
-                    onClick={() => void activation.refresh()}
-                  />
-                )}
-                {versionSlot && (
-                  <div ref={bindVersionSlot} className={styles.versionSlot} />
-                )}
-              </div>
-            </div>
+            {inlineTools && <div className={styles.shortcuts}>{shortcuts}</div>}
+            {more}
           </header>
           {snapshot?.rateLimit &&
             state.session &&
@@ -1077,16 +1090,85 @@ export default function ActiveConversation({
             </div>
           )}
           <ConversationViewport
+            directory={
+              state.session &&
+              snapshot &&
+              (snapshot.records.length > 0 ||
+                snapshot.history.page?.has_more ||
+                snapshot.history.hasNewer) && (
+                <ConversationNavigation
+                  menuSlot={inlineTools ? null : directorySlot}
+                  moreTrigger={toolsTrigger}
+                  incomplete={Boolean(
+                    snapshot.history.page?.has_more ||
+                      snapshot.history.hasNewer,
+                  )}
+                  scope={state.session}
+                  records={snapshot?.navigationRecords}
+                  activeRowKey={activeUserKey}
+                  activeMessageId={
+                    typeof activeUserId === "string" ? activeUserId : undefined
+                  }
+                  interactionVersion={interactionVersion}
+                  onCancel={() => {
+                    pendingTarget.current = undefined;
+                    activation.cancelNavigation();
+                  }}
+                  onNavigate={async (item) => {
+                    activation.cancelNavigation(true);
+                    setLocateKey(undefined);
+                    if (item.rowKey && timeline.current?.locate(item.rowKey)) {
+                      setLocateKey({ key: item.rowKey });
+                      return true;
+                    }
+                    pendingTarget.current = item;
+                    const key =
+                      item.messageId && item.anchor
+                        ? await activation.seek(
+                            {
+                              message_id: item.messageId,
+                              client_message_id: item.clientMessageId,
+                              anchor: item.anchor,
+                              preview: item.preview,
+                              created_at: "",
+                            },
+                            item.nearby,
+                          )
+                        : await activation.locateLatest(item);
+                    if (pendingTarget.current !== item) return false;
+                    pendingTarget.current = undefined;
+                    if (!key) return false;
+                    setLocateKey({ key });
+                    return true;
+                  }}
+                />
+              )
+            }
+            fillTarget={locateKey?.key}
+            onOlder={
+              snapshot?.history.phase === "ready" &&
+              snapshot.history.page?.has_more
+                ? activation.loadOlder
+                : undefined
+            }
+            onNewer={
+              snapshot?.history.phase === "ready" &&
+              snapshot.history.canLoadNewer
+                ? activation.loadNewer
+                : undefined
+            }
             ref={timeline}
             welcome={showWelcome}
             onActiveUser={setActiveUserKey}
             onInteraction={() => {
+              pendingTarget.current = undefined;
               activation.cancelNavigation();
               setLocateKey(undefined);
               setInteractionVersion((version) => version + 1);
             }}
             className={styles.messages}
             loading={snapshot?.history.phase === "loading"}
+            history={snapshot?.history}
             onLatest={
               snapshot?.history.hasNewer ? activation.refresh : undefined
             }
@@ -1104,14 +1186,11 @@ export default function ActiveConversation({
               <ExecutionNotices payload={snapshot?.response} />
             )}
             {snapshot?.history.page?.has_more && (
-              <Button
-                autoInsertSpace={false}
-                htmlType="button"
-                disabled={snapshot.history.phase === "loading"}
+              <HistoryButton
+                direction="older"
+                history={snapshot.history}
                 onClick={() => void activation.loadOlder()}
-              >
-                {t("chat.loadMore", "加载更早消息")}
-              </Button>
+              />
             )}
             <ToolCallControlContext.Provider value={toolCardOwner ?? null}>
               <ConversationTimeline
@@ -1134,14 +1213,11 @@ export default function ActiveConversation({
               />
             </ToolCallControlContext.Provider>
             {snapshot?.history.canLoadNewer && (
-              <Button
-                autoInsertSpace={false}
-                htmlType="button"
-                disabled={snapshot.history.phase === "loading"}
+              <HistoryButton
+                direction="newer"
+                history={snapshot.history}
                 onClick={() => void activation.loadNewer()}
-              >
-                {t("chat.loadNewer", "加载较新消息")}
-              </Button>
+              />
             )}
             {snapshot && !snapshot.history.hasNewer && (
               <SteerReceipts

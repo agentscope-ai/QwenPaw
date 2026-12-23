@@ -997,6 +997,11 @@ describe("independent next chat page", () => {
       async (_scope: unknown, _signal: AbortSignal, before?: string) => ({
         messages: [
           {
+            id: `question-${before ?? "latest"}`,
+            role: "user",
+            content: "Earlier question",
+          },
+          {
             id: before ?? "latest",
             role: "assistant",
             content: `History ${before ?? "latest"}`,
@@ -1026,6 +1031,9 @@ describe("independent next chat page", () => {
       );
       const failure = await screen.findByText(i18n.t("chat.historyLoadFailed"));
       expect(within(failure).queryByRole("button")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: i18n.t("chat.loadMore") }),
+      ).toHaveTextContent(i18n.t("common.retry"));
       expect(screen.getByText("History latest")).toBeVisible();
       for (let i = 1; i <= 3; i++) {
         fireEvent.click(
@@ -1084,7 +1092,11 @@ describe("independent next chat page", () => {
                   content: "Located historical question",
                 },
               ]
-            : [{ id: "latest", role: "assistant", content: "Latest answer" }],
+            : [
+                { id: "one", role: "user", content: "One" },
+                { id: "two", role: "user", content: "Two" },
+                { id: "latest", role: "assistant", content: "Latest answer" },
+              ],
         has_more: false,
       }),
     );
@@ -1113,6 +1125,7 @@ describe("independent next chat page", () => {
         expect.objectContaining({ agentId: "A", chatId: "chat" }),
         expect.any(AbortSignal),
         "target-anchor",
+        true,
       );
       expect(index).toHaveBeenCalledWith(
         "chat",
@@ -1132,7 +1145,10 @@ describe("independent next chat page", () => {
             resolveLate = resolve;
           }),
       );
-      fireEvent.click(screen.getByText("Locate this question"));
+      fireEvent.click(
+        screen.getByRole("button", { name: i18n.t("chat.userDirectory") }),
+      );
+      fireEvent.click(await screen.findByText("Locate this question"));
       await waitFor(() => expect(readPage).toHaveBeenCalledTimes(4));
       fireEvent.wheel(
         screen.getByRole("region", { name: i18n.t("chat.messages") }),

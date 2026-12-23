@@ -28,9 +28,8 @@
     position: relative;
     gap: 3px;
     align-items: center;
-    flex-wrap: wrap;
-    padding-block: 4px 8px;
-    border-bottom: 1px solid var(--app-border-subtle);
+    min-height: 52px;
+    flex-shrink: 0;
     // Plugins can contribute a direct action with an unbroken workspace name.
     > :where(button, a) {
       max-width: 100%;
@@ -61,8 +60,8 @@
     }
   }
   > header h1 {
-    flex: 1;
-    min-width: 68px;
+    min-width: 0;
+    font-weight: 600;
     overflow-wrap: anywhere;
     &[title] {
       overflow: hidden;
@@ -80,6 +79,10 @@
   }
 }
 .messages {
+  &:has(> nav[data-compact="false"]) {
+    --directory-width: 44px;
+    padding-inline-end: var(--directory-width);
+  }
   flex: 1;
   min-height: 0;
 }
@@ -166,35 +169,58 @@
   }
 }
 
+.identity,
 .toolsRoot,
-.headerTools {
+.shortcuts {
   display: flex;
   align-items: center;
-  gap: inherit;
+  gap: 4px;
+}
+.identity {
+  flex: 1;
+  min-width: 0;
+}
+.toolsRoot,
+.shortcuts {
+  flex: none;
 }
 .page > header .toolsTrigger {
-  display: none;
-}
-// Separate conversation navigation from workspace and version actions.
-@container chat-header (width >= 560px) {
-  .toolsRoot:not(:nth-child(2)) {
-    margin-inline-start: var(--app-space-2);
+  color: var(--app-text-secondary);
+  border-radius: 8px;
+  &[aria-expanded="true"] {
+    background: var(--app-selected-bg);
   }
 }
-@container chat-header (max-width: 420px) {
-  .page > header .toolsTrigger {
-    display: inline-flex;
-    color: var(--app-text-secondary);
-    &[aria-expanded="true"] {
-      background: var(--app-selected-bg);
-      color: var(--app-accent);
-    }
+.shortcuts {
+  gap: 8px;
+  margin-inline-start: 8px;
+}
+.page > header .shortcuts .headerTool {
+  width: auto;
+  min-width: 32px;
+  height: 32px;
+  padding-inline: 7px;
+  gap: 6px;
+  border: 1px solid var(--app-border-subtle);
+  border-radius: 8px;
+  font-size: var(--app-font-secondary);
+}
+@container chat-header (width >= 900px) {
+  .shortcuts .headerTool::after {
+    content: attr(aria-label);
+  }
+}
+.toolsRoot {
+  .taskSlot:empty {
+    display: none;
   }
   .headerTools {
-    display: none;
-    &[data-open="true"] {
-      display: flex;
+    @container chat-header (width >= 0px) {
+      &[data-open="false"] {
+        display: none;
+      }
     }
+    display: flex;
     position: absolute;
     inset-inline-end: 0;
     inset-block-start: calc(100% + var(--app-space-1));
@@ -212,6 +238,21 @@
     box-shadow: var(--app-shadow-md);
     .versionSlot:empty {
       display: none;
+    }
+    .taskSlot button[aria-label] {
+      display: flex;
+      align-items: center;
+      background: transparent;
+      border: none;
+      font: inherit;
+      cursor: pointer;
+      border-radius: var(--app-radius);
+      &::after {
+        content: attr(title);
+      }
+      &:hover {
+        background: var(--app-fill-subtle);
+      }
     }
     button[aria-label] {
       width: 100%;
@@ -232,6 +273,40 @@
   }
 }
 
+.page > header {
+  .toolsTrigger,
+  > section > button,
+  .shortcuts > button,
+  .headerTools button[aria-label] {
+    > span:has(> svg) {
+      display: inline-flex;
+      align-items: center;
+      line-height: 1;
+    }
+    > svg,
+    > span > svg {
+      display: block;
+      width: 16px;
+      height: 16px;
+      flex: none;
+    }
+  }
+  .toolsTrigger,
+  > section > button {
+    width: auto;
+    min-width: 32px;
+    min-height: 32px;
+    height: 32px;
+    padding: 0 7px;
+  }
+}
+@container chat-header (width < 560px) {
+  .page > header .toolsTrigger,
+  .page > header > section > button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
 .versionSlot {
   display: flex;
   align-items: center;

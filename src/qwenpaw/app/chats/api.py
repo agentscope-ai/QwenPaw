@@ -2144,6 +2144,7 @@ async def get_chat_messages(
     ),
     mgr: ChatManager = Depends(get_chat_manager),
     workspace=Depends(get_workspace),
+    navigation: bool = False,
 ) -> ChatMessagePage:
     """Return one byte-bounded page of durable chat messages."""
     chat = await mgr.get_chat(chat_id)
@@ -2172,6 +2173,9 @@ async def get_chat_messages(
             before_message_id=before_message_id,
             limit=limit,
             max_bytes=max_bytes,
+            # Batch fragmented turns on explicit seeks only. The byte
+            # budget and snapshot cursor still bound the response.
+            max_content_blocks=256 if navigation and before else 40,
         )
     except TranscriptPageBudgetError as exc:
         raise HTTPException(

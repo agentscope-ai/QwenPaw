@@ -355,7 +355,8 @@ export function createConversationActivation(
     retryAttachment: attachments.retry,
     loadOlder: () => runtime?.read.loadOlder(),
     loadNewer: () => runtime?.read.loadNewer(),
-    seek: (item: ChatUserMessage) => runtime?.read.seek(item),
+    seek: (item: ChatUserMessage, nearby = false) =>
+      runtime?.read.seek(item, nearby),
     async locateLatest(item: NavigationItem) {
       const current = runtime;
       if (
@@ -367,7 +368,8 @@ export function createConversationActivation(
         return;
       return navigationRowKey(item, current.read.getSnapshot().records);
     },
-    cancelNavigation: () => runtime?.read.cancelNavigation(),
+    cancelNavigation: (includePaging = false) =>
+      runtime?.read.cancelNavigation(includePaging),
     async refresh() {
       const current = runtime;
       if (!current || disposed) return false;

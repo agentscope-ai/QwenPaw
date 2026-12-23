@@ -101,11 +101,11 @@ export function createReadingPosition(
       if (capture().bottom)
         return users[users.length - 1]?.dataset.conversationUser;
       const top = viewport.getBoundingClientRect().top;
-      return (
-        [...users]
-          .reverse()
-          .find((row) => row.getBoundingClientRect().top <= top) ?? users[0]
-      )?.dataset.conversationUser;
+      // scrollTop can round down while row coordinates stay fractional.
+      const current = [...users]
+        .reverse()
+        .find((row) => row.getBoundingClientRect().top < top + 1);
+      return (current ?? users[0])?.dataset.conversationUser;
     },
     capture,
     restore,

@@ -197,6 +197,7 @@ export const chatApi = {
       agentId?: string;
       after_message_id?: string;
       before_message_id?: string;
+      navigation?: boolean;
       limit?: number;
       signal?: AbortSignal;
       include_app_owned?: boolean;
@@ -206,6 +207,7 @@ export const chatApi = {
     if (options?.before) searchParams.append("before", options.before);
     if (options?.before_message_id)
       searchParams.append("before_message_id", options.before_message_id);
+    if (options?.navigation) searchParams.append("navigation", "true");
     if (options?.after_message_id)
       searchParams.append("after_message_id", options.after_message_id);
     if (options?.limit !== undefined)

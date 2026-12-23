@@ -13,20 +13,35 @@ export interface UserMessageIndexSource {
 }
 
 export interface ReadOnlyHistorySource {
+  readAfter?(
+    scope: ConversationRef,
+    signal: AbortSignal,
+    id: string,
+  ): Promise<ChatMessagePage>;
   readPage(
     scope: ConversationRef,
     signal: AbortSignal,
     before?: string,
+    navigation?: boolean,
   ): Promise<ChatMessagePage>;
 }
 
 /** No send, stop, resume, or implicit migration commands are exposed. */
 export const conversationHistorySource: ReadOnlyHistorySource = {
-  readPage: (scope, signal, before) =>
+  readAfter: (scope, signal, id) =>
+    chatApi.getChatMessages(scope.chatId, {
+      agentId: scope.agentId,
+      signal,
+      after_message_id: id,
+      limit: 1,
+      include_app_owned: false,
+    }),
+  readPage: (scope, signal, before, navigation) =>
     chatApi.getChatMessages(scope.chatId, {
       agentId: scope.agentId,
       signal,
       before,
+      ...(navigation && { navigation }),
       limit: 5,
       include_app_owned: false,
     }),

@@ -1,44 +1,135 @@
 .navigation {
-  > button {
-    color: var(--app-text-secondary);
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 42px;
+  display: flex;
+  align-items: center;
+  z-index: 5;
+  pointer-events: none;
+  > * {
+    pointer-events: auto;
   }
-  flex-shrink: 0;
-  min-width: 0;
+  .stack {
+    display: flex;
+    align-items: center;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    max-height: 100%;
+  }
+  .arrow,
+  .stack button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 32px;
+    height: 32px;
+    flex: none;
+    border-radius: 50%;
+    cursor: pointer;
+    color: var(--app-text-secondary);
+    background: var(--app-surface-raised);
+    border: 1px solid var(--app-border-subtle);
+    box-shadow: var(--app-shadow-sm);
+    &:enabled:hover,
+    &[aria-expanded="true"] {
+      color: var(--app-accent);
+      background: var(--app-selected-bg);
+    }
+    &:disabled {
+      color: var(--app-text-tertiary);
+      cursor: default;
+      box-shadow: none;
+    }
+  }
+  .stack .trigger {
+    position: relative;
+    span {
+      position: absolute;
+      inset-block-start: -6px;
+      inset-inline-end: -5px;
+      padding-inline: 4px;
+      background: var(--app-accent);
+      color: var(--app-surface);
+      font-size: 11px;
+      line-height: 16px;
+      border-radius: 9px;
+    }
+  }
+  @media (max-height: 460px) {
+    .stack {
+      gap: 2px;
+      overflow: auto;
+    }
+  }
+  &[data-compact="true"] .arrow {
+    height: 44px;
+    width: 44px;
+    box-shadow: none;
+    border: none;
+  }
+  &[data-compact="true"] {
+    width: 100%;
+    align-items: flex-start;
+    .panel {
+      position: relative;
+      inset: auto;
+      width: 100%;
+      transform: none;
+      margin-inline-start: auto;
+    }
+  }
+  > button:not(.trigger),
+  > p {
+    position: absolute;
+    bottom: 0;
+    inset-inline-end: 0;
+    width: max-content;
+    max-width: 200px;
+    background: var(--app-surface-raised);
+  }
 }
 .panel {
   position: absolute;
-  inset-block-start: calc(100% + 8px);
-  inset-inline-end: 0;
-  z-index: 20;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  inset-inline-end: 100%;
+  width: 380px;
+  max-height: min(100%, 420px);
   box-sizing: border-box;
-  width: min(100%, 400px);
-  max-height: min(360px, 45vh);
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 12px;
-  border: 1px solid var(--app-border);
-  border-radius: var(--app-radius);
+  padding: 8px;
+  border-radius: 12px;
   background: var(--app-surface-raised);
   color: var(--app-text);
   box-shadow: var(--app-shadow-md);
-
-  > button {
-    margin-inline-end: 8px;
-    margin-block-end: 8px;
-  }
   .adjacent {
     display: flex;
-    gap: 8px;
-    margin-block-end: 8px;
-
-    > button {
-      flex: 1;
-      min-width: 0;
-      height: auto;
-      min-height: var(--app-control-sm);
-      padding-inline: 6px;
-      white-space: normal;
-      overflow-wrap: anywhere;
+    justify-content: flex-end;
+    gap: 4px;
+    position: sticky;
+    top: -8px;
+    z-index: 1;
+    background: var(--app-surface-raised);
+    strong {
+      margin-inline-end: auto;
+      align-self: center;
+      color: var(--app-text-secondary);
+      font-size: var(--app-font-secondary);
+      padding: 8px;
+    }
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: var(--app-hit-target);
+      min-height: var(--app-hit-target);
+      svg {
+        display: block;
+      }
     }
   }
   ol:last-child {
@@ -46,7 +137,8 @@
   }
   ol {
     margin: 0 0 8px;
-    padding-inline-start: 28px;
+    list-style: none;
+    padding: 0;
   }
   li {
     margin-block: 4px;
@@ -57,11 +149,26 @@
       min-height: var(--app-control-sm);
       text-align: start;
       justify-content: flex-start;
-      white-space: normal;
-      overflow-wrap: anywhere;
+      white-space: nowrap;
+      .preview {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      time {
+        flex: none;
+        margin-inline-start: auto;
+        color: var(--app-text-secondary);
+        font-size: var(--app-font-caption);
+      }
+    }
+    [aria-busy="true"] {
+      cursor: progress;
+      box-shadow: inset 3px 0 var(--app-accent);
+      color: var(--app-accent);
     }
     [aria-current="true"] {
-      border-color: var(--app-accent);
+      background: var(--app-selected-bg);
       color: var(--app-accent);
     }
   }

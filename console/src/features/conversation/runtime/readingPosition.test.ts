@@ -49,6 +49,10 @@ describe("conversation reading position", () => {
     try {
       viewport.scrollTop = 450;
       expect(owner.activeUser()).toBe("user-first");
+      rows[1].dataset.conversationUser = "user-middle";
+      viewport.scrollTop = 399.6;
+      expect(owner.activeUser()).toBe("user-middle");
+      rows[1].removeAttribute("data-conversation-user");
       viewport.scrollTop = 800;
       expect(owner.activeUser()).toBe("user-last");
       rows[2].remove();

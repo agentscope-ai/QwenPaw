@@ -8,12 +8,67 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "antd";
-import { ArrowDown } from "lucide-react";
+import { ArrowDown, ArrowUp, LoaderCircle, RotateCw } from "lucide-react";
+import type { HistoryWindowSnapshot } from "../runtime/historyWindow";
 import {
   createReadingPosition,
   type ReadingAnchor,
 } from "../runtime/readingPosition";
 import styles from "./ConversationViewport.module.less";
+
+export function HistoryButton({
+  direction,
+  history,
+  onClick,
+  onFocus,
+  onBlur,
+}: {
+  direction: "older" | "newer" | "latest";
+  history: Pick<HistoryWindowSnapshot, "phase" | "operation">;
+  onClick(): void;
+  onFocus?(event: React.FocusEvent<HTMLButtonElement>): void;
+  onBlur?(): void;
+}) {
+  const { t } = useTranslation();
+  const label = {
+    older: t("chat.loadMore", "加载更早消息"),
+    newer: t("chat.loadNewer", "加载较新消息"),
+    latest: t("chat.backToLatest", "回到最新消息"),
+  }[direction];
+  const disabled = history.phase === "loading";
+  const busy = disabled && history.operation === direction;
+  const failed = history.phase === "error" && history.operation === direction;
+  const Icon = busy
+    ? LoaderCircle
+    : failed
+    ? RotateCw
+    : direction === "older"
+    ? ArrowUp
+    : ArrowDown;
+  const text = busy ? t("common.loading") : failed ? t("common.retry") : label;
+  return (
+    <Button
+      className={`${styles.pill} ${styles[direction]}`}
+      type="text"
+      htmlType="button"
+      autoInsertSpace={false}
+      aria-label={label}
+      aria-description={text === label ? undefined : text}
+      aria-busy={busy || undefined}
+      aria-disabled={disabled || undefined}
+      onFocus={onFocus}
+      onBlur={onBlur}
+      onClick={() => {
+        if (!disabled) onClick();
+      }}
+    >
+      <Icon size={15} aria-hidden="true" />
+      <span className={styles.caption} data-label={label}>
+        <span>{text}</span>
+      </span>
+    </Button>
+  );
+}
 
 export interface TimelineHandle {
   captureAnchor(): ReadingAnchor | undefined;
@@ -27,9 +82,14 @@ export const ConversationViewport = forwardRef<
   TimelineHandle,
   {
     children: ReactNode;
+    directory?: ReactNode;
+    onOlder?: () => void;
+    onNewer?: () => void;
+    fillTarget?: string;
     className?: string;
     onLatest?: () => Promise<boolean>;
     loading?: boolean;
+    history?: HistoryWindowSnapshot;
     welcome?: boolean;
     onActiveUser?(key: string | undefined): void;
     onInteraction?(): void;
@@ -37,9 +97,14 @@ export const ConversationViewport = forwardRef<
 >(function ConversationViewport(
   {
     children,
+    directory,
+    onOlder,
+    onNewer,
+    fillTarget,
     className,
     onLatest,
     loading,
+    history,
     welcome = false,
     onActiveUser,
     onInteraction,
@@ -64,19 +129,43 @@ export const ConversationViewport = forwardRef<
       window.removeEventListener("blur", release);
     };
   }, [holdingLatest]);
+  const fillCount = useRef(0);
+  const target = useRef(fillTarget);
+  const lastTop = useRef(0);
+  useLayoutEffect(() => {
+    target.current = fillTarget;
+    fillCount.current = 0;
+  }, [fillTarget]);
+  useLayoutEffect(() => {
+    const node = viewport.current;
+    if (!node || !fillTarget || loading || !node.clientHeight) return;
+    const frame = requestAnimationFrame(() => {
+      if (!position.current?.locate(fillTarget)) return;
+      sync();
+      lastTop.current = node.scrollTop;
+      if (
+        onNewer &&
+        fillCount.current < 2 &&
+        node.scrollHeight - node.clientHeight - node.scrollTop < 2
+      ) {
+        fillCount.current++;
+        onNewer();
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [fillTarget, loading, onNewer]);
   const activeCallback = useRef(onActiveUser);
   activeCallback.current = onActiveUser;
   const activeKey = useRef<string>();
   const latestFocus = useRef<HTMLElement | null>(null);
   const interactions = useRef(0);
   const interact = () => {
+    target.current = undefined;
     interactions.current += 1;
     onInteraction?.();
   };
   const sync = () => {
     const scroll = viewport.current;
-    // The latest button occupies its own row. After a collapse it can be
-    // the only reason the final message still overflows the scroll area.
     const bottom = position.current?.capture().bottom ?? true;
     const fitsWithoutButton =
       scroll?.parentElement &&
@@ -120,7 +209,10 @@ export const ConversationViewport = forwardRef<
     position.current = owner;
     const resize = () => {
       if (position.current !== owner) return;
-      owner.restore();
+      // A collapsed tool group or deferred Markdown can change height
+      // after the final fill. Keep the selected row until user interaction.
+      if (!target.current || !owner.locate(target.current)) owner.restore();
+      lastTop.current = viewport.current!.scrollTop;
       sync();
     };
     const observer = new ResizeObserver(resize);
@@ -134,6 +226,9 @@ export const ConversationViewport = forwardRef<
   }, [welcome]);
   useLayoutEffect(() => {
     position.current?.restore();
+    // Restoring a prepended page can move scrollTop to the opposite edge.
+    // Its queued scroll event must not immediately undo the page change.
+    lastTop.current = viewport.current!.scrollTop;
     sync();
     // Loading newer history can remove the button before onLatest resolves.
     const button = latestFocus.current;
@@ -153,7 +248,7 @@ export const ConversationViewport = forwardRef<
       onWheel={interact}
       onTouchStart={interact}
       onPointerDown={({ target }) => {
-        // Removing the latest row moves a bottom-aligned button mid-press.
+        // Keep the pressed control mounted until pointer release.
         if (!atBottom && target instanceof Element && target.closest("button"))
           setHoldingLatest(true);
         // The browser can scroll a control into view before dispatching
@@ -170,9 +265,33 @@ export const ConversationViewport = forwardRef<
         role="region"
         tabIndex={-1}
         aria-label={t("chat.messages", "对话消息")}
-        onScroll={() => {
+        onWheel={(event) => {
+          const node = event.currentTarget;
+          if (loading || !node.clientHeight) return;
+          // Chrome can apply the wheel delta before delivering scroll.
+          // Capture that movement before a loading render restores the row.
+          if (node.scrollTop !== lastTop.current) position.current?.onScroll();
+          if (
+            event.deltaY > 0 &&
+            node.scrollHeight - node.clientHeight - node.scrollTop < 2
+          )
+            onNewer?.();
+          if (event.deltaY < 0 && node.scrollTop < 2) onOlder?.();
+        }}
+        onScroll={(event) => {
+          const node = event.currentTarget;
+          const delta = node.scrollTop - lastTop.current;
+          lastTop.current = node.scrollTop;
           position.current?.onScroll();
           sync();
+          if (!loading && !fillTarget && node.clientHeight) {
+            if (delta < 0 && node.scrollTop < 48) onOlder?.();
+            if (
+              delta > 0 &&
+              node.scrollHeight - node.clientHeight - node.scrollTop < 48
+            )
+              onNewer?.();
+          }
         }}
         onFocusCapture={({ target }) => {
           if (target.hasAttribute("data-tool-scroll"))
@@ -189,15 +308,11 @@ export const ConversationViewport = forwardRef<
       >
         <div ref={content}>{children}</div>
       </div>
+      {directory}
       {!welcome && (!atBottom || holdingLatest || onLatest) && (
-        <Button
-          className={styles.latest}
-          type="text"
-          icon={<ArrowDown size={14} aria-hidden />}
-          htmlType="button"
-          size="small"
-          autoInsertSpace={false}
-          aria-disabled={loading || undefined}
+        <HistoryButton
+          direction="latest"
+          history={history ?? { phase: loading ? "loading" : "ready" }}
           onFocus={(event) => {
             latestFocus.current = event.currentTarget;
           }}
@@ -223,9 +338,7 @@ export const ConversationViewport = forwardRef<
             position.current?.scrollToBottom();
             sync();
           }}
-        >
-          {t("chat.backToLatest", "回到最新消息")}
-        </Button>
+        />
       )}
     </div>
   );

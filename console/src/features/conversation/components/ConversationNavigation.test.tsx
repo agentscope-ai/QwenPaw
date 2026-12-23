@@ -140,6 +140,10 @@ it("follows reading-position updates without reloading the index and drops feedb
     );
     fireEvent.click(screen.getByText("Question b"));
     expect(screen.getByText(i18n.t("chat.cancelLocate"))).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Question b" })).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
     view.rerender(
       <ConversationNavigation
         {...props}
@@ -511,3 +515,98 @@ it.each(["older", "retry", "dismiss", "move"] as const)(
     }
   },
 );
+
+it("hides a single message and probes incomplete history only when needed", async () => {
+  const readPage = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue({
+      items: [
+        {
+          message_id: "older",
+          anchor: "older",
+          preview: "Older",
+          created_at: "",
+        },
+      ],
+      has_more: false,
+    });
+  const props = {
+    scope,
+    source: { readPage },
+    onNavigate: vi.fn(),
+    onCancel: vi.fn(),
+    records: readHistoryRecords(
+      scope,
+      [{ id: "new", role: "user", content: "New" }],
+      "live",
+    ),
+  };
+  const view = render(<ConversationNavigation {...props} incomplete={false} />);
+  try {
+    expect(screen.queryByRole("navigation")).toBeNull();
+    expect(readPage).not.toHaveBeenCalled();
+    view.rerender(<ConversationNavigation {...props} incomplete />);
+    const trigger = await screen.findByRole("button", {
+      name: i18n.t("chat.userDirectory"),
+    });
+    fireEvent.click(trigger);
+    await screen.findByText("Older");
+    expect(readPage).toHaveBeenCalledTimes(2);
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    view.unmount();
+  }
+});
+
+it("jumps without opening the floating directory and shows indexed times on demand", async () => {
+  const data = page(["a", "b"]);
+  data.items[0].created_at = "2026-12-22T10:00:00Z";
+  const readPage = vi.fn().mockResolvedValue(data);
+  const onNavigate = vi.fn().mockResolvedValue(true);
+  const records = readHistoryRecords(
+    scope,
+    ["a", "b"].map((id) => ({ id, role: "user", content: `Question ${id}` })),
+    "live",
+  );
+  const view = render(
+    <ConversationNavigation
+      scope={scope}
+      source={{ readPage }}
+      records={records}
+      incomplete={false}
+      onNavigate={onNavigate}
+      onCancel={vi.fn()}
+    />,
+  );
+  try {
+    const directory = screen.getByRole("button", {
+      name: i18n.t("chat.userDirectory"),
+    });
+    expect(directory).toHaveTextContent("2");
+    const previous = screen.getByRole("button", {
+      name: i18n.t("chat.previousUser"),
+    });
+    expect(
+      screen.getByRole("button", { name: i18n.t("chat.nextUser") }),
+    ).toBeDisabled();
+    fireEvent.click(previous);
+    await waitFor(() => expect(previous).toBeDisabled());
+    expect(onNavigate).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: "a" }),
+    );
+    expect(directory).toHaveAttribute("aria-expanded", "false");
+    expect(readPage).not.toHaveBeenCalled();
+    fireEvent.click(directory);
+    await waitFor(() =>
+      expect(view.container.querySelector("time")).toHaveAttribute(
+        "datetime",
+        data.items[0].created_at,
+      ),
+    );
+  } finally {
+    view.unmount();
+  }
+});

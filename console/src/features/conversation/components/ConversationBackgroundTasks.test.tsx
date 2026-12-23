@@ -63,6 +63,30 @@ function setup() {
   return { owner, transport };
 }
 
+it("moves only the idle trigger into More and restores it for running tasks", async () => {
+  const { owner, transport } = setup();
+  transport.list.mockResolvedValueOnce({ items: [], unassignedCount: 0 });
+  const slot = document.createElement("div");
+  const view = render(
+    <ConversationBackgroundTasks owner={owner} menuSlot={slot} />,
+  );
+  try {
+    await waitFor(() => expect(transport.list).toHaveBeenCalledOnce());
+    const action = slot.querySelector("button")!;
+    expect(action).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(action);
+    expect(screen.getByRole("checkbox")).toBeVisible();
+    await act(async () => owner.refresh());
+    expect(slot.childElementCount).toBe(0);
+    expect(screen.getByRole("button", { expanded: true })).toHaveTextContent(
+      "2",
+    );
+  } finally {
+    view.unmount();
+    owner.dispose();
+  }
+});
+
 it("keeps focus in the panel while pressing the completed label", async () => {
   const { owner } = setup();
   const view = render(<ConversationBackgroundTasks owner={owner} />);

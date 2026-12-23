@@ -307,6 +307,8 @@ def _append_turn(
     store: TranscriptStore,
     number: int,
     text: str,
+    *,
+    blocks: int = 1,
 ) -> None:
     turn_id = f"turn-{number}"
     store.start_turn(
@@ -321,7 +323,7 @@ def _append_turn(
         message=Message(
             id=f"message-{number}",
             role=Role.USER,
-            content=[TextContent(text=text)],
+            content=[TextContent(text=text) for _ in range(blocks)],
             status=RunStatus.Completed,
         ),
         ordinal=0,
@@ -484,6 +486,40 @@ async def test_get_chat_returns_the_bounded_transcript_page(
     assert receipt["status"] == "failed"
     assert receipt["content"][0]["file_name"] == "probe.txt"
     store.close()
+
+
+@pytest.mark.asyncio
+async def test_navigation_page_batches_blocks_with_a_bounded_cursor(tmp_path):
+    store = TranscriptStore(tmp_path / "session.db")
+    try:
+        _append_turn(store, 1, "short", blocks=300)
+        options = dict(
+            chat_id="chat-1",
+            limit=5,
+            max_bytes=2 * 1024 * 1024,
+            include_app_owned=False,
+            mgr=SimpleNamespace(get_chat=AsyncMock(return_value=_chat())),
+            workspace=_workspace(store),
+        )
+        regular = await get_chat_messages(before=None, **options)
+        batch = await get_chat_messages(
+            before=regular.next_before,
+            navigation=True,
+            **options,
+        )
+        assert len(regular.messages[0].content) == 40
+        assert len(batch.messages[0].content) == 256
+        assert batch.snapshot == regular.snapshot
+        assert batch.has_more and batch.next_before
+        previous = await get_chat_messages(
+            before=batch.next_before,
+            navigation=True,
+            **options,
+        )
+        assert len(previous.messages[0].content) == 4
+        assert not previous.has_more
+    finally:
+        store.close()
 
 
 @pytest.mark.asyncio

@@ -45,5 +45,20 @@ it("reads an explicit chat and agent without enabling migration or execution", a
     limit: 5,
     include_app_owned: false,
   });
-  expect(Object.keys(conversationHistorySource)).toEqual(["readPage"]);
+  await conversationHistorySource.readAfter!(
+    { agentId: "A", chatId: "uuid" },
+    signal,
+    "boundary",
+  );
+  expect(get).toHaveBeenLastCalledWith("uuid", {
+    agentId: "A",
+    signal,
+    after_message_id: "boundary",
+    limit: 1,
+    include_app_owned: false,
+  });
+  expect(Object.keys(conversationHistorySource)).toEqual([
+    "readAfter",
+    "readPage",
+  ]);
 });

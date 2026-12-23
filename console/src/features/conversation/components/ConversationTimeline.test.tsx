@@ -2,6 +2,7 @@ import { chatExtensions } from "../../../plugins/registry/chatExtensions";
 import { createRef } from "react";
 import {
   ConversationViewport,
+  HistoryButton,
   type TimelineHandle,
 } from "./ConversationViewport";
 import {
@@ -229,6 +230,72 @@ it("preserves the exact backward selection while a reply grows and never reselec
     selection.removeAllRanges();
     view.unmount();
   }
+});
+
+it("marks only the requested direction busy and retries in place", () => {
+  const load = vi.fn();
+  const panel = (phase: "loading" | "error") =>
+    (["older", "newer", "latest"] as const).map((direction) => (
+      <HistoryButton
+        key={direction}
+        direction={direction}
+        history={{ phase, operation: "newer" }}
+        onClick={load}
+      />
+    ));
+  const view = render(<>{panel("loading")}</>);
+  const buttons = screen.getAllByRole("button");
+  expect(buttons[1]).toHaveAttribute("aria-busy", "true");
+  expect(buttons[1]).toHaveTextContent(i18n.t("common.loading"));
+  expect(buttons[0]).not.toHaveAttribute("aria-busy");
+  for (const button of buttons) fireEvent.click(button);
+  expect(load).not.toHaveBeenCalled();
+  view.rerender(<>{panel("error")}</>);
+  expect(buttons[1]).toHaveTextContent(i18n.t("common.retry"));
+  fireEvent.click(buttons[1]);
+  expect(load).toHaveBeenCalledOnce();
+});
+
+it("keeps a wheel move that precedes the scroll event during paging", () => {
+  const panel = (loading: boolean) => (
+    <ConversationViewport loading={loading} onOlder={vi.fn()}>
+      history
+    </ConversationViewport>
+  );
+  const view = render(panel(false));
+  const scroll = screen.getByRole("region", { name: i18n.t("chat.messages") });
+  Object.defineProperties(scroll, {
+    scrollHeight: { value: 1000 },
+    clientHeight: { value: 200 },
+  });
+  scroll.scrollTop = 435;
+  fireEvent.scroll(scroll);
+  scroll.scrollTop = 0;
+  fireEvent.wheel(scroll, { deltaY: -460 });
+  view.rerender(panel(true));
+  expect(scroll.scrollTop).toBe(0);
+});
+
+it("does not page again on a scroll caused by restoring the viewport", () => {
+  const onNewer = vi.fn();
+  const panel = (text: string) => (
+    <ConversationViewport onNewer={onNewer}>{text}</ConversationViewport>
+  );
+  const view = render(panel("loading"));
+  const scroll = screen.getByRole("region", { name: i18n.t("chat.messages") });
+  Object.defineProperties(scroll, {
+    scrollHeight: { value: 1000 },
+    clientHeight: { value: 200 },
+  });
+  view.rerender(panel("loaded"));
+  expect(scroll.scrollTop).toBe(800);
+  fireEvent.scroll(scroll);
+  expect(onNewer).not.toHaveBeenCalled();
+  scroll.scrollTop = 500;
+  fireEvent.scroll(scroll);
+  scroll.scrollTop = 780;
+  fireEvent.scroll(scroll);
+  expect(onNewer).toHaveBeenCalledTimes(1);
 });
 
 it("allows reading a long welcome from the top and resumes following actual messages", () => {

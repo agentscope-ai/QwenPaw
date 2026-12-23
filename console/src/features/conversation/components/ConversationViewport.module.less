@@ -13,24 +13,84 @@
   scrollbar-width: thin;
   scrollbar-color: var(--app-border) transparent;
   padding-inline-end: 8px;
-  scroll-padding-block: 12px;
+  scroll-padding-block: 12px 68px;
 }
-.root .latest {
-  flex: none;
-  align-self: center;
-  display: inline-flex;
+.root .pill {
+  display: flex;
+  width: fit-content;
+  max-width: calc(100% - 32px);
+  height: 32px;
+  padding-inline: 14px;
+  gap: 6px;
   align-items: center;
-  margin-top: 4px;
+  border: 1px solid var(--app-border-subtle);
+  border-radius: 999px;
+  background: var(--app-surface-subtle);
   color: var(--app-text-secondary);
   font-size: var(--app-font-secondary);
-  min-height: var(--app-control-sm);
-  &:hover {
-    color: var(--app-text);
-    background: var(--app-surface-subtle);
+  &.older,
+  &.newer {
+    margin-inline: auto;
+  }
+  &.newer {
+    margin-block-end: 64px;
+  }
+  &.latest {
+    position: absolute;
+    z-index: 4;
+    bottom: 12px;
+    inset-inline: 0 calc(var(--directory-width, 0px) + 8px);
+    margin-inline: auto;
+    background: var(--app-surface-raised);
+    box-shadow: var(--app-shadow-sm);
+  }
+  &:not([aria-disabled]):hover,
+  &:focus-visible {
+    background: color-mix(
+      in srgb,
+      var(--app-accent) 10%,
+      var(--app-surface-raised)
+    );
+    color: var(--app-accent);
+  }
+  &:focus-visible {
+    outline: 2px solid var(--app-accent);
+    outline-offset: 2px;
+  }
+  &[aria-disabled] {
+    color: var(--app-text-tertiary);
+    cursor: progress;
+  }
+  &[aria-busy] svg {
+    animation: spin 1s linear infinite;
+  }
+}
+.caption {
+  display: grid;
+  min-width: 0;
+  &::before,
+  > span {
+    grid-area: 1 / 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  &::before {
+    content: attr(data-label);
+    visibility: hidden;
+  }
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .root .pill[aria-busy] svg {
+    animation: none;
   }
 }
 @media (hover: none), (any-pointer: coarse) {
-  .root .latest {
+  .root .pill {
     min-height: var(--app-hit-touch, 44px);
   }
 }

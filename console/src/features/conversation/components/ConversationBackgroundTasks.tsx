@@ -1,6 +1,9 @@
+import { createPortal } from "react-dom";
 import { ChevronRight, ListChecks, RefreshCw } from "lucide-react";
 import {
   useId,
+  type RefObject,
+  useLayoutEffect,
   useRef,
   useEffect,
   useState,
@@ -15,7 +18,15 @@ import styles from "./ConversationBackgroundTasks.module.less";
 
 type Owner = ReturnType<typeof createBackgroundTasks>;
 
-export function ConversationBackgroundTasks({ owner }: { owner: Owner }) {
+export function ConversationBackgroundTasks({
+  owner,
+  menuSlot,
+  moreTrigger,
+}: {
+  owner: Owner;
+  menuSlot?: HTMLElement | null;
+  moreTrigger?: RefObject<HTMLButtonElement | null>;
+}) {
   const { t } = useTranslation();
   const state = useSyncExternalStore(owner.subscribe, owner.getSnapshot);
   const panelId = useId();
@@ -159,8 +170,37 @@ export function ConversationBackgroundTasks({ owner }: { owner: Owner }) {
       setBatchBusy(false);
     }
   };
+  const inMenu = Boolean(menuSlot && !running.length && !state.error);
+  useLayoutEffect(() => {
+    if (expanded && inMenu) checkStatus.current?.focus({ preventScroll: true });
+  }, [expanded, inMenu]);
+  const button = (
+    <button
+      type="button"
+      ref={trigger}
+      title={t("tool.control.bgQueue.title", "后台任务")}
+      aria-label={
+        t("tool.control.bgQueue.title", "后台任务") + " · " + running.length
+      }
+      aria-expanded={expanded}
+      aria-controls={expanded ? panelId : undefined}
+      onClick={() => {
+        setExpanded(!expanded);
+        if (expanded) owner.closeOutput();
+      }}
+    >
+      <ListChecks size={18} aria-hidden="true" />
+      {running.length > 0 && <span>{running.length}</span>}
+      {Boolean(state.error) && !expanded && (
+        <span role="alert" aria-label={t("chat.backgroundTasks.queryFailed")}>
+          !
+        </span>
+      )}
+    </button>
+  );
   return (
     <section
+      data-in-menu={inMenu || undefined}
       className={styles.panel}
       ref={panel}
       onKeyDown={(event) => {
@@ -168,33 +208,12 @@ export function ConversationBackgroundTasks({ owner }: { owner: Owner }) {
           event.stopPropagation();
           setExpanded(false);
           owner.closeOutput();
-          trigger.current?.focus();
+          (inMenu ? moreTrigger?.current : trigger.current)?.focus();
         }
       }}
       aria-label={t("tool.control.bgQueue.title", "后台任务")}
     >
-      <button
-        type="button"
-        ref={trigger}
-        title={t("tool.control.bgQueue.title", "后台任务")}
-        aria-label={
-          t("tool.control.bgQueue.title", "后台任务") + " · " + running.length
-        }
-        aria-expanded={expanded}
-        aria-controls={expanded ? panelId : undefined}
-        onClick={() => {
-          setExpanded(!expanded);
-          if (expanded) owner.closeOutput();
-        }}
-      >
-        <ListChecks size={18} aria-hidden="true" />
-        {running.length > 0 && <span>{running.length}</span>}
-        {Boolean(state.error) && !expanded && (
-          <span role="alert" aria-label={t("chat.backgroundTasks.queryFailed")}>
-            !
-          </span>
-        )}
-      </button>
+      {inMenu && menuSlot ? createPortal(button, menuSlot) : button}
       {expanded && (
         <div className={styles.popover} id={panelId}>
           <div className={styles.heading}>
@@ -280,7 +299,10 @@ export function ConversationBackgroundTasks({ owner }: { owner: Owner }) {
                         if (!selected) void owner.openOutput(id);
                         else {
                           if (!showFinished && task.info.status === "completed")
-                            trigger.current?.focus();
+                            (inMenu
+                              ? moreTrigger?.current
+                              : trigger.current
+                            )?.focus();
                           owner.closeOutput();
                         }
                       }}

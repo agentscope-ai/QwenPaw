@@ -703,3 +703,187 @@ it("rejects an unverified newer page without consuming its cursor and permits a 
   ]);
   reader.dispose();
 });
+
+it("replays evicted anchor pages with their original block budget", async () => {
+  const target = page([{ id: "u", role: "user", content: "q" }], "a");
+  const readPage = vi
+    .fn()
+    .mockResolvedValueOnce(target)
+    .mockResolvedValueOnce(page([message("a")], "b"))
+    .mockResolvedValueOnce(page([message("b")], "c"))
+    .mockResolvedValueOnce(page([message("c")]))
+    .mockResolvedValueOnce(target);
+  const history = createHistoryWindow(scope, { readPage });
+  await history.seek({
+    message_id: "u",
+    anchor: "target",
+    preview: "",
+    created_at: "",
+  });
+  for (let i = 0; i < 3; i++) await history.loadOlder();
+  await history.loadNewer();
+  expect(readPage.mock.calls.map((args) => args.slice(2))).toEqual([
+    ["target", true],
+    ["a"],
+    ["b"],
+    ["c"],
+    ["target", true],
+  ]);
+  expect(history.getSnapshot().phase).toBe("ready");
+  history.dispose();
+});
+
+it("publishes a nearby seek once and retains the loaded tail", async () => {
+  const user = (id: string) => ({ id, role: "user", content: id });
+  const readPage = vi
+    .fn()
+    .mockResolvedValueOnce(page([user("latest")], "previous"))
+    .mockResolvedValueOnce(page([message("tool")], "prefix"))
+    .mockResolvedValueOnce(page([user("first")]));
+  const history = createHistoryWindow(scope, { readPage });
+  await history.refresh();
+  const seen: unknown[][] = [];
+  history.subscribe(() => {
+    seen.push(history.getSnapshot().records.map((r) => r.message.id));
+  });
+  await history.seek(
+    { message_id: "first", anchor: "anchor", preview: "", created_at: "" },
+    true,
+  );
+  expect(seen).toEqual([["latest"], ["first", "tool", "latest"]]);
+  expect(readPage.mock.calls.map((args) => args[3])).toEqual([
+    undefined,
+    true,
+    true,
+  ]);
+  expect(readPage.mock.calls.map((args) => args[2])).toEqual([
+    undefined,
+    "previous",
+    "prefix",
+  ]);
+  history.dispose();
+});
+
+it("keeps later turns visible while scrolling through a split first turn", async () => {
+  const part = (turn: number, ordinal: number) => ({
+    id: `${turn}-${ordinal}`,
+    content: "part",
+    role: ordinal ? "assistant" : "user",
+    metadata: {
+      qwenpaw_transcript_position: {
+        turn_id: String(turn),
+        turn_seq: turn,
+        ordinal,
+      },
+    },
+  });
+  const chunks = [
+    [part(3, 1), part(4, 0), part(5, 0)],
+    [part(2, 1), part(3, 0)],
+    [part(1, 4), part(2, 0)],
+    ...[3, 2, 1, 0].map((i) => [part(1, i)]),
+  ];
+  const history = createHistoryWindow(scope, {
+    readPage: async (_, __, before) => {
+      const i = Number(before ?? 0);
+      return page(chunks[i], i + 1 < chunks.length ? String(i + 1) : undefined);
+    },
+  });
+  await history.refresh();
+  for (let i = 1; i < chunks.length; i++) await history.loadOlder();
+  expect(history.getSnapshot().records.map((r) => r.message.id)).toEqual(
+    chunks
+      .reverse()
+      .flat()
+      .map((m) => m.id),
+  );
+  expect(history.getSnapshot().hasNewer).toBe(false);
+  history.dispose();
+});
+
+it("trims the preceding turn again when replaying an evicted split prefix", async () => {
+  const prefix = page([message("previous"), message("u"), message("start")]);
+  const readPage = vi
+    .fn()
+    .mockResolvedValueOnce(page([{ id: "u", role: "user", content: "q" }]))
+    .mockResolvedValueOnce(prefix)
+    .mockResolvedValueOnce(prefix);
+  const history = createHistoryWindow(scope, {
+    readPage,
+    readAfter: vi
+      .fn()
+      .mockResolvedValueOnce(page([message("end")], "prefix"))
+      .mockResolvedValueOnce(page([message("end")], "prefix"))
+      .mockResolvedValueOnce(page([message("next")]))
+      .mockResolvedValueOnce(page([message("last")])),
+  });
+  await history.seek({
+    message_id: "u",
+    anchor: "target",
+    created_at: "",
+    preview: "",
+  });
+  for (let i = 0; i < 4; i++) await history.loadNewer();
+  await history.loadOlder();
+  expect(history.getSnapshot().records.map((r) => r.message.id)).toEqual([
+    "start",
+    "end",
+    "next",
+  ]);
+  history.dispose();
+});
+
+it("cancels pending continuation when selecting a loaded row", async () => {
+  const late = deferred<ChatMessagePage>();
+  const readAfter = vi.fn().mockReturnValue(late.promise);
+  const history = createHistoryWindow(scope, {
+    readPage: async () => page([{ id: "u", role: "user", content: "q" }]),
+    readAfter,
+  });
+  await history.seek({
+    message_id: "u",
+    anchor: "target",
+    created_at: "",
+    preview: "",
+  });
+  const pending = history.loadNewer();
+  history.cancelNavigation(true);
+  late.resolve(page([message("stale")]));
+  await pending;
+  expect(readAfter.mock.calls[0][1].aborted).toBe(true);
+  expect(history.getSnapshot().phase).toBe("ready");
+  expect(history.getSnapshot().records.map((r) => r.message.id)).toEqual(["u"]);
+  history.dispose();
+});
+
+it("continues past an anchor without losing the target or mixing snapshots", async () => {
+  const user = { id: "u", role: "user", content: "question" };
+  const readAfter = vi
+    .fn()
+    .mockResolvedValueOnce({ ...page([message("bad")]), snapshot: "changed" })
+    .mockResolvedValueOnce(page([message("next")]))
+    .mockResolvedValueOnce(page([]));
+  const source = {
+    readPage: vi.fn().mockResolvedValue(page([user, message("reply")])),
+    readAfter,
+  };
+  const history = createHistoryWindow(scope, source);
+  await history.seek({
+    message_id: "u",
+    anchor: "target",
+    created_at: "",
+    preview: "",
+  });
+  expect(history.getSnapshot().canLoadNewer).toBe(true);
+  await history.loadNewer();
+  expect(history.getSnapshot().phase).toBe("error");
+  await history.loadNewer();
+  expect(history.getSnapshot().records.map((r) => r.message.id)).toEqual([
+    "u",
+    "reply",
+    "next",
+  ]);
+  await history.loadNewer();
+  expect(history.getSnapshot().hasNewer).toBe(false);
+  history.dispose();
+});

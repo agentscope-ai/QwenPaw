@@ -332,6 +332,14 @@ describe("chatApi CRUD", () => {
     );
   });
 
+  it("requests a navigation batch for an explicit history seek", async () => {
+    await chatApi.getChatMessages("chat", { before: "c", navigation: true });
+    expect(request).toHaveBeenCalledWith(
+      "/chats/chat/messages?before=c&navigation=true",
+      expect.anything(),
+    );
+  });
+
   it("getChatUserMessages encodes cursor, limit, and signal", async () => {
     const controller = new AbortController();
 

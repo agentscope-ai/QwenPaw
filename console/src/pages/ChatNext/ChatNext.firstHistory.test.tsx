@@ -237,6 +237,11 @@ it("shows readable history while both the editor chunk and execution status are 
           return {
             messages: [
               {
+                id: "first-question",
+                role: "user",
+                content: "First question",
+              },
+              {
                 id: "historical-file",
                 role: "user",
                 content: [
@@ -303,14 +308,18 @@ it("shows readable history while both the editor chunk and execution status are 
       name: i18n.t("chat.userDirectory"),
     });
     directory.focus();
-    const following = directory.closest("nav")!.nextElementSibling;
-    expect(following).not.toBeNull();
+    const parent = directory.parentElement;
+    expect(directory.closest('[role="group"]')).toHaveAttribute(
+      "aria-label",
+      i18n.t("chat.conversationTools"),
+    );
     await act(async () => tasksChunk.resolve());
     const tasks = await screen.findByRole("region", {
       name: i18n.t("tool.control.bgQueue.title"),
     });
-    expect(tasks.nextElementSibling).toBe(directory.closest("nav"));
-    expect(directory.closest("nav")!.nextElementSibling).toBe(following);
+    expect(tasks.closest("header")).not.toBeNull();
+    expect(directory.parentElement).toBe(parent);
+    expect(directory).toBeInTheDocument();
     expect(directory).toHaveFocus();
     // Keep a selection made while the answer is still displayed as source.
     // The other answer must still upgrade independently.
