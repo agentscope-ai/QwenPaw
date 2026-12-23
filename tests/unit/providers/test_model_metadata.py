@@ -633,6 +633,35 @@ def test_dashscope_direct_provider_references():
             assert origin[f"reference"] == url
 
 
+def test_zhipu_flash_catalog_by_region():
+    """Only the international catalog still lists GLM-4.5-Flash."""
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        (f"zhipu-cn", f"zhipu-intl"),
+    )
+    cn = {m.id for m in catalog.providers[f"zhipu-cn"].models}
+    intl = {m.id for m in catalog.providers[f"zhipu-intl"].models}
+    assert f"glm-4.5-flash" not in cn
+    assert f"glm-4.7-flash" in cn
+    assert f"glm-4.5-flash" in intl
+
+
+def test_minimax_output_limit_references():
+    """Both regions publish output limits in the model comparison table."""
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        (f"minimax", f"minimax-cn"),
+    )
+    for key, region in ((f"minimax", f"io"), (f"minimax-cn", f"cn")):
+        url = (
+            f"https://platform.minimax.{region}/docs/guides/text-models-matrix"
+        )
+        for model in catalog.providers[key].models:
+            origin = model.capability_provenance[f"max_output_length"]
+            assert origin[f"source"] == f"documentation"
+            assert origin[f"reference"] == url
+
+
 def _capability_snapshot(model: ModelInfo) -> tuple:
     """Capture resolved limits and modality/tool flags for diff checks."""
     return (
@@ -699,6 +728,11 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         (f"gemini", f"gemini-4-neon"),
         (f"gemini", f"gemini-3.6-flash"),
         (f"gemini", f"gemini-3.1-flash-lite"),
+        (f"minimax", f"MiniMax-M3"),
+        (f"minimax-cn", f"MiniMax-M3"),
+        (f"zhipu-cn", f"glm-5-turbo"),
+        (f"zhipu-cn", f"glm-5v-turbo"),
+        (f"zhipu-intl", f"glm-5v-turbo"),
         (f"zhipu-cn", f"glm-4.6v-flash"),
         (f"zhipu-intl", f"glm-4.6v-flash"),
     )
@@ -754,6 +788,11 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         assert snapshot[5] is True
     assert before[(f"openai", f"gpt-6.3-astra-healthcare")][7] is False
     assert before[(f"openai-response", f"gpt-6.3-astra-healthcare")][7] is True
+    for key in (f"minimax", f"minimax-cn"):
+        assert before[(key, f"MiniMax-M3")][3] == 524_288
+    for key in (f"zhipu-cn", f"zhipu-intl"):
+        assert before[(key, f"glm-5v-turbo")][5] is True
+    assert before[(f"zhipu-cn", f"glm-5-turbo")][6:] == (False, True)
 
     corrupt_row = {
         f"tool_call": False,
@@ -765,6 +804,8 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         f"modalities": {f"input": [f"text"]},
         f"limit": {f"context": 200_000, f"input": 77_777, f"output": 16_384},
     }
+    m3 = {f"limit": {f"output": 131_072}}
+    glm_5v = {f"modalities": {f"input": [f"text", f"image"]}}
     sim_remote = {
         f"alibaba-token-plan-cn": {
             f"models": {
@@ -926,8 +967,24 @@ def test_remote_update_preserves_documented_capabilities_consistency(
                 f"gemini-3.1-flash-lite": corrupt_row,
             },
         },
-        f"zhipuai": {f"models": {f"glm-4.6v-flash": corrupt_row}},
-        f"zai": {f"models": {f"glm-4.6v-flash": corrupt_row}},
+        f"minimax": {f"models": {f"MiniMax-M3": m3}},
+        f"minimax-cn": {f"models": {f"MiniMax-M3": m3}},
+        f"zhipuai": {
+            f"models": {
+                f"glm-4.6v-flash": corrupt_row,
+                f"glm-5v-turbo": glm_5v,
+                f"glm-5-turbo": {
+                    f"tool_call": False,
+                    f"modalities": {f"input": [f"text", f"audio"]},
+                },
+            },
+        },
+        f"zai": {
+            f"models": {
+                f"glm-4.6v-flash": corrupt_row,
+                f"glm-5v-turbo": glm_5v,
+            },
+        },
     }
     monkeypatch.setattr(
         model_catalog,

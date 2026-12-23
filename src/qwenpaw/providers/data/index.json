@@ -10668,7 +10668,7 @@
     },
     "minimax-cn": {
       "path": "providers/minimax-cn.json",
-      "sha256": "e3366ca1b773caa2a1c734ac536c47d57cc39fcdd4c0e83147198f3023b2e0a1",
+      "sha256": "fa030b476adf8097111c3da6dbcf00dd2b5db3909f22506a02a6d8346958d1f4",
       "api_urls": [
         "https://api.minimax.cn/anthropic",
         "https://api.minimaxi.com/anthropic",
@@ -10740,8 +10740,8 @@
               },
               "max_output_length": {
                 "source": "documentation",
-                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
-                "updated_at": "2026-12-22"
+                "reference": "https://platform.minimax.cn/docs/guides/text-models-matrix",
+                "updated_at": "2026-12-23"
               },
               "supports_image": {
                 "source": "documentation",
@@ -10814,8 +10814,8 @@
               },
               "max_output_length": {
                 "source": "documentation",
-                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
-                "updated_at": "2026-12-22"
+                "reference": "https://platform.minimax.cn/docs/guides/text-models-matrix",
+                "updated_at": "2026-12-23"
               },
               "supports_image": {
                 "source": "documentation",
@@ -10870,8 +10870,8 @@
               },
               "max_output_length": {
                 "source": "documentation",
-                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
-                "updated_at": "2026-12-22"
+                "reference": "https://platform.minimax.cn/docs/guides/text-models-matrix",
+                "updated_at": "2026-12-23"
               },
               "supports_image": {
                 "source": "documentation",
@@ -10922,8 +10922,8 @@
               },
               "max_output_length": {
                 "source": "documentation",
-                "reference": "https://platform.minimax.cn/docs/api-reference/text-chat-openai",
-                "updated_at": "2026-10-26"
+                "reference": "https://platform.minimax.cn/docs/guides/text-models-matrix",
+                "updated_at": "2026-12-23"
               },
               "max_input_length": {
                 "source": "documentation",
@@ -10991,6 +10991,11 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/guides/text-models-matrix",
+                "updated_at": "2026-12-23"
               }
             }
           }
@@ -11000,7 +11005,7 @@
     },
     "minimax": {
       "path": "providers/minimax.json",
-      "sha256": "5fe93d4d2d418ffbb9ea27cecd903e9ec95cc4db47d4a3c0be10fe9fb5509bda",
+      "sha256": "03c8295f04d61178b7e0b9fad90a1a948f92d503ed61dba32ac4605aace17124",
       "api_urls": [
         "https://api.minimax.io/anthropic",
         "https://api.minimax.io/anthropic/v1"
@@ -11076,8 +11081,8 @@
               },
               "max_output_length": {
                 "source": "documentation",
-                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
-                "updated_at": "2026-12-22"
+                "reference": "https://platform.minimax.io/docs/guides/text-models-matrix",
+                "updated_at": "2026-12-23"
               },
               "supports_image": {
                 "source": "documentation",
@@ -11150,8 +11155,8 @@
               },
               "max_output_length": {
                 "source": "documentation",
-                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
-                "updated_at": "2026-12-22"
+                "reference": "https://platform.minimax.io/docs/guides/text-models-matrix",
+                "updated_at": "2026-12-23"
               },
               "supports_image": {
                 "source": "documentation",
@@ -11206,8 +11211,8 @@
               },
               "max_output_length": {
                 "source": "documentation",
-                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
-                "updated_at": "2026-12-22"
+                "reference": "https://platform.minimax.io/docs/guides/text-models-matrix",
+                "updated_at": "2026-12-23"
               },
               "supports_image": {
                 "source": "documentation",
@@ -11258,8 +11263,8 @@
               },
               "max_output_length": {
                 "source": "documentation",
-                "reference": "https://platform.minimax.io/docs/api-reference/text-chat-openai",
-                "updated_at": "2026-10-26"
+                "reference": "https://platform.minimax.io/docs/guides/text-models-matrix",
+                "updated_at": "2026-12-23"
               },
               "max_input_length": {
                 "source": "documentation",
@@ -11327,6 +11332,11 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/guides/text-models-matrix",
+                "updated_at": "2026-12-23"
               }
             }
           }
@@ -11336,7 +11346,7 @@
     },
     "zhipu-cn": {
       "path": "providers/zhipu-cn.json",
-      "sha256": "5383803d3b4947cc9939aadd601a4827efe23e5fca347ffa5ff3a0ff9bad1b51",
+      "sha256": "a7bde367bb7fde9645d6acc4d282397a74fe1f15106557244100aa3e052a9231",
       "api_urls": [
         "https://open.bigmodel.cn/api/paas/v4"
       ],
@@ -11354,7 +11364,6 @@
         "glm-4.7-flashx",
         "glm-4.5v",
         "glm-4.5",
-        "glm-4.5-flash",
         "glm-4.6v",
         "glm-4.6",
         "glm-4.5-air",
@@ -11681,6 +11690,16 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5-turbo",
+                "updated_at": "2026-12-23"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5-turbo",
+                "updated_at": "2026-12-23"
               }
             },
             "max_output_length": 131072,
@@ -11713,6 +11732,11 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5v-turbo",
+                "updated_at": "2026-12-23"
               }
             }
           },
@@ -11778,7 +11802,6 @@
       },
       "free_model_ids": [
         "glm-4.7-flash",
-        "glm-4.5-flash",
         "glm-4.6v-flash"
       ]
     },
@@ -11922,7 +11945,7 @@
     },
     "zhipu-intl": {
       "path": "providers/zhipu-intl.json",
-      "sha256": "da8cbaf8d617d191b8b1a9531f763fb1eebb4b0e3edf92a743d6350b9d6e3e4e",
+      "sha256": "1f77a612889f7ff6679ed2d580ffad9e7921f05410fd355160dc9bae61a3e99f",
       "api_urls": [
         "https://api.z.ai/api/paas/v4"
       ],
@@ -12279,6 +12302,11 @@
             "capability_provenance": {
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
+                "updated_at": "2026-12-23"
               }
             }
           },

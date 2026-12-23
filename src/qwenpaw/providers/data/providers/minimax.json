@@ -62,8 +62,8 @@
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
-          "updated_at": "2026-12-22"
+          "reference": "https://platform.minimax.io/docs/guides/text-models-matrix",
+          "updated_at": "2026-12-23"
         },
         "supports_image": {
           "source": "documentation",
@@ -136,8 +136,8 @@
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
-          "updated_at": "2026-12-22"
+          "reference": "https://platform.minimax.io/docs/guides/text-models-matrix",
+          "updated_at": "2026-12-23"
         },
         "supports_image": {
           "source": "documentation",
@@ -192,8 +192,8 @@
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
-          "updated_at": "2026-12-22"
+          "reference": "https://platform.minimax.io/docs/guides/text-models-matrix",
+          "updated_at": "2026-12-23"
         },
         "supports_image": {
           "source": "documentation",
@@ -244,8 +244,8 @@
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://platform.minimax.io/docs/api-reference/text-chat-openai",
-          "updated_at": "2026-10-26"
+          "reference": "https://platform.minimax.io/docs/guides/text-models-matrix",
+          "updated_at": "2026-12-23"
         },
         "max_input_length": {
           "source": "documentation",
@@ -313,6 +313,11 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://platform.minimax.io/docs/guides/text-models-matrix",
+          "updated_at": "2026-12-23"
         }
       }
     }
