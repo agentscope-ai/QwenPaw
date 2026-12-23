@@ -699,8 +699,8 @@
       "capability_provenance": {
         "billing": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-21",
+          "reference": "https://aistudio.google.com/docs/pricing#gemma-4",
+          "updated_at": "2026-12-23",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
         }
       }
@@ -726,8 +726,8 @@
       "capability_provenance": {
         "billing": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-21",
+          "reference": "https://aistudio.google.com/docs/pricing#gemma-4",
+          "updated_at": "2026-12-23",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
         }
       }

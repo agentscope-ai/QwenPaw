@@ -453,33 +453,6 @@
       "billing_source": "catalog"
     },
     {
-      "id": "beam-contributor",
-      "name": "Beam Contributor",
-      "supports_image": false,
-      "supports_video": false,
-      "supports_audio": false,
-      "supports_tool_calling": true,
-      "max_input_length": 1048576,
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
-      "released_at": "2026-12-01",
-      "is_free": true,
-      "billing": "free",
-      "billing_source": "catalog",
-      "pricing": {
-        "prompt": "0",
-        "completion": "0"
-      },
-      "capability_provenance": {
-        "billing": {
-          "source": "documentation",
-          "reference": "https://opencode.ai/docs/zen/",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
-    },
-    {
       "id": "claude-fable-5",
       "name": "Claude Fable 5",
       "supports_image": true,
@@ -1465,34 +1438,6 @@
       "is_free": false,
       "billing": "paid",
       "billing_source": "catalog"
-    },
-    {
-      "id": "iceman-contributor-free",
-      "name": "Iceman Contributor Free",
-      "supports_image": false,
-      "supports_video": false,
-      "supports_audio": false,
-      "supports_tool_calling": true,
-      "max_input_length": 1048576,
-      "input_token_limit": 917504,
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
-      "released_at": "2026-10-24",
-      "is_free": true,
-      "billing": "free",
-      "billing_source": "catalog",
-      "pricing": {
-        "prompt": "0",
-        "completion": "0"
-      },
-      "capability_provenance": {
-        "billing": {
-          "source": "documentation",
-          "reference": "https://opencode.ai/docs/zen/",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
     },
     {
       "id": "kimi-k3",

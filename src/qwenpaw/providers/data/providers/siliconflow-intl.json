@@ -747,7 +747,7 @@
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-08-26",
-      "max_output_length": 262000,
+      "max_output_length": 262144,
       "max_output_length_source": "catalog",
       "is_free": false,
       "billing": "paid",
@@ -758,6 +758,11 @@
           "updated_at": "2026-12-23"
         },
         "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/glm-5-3-flash",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/glm-5-3-flash",
           "updated_at": "2026-12-23"
@@ -773,7 +778,7 @@
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-08-14",
-      "max_output_length": 262000,
+      "max_output_length": 262144,
       "max_output_length_source": "catalog",
       "is_free": false,
       "billing": "paid",
@@ -784,6 +789,11 @@
           "updated_at": "2026-12-23"
         },
         "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/glm-5-3",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/glm-5-3",
           "updated_at": "2026-12-23"
@@ -813,6 +823,11 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/kimi-k2-7-code",
           "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/kimi-k2-7-code",
+          "updated_at": "2026-12-23"
         }
       }
     },
@@ -825,7 +840,7 @@
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-07-16",
-      "max_output_length": 262000,
+      "max_output_length": 262144,
       "max_output_length_source": "catalog",
       "is_free": false,
       "billing": "paid",
@@ -836,6 +851,11 @@
           "updated_at": "2026-12-23"
         },
         "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/kimi-k3",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/kimi-k3",
           "updated_at": "2026-12-23"
@@ -851,7 +871,7 @@
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-07-31",
-      "max_output_length": 384000,
+      "max_output_length": 393216,
       "max_output_length_source": "catalog",
       "is_free": false,
       "billing": "paid",
@@ -862,6 +882,11 @@
           "updated_at": "2026-12-23"
         },
         "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-flash-0731",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/deepseek-v4-flash-0731",
           "updated_at": "2026-12-23"
@@ -877,7 +902,7 @@
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-08-21",
-      "max_output_length": 384000,
+      "max_output_length": 393216,
       "max_output_length_source": "catalog",
       "is_free": false,
       "billing": "paid",
@@ -888,6 +913,11 @@
           "updated_at": "2026-12-23"
         },
         "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-flash-vision-exp",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/deepseek-v4-flash-vision-exp",
           "updated_at": "2026-12-23"
@@ -903,7 +933,7 @@
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-08-13",
-      "max_output_length": 384000,
+      "max_output_length": 393216,
       "max_output_length_source": "catalog",
       "is_free": false,
       "billing": "paid",
@@ -914,6 +944,11 @@
           "updated_at": "2026-12-23"
         },
         "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-pro-0813",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/deepseek-v4-pro-0813",
           "updated_at": "2026-12-23"
@@ -943,6 +978,11 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/longcat-2-0",
           "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/longcat-2-0",
+          "updated_at": "2026-12-23"
         }
       }
     },
@@ -960,7 +1000,14 @@
       "input_token_limit": 192000,
       "input_token_limit_source": "catalog",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/hy3",
+          "updated_at": "2026-12-23"
+        }
+      }
     },
     {
       "id": "Qwen/Qwen3.8-2.4T-A95B",
@@ -971,7 +1018,7 @@
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-08-12",
-      "max_output_length": 131000,
+      "max_output_length": 131072,
       "max_output_length_source": "catalog",
       "is_free": false,
       "billing": "paid",
@@ -982,6 +1029,11 @@
           "updated_at": "2026-12-23"
         },
         "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-8-2-4t-a95b",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/qwen3-8-2-4t-a95b",
           "updated_at": "2026-12-23"
@@ -1011,7 +1063,7 @@
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-06-01",
-      "max_output_length": 131000,
+      "max_output_length": 131072,
       "max_output_length_source": "catalog",
       "is_free": false,
       "billing": "paid",
@@ -1022,6 +1074,11 @@
           "updated_at": "2026-12-23"
         },
         "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/minimax-m3",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/minimax-m3",
           "updated_at": "2026-12-23"

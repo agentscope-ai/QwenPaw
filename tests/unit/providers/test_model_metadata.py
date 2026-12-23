@@ -690,6 +690,10 @@ def test_zhipu_flash_catalog_by_region():
 def test_free_model_billing_references():
     """Free cards cite the regional price table for their deployment."""
     cases = {
+        f"gemini": (
+            f"https://aistudio.google.com/docs/pricing#gemma-4",
+            (f"gemma-4-26b-a4b-it", f"gemma-4-31b-it"),
+        ),
         f"zhipu-cn": (
             f"https://docs.bigmodel.cn/cn/guide/start/pricing",
             (f"glm-4.7-flash",),
@@ -723,7 +727,7 @@ def test_free_model_billing_references():
             assert origin[f"reference"] == url
 
 
-def test_agent_plan_audio_references():
+def test_agent_plan_capability_references():
     """The plan table lists audio input only for Mini among these models."""
     key = f"volcengine-cn-agentplan"
     catalog = model_catalog._read_document(
@@ -740,12 +744,19 @@ def test_agent_plan_audio_references():
     ):
         model = models[model_id]
         assert model.supports_audio is (model_id == f"doubao-seed-2.0-mini")
-        origin = model.capability_provenance[f"supports_audio"]
-        assert origin[f"source"] == f"documentation"
-        assert origin[f"reference"] == (
-            f"https://docs.volcengine.com/docs/ark/"
-            f"agent-plan-personal-plan-overview?lang=zh"
-        )
+        for field in (
+            f"max_input_length",
+            f"max_output_length",
+            f"supports_image",
+            f"supports_video",
+            f"supports_audio",
+        ):
+            origin = model.capability_provenance[field]
+            assert origin[f"source"] == f"documentation"
+            assert origin[f"reference"] == (
+                f"https://docs.volcengine.com/docs/ark/"
+                f"agent-plan-personal-plan-overview?lang=zh"
+            )
 
 
 def test_siliconflow_model_references():
@@ -795,6 +806,37 @@ def test_siliconflow_model_references():
                 assert origin[f"reference"] == url
 
 
+def test_siliconflow_intl_output_limits():
+    """Use each model page's exact max_tokens maximum."""
+    limits = {
+        f"zai-org/GLM-5.3-Flash": 262_144,
+        f"zai-org/GLM-5.3": 262_144,
+        f"moonshotai/Kimi-K2.7-Code": 262_144,
+        f"moonshotai/Kimi-K3": 262_144,
+        f"deepseek-ai/DeepSeek-V4-Flash-0731": 393_216,
+        f"deepseek-ai/DeepSeek-V4-Flash-Vision-Exp": 393_216,
+        f"deepseek-ai/DeepSeek-V4-Pro-0813": 393_216,
+        f"meituan-longcat/LongCat-2.0": 131_072,
+        f"tencent/Hy3": 262_144,
+        f"Qwen/Qwen3.8-2.4T-A95B": 131_072,
+        f"MiniMaxAI/MiniMax-M3": 131_072,
+    }
+    key = f"siliconflow-intl"
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        (key,),
+    )
+    models = {m.id: m for m in catalog.providers[key].models}
+    for model_id, limit in limits.items():
+        model = models[model_id]
+        assert model.max_output_length == limit
+        origin = model.capability_provenance[f"max_output_length"]
+        slug = model_id.split(f"/")[-1].lower().replace(f".", f"-")
+        assert origin[f"source"] == f"documentation"
+        url = f"https://www.siliconflow.com/models/{slug}"
+        assert origin[f"reference"] == url
+
+
 def test_documented_default_model_fields():
     """The model card's spec table also backs each declared field."""
     context = f"max_input_length"
@@ -833,7 +875,12 @@ def test_documented_default_model_fields():
             (output, *modalities),
         ),
         f"kimi-codingplan": (
-            (f"kimi-for-coding", f"kimi-for-coding-highspeed"),
+            (
+                f"kimi-for-coding",
+                f"kimi-for-coding-highspeed",
+                f"k3.1-pro",
+                f"k3.1-pro-highspeed",
+            ),
             (context, *vision),
         ),
         f"mimo": (mimo, mimo_fields),
@@ -850,6 +897,8 @@ def test_documented_default_model_fields():
             if key in (f"mimo", f"mimo-tokenplan"):
                 assert models[model_id].max_output_length == 131_072
             expected = fields
+            if key == f"kimi-codingplan" and model_id.startswith(f"k3.1-"):
+                expected = (*fields, f"thinking_control")
             if key == f"azure-openai" and model_id.startswith(f"gpt-5."):
                 expected = (*fields, f"supports_tool_calling")
             if key == f"volcengine-cn-agentplan" and model_id != f"minimax-m4":
@@ -1115,7 +1164,14 @@ def test_remote_update_preserves_documented_capabilities_consistency(
                 deepseek_id: {**text_only, f"limit": {f"context": 1_000_000}},
             },
         },
-        f"siliconflow": {f"models": {f"moonshotai/Kimi-K3": text_only}},
+        f"siliconflow": {
+            f"models": {
+                f"moonshotai/Kimi-K3": {
+                    **text_only,
+                    f"limit": {f"output": 262_000},
+                },
+            },
+        },
         f"alibaba-token-plan-cn": {
             f"models": {
                 f"glm-5.4": {

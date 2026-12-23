@@ -1157,6 +1157,15 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
     # OpenCode: qwen4-max does not inherit DashScope's 983,616 input limit.
     opencode = manager.get_provider(f"opencode")
     assert opencode is not None
+    go_only = {f"beam-contributor", f"iceman-contributor-free"}
+    zen = provider_catalog_models(f"opencode", opencode.base_url)
+    free = model_catalog.packaged_free_model_ids(
+        f"opencode",
+        opencode.base_url,
+    )
+    assert go_only.isdisjoint(m.id for m in zen)
+    assert go_only.isdisjoint(free)
+    assert f"iceman-free" in free
     oc_q4 = model_resolution.resolve_model_info(
         opencode,
         ModelInfo(id=f"qwen4-max", name=f"Qwen4 Max"),
