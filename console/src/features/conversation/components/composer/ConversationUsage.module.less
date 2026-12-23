@@ -1,7 +1,21 @@
+.unavailable {
+  display: inline-flex;
+  padding: 8px;
+  color: var(--app-text-tertiary);
+}
 .capacity {
   padding-inline-end: 8px;
 }
 button.trigger {
+  &[data-usage-compact] {
+    position: relative;
+    flex: none;
+    color: var(--app-text-secondary);
+    justify-content: center;
+    > span {
+      display: none;
+    }
+  }
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
@@ -22,43 +36,42 @@ button.trigger {
   overflow-wrap: anywhere;
   color: var(--app-text);
   font-variant-numeric: tabular-nums;
-  header,
-  .row,
-  footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-  }
-  > div {
-    margin-block: 10px;
-  }
+  font-size: 13px;
+  line-height: 1.5;
   progress {
-    display: block;
-    width: 100%;
-    height: 8px;
-    margin: 4px 0;
-    accent-color: var(--app-accent);
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
   }
-  small {
-    display: block;
+  details {
+    margin-top: 8px;
     color: var(--app-text-secondary);
-    font-size: var(--app-font-secondary);
-  }
-  footer {
-    margin-top: 14px;
-    padding-top: 12px;
-    border-top: 1px solid var(--app-border);
-    > button {
-      flex: 1;
-      min-height: 36px;
-      height: auto;
-      white-space: normal;
+    font-size: 12px;
+    summary {
+      cursor: pointer;
+    }
+    small {
+      display: block;
+      font-size: inherit;
     }
   }
-  @media (max-width: 640px), (pointer: coarse) {
-    footer > button {
-      min-height: 44px;
+  footer {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--app-border-subtle);
+    > div {
+      font-size: 12px;
+      opacity: 0.65;
+      margin-bottom: 8px;
+    }
+    > button + button {
+      margin-inline-start: 8px;
+    }
+    @media (pointer: coarse) {
+      > button {
+        min-height: 44px;
+      }
     }
   }
 }

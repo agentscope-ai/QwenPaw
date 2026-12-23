@@ -26,6 +26,7 @@ function isDialogShortcut(target: EventTarget | null) {
 }
 
 export function ConversationSpeechInput({
+  className,
   scope,
   disabled,
   onText,
@@ -33,6 +34,7 @@ export function ConversationSpeechInput({
   mode: requestedMode,
   compact = false,
 }: {
+  className?: string;
   compact?: boolean;
   scope: ConversationScope;
   disabled: boolean;
@@ -136,7 +138,7 @@ export function ConversationSpeechInput({
     ? cancelLabel
     : t("chat.speech.start", "语音输入");
   return (
-    <div>
+    <div className={className}>
       <button
         type="button"
         aria-label={label}

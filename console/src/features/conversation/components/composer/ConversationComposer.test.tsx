@@ -125,6 +125,50 @@ it("reveals only a focused caret on resize without scrolling the page or changin
   view.unmount();
 });
 
+it("routes a menu choice out of a waiting Advisor without selecting twice", async () => {
+  const exit = vi.fn();
+  const select = vi.fn();
+  render(
+    <ConversationLoop
+      disabled={false}
+      snapshot={{
+        selectedId: "default",
+        state: "awaiting_user",
+        active: {
+          id: "advisor",
+          name: "Advisor",
+          source: "plugin",
+          description: "",
+          slash_command: "advisor",
+        },
+        modes: [
+          {
+            id: "goal",
+            name: "Goal",
+            source: "plugin",
+            description: "",
+            slash_command: "goal",
+          },
+        ],
+        loading: false,
+        switching: false,
+      }}
+      onSelect={select}
+      onRefresh={vi.fn()}
+      onExitAdvisor={exit}
+    />,
+  );
+  const trigger = screen.getByRole("button", {
+    name: i18n.t("loop.selectorAria"),
+  });
+  expect(trigger).toHaveTextContent("Advisor");
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByRole("option", { name: "Goal" }));
+  expect(exit).toHaveBeenCalledExactlyOnceWith("goal");
+  expect(select).not.toHaveBeenCalled();
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+});
+
 it("keeps tool controls mounted and their edits intact when the compact toolbar is toggled", () => {
   const view = render(
     <ConversationComposer
@@ -146,9 +190,12 @@ it("keeps tool controls mounted and their edits intact when the compact toolbar 
     trigger.style.display = "inline-flex";
     const toggle = screen.getByRole("button", { name: /聊天工具|Chat tools/ });
     const picker = screen.getByLabelText("Add attachment");
+    const panel = control.closest("[data-open]");
+    expect(panel).toHaveAttribute("data-open", "false");
     expect(picker.closest("[data-open]")).toBeNull();
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(toggle);
+    expect(panel).toHaveAttribute("data-open", "true");
     fireEvent.change(control, { target: { value: "keep selection" } });
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -157,6 +204,12 @@ it("keeps tool controls mounted and their edits intact when the compact toolbar 
     expect(screen.getByRole("textbox", { name: "Tool configuration" })).toBe(
       control,
     );
+    expect(control).toHaveValue("keep selection");
+    control.focus();
+    fireEvent.keyDown(control, { key: "Escape" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveFocus();
+    expect(panel).toHaveAttribute("data-open", "false");
     expect(control).toHaveValue("keep selection");
     expect(screen.getByLabelText("Add attachment")).toBe(picker);
     const notice = screen.getByText("Attachment capability notice");

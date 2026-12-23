@@ -90,15 +90,15 @@
   justify-content: center;
   width: 34px;
   height: 34px;
-  border-radius: 50%;
+  border-radius: 8px;
   color: var(--app-text-secondary);
   &:hover {
-    background: var(--app-surface-subtle);
+    background: var(--app-fill-subtle);
     color: var(--app-text);
   }
   cursor: pointer;
 
-  &:focus-within {
+  &:has(input:focus-visible) {
     outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
     outline-offset: var(--app-focus-ring-offset);
   }

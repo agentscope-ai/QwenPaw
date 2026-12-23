@@ -1,20 +1,26 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Button, Popover } from "antd";
-import { Gauge, X } from "lucide-react";
+import { Gauge } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { formatCompact } from "../../../../utils/formatNumber";
 import { cacheHitRate, formatPercent } from "../../../../utils/cacheUsage";
 import type { TurnUsageSnapshot } from "../../../../utils/turnUsageSnapshot";
 
+import {
+  ContextUsageMetrics,
+  FusionUsageDial,
+} from "../../../../components/ContextUsageMetrics";
 import styles from "./ConversationUsage.module.less";
 
 /** Presentation only: usage belongs to the explicitly scoped conversation. */
 export function ConversationUsage({
+  compact = false,
   snapshot,
   disabled,
   onCommand,
   maxInputLength,
 }: {
+  compact?: boolean;
   snapshot: TurnUsageSnapshot | null | undefined;
   disabled?: boolean;
   onCommand?: (command: "/compact" | "/new") => void;
@@ -44,7 +50,7 @@ export function ConversationUsage({
       </span>
     ) : null;
   const reported = snapshot?.usage || snapshot?.context_usage;
-  const interactive = Boolean(reported || (capacity && onCommand));
+  const interactive = Boolean(reported || (capacity && (compact || onCommand)));
   const [available, setAvailable] = useState<number>();
   useLayoutEffect(() => {
     if (!open) return;
@@ -67,11 +73,30 @@ export function ConversationUsage({
     setOpen(false);
     trigger.current?.focus({ preventScroll: true });
   }
-  if (!interactive) return capacity;
+  if (!interactive) {
+    return compact ? (
+      <span
+        data-usage-compact
+        className={styles.unavailable}
+        role="img"
+        aria-label={`${label} —`}
+        title={`${label} —`}
+      >
+        <Gauge size={16} aria-hidden="true" />
+      </span>
+    ) : (
+      capacity
+    );
+  }
   const usage = snapshot?.usage;
   const context = snapshot?.context_usage;
   const contextRate =
-    context && limit && limit > 0
+    context &&
+    Number.isFinite(context.estimated_tokens) &&
+    context.estimated_tokens >= 0 &&
+    limit &&
+    Number.isFinite(limit) &&
+    limit > 0
       ? cacheHitRate(context.estimated_tokens, limit)
       : null;
   const total =
@@ -94,6 +119,7 @@ export function ConversationUsage({
   const panel = (
     <section
       id={id}
+      tabIndex={-1}
       className={styles.panel}
       style={{ maxHeight: available && Math.min(440, available) }}
       role="dialog"
@@ -113,38 +139,25 @@ export function ConversationUsage({
           setOpen(false);
       }}
     >
-      <header>
-        <strong>{title}</strong>
-        <Button
-          type="text"
-          autoFocus
-          aria-label={t("common.close")}
-          icon={<X size={16} />}
-          onClick={dismiss}
+      {reported ? (
+        <ContextUsageMetrics
+          usage={usage}
+          estimatedTokens={context?.estimated_tokens}
+          limit={limit}
+          contextRate={contextRate}
+          cacheRate={cacheRate}
         />
-      </header>
-      {context && (
-        <div>
-          <div className={styles.row}>
-            <span>{contextLabel}</span>
-            <strong>{formatPercent(contextRate)}</strong>
-          </div>
-          {contextRate !== null && (
-            <progress aria-label={contextLabel} value={contextRate} max={100} />
-          )}
-          <small>
-            {formatCompact(context.estimated_tokens)} /{" "}
-            {limit && limit > 0 ? formatCompact(limit) : "—"} tokens
-          </small>
-        </div>
+      ) : (
+        capacity
       )}
-      {!context && capacity}
+      {contextRate !== null && (
+        <progress aria-label={contextLabel} value={contextRate} max={100} />
+      )}
       {usage && (
-        <div>
-          <div className={styles.row}>
-            <span>{turn}</span>
-            <strong>{formatCompact(total)} tokens</strong>
-          </div>
+        <details>
+          <summary>
+            {turn} · {formatCompact(total)} tokens
+          </summary>
           <small>
             {t("chat.usageInput")} {formatCompact(usage.prompt_tokens ?? 0)}
             {" · "}
@@ -152,31 +165,15 @@ export function ConversationUsage({
             {formatCompact(usage.completion_tokens ?? 0)}
           </small>
           {usage.model_name && <small>{usage.model_name}</small>}
-        </div>
-      )}
-      {reported && (
-        <div>
-          <div className={styles.row}>
-            <span>{t("chat.turnUsagePopover.cacheLabel")}</span>
-            <strong>{formatPercent(cacheRate)}</strong>
-          </div>
-          <small>
-            {usage?.session_cache_observed
-              ? t("chat.turnUsagePopover.cacheTokens", {
-                  readTok: formatCompact(usage.session_cache_read_tokens ?? 0),
-                  inputTok: formatCompact(
-                    usage.session_cache_eligible_input_tokens ?? 0,
-                  ),
-                })
-              : t("chat.turnUsagePopover.cacheNotReported")}
-          </small>
-        </div>
+        </details>
       )}
       {onCommand && (
         <footer>
+          <div>{title}</div>
           {(["/compact", "/new"] as const).map((command) => (
             <Button
               key={command}
+              size="small"
               htmlType="button"
               autoInsertSpace={false}
               disabled={disabled}
@@ -196,7 +193,8 @@ export function ConversationUsage({
   );
   return (
     <Popover
-      trigger="click"
+      trigger={["hover", "click"]}
+      mouseEnterDelay={0.15}
       placement="top"
       open={open}
       onOpenChange={setOpen}
@@ -208,8 +206,13 @@ export function ConversationUsage({
         type="button"
         ref={trigger}
         className={styles.trigger}
+        data-usage-compact={compact || undefined}
         aria-label={[
           context && `${contextLabel} ${formatPercent(contextRate)}`,
+          context &&
+            `${t("chat.turnUsagePopover.cacheLabel")} ${formatPercent(
+              cacheRate,
+            )}`,
           usage && `${turn} ${formatCompact(total)} tokens`,
           !reported && limit && `${label} ${formatCompact(limit)} tokens`,
         ]
@@ -221,9 +224,23 @@ export function ConversationUsage({
         title={title}
         onKeyDown={(event) => {
           if (open && event.key === "Escape") dismiss();
+          if (open && event.key === "Tab" && !event.shiftKey) {
+            const panel = document.getElementById(id);
+            if (panel) {
+              event.preventDefault();
+              (
+                panel.querySelector<HTMLElement>("summary, button:enabled") ??
+                panel
+              ).focus();
+            }
+          }
         }}
       >
-        <Gauge size={15} aria-hidden="true" />
+        {compact && contextRate !== null ? (
+          <FusionUsageDial contextRate={contextRate} cacheRate={cacheRate} />
+        ) : (
+          <Gauge size={16} aria-hidden="true" />
+        )}
         {context && <span>{formatPercent(contextRate)}</span>}
         {usage ? (
           <span className={context ? styles.turnDetail : undefined}>

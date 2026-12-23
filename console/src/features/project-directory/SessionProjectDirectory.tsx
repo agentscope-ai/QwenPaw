@@ -1358,7 +1358,10 @@ export default function SessionProjectDirectory({
             </em>
           )}
           {!showFullPath && (
-            <em data-composer-collapse-content>
+            <em
+              data-composer-collapse-content
+              data-directory-source={info?.source}
+            >
               {t(
                 info?.source === "session"
                   ? "projectDirectory.sessionSource"

@@ -174,6 +174,19 @@ export const ConversationComposer = forwardRef<
     null,
   );
   const [toolsOpen, setToolsOpen] = useState(false);
+  const usageSlot = useRef<HTMLSpanElement>(null);
+  const [usageTarget, setUsageTarget] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const toggle = toolsToggle.current;
+    if (!toggle) return;
+    // Follow the container query without duplicating its breakpoint.
+    const sync = () =>
+      setUsageTarget(toggle.offsetWidth ? usageSlot.current : null);
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(toggle);
+    return () => observer.disconnect();
+  }, [hasToolbar]);
   const editor = useRef<ConversationEditorHandle | null>(null);
   const [value, setValue] = useState(initialText ?? "");
   const valueRef = useRef(initialText ?? "");
@@ -958,6 +971,23 @@ export const ConversationComposer = forwardRef<
     };
   }, [hasToolbar]);
 
+  useEffect(() => {
+    if (!toolsOpen) return;
+    const closeOutside = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      // Settings dialogs and dropdowns can be portalled outside the page.
+      if (
+        target.closest("main") &&
+        !toolsPanel.current?.contains(target) &&
+        !toolsToggle.current?.contains(target)
+      )
+        setToolsOpen(false);
+    };
+    document.addEventListener("pointerdown", closeOutside);
+    return () => document.removeEventListener("pointerdown", closeOutside);
+  }, [toolsOpen]);
+
   return (
     <div
       className={styles.composer}
@@ -1208,10 +1238,23 @@ export const ConversationComposer = forwardRef<
               id={toolsId}
               className={styles.toolbar}
               data-open={toolsOpen}
+              onKeyDown={(event) => {
+                if (
+                  !toolsOpen ||
+                  event.key !== "Escape" ||
+                  event.defaultPrevented ||
+                  !event.currentTarget.contains(event.target as Node)
+                )
+                  return;
+                event.stopPropagation();
+                setToolsOpen(false);
+                toolsToggle.current?.focus({ preventScroll: true });
+              }}
             >
               <SettingsFeedbackTarget.Provider
                 value={{
                   target: feedbackTarget,
+                  usageTarget,
                   focusTools: () => {
                     const toggle = toolsToggle.current;
                     if (toggle && getComputedStyle(toggle).display !== "none")
@@ -1228,6 +1271,7 @@ export const ConversationComposer = forwardRef<
           </>
         )}
         <div className={styles.footer}>
+          {toolbar && <span ref={usageSlot} className={styles.usageSlot} />}
           {speechScope && (
             <ConversationSpeechInput
               compact
@@ -1254,7 +1298,7 @@ export const ConversationComposer = forwardRef<
               className={styles.send}
               shape="circle"
               title={t("chat.send", "发送")}
-              icon={<ArrowUp size={20} aria-hidden="true" />}
+              icon={<ArrowUp size={16} aria-hidden="true" />}
               aria-label={t("chat.send", "发送")}
               disabled={sendDisabled}
               onClick={() => {

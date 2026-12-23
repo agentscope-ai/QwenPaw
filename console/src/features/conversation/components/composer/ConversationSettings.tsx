@@ -1,5 +1,7 @@
 import styles from "./ConversationComposer.module.less";
 import { SettingsFeedback } from "./SettingsFeedback";
+import { SettingsFeedbackTarget } from "./settingsFeedbackTarget";
+import { createPortal } from "react-dom";
 import { ConversationAdvisor } from "./ConversationAdvisor";
 import { BackendConversationSettings } from "./BackendConversationSettings";
 import type { HarnessCapabilities } from "../../../../api/modules/harness";
@@ -7,6 +9,7 @@ import { ConversationModel } from "./ConversationModel";
 import { migrateChatSessionPreferences } from "../../../../pages/Chat/chatSessionPreferences";
 import {
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -22,6 +25,7 @@ import { conversationActivity } from "../../../conversation-host/activityGate";
 
 /** Reuse controls whose requests accept explicit page scope. */
 export function ConversationSettings({
+  usage: usageControl,
   agentId,
   settingsId,
   chatId,
@@ -36,6 +40,7 @@ export function ConversationSettings({
   onMaxInputLength,
   onModelView,
 }: {
+  usage?: React.ReactNode;
   agentId: string;
   settingsId: string;
   chatId?: string;
@@ -51,6 +56,11 @@ export function ConversationSettings({
   onMaxInputLength?(value: number | null | undefined): void;
 }) {
   const { t } = useTranslation();
+  const usageTarget = useContext(SettingsFeedbackTarget)?.usageTarget;
+  const usage =
+    usageTarget && usageControl
+      ? createPortal(usageControl, usageTarget)
+      : usageControl;
   // Model and directory requests keep the draft identity until settlement.
   // Approval toggles read local preferences in passive effects on mount.
   const destination =
@@ -182,6 +192,7 @@ export function ConversationSettings({
     return backendId ? (
       <>
         {migrationNotice}
+        {usage}
         <BackendConversationSettings
           key={JSON.stringify([agentId, backendId])}
           agentId={agentId}
@@ -193,26 +204,30 @@ export function ConversationSettings({
           onBusy={onBusy}
         />
       </>
-    ) : null;
+    ) : (
+      usage ?? null
+    );
   return (
     <>
       {migrationNotice}
-      {advisor ? (
-        <ConversationAdvisor
-          key={agentId}
-          agentId={agentId}
-          disabled={preparing}
-          onBusy={onBusy}
+      {config?.level ? (
+        <ApprovalLevelToggle
+          composer
+          className={styles.approval}
+          key={ownerKey}
+          sessionId={ownerKey}
+          runningConfigApprovalLevel={config.level}
+          decisionModelConfigured={
+            advisor
+              ? config.decision
+              : modelView?.scopeKey === scopeKey
+              ? modelView.view.decision_model_configured
+              : undefined
+          }
+          onChange={(level) => setChoice({ ownerKey, level })}
         />
       ) : (
-        <ConversationModel
-          agentId={agentId}
-          settingsId={settingsId}
-          chatId={chatId}
-          disabled={preparing}
-          onBusy={onBusy}
-          onView={acceptView}
-        />
+        <span>{t("chat.approvalServerDefault", "审批使用服务器默认配置")}</span>
       )}
       <SessionProjectDirectory
         className={styles.directory}
@@ -234,23 +249,23 @@ export function ConversationSettings({
           );
         }}
       />
-      {config?.level ? (
-        <ApprovalLevelToggle
-          className={styles.approval}
-          key={ownerKey}
-          sessionId={ownerKey}
-          runningConfigApprovalLevel={config.level}
-          decisionModelConfigured={
-            advisor
-              ? config.decision
-              : modelView?.scopeKey === scopeKey
-              ? modelView.view.decision_model_configured
-              : undefined
-          }
-          onChange={(level) => setChoice({ ownerKey, level })}
+      {usage}
+      {advisor ? (
+        <ConversationAdvisor
+          key={agentId}
+          agentId={agentId}
+          disabled={preparing}
+          onBusy={onBusy}
         />
       ) : (
-        <span>{t("chat.approvalServerDefault", "审批使用服务器默认配置")}</span>
+        <ConversationModel
+          agentId={agentId}
+          settingsId={settingsId}
+          chatId={chatId}
+          disabled={preparing}
+          onBusy={onBusy}
+          onView={acceptView}
+        />
       )}
       {config?.failed && (
         <SettingsFeedback

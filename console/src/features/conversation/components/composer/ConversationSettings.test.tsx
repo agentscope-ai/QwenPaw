@@ -14,6 +14,7 @@ import { ConversationSettings } from "./ConversationSettings";
 import { request } from "../../../../api/request";
 import type { ThinkingView } from "../../../thinking/types";
 import { ConversationUsage } from "./ConversationUsage";
+import { SettingsFeedbackTarget } from "./settingsFeedbackTarget";
 import { conversationActivity } from "../../../conversation-host/activityGate";
 const project = vi.hoisted(() => vi.fn());
 const model = vi.hoisted(() => vi.fn());
@@ -47,6 +48,36 @@ vi.mock("../../../../pages/Chat/components/ApprovalLevelToggle", () => ({
 beforeEach(() => vi.clearAllMocks());
 
 describe("conversation settings scope", () => {
+  it("moves usage out of compact settings without duplicating it", () => {
+    vi.mocked(request).mockReturnValue(new Promise(() => {}));
+    const slot = document.createElement("span");
+    const settings = (usageTarget: HTMLElement | null) => (
+      <SettingsFeedbackTarget.Provider
+        value={{
+          target: null,
+          usageTarget,
+          focusEditor: vi.fn(),
+          focusTools: vi.fn(),
+        }}
+      >
+        <ConversationSettings
+          native
+          agentId="A"
+          settingsId="draft"
+          preparing={false}
+          onControls={vi.fn()}
+          onBusy={vi.fn()}
+          usage={<button>Usage</button>}
+        />
+      </SettingsFeedbackTarget.Provider>
+    );
+    const view = render(settings(slot));
+    expect(slot.textContent).toBe("Usage");
+    expect(view.queryByText("Usage")).toBeNull();
+    view.rerender(settings(null));
+    expect(slot.childElementCount).toBe(0);
+    expect(view.getByText("Usage")).toBeVisible();
+  });
   it("protects directory mutations from switching and sends, rejecting stale controls", () => {
     vi.mocked(request).mockReturnValue(new Promise(() => {}));
     const props = {
@@ -480,6 +511,43 @@ it("shows only a known limit before usage arrives and preserves session commands
   expect(command).toHaveBeenCalledWith("/compact");
   view.rerender(<ConversationUsage snapshot={null} maxInputLength={null} />);
   expect(view.container).toBeEmptyDOMElement();
+});
+
+it("shows session cache inside the context dial and opens on hover without taking focus", async () => {
+  render(
+    <ConversationUsage
+      compact
+      snapshot={{
+        usage: {
+          session_cache_observed: true,
+          session_cache_hit_rate: 61,
+          total_tokens: 10,
+        },
+        context_usage: {
+          estimated_tokens: 7000,
+          max_input_length: 991808,
+          context_usage_ratio: 0.7,
+        },
+      }}
+    />,
+  );
+  const trigger = screen.getByRole("button", { name: /0\.7%/ });
+  expect(trigger.querySelector("svg text")).toHaveTextContent("61");
+  const previous = document.activeElement;
+  fireEvent.mouseEnter(trigger);
+  const panel = await screen.findByRole("dialog");
+  expect(panel).toHaveTextContent("61%");
+  expect(panel).toHaveTextContent("7K / 991.8K");
+  expect(document.activeElement).toBe(previous);
+});
+
+it("opens compact capacity details without fabricating progress or commands", () => {
+  render(<ConversationUsage compact snapshot={null} maxInputLength={128000} />);
+  const trigger = screen.getByRole("button", { name: /128K tokens/ });
+  fireEvent.click(trigger);
+  const panel = screen.getByRole("dialog");
+  expect(panel).toHaveTextContent("128K tokens");
+  expect(panel.querySelector("progress, footer")).toBeNull();
 });
 
 it("closes usage on Escape, returns focus, and leaves busy commands disabled", () => {

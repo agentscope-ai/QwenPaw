@@ -70,25 +70,118 @@
 .controls {
   container: composer-controls / inline-size;
   display: flex;
-  align-items: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
+  align-items: center;
+  gap: 4px;
+  > label {
+    flex: none;
+  }
+  > button.toolsToggle,
+  .footer > div:not([data-composer-control]) > button {
+    border-radius: 8px;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    color: var(--app-text);
+    svg {
+      width: 16px;
+      height: 16px;
+    }
+    &:enabled:hover {
+      background: var(--app-fill-subtle);
+    }
+    &:disabled {
+      color: var(--app-text-tertiary);
+    }
+  }
 }
 .toolbar {
-  flex: 1 1 320px;
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 4px;
   font-size: var(--app-font-secondary);
   color: var(--app-text-secondary);
 
+  > button.loop {
+    display: inline-flex;
+    align-items: center;
+    max-width: 22cqi;
+    span {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+  }
   > button.approval {
     border-style: none;
+    justify-content: center;
+    flex: none;
+    max-width: 24cqi;
+    > span {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
   }
-  > button:is(.approval, .directory):enabled:is(:hover, [aria-expanded="true"]),
-  select:enabled:hover {
-    background: var(--app-fill-subtle);
+  > button.directory {
+    order: 1;
+    max-width: min(22cqi, 180px);
+    em:not([data-directory-source="session"]):not([title]) {
+      display: none;
+    }
+  }
+  > [data-usage-compact] {
+    order: 2;
+    margin-inline-start: auto;
+  }
+  > [data-composer-control="model"] {
+    order: 3;
+    max-width: min(24cqi, 210px);
+    min-width: 0;
+  }
+  @container composer-controls (width >= 560px) {
+    &:not(:has(> [data-usage-compact])) > [data-composer-control="model"] {
+      margin-inline-start: auto;
+    }
+  }
+  > button:is(
+      .loop,
+      .approval,
+      .directory,
+      [data-composer-control="model"],
+      [data-usage-compact]
+    ) {
+    box-sizing: border-box;
+    min-height: max(32px, var(--app-hit-target));
+    border-radius: 8px;
+    gap: 6px;
+    font-weight: 400;
+    > span {
+      font: inherit;
+    }
+    &:not([data-usage-compact]) > svg:first-child {
+      width: 16px;
+      height: 16px;
+    }
+    > svg:last-child:not(:first-child) {
+      width: 14px;
+      height: 14px;
+    }
+    &[aria-expanded="true"] > :global(svg.lucide-chevron-down) {
+      transform: rotate(180deg);
+    }
+    &:enabled:hover {
+      background: var(--app-fill-subtle);
+    }
+    &:enabled[aria-expanded="true"] {
+      background: var(--app-selected-bg);
+    }
+  }
+  > button[data-usage-compact] {
+    width: 34px;
+    height: 34px;
+    padding: 0;
   }
   > * {
     min-width: 0;
@@ -145,7 +238,6 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
   gap: var(--app-space-2);
 
   > div:not([data-composer-control]) {
@@ -171,14 +263,8 @@
     justify-content: center;
     min-height: 34px;
     min-width: 34px;
-    padding: 4px 8px;
     border: none;
-    border-radius: 18px;
     background: transparent;
-    &:hover {
-      background: var(--app-surface-subtle);
-    }
-    color: var(--app-text);
     font: inherit;
     cursor: pointer;
   }
@@ -186,6 +272,19 @@
 .send {
   margin-inline-start: auto;
   flex-shrink: 0;
+}
+.controls .footer button.send:disabled {
+  border: 0;
+}
+@container composer-controls (width >= 560px) {
+  @media (pointer: fine) {
+    .controls .footer button.send {
+      width: 32px;
+      min-width: 32px;
+      height: 32px;
+      padding: 0;
+    }
+  }
 }
 .suggestionPanel {
   position: absolute;
@@ -382,37 +481,29 @@
     transform: rotate(360deg);
   }
 }
-// Only condense the built-in directory trigger. Approval and plugin controls
-// can also use data-composer-collapse-content and must keep their labels.
-@container composer-controls (560px <= width < 900px) {
+
+@container composer-controls (560px <= width < 840px) {
+  .toolbar {
+    select,
+    > button {
+      padding-inline: var(--app-space-1);
+    }
+    > button.directory {
+      max-width: 16cqi;
+    }
+  }
+}
+@container composer-controls (560px <= width < 680px) {
   .toolbar > button.directory {
     justify-content: center;
+    flex: none;
     width: var(--app-icon-button);
     [data-composer-collapse-content] {
       display: none;
     }
   }
 }
-.loopIcon {
-  display: none;
-}
-@container composer-controls (width < 710px) {
-  .loopLabel {
-    display: none;
-  }
-  .loopIcon {
-    display: inline-block;
-    vertical-align: middle;
-  }
-}
-@container composer-controls (560px <= width < 710px) {
-  .toolbar {
-    select,
-    > button {
-      padding-inline: var(--app-space-1);
-    }
-  }
-}
+
 @container composer-controls (width < 560px) {
   .controls > button.toolsToggle {
     display: inline-flex;
@@ -430,78 +521,110 @@
     width: var(--action-size);
     height: var(--action-size);
     flex: none;
-    align-self: center;
     padding: 0;
     svg {
       display: block;
       flex: none;
     }
   }
-  .loopIcon {
-    margin-inline-start: var(--app-space-2);
+  .controls .footer button.send {
+    --action-size: var(--app-control-md);
+    position: relative;
+    min-width: var(--action-size);
+    min-height: var(--action-size);
+    &::after {
+      content: "";
+      position: absolute;
+      inset: 50% auto auto 50%;
+      transform: translate(-50%, -50%);
+      width: var(--app-hit-target);
+      height: var(--app-hit-target);
+    }
   }
-  .toolbar {
-    order: -1;
-    padding-block-end: 6px;
-    border-block-end: 1px solid var(--app-border-subtle);
-    flex-basis: 100%;
-    max-height: 180px;
+  .toolbar[data-open="false"] {
+    display: none;
+  }
+  .toolbar[data-open="true"] {
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block-end: calc(100% + 8px);
+    z-index: 22;
+    box-sizing: border-box;
+    width: min(100%, 320px);
+    max-height: min(360px, 50dvh);
     overflow: auto;
-    // An outer focus ring is clipped at the edges of the scroll container.
-    :focus-visible {
-      outline-offset: calc(-1 * var(--app-focus-ring-width));
+    overscroll-behavior: contain;
+    flex-direction: column;
+    align-items: stretch;
+    padding: 8px;
+    background: var(--app-surface);
+    border: 1px solid var(--app-border);
+    border-radius: 14px;
+    box-shadow: var(--app-shadow-sm);
+    > * {
+      flex: none;
+      max-width: 100%;
+      margin-inline-start: 0;
     }
-    &[data-open="false"] {
-      display: none;
+    > button,
+    > button.directory,
+    > [data-composer-control="model"] {
+      max-width: 100%;
+      min-height: 40px;
+      justify-content: flex-start;
+      text-align: start;
     }
+    > button.approval {
+      border: 1px solid transparent;
+      justify-content: flex-start;
+      max-width: 100%;
+    }
+    > button.directory > span,
+    > button.approval > span {
+      flex: 1;
+      text-align: start;
+    }
+    > button > svg:last-child:not(:first-child) {
+      margin-inline-start: auto;
+    }
+  }
+}
+.usageSlot {
+  display: contents;
+  > button[data-usage-compact] {
+    width: var(--app-hit-target);
+    height: var(--app-hit-target);
+    padding: 0;
+    border: none;
+    border-radius: var(--app-radius);
+    background-color: transparent;
+    cursor: pointer;
+    &:hover,
+    &[aria-expanded="true"] {
+      background-color: var(--app-surface-subtle);
+    }
+  }
+}
+
+@container composer-controls (width < 270px) {
+  .controls > label,
+  .controls > button.toolsToggle,
+  .footer > div:not([data-composer-control]) > button {
+    width: 30px;
+  }
+  .footer {
+    gap: 4px;
   }
 }
 
 @media (max-height: 640px) {
-  // Let the scrollable editor yield space to wrapped controls before the page scrolls.
-  .composer:has(
-      > [data-conversation-editor]:first-child
-        + .feedback:empty
-        + .controls
-        .toolbar[data-open="true"]
-    ) {
-    min-height: 160px;
-    flex-shrink: 1;
-    .controls {
-      flex-shrink: 0;
-    }
-  }
-  .suggestionPanel ~ .controls .toolbar {
-    max-height: clamp(44px, 15vh, 96px);
-    overflow: auto;
-  }
   .suggestions {
     max-height: clamp(96px, 30vh, 165px);
   }
 }
-
-// A multi-line draft and the tools must leave room above for the active option.
 @media (max-height: 460px) {
-  .composer {
-    > [data-conversation-editor] {
-      max-height: clamp(54px, calc(100dvh - 266px), 128px);
-    }
-
-    .controls .toolbar {
-      max-height: 36px;
-      overflow: auto;
-    }
-
-    // Only use spare height when no suggestions, attachments or feedback intervene.
-    > [data-conversation-editor]
-      + .feedback:empty
-      + .controls
-      .toolbar[data-open="true"] {
-      max-height: clamp(36px, calc(100dvh - 284px), 150px);
-      @media (hover: none), (any-pointer: coarse) {
-        max-height: clamp(36px, calc(100dvh - 326px), 150px);
-      }
-    }
+  .composer > [data-conversation-editor] {
+    max-height: clamp(54px, calc(100dvh - 266px), 128px);
   }
   .suggestions {
     max-height: clamp(72px, 24dvh, 104px);

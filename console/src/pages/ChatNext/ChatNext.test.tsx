@@ -130,7 +130,9 @@ const loopModes = vi.hoisted(() => [
 
 vi.mock(
   "../../features/conversation/components/composer/ConversationSettings",
-  () => ({ ConversationSettings: () => null }),
+  () => ({
+    ConversationSettings: ({ usage }: { usage: ReactNode }) => usage,
+  }),
 );
 vi.mock("../../features/conversation/runtime/submissionSettings", () => ({
   captureSubmissionPreparation: () => ({
@@ -2205,7 +2207,11 @@ describe("independent next chat page", () => {
     commandCatalog.failed = true;
     try {
       const view = await renderWithComposer(page);
-      await waitFor(() => expect(screen.getByRole("combobox")).toBeEnabled());
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: i18n.t("loop.selectorAria") }),
+        ).toBeEnabled(),
+      );
       const input = view.container.querySelector("textarea")!;
       fireEvent.change(input, { target: { value: "unsent draft" } });
       const alert = screen
@@ -2845,9 +2851,12 @@ it("consumes the selected mode only after matching history confirms a lost respo
     />,
   );
   try {
-    const selector = await screen.findByRole("combobox");
+    const selector = await screen.findByRole("button", {
+      name: i18n.t("loop.selectorAria"),
+    });
     await waitFor(() => expect(selector).toBeEnabled());
-    fireEvent.change(selector, { target: { value: "goal" } });
+    fireEvent.click(selector);
+    fireEvent.click(await screen.findByRole("option", { name: "Goal" }));
     const send = (value: string) => {
       fireEvent.change(view.container.querySelector("textarea")!, {
         target: { value },
@@ -2900,8 +2909,14 @@ it("consumes the selected mode only after matching history confirms a lost respo
     );
     expect(transport.send).toHaveBeenCalledOnce();
     await refresh(receipt);
-    await waitFor(() => expect(screen.getByRole("combobox")).toBeEnabled());
-    expect(screen.getByRole("combobox")).toHaveValue("default");
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: i18n.t("loop.selectorAria") }),
+      ).toBeEnabled(),
+    );
+    expect(
+      screen.getByRole("button", { name: i18n.t("loop.selectorAria") }),
+    ).toHaveValue("default");
     expect(transport.send).toHaveBeenCalledOnce();
     expect(sessionStorage.getItem(thinking)).toBe("{}");
     expect(sessionStorage.getItem(directory)).toBe("/later");
@@ -2935,9 +2950,12 @@ it.each(["composer", "plugin"])(
       <ChatNext target={{ kind: "chat", session }} createRuntime={factory} />,
     );
     try {
-      const selector = screen.getByRole("combobox");
+      const selector = screen.getByRole("button", {
+        name: i18n.t("loop.selectorAria"),
+      });
       await waitFor(() => expect(selector).not.toBeDisabled());
-      fireEvent.change(selector, { target: { value: "goal" } });
+      fireEvent.click(selector);
+      fireEvent.click(await screen.findByRole("option", { name: "Goal" }));
       if (source === "composer") {
         fireEvent.change(view.container.querySelector("textarea")!, {
           target: { value: "solve this" },
@@ -2961,7 +2979,9 @@ it.each(["composer", "plugin"])(
           },
         ],
       });
-      expect(screen.queryByRole("combobox")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: i18n.t("loop.selectorAria") }),
+      ).toBeNull();
     } finally {
       view.unmount();
       fetchState.mockRestore();

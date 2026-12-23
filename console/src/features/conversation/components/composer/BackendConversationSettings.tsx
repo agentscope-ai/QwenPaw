@@ -1,3 +1,4 @@
+import styles from "./ConversationComposer.module.less";
 import { requestErrorMessage } from "../../transport/requestError";
 import { AgentModelDialog, AgentModelField } from "./AgentModelDialog";
 import { agentModelOptions } from "./agentModelOptions";
@@ -408,6 +409,7 @@ export function BackendConversationSettings({
         </AgentModelDialog>
       )}
       <BackendApprovalToggle
+        className={styles.approval}
         backend={backendId}
         sessionId={JSON.stringify([agentId, settingsId])}
         presets={capabilities?.approval_presets ?? EMPTY_PRESETS}

@@ -1,9 +1,9 @@
 button.launcher {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   > span {
-    font-weight: 500;
+    font-weight: 400;
     max-width: 180px;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -30,10 +30,18 @@ button.launcher {
     }
   }
 }
-// Leave room for the mode selector beside a long model name.
-@container composer-controls (width < 320px) {
-  button.launcher:not(:first-child) {
-    max-width: 62%;
+.modelIcon {
+  display: none;
+}
+@container composer-controls (width < 560px) {
+  button.launcher {
+    > .modelIcon {
+      display: block;
+    }
+    > span {
+      min-width: 0;
+      max-width: none;
+    }
   }
 }
 .title {

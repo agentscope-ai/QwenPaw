@@ -2,7 +2,7 @@ import { requestErrorMessage } from "../../transport/requestError";
 import { useModelLauncherFocus } from "./useModelLauncherFocus";
 import { SettingsFeedback } from "./SettingsFeedback";
 import { Button } from "antd";
-import { ArrowLeft, ChevronDown, RotateCcw, Repeat2 } from "lucide-react";
+import { ArrowLeft, ChevronDown, Cpu, RotateCcw, Repeat2 } from "lucide-react";
 import { OsModal } from "../../../../os/OsOverlay";
 import pickerStyles from "../../../../pages/Chat/ModelSelector/index.module.less";
 import styles from "./ConversationModel.module.less";
@@ -252,10 +252,13 @@ function ModelControl({
           disabled={busy}
           onClick={toggle}
           className={styles.launcher}
+          data-composer-control="model"
+          aria-label={label}
           aria-haspopup="dialog"
           aria-expanded={open}
           title={[title, label].filter(Boolean).join("\n")}
         >
+          <Cpu size={16} aria-hidden="true" className={styles.modelIcon} />
           <span>{label}</span>
           <ChevronDown aria-hidden="true" size={14} />
         </button>

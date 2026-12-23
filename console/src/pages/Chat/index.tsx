@@ -5839,6 +5839,7 @@ export default function ChatPage() {
               />
             ) : whisperChecked ? (
               <ConversationSpeechInput
+                className={styles.browserSpeech}
                 key={queueKey}
                 scope={{ agentId: selectedAgent, chatId: backendChatId || "" }}
                 mode="browser"

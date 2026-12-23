@@ -1,7 +1,7 @@
 import { useModelLauncherFocus } from "./useModelLauncherFocus";
 import { SettingsFeedback } from "./SettingsFeedback";
 import { Button } from "antd";
-import { ChevronDown } from "lucide-react";
+import { Boxes, ChevronDown } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { OsModal } from "../../../../os/OsOverlay";
@@ -104,6 +104,7 @@ export function AgentModelDialog({
         <button
           type="button"
           className={styles.launcher}
+          data-composer-control="model"
           aria-label={label}
           aria-expanded={open}
           aria-haspopup="dialog"
@@ -111,6 +112,7 @@ export function AgentModelDialog({
           disabled={disabled}
           onClick={show}
         >
+          <Boxes size={16} aria-hidden="true" className={styles.modelIcon} />
           {pair ? (
             <span className={styles.modelPair}>
               <span>{pair[0]}</span> → <span>{pair[1]}</span>
