@@ -207,7 +207,14 @@ class StreamingModel(ChatModelBase):
 class SteeredRun:
     """One console run, driven the way the runtime drives it."""
 
-    def __init__(self, tmp_path, model, *tools, max_iters=1):
+    def __init__(
+        self,
+        tmp_path,
+        model,
+        *tools,
+        max_iters=1,
+        interruptible=True,
+    ):
         self.store = TranscriptStore(tmp_path / "s.db")
         self.model, self.on_item = model, None
         # It reduces the stream by the rules of the Console client.
@@ -240,6 +247,18 @@ class SteeredRun:
             react_config=ReActConfig(max_iters=max_iters),
         )
         self.envelope = control.envelope = Envelope("s")
+        if interruptible:  # as during a voice call
+            control.allow_interrupts()
+
+    def stored(self, kind):
+        """How many messages of a kind the database has, also mid-turn."""
+        rows = self.store.read_replay_page(
+            session_id="s",
+            turn_id=self.recorder.turn_id,
+            through=9999,
+            after=-1,
+        )
+        return [json.loads(row)["type"] for _, row in rows].count(kind)
 
     async def run(self):
         await self.recorder.start()
@@ -398,6 +417,146 @@ async def test_calls_are_stored_once_their_response_is_over(tmp_path, ending):
             await run.observe(item)
     stored = [m.type for m in run.history()].count("plugin_call")
     assert stored == 2
+    run.store.close()
+
+
+WHOLE = ToolCallBlock(id="whole", name="work", input="{}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interruptible", [False, True])
+async def test_only_an_interruptible_run_stores_calls_late(
+    tmp_path,
+    interruptible,
+):
+    ran = []
+
+    async def work():
+        """Work."""
+        ran.append(1)
+        return ToolResponse(content=[TextBlock(text="done")])
+
+    model = StreamingModel(WHOLE, HALF)
+    run = SteeredRun(
+        tmp_path,
+        model,
+        work,
+        max_iters=3,
+        interruptible=interruptible,
+    )
+    task = asyncio.create_task(run.run())
+    await asyncio.wait_for(model.waiting.wait(), 2)
+    # The call has ended, but the response goes on.
+    assert run.stored("plugin_call") == (not interruptible) and not ran
+    model.go_on.set()
+    await asyncio.wait_for(task, 2)
+    assert ran == [1] and len(model.inputs) == 2
+    assert run.control.interruptible == interruptible
+    assert run.stored("plugin_call") == 1
+    assert run.stored("plugin_call_output") == 1
+    run.store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "partial",
+    [[], [HALF], [HALF, CALL]],
+    ids=["request", "text", "open call"],
+)
+async def test_an_ordinary_run_can_be_interrupted_while_it_waits(
+    tmp_path,
+    partial,
+):
+    """Nothing announced it, and the model never sends another chunk."""
+    ran = []
+
+    async def work(a: str = ""):
+        """Work."""
+        ran.append(a)
+        return ToolResponse(content=[TextBlock(text="done")])
+
+    model = StreamingModel(*partial)
+    run = SteeredRun(tmp_path, model, work, interruptible=False)
+    task = asyncio.create_task(run.run())
+    await asyncio.wait_for(model.waiting.wait(), 2)
+    await run.steer()
+    await asyncio.wait_for(task, 2)
+    assert not model.go_on.is_set() and not ran
+    assert len(model.inputs) == 2 and "use green" in model.inputs[1]
+    assert run.receipts() == ["applied"]
+    assert run.stored("plugin_call") == 0
+    run.store.close()
+
+
+@pytest.mark.asyncio
+async def test_a_response_with_a_stored_call_is_not_cut_off(tmp_path):
+    """The call is in the history already, so it has to get its result."""
+    ran = []
+
+    async def work():
+        """Work."""
+        ran.append(1)
+        return ToolResponse(content=[TextBlock(text="tool result")])
+
+    model = StreamingModel(WHOLE, HALF)
+    run = SteeredRun(
+        tmp_path,
+        model,
+        work,
+        max_iters=3,
+        interruptible=False,
+    )
+    task = asyncio.create_task(run.run())
+    await asyncio.wait_for(model.waiting.wait(), 2)
+    assert run.stored("plugin_call") == 1
+    await run.steer()
+    await asyncio.sleep(0.02)
+    assert model.log == ["request 1"] and run.receipts() == ["accepted"]
+    model.go_on.set()
+    await asyncio.wait_for(task, 2)
+    assert ran == [1] and len(model.inputs) == 2
+    assert "tool result" in model.inputs[1] and "use green" in model.inputs[1]
+    assert run.receipts() == ["applied"]
+    assert run.stored("plugin_call") == run.stored("plugin_call_output") == 1
+    run.store.close()
+
+
+@pytest.mark.asyncio
+async def test_a_call_after_the_announcement_can_be_taken_back(tmp_path):
+    """The run becomes interruptible in the middle of a response."""
+    ran = []
+
+    async def work():
+        """Work."""
+        ran.append(1)
+        return ToolResponse(content=[TextBlock(text="done")])
+
+    class LateCall(StreamingModel):
+        async def chunks(self, number):
+            yield ChatResponse(content=[HALF], is_last=False)
+            if number == 1:
+                await self.hang()
+                self.go_on.clear()
+                for block in (WHOLE, HALF):
+                    yield ChatResponse(content=[block], is_last=False)
+                await self.hang()
+
+    model = LateCall(HALF)
+    run = SteeredRun(tmp_path, model, work, interruptible=False)
+    task = asyncio.create_task(run.run())
+    await asyncio.wait_for(model.waiting.wait(), 2)
+    model.waiting.clear()
+    run.control.allow_interrupts()
+    model.go_on.set()
+    await asyncio.wait_for(model.waiting.wait(), 2)
+    assert run.stored("plugin_call") == 0
+    await run.steer()
+    await asyncio.wait_for(task, 2)
+    assert not ran and len(model.inputs) == 2
+    assert run.receipts() == ["applied"]
+    assert run.stored("plugin_call") == 0
+    output = run.envelope.response.output
+    assert [m.type for m in output] == ["message"] * 3
     run.store.close()
 
 

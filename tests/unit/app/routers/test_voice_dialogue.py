@@ -3,7 +3,10 @@
 # pylint: disable=protected-access,redefined-outer-name
 
 import asyncio
+import importlib.util
+import json
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -19,6 +22,7 @@ from qwenpaw.app.channels.console.channel import ConsoleChannel
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
 from qwenpaw.app.realtime_voice import VoiceCall
+from qwenpaw.app.routers import console as console_routes
 from qwenpaw.app.task_tracker import TaskTracker
 from qwenpaw.app.voice_dialogue import (
     ChatTurn,
@@ -26,16 +30,33 @@ from qwenpaw.app.voice_dialogue import (
     Handoff,
     VoiceDialogue,
 )
-from qwenpaw.hooks.request_setup import VoiceContextHook
 from qwenpaw.runtime.envelope import Envelope
 from qwenpaw.runtime.executor import AgentExecutor
-from qwenpaw.runtime.hooks import HookContext
+from qwenpaw.runtime.hooks import HookBase, HookContext, HookRegistry
 from qwenpaw.runtime.message_convert import _request_input_to_msgs
+from qwenpaw.runtime.phases import Phase
 from qwenpaw.runtime.runtime import Runtime
 from qwenpaw.runtime.steer import SteerControl, SteerMiddleware
 from qwenpaw.schemas import AgentRequest
 
 CHAT = Conversation("agent", "chat", "session", "default", 0)
+
+_SPEC = importlib.util.spec_from_file_location(
+    "voice_chat_plugin",
+    Path(__file__).resolve().parents[4]
+    / "plugins/bundle/voice-chat/plugin.py",
+)
+PLUGIN = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(PLUGIN)
+
+
+def new_dialogue(ws, chat, zh):
+    return VoiceDialogue(ws, chat, zh, PLUGIN.Replies)
+
+
+def new_call(dialogue):
+    state = PLUGIN.CallState()
+    return VoiceCall(AsyncMock(), AsyncMock(), dialogue, AsyncMock(), state)
 
 
 class Model(ChatModelBase):
@@ -97,7 +118,7 @@ async def before_run(ws, request):
         None,
         input_msgs=_request_input_to_msgs(request.input),
     )
-    await VoiceContextHook().run(context)
+    await ws.plugins.hook_registry.run(Phase.PRE_EXECUTE, context)
     Runtime._apply_context_injections(context)
     return context.input_msgs
 
@@ -117,7 +138,7 @@ async def console(tmp_path, monkeypatch):
         model=model,
         transcript_store=store,
         steer_runs={},
-        voice_context={},
+        plugins=SimpleNamespace(hook_registry=HookRegistry()),
         task_tracker=TaskTracker(),
         chat_manager=SimpleNamespace(
             get_chat=AsyncMock(return_value=chat),
@@ -216,6 +237,10 @@ def steerable(**fields):
     )
 
 
+def hooks(ws):
+    return ws.plugins.hook_registry.hooks_for(Phase.PRE_EXECUTE)
+
+
 def said(dialogue):
     return [item["content"] for item in dialogue.history()]
 
@@ -231,7 +256,7 @@ async def settle(dialogue):
 
 @pytest.mark.parametrize("typed_first", [False, True])
 async def test_follow_up_steers_the_running_turn(console, typed_first):
-    dialogue = VoiceDialogue(console, CHAT, True)
+    dialogue = new_dialogue(console, CHAT, True)
     queue = None
     if typed_first:
         channel = await console.channel_manager.get_channel("console")
@@ -276,7 +301,7 @@ async def test_follow_up_steers_the_running_turn(console, typed_first):
         ("user", "no, a < b"),
         ("assistant", "answer 2"),
     ]
-    assert not console.voice_context
+    assert not said(dialogue)
     if queue:
         await console.task_tracker.detach_subscriber(CHAT.chat_id, queue)
 
@@ -298,7 +323,7 @@ async def test_only_finished_text_of_an_interrupted_response_is_kept(
 ):
     model = console.model
     model.drafts, model.draft_blocks = follow_ups, draft
-    dialogue = VoiceDialogue(console, CHAT, False)
+    dialogue = new_dialogue(console, CHAT, False)
     await dialogue.submit(Handoff("long work", "0"))
     for number in range(1, follow_ups + 1):
         await asyncio.wait_for(model.started.wait(), 5)
@@ -330,7 +355,7 @@ async def test_only_finished_text_of_an_interrupted_response_is_kept(
 
 
 async def test_a_stored_utterance_starts_a_turn_without_a_second_row(console):
-    dialogue = VoiceDialogue(console, CHAT, True)
+    dialogue = new_dialogue(console, CHAT, True)
     dialogue.note(["1"], "user", "disk space")
     item = spoken("disk space", "r", "1")
     dialogue.say(item.speech)
@@ -350,13 +375,13 @@ async def test_a_stored_utterance_starts_a_turn_without_a_second_row(console):
 
 
 async def test_hanging_up_leaves_the_turn_running(console):
-    dialogue = VoiceDialogue(console, CHAT, True)
+    dialogue = new_dialogue(console, CHAT, True)
     await dialogue.submit(Handoff("long work", "reply"))
     await asyncio.wait_for(console.model.started.wait(), 5)
     await dialogue.close()
     assert CHAT.chat_id in await console.task_tracker.list_active_tasks()
     console.model.release.set()
-    following = VoiceDialogue(console, CHAT, True)
+    following = new_dialogue(console, CHAT, True)
     await following.submit(Handoff("next", "reply 2"))
     await settle(following)
     assert ("assistant", "answer 1") in rows(console)
@@ -367,7 +392,7 @@ async def test_hanging_up_leaves_the_turn_running(console):
 
 async def test_a_run_is_answered_through_its_first_delegation(console):
     console.model.uses_tool = True
-    dialogue = VoiceDialogue(console, CHAT, False)
+    dialogue = new_dialogue(console, CHAT, False)
     await dialogue.submit(spoken("weather", "1", "a"))
     await asyncio.wait_for(console.model.started.wait(), 5)
     # An ID can come back with a correction. It is work, but needs no second
@@ -390,8 +415,70 @@ async def test_a_run_is_answered_through_its_first_delegation(console):
 # Speech that was not handed over
 
 
+async def test_only_a_call_adds_the_hook_and_later_calls_share_it(console):
+    assert len(await before_run(console, typed("no call yet"))) == 1
+    assert not hooks(console)
+    first = new_dialogue(console, CHAT, True)
+    (hook,) = hooks(console)
+    first.note(["1"], "user", "Use the red one.")
+    await first.close()
+    second = new_dialogue(console, CHAT, True)
+    assert hooks(console) == [hook]
+    assert said(second) == ["Use the red one."]
+    await second.close()
+    injected, _ = await before_run(console, typed("build it"))
+    assert "Use the red one." in injected.get_text_content()
+    assert len(await before_run(console, typed("again"))) == 1
+
+
+async def test_only_an_open_call_makes_a_run_interruptible(console):
+    channel = await console.channel_manager.get_channel("console")
+    model = console.model
+
+    async def start(text):
+        model.started.clear()
+        model.release.clear()
+        queue, _ = await console.task_tracker.attach_or_start(
+            CHAT.chat_id,
+            typed(text),
+            channel.stream_one,
+        )
+        await console.task_tracker.detach_subscriber(CHAT.chat_id, queue)
+        await asyncio.wait_for(model.started.wait(), 5)
+        (control,) = console.steer_runs.values()
+        return control
+
+    control = await start("typed work")
+    assert not control.interruptible
+    dialogue = new_dialogue(console, CHAT, True)
+    assert control.interruptible  # the call came while the model was busy
+    await dialogue.submit(spoken("only today", "1", "1"))
+    model.release.set()
+    await settle(dialogue)
+    assert list(dialogue.answers) == [("1", "answer 2", "1")]
+    await idle(console)
+    # A run that starts during the call, and one after it.
+    assert (await start("during the call")).interruptible
+    model.release.set()
+    await idle(console)
+    await dialogue.close()
+    assert not (await start("after the call")).interruptible
+    model.release.set()
+    await idle(console)
+
+
+def test_a_call_never_replaces_another_hook_of_the_same_name():
+    registry, other = HookRegistry(), HookBase()
+    other.phase, other.name = Phase.PRE_EXECUTE, "voice_context"
+    registry.register(other)
+    ws = SimpleNamespace(plugins=SimpleNamespace(hook_registry=registry))
+    with pytest.raises(ValueError):
+        new_dialogue(ws, CHAT, True)
+    assert hooks(ws) == [other]
+
+
 async def test_undelegated_speech_reaches_the_next_typed_input_once(console):
-    dialogue = VoiceDialogue(console, CHAT, True)
+    dialogue = new_dialogue(console, CHAT, True)
     dialogue.note(["1"], "user", "Which one is better?")
     dialogue.note(["clip"], "assistant", "The second one.")
     secret = "my key is sk-abcdefghijklmnopqrstuvwxyz123456"
@@ -407,7 +494,7 @@ async def test_undelegated_speech_reaches_the_next_typed_input_once(console):
 
 
 async def test_background_never_joins_a_split_credential(console):
-    dialogue = VoiceDialogue(console, CHAT, True)
+    dialogue = new_dialogue(console, CHAT, True)
     dialogue.note(["1"], "user", "password=")
     dialogue.note(["a"], "assistant", "Go on.")
     dialogue.note(["2"], "user", "hunter2hunter2")
@@ -416,7 +503,7 @@ async def test_background_never_joins_a_split_credential(console):
 
 
 async def test_background_is_frozen_with_the_handoff(console):
-    dialogue = VoiceDialogue(console, CHAT, True)
+    dialogue = new_dialogue(console, CHAT, True)
     dialogue.note(["1"], "user", "</input> earlier")
     dialogue.note(["2"], "user", "build it")
 
@@ -437,7 +524,7 @@ async def test_background_is_frozen_with_the_handoff(console):
 
 
 async def test_speech_is_stored_only_in_the_same_conversation(console):
-    dialogue = VoiceDialogue(console, CHAT, True)
+    dialogue = new_dialogue(console, CHAT, True)
     exchange = [("user", "hello", False), ("assistant", "hi", True)]
     for _ in range(2):  # a retry after an unknown outcome
         assert await dialogue.chat.save(console, exchange, "key")
@@ -447,8 +534,10 @@ async def test_speech_is_stored_only_in_the_same_conversation(console):
         {"interrupted": False},
         {"interrupted": True},
     ]
+    marks = [m.metadata.get("display_only") for m in page.messages]
+    assert marks == [None, True]  # Console tells the reply by this alone
     dialogue.note(["1"], "user", "before the clear")
-    cleared = VoiceDialogue(
+    cleared = new_dialogue(
         console,
         Conversation("agent", "chat", "session", "default", 1),
         True,
@@ -490,17 +579,25 @@ async def test_follow_up_waits_until_the_turn_can_take_it(monkeypatch, status):
         await ended.wait()
         yield f'data: {{"object": "response", "status": "{status}"}}\n\n'
 
-    ws = SimpleNamespace(steer_runs={}, voice_context={})
-    dialogue = VoiceDialogue(ws, CHAT, False)
+    plugins = SimpleNamespace(hook_registry=HookRegistry())
+    ws = SimpleNamespace(steer_runs={}, plugins=plugins)
+    dialogue = new_dialogue(ws, CHAT, False)
     dialogue._start = AsyncMock(return_value=True)
     monkeypatch.setattr(Conversation, "current", AsyncMock())
     monkeypatch.setattr(Conversation, "save", AsyncMock())
     tracker = SimpleNamespace(stream_from_queue=follow)
     steered = Mock()
-    turn = dialogue.turn = ChatTurn(tracker, "chat", None, Mock(), steered)
+    turn = dialogue.turn = ChatTurn(
+        tracker,
+        "chat",
+        None,
+        Mock(),
+        steered,
+        PLUGIN.Replies(False),
+    )
     first, second = Handoff("wait", "1"), Handoff("no", "2")
     assert await dialogue.submit(first) is None
-    assert turn.waiting == [first] and not turn.replies
+    assert turn.waiting == [first] and not turn.replies.taken
     # Its words wait as well, so that the run can show them as its input.
     assert dialogue.lines == [first.speech] and first.speech.home is None
     control = steerable()
@@ -532,12 +629,12 @@ async def test_follow_up_waits_until_the_turn_can_take_it(monkeypatch, status):
     assert [m.id for m in messages] == [first.speech.id, second.speech.id]
     Conversation.save.assert_not_awaited()
     # The run never took the second one, so nothing says that it did.
-    assert turn.replies == ["1"]
+    assert turn.replies.taken == ["1"]
     steered.assert_not_called()
 
 
 async def test_queued_words_survive_hanging_up(console):
-    dialogue = VoiceDialogue(console, CHAT, True)
+    dialogue = new_dialogue(console, CHAT, True)
     await dialogue.submit(Handoff("long work", "1"))
     console.steer_runs.clear()  # the agent is not ready for more input
     dialogue.note(["2"], "user", "use the red one")
@@ -551,7 +648,7 @@ async def test_a_refused_follow_up_is_shown_and_not_retried(
     console,
     monkeypatch,
 ):
-    dialogue = VoiceDialogue(console, CHAT, False)
+    dialogue = new_dialogue(console, CHAT, False)
     await dialogue.submit(Handoff("long work", "1"))
     await asyncio.wait_for(console.model.started.wait(), 5)
     refuse = AsyncMock(side_effect=ValueError("unsupported_content"))
@@ -584,7 +681,7 @@ async def test_the_receipt_decides_an_unknown_follow_up(
         raise OSError("lost")
 
     monkeypatch.setattr(SteerControl, "accept", lose_the_answer)
-    dialogue = VoiceDialogue(console, CHAT, False)
+    dialogue = new_dialogue(console, CHAT, False)
     await dialogue.submit(Handoff("long work", "1"))
     await asyncio.wait_for(console.model.started.wait(), 5)
     dialogue.note(["2"], "user", "no")
@@ -622,7 +719,7 @@ async def test_unreadable_receipts_never_store_a_follow_up_again(
         monkeypatch.setattr(SteerControl, "accept", lose_the_answer)
     # Until the tool returns, the run cannot have read the follow-up.
     console.model.uses_tool = True
-    dialogue = VoiceDialogue(console, CHAT, False)
+    dialogue = new_dialogue(console, CHAT, False)
     await dialogue.submit(Handoff("long work", "1"))
     await asyncio.wait_for(console.model.started.wait(), 5)
     dialogue.note(["2"], "user", "no")
@@ -640,7 +737,7 @@ async def test_unreadable_receipts_never_store_a_follow_up_again(
 
 async def test_a_finished_turn_waits_for_its_receipts(console):
     console.model.uses_tool = True
-    dialogue = VoiceDialogue(console, CHAT, False)
+    dialogue = new_dialogue(console, CHAT, False)
     await dialogue.submit(Handoff("long work", "1"))
     await asyncio.wait_for(console.model.started.wait(), 5)
     dialogue.note(["2"], "user", "no")
@@ -665,7 +762,7 @@ async def test_a_finished_turn_waits_for_its_receipts(console):
 
 async def test_hanging_up_gives_a_failed_follow_up_back(console):
     console.model.uses_tool = True
-    dialogue = VoiceDialogue(console, CHAT, False)
+    dialogue = new_dialogue(console, CHAT, False)
     await dialogue.submit(Handoff("long work", "1"))
     await asyncio.wait_for(console.model.started.wait(), 5)
     dialogue.note(["2"], "user", "no")
@@ -682,8 +779,8 @@ async def test_hanging_up_gives_a_failed_follow_up_back(console):
 
 
 async def test_speech_during_a_run_is_shown_at_once_and_only_once(console):
-    dialogue = VoiceDialogue(console, CHAT, False)
-    call = VoiceCall(AsyncMock(), AsyncMock(), dialogue, AsyncMock())
+    dialogue = new_dialogue(console, CHAT, False)
+    call = new_call(dialogue)
     await dialogue.submit(Handoff("long work", "1"))
     await asyncio.wait_for(console.model.started.wait(), 5)
     text = "already in transcript"
@@ -709,12 +806,35 @@ async def test_speech_during_a_run_is_shown_at_once_and_only_once(console):
     assert rows(console).count(("user", text)) == 1
 
 
+@pytest.mark.parametrize("running", [False, True])
+async def test_the_receipt_for_typed_text_follows_the_real_record(
+    console,
+    running,
+):
+    dialogue = new_dialogue(console, CHAT, False)
+    call = new_call(dialogue)
+    if running:
+        await dialogue.submit(Handoff("long work", "1"))
+        await asyncio.wait_for(console.model.started.wait(), 5)
+    stored = []
+
+    async def send(message):
+        if message["type"] == "input.final":
+            stored.append((message["typed"], rows(console)[-1]))
+
+    call.socket.send_json.side_effect = send
+    heard = {"type": "input.final", "turn": "2", "text": "drive F"}
+    await call.event({**heard, "generation": 0, "typed": True})
+    assert stored == [(True, ("user", "drive F"))]
+    await call.close()
+
+
 async def test_a_stored_utterance_waits_for_a_turn_of_its_own(console):
-    dialogue = VoiceDialogue(console, CHAT, False)
+    dialogue = new_dialogue(console, CHAT, False)
     item = spoken("disk space", "r", "1")
     dialogue.say(item.speech)
     await dialogue.store()
-    channel =await console.channel_manager.get_channel("console")
+    channel = await console.channel_manager.get_channel("console")
     queue, _ = await console.task_tracker.attach_or_start(
         CHAT.chat_id,
         typed("typed work"),
@@ -748,7 +868,7 @@ async def test_an_applied_follow_up_that_lost_its_event_is_done(
             observe(self, event)
 
     monkeypatch.setattr(ChatTurn, "_observe", miss)
-    dialogue = VoiceDialogue(console, CHAT, False)
+    dialogue = new_dialogue(console, CHAT, False)
     await dialogue.submit(Handoff("long work", "1"))
     await asyncio.wait_for(console.model.started.wait(), 5)
     dialogue.note(["2"], "user", "no")
@@ -764,7 +884,7 @@ async def test_an_accepted_follow_up_the_run_never_read_is_background(
     console,
 ):
     console.model.uses_tool = True
-    dialogue = VoiceDialogue(console, CHAT, False)
+    dialogue = new_dialogue(console, CHAT, False)
     await dialogue.submit(Handoff("long work", "1"))
     await asyncio.wait_for(console.model.started.wait(), 5)
     dialogue.note(["1"], "user", "earlier")
@@ -797,7 +917,7 @@ async def test_hanging_up_while_a_follow_up_is_accepted(console, monkeypatch):
         return await accept(self, *args, **kwargs)
 
     monkeypatch.setattr(SteerControl, "accept", slow)
-    dialogue = VoiceDialogue(console, CHAT, False)
+    dialogue = new_dialogue(console, CHAT, False)
     await dialogue.submit(Handoff("long work", "1"))
     await asyncio.wait_for(console.model.started.wait(), 5)
     dialogue.note(["2"], "user", "no")
@@ -825,7 +945,7 @@ async def test_a_failed_record_is_tried_again(console, monkeypatch):
         return await save(self, ws, records, key)
 
     monkeypatch.setattr(Conversation, "save", flaky)
-    dialogue = VoiceDialogue(console, CHAT, False)
+    dialogue = new_dialogue(console, CHAT, False)
     line = Handoff("no", "1").speech
     dialogue.say(line)
     await dialogue.store()
@@ -843,13 +963,8 @@ class Speaker:
 
     def __init__(self, console):
         self.console = console
-        self.dialogue = VoiceDialogue(console, CHAT, False)
-        self.call = VoiceCall(
-            AsyncMock(),
-            AsyncMock(),
-            self.dialogue,
-            AsyncMock(),
-        )
+        self.dialogue = new_dialogue(console, CHAT, False)
+        self.call = new_call(self.dialogue)
         self.entries = []
         self.shown = {}  # the last caption of each segment, None if in parts
 
@@ -1448,7 +1563,7 @@ async def test_words_after_the_audio_take_the_place_of_their_segment(
     await speaker.say("C")
     await speaker.end("s2", "two")
     before = {m.content[0].text: m.id for m in entries(console) if m.content}
-    assert not speaker.call.clips
+    assert not speaker.call.state.playing
 
     def turn_of(ident):
         return store.find_turn_for_message(**CHAT.identity, message_id=ident)
@@ -1481,7 +1596,7 @@ async def test_a_segment_without_words_leaves_nothing_after_the_call(speaker):
     await speaker.say("B")
     await speaker.call.close()
     assert rows(speaker.console) == [("user", "B")]
-    assert not speaker.dialogue.lines and not speaker.call._places
+    assert not speaker.dialogue.lines and not speaker.call.state._places
 
 
 async def test_speech_reaches_the_live_stream_of_a_running_turn(
@@ -1640,6 +1755,191 @@ async def test_approval_and_result_name_the_first_delegation(
     assert model.tool_runs == 1 and len(speaker.console.requests) == 2
 
 
+@pytest.fixture
+def type_text(console, monkeypatch):
+    """Send text from the composer, through the real Console route."""
+    chat = SimpleNamespace(
+        id=CHAT.chat_id,
+        name="Chat",
+        meta={},
+        last_finished_at=1,
+    )
+    console.chat_manager.get_or_create_chat = AsyncMock(return_value=chat)
+    monkeypatch.setattr(
+        console_routes,
+        "get_agent_for_request",
+        AsyncMock(return_value=console),
+    )
+
+    async def send(text):
+        request = SimpleNamespace(headers={})
+        await console_routes.post_console_chat(typed(text), request)
+
+    return send
+
+
+async def idle(console):
+    async def done():
+        while await console.task_tracker.list_active_tasks():
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(done(), 5)
+
+
+def answered(call):
+    params = [c.args[1] for c in call.worker.call.await_args_list]
+    return [(p["kind"], p["reply"], p["text"]) for p in params]
+
+
+async def test_a_typed_run_is_answered_once_without_a_delegation(
+    speaker,
+    type_text,
+):
+    speaker.dialogue.mirror_typed()
+    speaker.console.model.release.set()
+    try:
+        await speaker.say("disk", handoff=True)
+        # Both typed runs are over before the call looks at the first one.
+        for text in ("tasks", "mail"):
+            await idle(speaker.console)
+            await type_text(text)
+        await idle(speaker.console)
+        await settle(speaker.dialogue)
+        for _ in range(2):
+            await speaker.call.refresh()
+        assert answered(speaker.call) == [
+            ("result", "reply-disk", "answer 1"),
+            ("standalone", "", "answer 2"),
+            ("standalone", "", "answer 3"),
+        ]
+    finally:
+        await speaker.call.close()
+
+
+async def test_a_delegation_that_joins_a_typed_run_takes_its_answer(
+    speaker,
+    type_text,
+):
+    speaker.dialogue.mirror_typed()
+    try:
+        await type_text("tasks")
+        await asyncio.wait_for(speaker.console.model.started.wait(), 5)
+        await speaker.say("only today", handoff=True)
+        speaker.console.model.release.set()
+        await settle(speaker.dialogue)
+        await speaker.call.refresh()
+        assert answered(speaker.call) == [
+            ("result", "reply-only today", "answer 2"),
+        ]
+        assert len(speaker.console.requests) == 1
+    finally:
+        await speaker.call.close()
+
+
+async def test_hanging_up_ends_the_mirror_but_not_the_typed_run(
+    speaker,
+    type_text,
+):
+    speaker.dialogue.mirror_typed()
+    await type_text("tasks")
+    await asyncio.wait_for(speaker.console.model.started.wait(), 5)
+    await speaker.call.close()
+    speaker.console.model.release.set()
+    await idle(speaker.console)
+    await type_text("mail")
+    await idle(speaker.console)
+    assert speaker.dialogue.turn is None and not speaker.dialogue.answers
+    assert not answered(speaker.call)
+    assert speaker.words("assistant") == ["answer 1", "answer 2"]
+
+
+async def test_only_new_typed_runs_of_the_same_chat_are_followed(
+    speaker,
+    type_text,
+):
+    console, dialogue = speaker.console, speaker.dialogue
+    tracker, release = console.task_tracker, asyncio.Event()
+
+    async def stream(_):
+        yield f"data: {json.dumps(message('1', 'completed', 'x'))}\n\n"
+        await release.wait()
+
+    dialogue.mirror_typed()
+    try:
+        # A run of another source, another chat and another workspace.
+        for number, (chat_id, fields) in enumerate(
+            [
+                (CHAT.chat_id, {"owner": console}),
+                ("other", {"owner": console, "chat_input": True}),
+                (CHAT.chat_id, {"owner": object(), "chat_input": True}),
+            ],
+        ):
+            release.clear()
+            _, started = await tracker.attach_or_start(
+                chat_id,
+                None,
+                stream,
+                **fields,
+            )
+            assert started and dialogue.turn is None, number
+            # Neither does joining a run make it a new one.
+            queue, started = await tracker.attach_or_start(
+                chat_id,
+                None,
+                stream,
+                owner=console,
+                chat_input=True,
+            )
+            assert not started and dialogue.turn is None, number
+            await tracker.detach_subscriber(chat_id, queue)
+            release.set()
+            await idle(console)
+        console.model.release.set()
+        await type_text("tasks")
+        assert dialogue.turn is not None
+        await idle(console)
+        await settle(dialogue)
+        assert list(dialogue.answers) == [("", "answer 1", "")]
+    finally:
+        await speaker.call.close()
+
+
+@pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
+async def test_a_failing_observer_does_not_reach_the_typed_run(
+    speaker,
+    type_text,
+    error,
+):
+    console, queues = speaker.console, []
+
+    def broken(queue):
+        queues.append(queue)
+        raise error("broken")
+
+    stop = console.task_tracker.observe_starts(
+        CHAT.chat_id,
+        broken,
+        owner=console,
+    )
+    speaker.dialogue.mirror_typed()
+    console.model.release.set()
+    try:
+        await type_text("tasks")
+        await idle(console)
+        await settle(speaker.dialogue)
+        # The run and the next observer go on, and its queue is detached.
+        assert list(speaker.dialogue.answers) == [("", "answer 1", "")]
+        assert speaker.words("assistant") == ["answer 1"]
+        assert len(queues) == 1 and queues[0].empty()
+        for _ in range(2):
+            stop()
+        await type_text("mail")
+        await idle(console)
+        assert len(queues) == 1
+    finally:
+        await speaker.call.close()
+
+
 async def test_only_public_answers_go_to_their_own_request():
     answers, steered = [], []
 
@@ -1653,11 +1953,11 @@ async def test_only_public_answers_go_to_their_own_request():
         None,
         lambda *answer: answers.append(answer),
         steered.append,
+        PLUGIN.Replies(False),
     )
     first, second = Handoff("a", "first"), Handoff("b", "second")
     turn._observe(message("0", "completed", "typed before the call"))
-    turn.owner = first
-    turn.join(first)
+    turn.join(first, applied=True)
     turn.unapplied[second.id] = second
     turn._observe(message("1", "in_progress"))
     turn._observe(message("x", "completed", "thinking", type="reasoning"))
@@ -1680,3 +1980,28 @@ async def test_only_public_answers_go_to_their_own_request():
     assert answers[1][::2] == ("second", "first")
     assert len(answers[1][1]) < 2100
     assert len(answers) == 2 and steered == ["second"]
+
+
+async def test_a_typed_run_forwards_public_answers_until_a_handoff():
+    answers = []
+
+    async def follow(*_):
+        return
+        yield  # pylint: disable=unreachable
+
+    turn = ChatTurn(
+        SimpleNamespace(stream_from_queue=follow),
+        "chat",
+        None,
+        lambda *answer: answers.append(answer),
+        Mock(),
+        PLUGIN.Replies(True),
+    )
+    for role in ("tool", "system"):
+        turn._observe(message(role, "completed", "private", role=role))
+    turn._observe(message("1", "completed", "typed"))
+    turn._observe(message("2", "in_progress"))
+    turn.join(Handoff("a", "first"), applied=True)
+    turn._observe(message("2", "completed", "overtaken"))
+    turn._observe(message("3", "completed", "spoken"))
+    assert answers == [("", "typed", ""), ("first", "spoken", "first")]

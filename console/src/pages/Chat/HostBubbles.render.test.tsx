@@ -845,7 +845,17 @@ it.each([false, true])(
   },
 );
 
-it("labels a spoken reply between two inputs of one turn", () => {
+const NOTE = { label: "a plugin's own field" };
+const VOICE = { qwenpaw_voice: { interrupted: false } };
+
+it.each([
+  ["any plugin", { display_only: true, ...NOTE }, false],
+  ["any plugin, first", { display_only: true, ...NOTE }, true],
+  ["voice", { display_only: true, ...VOICE }, false],
+  // Stored before assistant rows had the mark.
+  ["legacy voice", VOICE, false],
+  ["legacy voice, first", VOICE, true],
+])("labels a display-only reply once (%s)", (_name, mark, first) => {
   vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(
     ({ content }) => <span>{content}</span>,
   );
@@ -859,8 +869,12 @@ it("labels a spoken reply between two inputs of one turn", () => {
           data,
         }: {
           data: { output: Array<{ metadata?: Record<string, unknown> }> };
-        }) =>
-          data.output[0]?.metadata?.qwenpaw_voice ? <b>spoken-label</b> : null,
+        }) => {
+          const metadata = data.output[0]?.metadata;
+          return metadata?.label || metadata?.qwenpaw_voice ? (
+            <b>spoken-label</b>
+          ) : null;
+        },
       },
     },
   ];
@@ -872,11 +886,14 @@ it("labels a spoken reply between two inputs of one turn", () => {
     content: [{ type: "text", text: `text-${id}` }],
     metadata,
   });
-  const voice = { qwenpaw_voice: { interrupted: false } };
   const output = [
-    row("a1", "assistant", { after_user_message_id: "u1" }),
-    row("said", "user", { input_kind: "steer", display_only: true }),
-    row("reply", "assistant", { ...voice, after_user_message_id: "said" }),
+    ...(first
+      ? []
+      : [
+          row("a1", "assistant", { after_user_message_id: "u1" }),
+          row("said", "user", { input_kind: "steer", display_only: true }),
+        ]),
+    row("reply", "assistant", { ...mark, after_user_message_id: "said" }),
     row("s1", "user", { input_kind: "steer", client_message_id: "c1" }),
     row("a2", "assistant", { after_user_message_id: "s1" }),
   ];
@@ -897,8 +914,11 @@ it("labels a spoken reply between two inputs of one turn", () => {
   );
   expect(screen.getAllByText("spoken-label")).toHaveLength(1);
   expect(container.textContent).toMatch(
-    /text-a1[\s\S]*text-said[\s\S]*spoken-label[\s\S]*text-reply[\s\S]*text-s1[\s\S]*text-a2/,
+    first
+      ? /spoken-label[\s\S]*text-reply[\s\S]*text-s1[\s\S]*text-a2/
+      : /text-a1[\s\S]*text-said[\s\S]*spoken-label[\s\S]*text-reply[\s\S]*text-s1[\s\S]*text-a2/,
   );
+  expect(container.textContent?.match(/text-reply/g)).toHaveLength(1);
 });
 
 it("keeps streaming content and all attachment previews through steer receipt states", async () => {

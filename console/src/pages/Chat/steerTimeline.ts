@@ -59,7 +59,19 @@ export interface TimelineRow<T> {
   createdAt?: number;
   messageId?: string;
   reason?: string;
+  /** The row only shows something. It is no input, and it answers none. */
+  displayOnly?: boolean;
 }
+
+/** Whether a message is only shown, beside the inputs and their answers. */
+export const isDisplayOnly = ({ role, metadata }: TimelineMessage) =>
+  Boolean(
+    metadata?.display_only ||
+      // Chats stored before assistant rows had the mark tell them only by
+      // this field. Nothing else in Console may read it.
+      (role !== "user" && metadata?.qwenpaw_voice),
+  );
+
 const position = (m: TimelineMessage) =>
   (m.metadata?.qwenpaw_transcript_position as { ordinal?: number } | undefined)
     ?.ordinal;
@@ -81,11 +93,10 @@ export function projectTurnTimeline<T extends TimelineMessage>(
 ): TimelineRow<T>[] {
   const rows: TimelineRow<T>[] = [];
   const segments = new Map<string, TimelineRow<T>>();
-  // Segments that speech of a live call has cut off from what follows it. The
-  // speech is no input, and it answers none.
+  // Segments that a display-only row has cut off from what follows it.
   const cut = new Set<string>();
-  const addSpeech = (row: TimelineRow<T>) => {
-    rows.push(row);
+  const addDisplayOnly = (row: TimelineRow<T>) => {
+    rows.push({ ...row, displayOnly: true });
     segments.forEach((_, key) => cut.add(key));
   };
   const seen = new Set<string>();
@@ -114,14 +125,14 @@ export function projectTurnTimeline<T extends TimelineMessage>(
           receipts.find((r) => r.user_message_id === msg.id)?.created_at,
         content: msg.content || [],
       };
-      if (msg.metadata?.display_only) addSpeech(row);
+      if (isDisplayOnly(msg)) addDisplayOnly(row);
       else rows.push(row);
       continue;
     }
-    if (msg.metadata?.qwenpaw_voice) {
-      addSpeech({
+    if (isDisplayOnly(msg)) {
+      addDisplayOnly({
         kind: "assistant",
-        key: `voice:${msg.id}`,
+        key: `display:${msg.id}`,
         messages: [msg],
       });
       continue;
@@ -184,11 +195,7 @@ export function projectTurnTimeline<T extends TimelineMessage>(
     else rows.push(row);
   }
   const last = rows[rows.length - 1];
-  if (
-    last?.kind === "user" &&
-    last.status === "applied" &&
-    !last.messages[0]?.metadata?.display_only
-  ) {
+  if (last?.kind === "user" && last.status === "applied" && !last.displayOnly) {
     rows.push({
       kind: "assistant",
       key: `${turnId}:${last.messageId}`,

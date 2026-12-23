@@ -78,9 +78,6 @@ class WorkspaceBootstrapFactory:
                 MailF1CleanupHook,
             )
             from ...hooks.request_setup.media_hook import MediaProcessHook
-            from ...hooks.request_setup.voice_context_hook import (
-                VoiceContextHook,
-            )
             from ...hooks.session.session_hook import (
                 SessionLoadHook,
                 SessionSaveHook,
@@ -106,7 +103,6 @@ class WorkspaceBootstrapFactory:
                 ContextVarsSetupHook,
                 AgentContextVarsSetupHook,
                 MediaProcessHook,
-                VoiceContextHook,
                 ErrorNormalizeHook,
                 CancelCleanupHook,
                 CheckpointQueryGateHook,

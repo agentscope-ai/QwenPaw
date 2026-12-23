@@ -117,9 +117,14 @@ it("recovers committed text from receipts and preserves same-batch input order",
   ).toEqual(["applied", "applied"]);
 });
 
-it("keeps speech of a live call apart from the answers around it", () => {
+it.each([
+  ["marked", { display_only: true }],
+  // Stored before assistant rows had the mark.
+  ["legacy", { qwenpaw_voice: { interrupted: false } }],
+  ["both", { display_only: true, qwenpaw_voice: { interrupted: true } }],
+])("keeps a display-only row apart from the answers (%s)", (_name, mark) => {
   const spoken = msg("live", "assistant", 1);
-  Object.assign(spoken.metadata, { qwenpaw_voice: { interrupted: false } });
+  Object.assign(spoken.metadata, mark);
   const heard = msg("said", "user", 3);
   Object.assign(heard.metadata, {
     display_only: true,
@@ -134,7 +139,7 @@ it("keeps speech of a live call apart from the answers around it", () => {
   // Nothing answers the last words, so no answer is announced below them.
   expect(projectTurnTimeline(output, [], "t").map((r) => r.key)).toEqual([
     "t:u1",
-    "voice:live",
+    "display:live",
     "t:u1:a2",
     "said",
   ]);
@@ -149,6 +154,13 @@ it("keeps speech of a live call apart from the answers around it", () => {
     ["a2"],
     ["said"],
     ["a3"],
+  ]);
+  expect(rows.map((r) => Boolean(r.displayOnly))).toEqual([
+    false,
+    true,
+    false,
+    true,
+    false,
   ]);
   expect(new Set(rows.map((r) => r.key)).size).toBe(rows.length);
 });

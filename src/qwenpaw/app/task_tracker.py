@@ -184,6 +184,11 @@ class TaskTracker:
         self.native_fork_lock = asyncio.Lock()
         self._runs: dict[str, _RunState] = {}
         self._blocked_runs: set[str] = set()
+        # run_key -> registration -> (owner, observer)
+        self._start_observers: dict[
+            str,
+            dict[object, tuple[object, Callable[[asyncio.Queue], None]]],
+        ] = {}
         self._session_tasks: dict[tuple[str, str, str], dict] = {}
         self._handoff_safe_session_counts: dict[asyncio.Task, int] = {}
         self._blocked_sessions: set[tuple[str, str, str]] = set()
@@ -632,6 +637,47 @@ class TaskTracker:
             raise
         return snapshot, queue
 
+    def observe_starts(
+        self,
+        run_key: str,
+        observer: Callable[[asyncio.Queue], None],
+        *,
+        owner: object,
+    ) -> Callable[[], None]:
+        """Subscribe *observer* to each later ``chat_input`` run of *owner*.
+
+        It is called before the producer runs, with a queue of its own that
+        gets every event. It has to detach that queue itself, later.
+        Returns an idempotent function that ends the observation.
+
+        For small host functions only: the call is synchronous and holds the
+        tracker lock, so it must not block, do I/O or wait for the tracker.
+        """
+        token = object()
+        self._start_observers.setdefault(run_key, {})[token] = owner, observer
+
+        def stop() -> None:
+            observers = self._start_observers.get(run_key, {})
+            observers.pop(token, None)
+            if not observers:
+                self._start_observers.pop(run_key, None)
+
+        return stop
+
+    def _announce_start(self, run_key: str, state: _RunState) -> None:
+        """Subscribe a new run's observers, under _lock. None can fail it."""
+        for owner, observer in list(self._start_observers[run_key].values()):
+            if owner is not state.owner:
+                continue
+            queue = self._attach_queue(state, include_replay_end=False)
+            queue.run_task = state.task
+            try:
+                observer(queue)
+            # Raised by a plain call, a cancellation is not one of this task.
+            except (Exception, asyncio.CancelledError):
+                state.queues.remove(queue)
+                logger.exception("run observer failed run_key=%s", run_key)
+
     async def detach_subscriber(
         self,
         run_key: str,
@@ -712,6 +758,7 @@ class TaskTracker:
         channel_handoff_safe: bool = False,
         preemptible: bool = False,
         preempt_notification: bool = False,
+        chat_input: bool = False,
     ) -> tuple[asyncio.Queue, bool]:
         """Attach to an existing run or start a new one.
 
@@ -723,6 +770,9 @@ class TaskTracker:
         started with ``preempt_notification=True``. The replacement waits for
         the preempted producer to finish cleanup before starting; the old
         subscriber queues are marked ``preempted``.
+
+        ``chat_input=True`` marks ordinary input of the chat. Only a new run
+        started with it is announced to ``observe_starts``.
         """
         while True:
             cancel_task: asyncio.Future | None = None
@@ -890,6 +940,8 @@ class TaskTracker:
                     run.task = _create_task(_producer())
                     my_queue.run_task = run.task
                     self._runs[run_key] = run
+                    if chat_input and run_key in self._start_observers:
+                        self._announce_start(run_key, run)
                     return my_queue, True
 
             if cancel_task is not None:

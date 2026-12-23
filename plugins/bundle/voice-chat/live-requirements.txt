@@ -1,4 +1,0 @@
-# Worker-only overlay. The host supplies the remaining dependencies but pins MCP 1.
-agentscope==2.0.13 --hash=sha256:8de023d3b7f72a3900129a019b97c780834b964089b09f6163c03457d9d9231a
-mcp==2.4.0 --hash=sha256:17eaeb940d1f8e379b9fd18af621f33cfcafc6928a17b28bfe51285c58565875
-mcp-types==2.4.0 --hash=sha256:d1506a9032d6f94fb3b7adaf00cd63315e7c73e7c19a43bbb1f22634daf48c7d

@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
-from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
 from ..agents.context.scroll.continuation_summary import (
@@ -14,6 +13,7 @@ from ..agents.context.scroll.continuation_summary import (
     contains_secret,
 )
 from ..constant import QWENPAW_USER_CONTENT_KEY
+from ..plugins.voice import VoiceState, VoiceUpdate
 from ..security.tool_guard.execution_level import ToolExecutionLevel
 from ..utils.io_utils import run_async_to_completion
 from .approvals import get_approval_service
@@ -72,20 +72,6 @@ def history_text(snapshot: dict | None) -> list[dict[str, str]]:
         if not budget or len(result) == 20:
             break
     return prefix + result[::-1]
-
-
-@dataclass
-class Clip:
-    """One audio segment sent to the browser and not finished there yet.
-
-    It only tells how much was heard of the entries captioned in it.
-    """
-
-    lines: list[Speech]
-    text: str = ""
-    interrupted: bool = False
-    ended: bool = False
-    sources: list[str] = field(default_factory=list)
 
 
 def _unsafe(text: str) -> bool:
@@ -162,29 +148,39 @@ class VoiceCall:
         worker: Any,
         dialogue: VoiceDialogue,
         validate: Callable[[], Awaitable[Any]],
+        state: VoiceState,
     ):
         self.socket = socket
         self.worker = worker
         self.dialogue = dialogue
         self.validate = validate
         self.order = asyncio.Lock()
-        self.clips: dict[str, Clip] = {}
-        # What Live said, by the entry IDs of the worker, and how much of
-        # each audio segment was heard. That is "" while it plays.
-        self._phrases: dict[str, Speech] = {}
-        self._segments: dict[str, str] = {}
-        # The entry that each segment opened, until its first words claim it.
-        # It outlives the clip, as words can arrive after the audio.
-        self._places: dict[str, Speech] = {}
+        self.state = state  # of the plugin, for this call only
+        self._lines: dict[str, Speech] = {}  # what Live said, by its line IDs
         # User speech received since the last handoff or mute, and its entry
         # in the chat. A handoff must account for all of it.
         self._inputs: dict[str, str] = {}
         self._said: dict[str, Speech] = {}
+        # Typed text, which a mute does not end, and the entries of it that
+        # the browser has no receipt for yet.
+        self._typed: set[str] = set()
+        self._unconfirmed: list[Speech] = []
         self._generation = 0  # mutes so far, counted by the worker as well
         self._heard_turns: set[str] = set()
         self._handoffs: set[str] = set()
         self._closed = False
         self._announced: set[str] = set()
+        self.accepts_text = False  # the worker says so once it is open
+
+    def admits(self, text: Any) -> bool:
+        """Whether typed text may go to Live. Otherwise the chat takes it."""
+        return (
+            self.accepts_text
+            and isinstance(text, str)
+            and bool(text.strip())
+            and len(f"user: {text}") <= MAX_REQUEST_CHARS
+            and not _unsafe(text)
+        )
 
     async def send(self, kind: str, **fields: Any) -> None:
         await self.socket.send_json({"type": kind, **fields})
@@ -225,14 +221,19 @@ class VoiceCall:
         if turn in self._heard_turns:
             return
         self._heard_turns.add(turn)
-        line = Speech("user", {turn: text})
+        line = Speech("user", text)
         self.dialogue.say(line)
         self.dialogue.note([turn], "user", text)
-        if data.get("generation") == self._generation:
+        typed = data.get("typed") is True
+        if typed or data.get("generation") == self._generation:
             self._inputs[turn] = text
             self._said[turn] = line
         # Otherwise said before the mute: a record, never a request.
-        await self.send("input.final", text=text)
+        if typed:
+            self._typed.add(turn)
+            self._unconfirmed.append(line)
+        else:
+            await self.send("input.final", text=text)
         await self._store()
 
     async def _store(self) -> None:
@@ -244,78 +245,50 @@ class VoiceCall:
         if self.dialogue.changed:
             self.dialogue.changed = False
             await self.send("history.changed")
+        # This receipt lets the composer clear the text, so the chat must have
+        # it first. Until then, every refresh looks again.
+        for line in list(self._unconfirmed):
+            if await self.dialogue.has(line):
+                self._unconfirmed.remove(line)
+                await self.send("input.final", text=line.text, typed=True)
 
     async def _output(self, kind: str, data: dict) -> None:
         ident = data["id"]
-        if kind == "output.start":
-            if ident in self._segments:
-                return
-            self._segments[ident] = ""
-            line = Speech("assistant", playing={ident})
-            self._places[ident] = line
-            self.clips[ident] = Clip([line])
-            self.dialogue.say(line)
-            await self.send(kind, id=ident)
-            return
-        clip = self.clips.get(ident)
+        fields: dict[str, str] = {}
         if kind == "output.audio":
             # Segments never overlap: bytes belong to the last output.start.
-            if clip:
+            if ident in self.state.playing:
                 await self.socket.send_bytes(base64.b64decode(data["pcm"]))
             return
-        if kind == "output.transcript":
-            # Only these say which entries the words belong to.
-            if clip:
-                clip.text, clip.sources = data["text"], data["sources"]
-            self._caption(ident, clip, data["parts"])
-        if clip is None or clip.ended:
-            return  # over in the browser, or late words for the chat only
-        if kind == "output.end":
-            clip.ended = True
-            clip.interrupted = data["interrupted"]
-            await self.send(kind, id=ident)
+        if kind == "output.start":
+            update = self.state.start(ident)
+        elif kind == "output.transcript":
+            fields["text"] = data["text"]
+            update = self.state.caption(
+                ident,
+                data["text"],
+                data["sources"],
+                data["parts"],
+            )
+        elif kind == "output.end":
+            update = self.state.end(ident, data["interrupted"])
         else:
-            await self.send(kind, id=ident, text=clip.text)
+            return
+        self._show(update)
+        if update.forward:
+            await self.send(kind, id=ident, **fields)
 
-    def _caption(self, ident: str, clip: Clip | None, parts: list) -> None:
-        """Put the words of a segment into the entries they belong to."""
-        if clip is None and self._segments.get(ident) != "all":
-            return  # unknown, or stopped before these words were heard
-        for item, text in parts:
-            line = self._phrases.get(item)
+    def _show(self, update: VoiceUpdate) -> None:
+        """Apply what the plugin made of an event to the chat's entries."""
+        for ident, text, playing, interrupted in update.lines:
+            line = self._lines.get(ident)
             if line is None:
-                line = self._places.pop(ident, None) or Speech("assistant")
-                self._phrases[item] = line
-                if clip is None:
-                    line.playing.discard(ident)  # it was heard already
-            line.words[ident] = text
-            if clip:
-                line.playing.add(ident)
-                if line not in clip.lines:
-                    clip.lines.append(line)
+                line = self._lines[ident] = Speech("assistant")
+            line.text, line.playing = text, playing
+            line.interrupted = interrupted
             self.dialogue.say(line)
-
-    def _played(self, ident: str, played: str) -> None:
-        """Keep only speech that the user could hear."""
-        clip = self.clips.pop(ident, None)
-        if clip is None:
-            return
-        self._segments[ident] = played
-        interrupted = clip.interrupted or played != "all"
-        if played != "all":
-            self._places.pop(ident, None)  # late words were not heard
-        for line in clip.lines:
-            if line is self._places.get(ident):
-                continue  # still pending, so that ``store`` keeps its place
-            line.playing.discard(ident)
-            if played == "none":
-                line.words.pop(ident, None)
-            elif ident in line.words:
-                line.interrupted |= interrupted
-            self.dialogue.say(line)
-        if played == "none" or not clip.text or contains_secret(clip.text):
-            return
-        self.dialogue.note(clip.sources, "assistant", clip.text)
+        for sources, text in update.heard:
+            self.dialogue.note(sources, "assistant", text)
 
     # Handoffs
 
@@ -328,16 +301,25 @@ class VoiceCall:
         if event in self._handoffs:
             return
         self._handoffs.add(event)
+        entries = data["entries"]
         if data.get("generation") != self._generation:
-            logger.info("Voice handoff from before the mute ignored")
-            return
+            # A mute overtook it. Only what was typed is still a request.
+            entries = [
+                entry
+                for entry in entries
+                if entry["role"] == "user"
+                and self._typed.issuperset(entry["sources"])
+            ]
+            if not entries:
+                logger.info("Voice handoff from before the mute ignored")
+                return
         # The boundary moves here, whatever becomes of this handoff.
         inputs, self._inputs = self._inputs, {}
         said, self._said = self._said, {}
         item = None
         try:
             if not data["missing"]:
-                item = _request(data["entries"], inputs, reply)
+                item = _request(entries, inputs, reply)
             if item:
                 await self.validate()
         except Exception as exc:  # pylint: disable=broad-except
@@ -397,15 +379,15 @@ class VoiceCall:
                 level = str(msg["approval_level"]).lower()
                 self.dialogue.approval_level = ToolExecutionLevel(level).name
             elif kind == "output.done":
-                self._played(msg["id"], msg["played"])
+                self._show(self.state.finish(msg["id"], msg["played"]))
                 await self._store()
             elif kind == "interrupt":
                 await self.worker.call("voice.interrupt", {}, timeout=2)
             elif kind == "input.discard":
                 # The worker drops its transcript at this boundary too.
                 self._generation += 1
-                self._inputs.clear()
-                self._said.clear()
+                for turn in self._inputs.keys() - self._typed:
+                    del self._inputs[turn], self._said[turn]
 
     async def refresh(self) -> None:
         """Forward what the chat produced since the last tick."""
@@ -416,7 +398,7 @@ class VoiceCall:
             notice = await self.dialogue.poll()
             if notice:
                 await self.send("notice", message=notice)
-            if following and self.dialogue.turn is None:
+            if following and self.dialogue.turn is not following:
                 self.dialogue.changed = True
             await self._announce_changes()
             while self.dialogue.steered:
@@ -424,6 +406,9 @@ class VoiceCall:
                 await self._feedback(reply, "steered")
             while self.dialogue.answers:
                 reply, text, first = self.dialogue.answers.popleft()
+                if not reply:  # typed, so no delegation may take it
+                    await self._feedback("", "standalone", text=text)
+                    continue
                 await self._feedback(reply, "result", text=text, first=first)
             await self._announce_approvals()
 
@@ -443,7 +428,7 @@ class VoiceCall:
             if item.owner_agent_id == chat.agent_id
         }
         self._announced &= pending
-        if pending <= self._announced or self.clips:
+        if pending <= self._announced or self.state.playing:
             return
         self._announced = pending
         text = self._text(
@@ -455,20 +440,18 @@ class VoiceCall:
             turn.latest.reply,
             "approval",
             text=text,
-            first=turn.replies[0],
+            first=turn.replies.first,
         )
 
     async def close(self) -> None:
         """Store what is left. A running chat turn continues in Console."""
         async with self.order:
             self._closed = True
-            for ident in list(self.clips):
-                self._played(ident, "part")
-            for line in self._places.values():
-                line.playing.clear()  # no words can come any more
-            self._places.clear()
             self.socket = _Closed()
-            await self.dialogue.close()
+            try:
+                self._show(self.state.close())
+            finally:
+                await self.dialogue.close()
 
 
 class _Closed:

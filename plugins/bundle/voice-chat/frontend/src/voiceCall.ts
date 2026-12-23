@@ -13,6 +13,8 @@ export interface VoiceState {
   failure?: VoiceFailure;
   muted: boolean;
   speaking: boolean;
+  /** Whether text typed in the chat can join this call. */
+  acceptsText: boolean;
   /** Latest words of each speaker. The chat keeps the transcript. */
   user: string;
   assistant: string;
@@ -20,8 +22,9 @@ export interface VoiceState {
 }
 
 type ServerMessage =
-  | { type: "ready" | "history.changed" }
-  | { type: "input.final"; text: string }
+  | { type: "ready"; text?: boolean }
+  | { type: "history.changed" | "input.refused" }
+  | { type: "input.final"; text: string; typed?: boolean }
   | { type: "output.start" | "output.end"; id: string }
   | { type: "output.transcript"; id: string; text: string }
   | { type: "notice" | "error"; message: string };
@@ -45,6 +48,7 @@ export class VoiceCall {
     phase: "connecting",
     muted: false,
     speaking: false,
+    acceptsText: false,
     user: "",
     assistant: "",
   };
@@ -54,6 +58,11 @@ export class VoiceCall {
   private framer?: Pcm16Framer;
   private socket?: WebSocket;
   private timer?: ReturnType<typeof setTimeout>;
+  /** Typed text that the host has not answered yet. */
+  private typed?: {
+    resolve(taken: boolean): void;
+    reject(error: Error): void;
+  };
 
   /** Must run inside a click so that the browser allows sound. */
   constructor(private readonly options: VoiceCallOptions) {
@@ -85,6 +94,24 @@ export class VoiceCall {
   stopSpeaking(): void {
     this.player.interrupt();
     this.send({ type: "interrupt" });
+  }
+
+  /**
+   * Say something by typing it. Resolves to true once the host has recorded
+   * it, and to false if the chat has to take it, such as a long text. Rejects
+   * if the call ended first, as the text may or may not have arrived.
+   */
+  sendText(text: string): Promise<boolean> {
+    if (
+      this.typed ||
+      !this.state.acceptsText ||
+      this.socket?.readyState !== WebSocket.OPEN
+    )
+      return Promise.reject(new Error("The call cannot take text now"));
+    return new Promise((resolve, reject) => {
+      this.typed = { resolve, reject };
+      this.send({ type: "input.text", text });
+    });
   }
 
   dismissNotice(): void {
@@ -144,12 +171,16 @@ export class VoiceCall {
     switch (message.type) {
       case "ready":
         clearTimeout(this.timer);
-        this.set({ phase: "live" });
+        this.set({ phase: "live", acceptsText: message.text === true });
         this.setApprovalLevel(this.options.approvalLevel);
         this.mic!.onChunk = (chunk) => this.upload(chunk);
         break;
       case "input.final":
         this.set({ user: message.text, notice: undefined });
+        if (message.typed) this.settleText(true);
+        break;
+      case "input.refused":
+        this.settleText(false);
         break;
       case "output.start":
         this.player.begin(message.id);
@@ -178,6 +209,11 @@ export class VoiceCall {
     for (const frame of this.framer!.push(chunk)) socket.send(frame);
   }
 
+  private settleText(taken: boolean): void {
+    this.typed?.resolve(taken);
+    this.typed = undefined;
+  }
+
   private historyChanged(): void {
     this.options.onHistoryChanged(this.chatId!);
   }
@@ -202,8 +238,10 @@ export class VoiceCall {
       this.player.close(); // reports what was heard before the stop frame
       this.send({ type: "stop" });
       if (this.socket?.readyState === WebSocket.CONNECTING) this.socket.close();
+      this.typed?.reject(new Error("The call ended"));
+      this.typed = undefined;
     }
-    this.set({ notice: undefined, ...patch });
+    this.set({ notice: undefined, acceptsText: false, ...patch });
   }
 
   private set(patch: Partial<VoiceState>): void {

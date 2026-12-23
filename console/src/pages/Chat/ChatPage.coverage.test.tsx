@@ -1042,6 +1042,71 @@ describe("ChatPage coverage", () => {
     return mounted;
   }
 
+  it("sends composer text through the chat beside a panel", async () => {
+    queueFeature.MESSAGE_QUEUE_ENABLED = false;
+    const chatId = "44444444-4444-4444-8444-444444444444";
+    const mounted = mountVoicePanel();
+    renderWithProviders(<ChatPage />, { initialEntries: [`/chat/${chatId}`] });
+    await screen.findByTestId("plugin-panel");
+    await act(async () => {});
+    expect(mounted.panel).not.toHaveProperty("interceptText");
+    const submit = (query: string, extra: object = {}) =>
+      capturedOptions.sender.beforeSubmit({ query, ...extra });
+
+    mockGetChatStatus.mockClear();
+    expect(await submit("check the disk")).toMatchObject({
+      proceed: true,
+      query: "check the disk",
+    });
+    expect(mockGetChatStatus).toHaveBeenCalledWith(chatId, expect.anything());
+
+    const file = { uid: "1", name: "a.txt", response: { url: "/a.txt" } };
+    const mentions = [{ value: "@reviewer", type: "user" }];
+    for (const [query, extra] of [
+      ["/clear", {}],
+      ["see file", { fileList: [file] }],
+      ["hello", { mentions }],
+    ] as const)
+      expect(await submit(query, extra)).toMatchObject({ proceed: true });
+  });
+
+  it("never sends text beside a panel to a chat opened meanwhile", async () => {
+    queueFeature.MESSAGE_QUEUE_ENABLED = false;
+    const source = "44444444-4444-4444-8444-444444444444";
+    const target = "55555555-5555-4555-8555-555555555555";
+    mountVoicePanel();
+    function ChatHarness() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button onClick={() => navigate(`/chat/${target}`)}>
+            Switch session
+          </button>
+          <ChatPage />
+        </>
+      );
+    }
+    renderWithProviders(<ChatHarness />, {
+      initialEntries: [`/chat/${source}`],
+    });
+    await screen.findByTestId("plugin-panel");
+    await act(async () => {});
+    let finishCheck!: (status: { status: string }) => void;
+    mockGetChatStatus.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishCheck = resolve;
+        }),
+    );
+    const submitted = capturedOptions.sender.beforeSubmit({ query: "long" });
+    expect(finishCheck).toBeTypeOf("function");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Switch session" }));
+    });
+    finishCheck({ status: "idle" });
+    expect(await submitted).toBe(false);
+  });
+
   const spokenSession = (id: string, generating = false) => ({
     id: "test-session",
     name: "Voice chat",

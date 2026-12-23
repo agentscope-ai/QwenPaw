@@ -1,7 +1,7 @@
 {
   "id": "voice-chat",
   "name": "Voice Chat",
-  "version": "0.15.3",
+  "version": "0.16.4",
   "description": "Talk in the current Console chat with a configured full-duplex voice model.",
   "description_i18n": {
     "zh-CN": "使用已配置的全双工语音模型在当前聊天中通话。",
@@ -12,9 +12,7 @@
     "backend": "plugin.py",
     "frontend": "dist/index.js"
   },
-  "pack_exclude": ["frontend", "dist/live/bin"],
-  "pack_requires": ["dist/live/agentscope/realtime/_openai_live/_model.py", "dist/live/mcp/__init__.py", "dist/live/mcp_types/__init__.py"],
-  "pack_requires_hint": "Build the frontend and install live-requirements.txt into dist/live as described in README.md.",
+  "pack_exclude": ["frontend", "dist/live"],
   "sdk": {
     "version": "1.2.0",
     "capabilities": ["extensions"]

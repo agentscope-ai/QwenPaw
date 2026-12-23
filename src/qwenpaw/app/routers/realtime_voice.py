@@ -42,6 +42,7 @@ logger = logging.getLogger(__name__)
 PLUGIN = "voice-chat"
 PROTOCOL = 3  # of worker events and feedback, checked by both sides
 GPT_LIVE = "gpt_live:OpenAILiveWorker"
+OUTDATED = "Voice Chat 0.16.4 or newer is required. Update the plugin."
 TOKEN_SECONDS = 30
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 PROXY_HEADERS = (
@@ -215,12 +216,16 @@ def _grants(state: Any) -> dict[str, Grant]:
 async def capabilities(request: Request) -> dict:
     state = request.app.state
     ref = _extension(state)
+    disabled = {"enabled": False, "configured": False, "models": []}
     if (
         ref is None
         or (await get_agent_for_request(request)).config.backend != "qwenpaw"
     ):
-        return {"enabled": False, "configured": False, "models": []}
+        return disabled
     spec = ref.spec
+    if spec.state is None:
+        # Its page would open the microphone before the call is refused.
+        return {**disabled, "reason": OUTDATED}
     provider, endpoint = _selection(state, spec)
     return {
         "enabled": True,
@@ -249,6 +254,8 @@ async def create(body: StartCall, request: Request) -> dict:
     ref = _extension(state)
     if ws.config.backend != "qwenpaw" or not ref:
         raise HTTPException(409, "Voice Chat is unavailable")
+    if ref.spec.state is None:
+        raise HTTPException(409, OUTDATED)
     _, endpoint = _selection(state, ref.spec)
     if endpoint is None or (body.provider_id, body.model) != (
         ref.spec.provider_id,
@@ -306,15 +313,11 @@ def _launch(loader: Any, grant: Grant) -> PluginLaunchSpec:
     # pylint: disable-next=protected-access
     env = loader._dependency_environment()
     root = plugin.source_path
-    paths = env.dependency_paths
-    if grant.endpoint.worker == GPT_LIVE:
-        # Its newer AgentScope and MCP packages stay inside this worker.
-        paths = (root / "dist" / "live", *paths)
     return PluginLaunchSpec(
         python_executable=env.python_executable,
         support_root=env.support_root,
         code_root=root,
-        dependency_paths=paths,
+        dependency_paths=env.dependency_paths,
         source_revision=_hash_code_root(root),
         plugin_id=PLUGIN,
         instance_id=grant.key,
@@ -386,6 +389,13 @@ async def _listen(
         if msg["type"] == "stop":
             await audio.join()
             return
+        if msg["type"] == "input.text":
+            # Nothing but the text is used, in order with the audio.
+            if call.admits(msg.get("text")):
+                audio.put_nowait({"text": msg["text"]})
+            else:
+                await call.send("input.refused")
+            continue
         if msg["type"] == "input.discard":
             # Keep the mute boundary between the old and new PCM frames.
             audio.put_nowait({"discard": True})
@@ -395,7 +405,10 @@ async def _listen(
 async def _upload(call: VoiceCall, audio: asyncio.Queue) -> None:
     while True:
         frame = await audio.get()
-        await call.worker.call("voice.audio", frame, timeout=2)
+        method = "voice.text" if "text" in frame else "voice.audio"
+        result = await call.worker.call(method, frame, timeout=2)
+        if "text" in frame and result.get("refused"):
+            await call.send("input.refused")  # too long, and not sent
         audio.task_done()
 
 
@@ -435,8 +448,15 @@ async def _serve(socket: WebSocket, grant: Grant) -> None:
     state, ws, chat = socket.app.state, grant.workspace, grant.chat
     zh = str(getattr(ws.config, "language", "zh")).startswith("zh")
     process = PluginProcess()
-    dialogue = VoiceDialogue(ws, chat, zh)
-    call = VoiceCall(socket, process, dialogue, lambda: grant.check(state))
+    voice = grant.ref.spec.state()
+    dialogue = VoiceDialogue(ws, chat, zh, voice.replies)
+    call = VoiceCall(
+        socket,
+        process,
+        dialogue,
+        lambda: grant.check(state),
+        voice,
+    )
     process.register_method("host.event", call.event)
     try:
         await call.validate()
@@ -467,7 +487,10 @@ async def _serve(socket: WebSocket, grant: Grant) -> None:
         )
         if opened.get("protocol") != PROTOCOL:
             raise RuntimeError("Voice Chat 0.15.3 or newer is required")
-        await call.send("ready")
+        call.accepts_text = opened.get("text") is True
+        if opened.get("standalone") is True:  # not before plugin 0.16.2
+            dialogue.mirror_typed()
+        await call.send("ready", text=call.accepts_text)
         await _attached(call, grant.endpoint.input_rate)
     finally:
         try:

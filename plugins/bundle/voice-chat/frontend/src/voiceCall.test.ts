@@ -73,6 +73,41 @@ it("mutes at a boundary that the host can see", async () => {
   expect(browser.track.enabled).toBe(true);
 });
 
+it("sends typed text into the call, also while muted", async () => {
+  const { call, socket } = await connected();
+  await expect(call.sendText("early")).rejects.toThrow(); // not announced
+  socket.receive({ type: "ready", text: true });
+  call.toggleMute();
+  const sent = call.sendText("check the disk");
+  expect(socket.json().at(-1)).toEqual({
+    type: "input.text",
+    text: "check the disk",
+  });
+  await expect(call.sendText("again")).rejects.toThrow();
+  // Speech is no receipt for it.
+  let settled = false;
+  void sent.then(() => (settled = true));
+  socket.receive({ type: "input.final", text: "hm" });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  socket.receive({ type: "input.final", text: "check the disk", typed: true });
+  await expect(sent).resolves.toBe(true);
+  const long = call.sendText("too long");
+  socket.receive({ type: "input.refused" });
+  await expect(long).resolves.toBe(false);
+});
+
+it.each(["hangup", "lost"])("rejects unconfirmed text on %s", async (end) => {
+  const { call, socket } = await connected();
+  socket.receive({ type: "ready", text: true });
+  const sent = call.sendText("check the disk");
+  if (end === "hangup") call.hangup();
+  else socket.close();
+  await expect(sent).rejects.toThrow();
+  expect(call.state.acceptsText).toBe(false);
+  await expect(call.sendText("more")).rejects.toThrow();
+});
+
 it("shows the latest words and stops a segment on request", async () => {
   const { call, socket } = await connected();
   socket.receive(

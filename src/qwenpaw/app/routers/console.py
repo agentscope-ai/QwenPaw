@@ -970,6 +970,7 @@ async def post_console_chat(
                     chat.id,
                 ),
                 preempt_notification=True,
+                chat_input=True,
             )
         except RunUnavailableError as exc:
             raise HTTPException(409, str(exc)) from exc

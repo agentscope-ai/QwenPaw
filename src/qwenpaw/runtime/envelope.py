@@ -249,6 +249,16 @@ class Envelope:
             async for item in self._finalize_text_message():
                 yield item
 
+    def waiting_calls(self) -> set[str]:
+        """Messages of the calls that were sent as complete but never ran."""
+        return {
+            state["message"].id
+            for state in self._tool_calls.values()
+            if "message" in state
+            and "output_message" not in state
+            and state["message"].status == schemas.RunStatus.Completed
+        }
+
     async def interrupt_segment(self) -> AsyncGenerator[Any, None]:
         """End the model call that a new input cut off, but not the turn.
 

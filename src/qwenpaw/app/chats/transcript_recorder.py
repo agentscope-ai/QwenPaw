@@ -75,7 +75,8 @@ class TranscriptRecorder:
         self._finished = False
         self._degraded = False
         self._rows: set[str] = set()  # display rows, see record_row
-        # Tool calls of a response that the model has not finished.
+        # Tool calls of an unfinished response that may still be cut off.
+        # None stores each call at once, which is the default.
         self._held_calls: list[Message] | None = None
 
     @property
@@ -120,6 +121,10 @@ class TranscriptRecorder:
     def hold_calls(self) -> None:
         """Store no tool call until the response with it is finished."""
         self._held_calls = []
+
+    def holds_calls(self, message_ids: set[str]) -> bool:
+        """Whether none of these finished calls went to the history."""
+        return message_ids <= {m.id for m in self._held_calls or ()}
 
     def drop_calls(self) -> None:
         """Forget the held calls. Their response was cut off."""

@@ -53,6 +53,8 @@ class SteerControl:
         self.envelope = None
         self.closed = False
         self.pending = []
+        self.interruptible = False  # see allow_interrupts
+        self._responding = False  # a response has begun and is not complete
         self._generating = None  # the task that waits for the model
 
     def owns_request(self, request):
@@ -126,6 +128,8 @@ class SteerControl:
                             "interrupt": interrupt,
                         },
                     )
+                    if interrupt:
+                        self.allow_interrupts()
                     if self._generating and self.interrupting:
                         task, self._generating = self._generating, None
                         task.cancel()
@@ -150,11 +154,39 @@ class SteerControl:
                 self.envelope.show(message)
             return True
 
+    def allow_interrupts(self):
+        """Expect inputs that interrupt, from now to the end of the turn.
+
+        Until then a tool call is stored as soon as the model has ended it.
+        From now on that waits for the whole response, the current one too.
+        """
+        if not self.interruptible:
+            self.interruptible = True
+            if self._responding:
+                self.recorder.hold_calls()
+
+    def begin_response(self):
+        self._responding = True
+        if self.interruptible:
+            self.recorder.hold_calls()
+
+    async def end_response(self):
+        """The response is complete or over, so its calls are final."""
+        self._responding = False
+        await self.recorder.release_calls()
+
     @property
     def interrupting(self):
-        """Whether a queued input has to be read before generating on."""
-        return not self.unavailable and any(
-            r["interrupt"] for r in self.pending
+        """Whether a queued input has to be read before generating on.
+
+        A response with a call in the history is not cut off any more, as
+        the call would stay there without a result. The input then follows
+        the tools of that response, like an ordinary one.
+        """
+        return (
+            any(r["interrupt"] for r in self.pending)
+            and not self.unavailable
+            and self.recorder.holds_calls(self.envelope.waiting_calls())
         )
 
     async def generate(self, call, *args, **kwargs):
@@ -317,7 +349,13 @@ class SteerMiddleware(MiddlewareBase):
                 yield SteerOutput(obj)
 
     async def on_model_call(self, agent, input_kwargs, next_handler):
-        generate, recorder = self.control.generate, self.control.recorder
+        """Pass the response on unchanged, and note where it is complete.
+
+        Only here can that be seen: a cancelled model also ends its stream
+        with a last chunk. An input that interrupts can come at any time, so
+        the wait has to be known before anyone asks to end it.
+        """
+        control, generate = self.control, self.control.generate
         result = await generate(next_handler, **input_kwargs)
         if not isasyncgen(result):
             return result
@@ -326,7 +364,7 @@ class SteerMiddleware(MiddlewareBase):
             complete = False
             # AgentScope ends a tool call once a chunk has nothing more of
             # it, but the call is final only when the response is.
-            recorder.hold_calls()
+            control.begin_response()
             try:
                 while True:
                     try:
@@ -338,13 +376,13 @@ class SteerMiddleware(MiddlewareBase):
                         return
                     if chunk.is_last and not complete:
                         complete = True
-                        await recorder.release_calls()
+                        await control.end_response()
                     yield chunk
             except _NewInput:
-                recorder.drop_calls()
+                control.recorder.drop_calls()
                 raise
             finally:
-                await recorder.release_calls()
+                await control.end_response()
                 await result.aclose()
 
         return stream()

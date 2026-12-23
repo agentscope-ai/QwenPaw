@@ -1,41 +1,163 @@
 # -*- coding: utf-8 -*-
-"""OpenAI GPT-Live through the AgentScope realtime client."""
+"""OpenAI GPT-Live."""
 
 import asyncio
-import base64
+import json
 import logging
 from typing import Any
 
 from agentscope import realtime as rt
 from agentscope.credential import OpenAICredential
 
-from live import LiveWorker
-from worker import new_id
+from worker import (
+    DelegationEvent,
+    LiveModel,
+    TextRefused,
+    UserSpeechEvent,
+    VoiceWorker,
+    as_id,
+    new_id,
+)
 
 logger = logging.getLogger(__name__)
 
 UTTERANCE_GAP = 0.6  # seconds without a delta that finish an utterance
 SEGMENT_GAP = 0.65  # GPT-Live has no output-audio-done event
+CLOSE_SECONDS = 15
+# An append takes up to 500 tokens, and no token is shorter than a byte.
+MAX_APPEND_BYTES = 500
+MAX_COMMENTARY_CHARS = 400
 
 
-class _LiveModel(rt.OpenAILiveModel):
-    seen: set[str]
+def _chunks(content: str) -> list[str]:
+    """Split a result below the limit of an append, at spaces if possible."""
+    rest, chunks = content.strip(), []
+    while len(rest) > MAX_COMMENTARY_CHARS:
+        cut = rest.rfind(" ", 0, MAX_COMMENTARY_CHARS + 1)
+        if cut < MAX_COMMENTARY_CHARS // 2:
+            cut = MAX_COMMENTARY_CHARS
+        chunks.append(rest[:cut].strip())
+        rest = rest[cut:].strip()
+    return [*chunks, rest] if rest else chunks
 
-    def _parse(self, data: dict) -> Any:
-        # AgentScope drops the event ID, so replays have to stop here.
-        ident = data.get("event_id")
-        if ident:
-            if ident in self.seen:
-                return None
-            self.seen.add(ident)
+
+class GPTLiveModel(LiveModel):
+    type = "openai_live"
+    started = "session.started"
+    start_timeout = 15.0
+
+    def _url(self) -> str:
+        base = self.credential.base_url or "https://api.openai.com/v1"
+        return base.rstrip("/").replace("http", "ws", 1) + "/live/sessions"
+
+    def _start(self, instructions: str) -> dict:
+        return {
+            "type": "session.start",
+            "event_id": new_id("event_"),
+            "session": {
+                "model": self.model,
+                "instructions": instructions,
+                "input": [],
+                "audio": {
+                    "format": {
+                        "type": "audio/pcm",
+                        "rate": self.input_sample_rate,
+                    },
+                    "output": {"voice": "marin"},
+                },
+                "delegation": {"type": "client"},
+                "store": False,
+            },
+        }
+
+    async def _finalize(self) -> None:
+        """Let the service settle the usage before the connection ends."""
+        try:
+            await self._send("session.close")
+            async with asyncio.timeout(CLOSE_SECONDS):
+                async for raw in self._ws:
+                    if json.loads(raw).get("type") == "session.closed":
+                        return
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning(
+                "voice: session close not confirmed (%s)",
+                type(exc).__name__,
+            )
+
+    def _parse(self, data: dict) -> rt.ModelEvent | None:
+        if str(data.get("type")).endswith(".delta") and not data.get("delta"):
+            return None
         return super()._parse(data)
 
-    async def control(self, kind: str, **fields: Any) -> None:
-        """Send the few controls AgentScope 2.0.13 has no method for."""
-        await self._send({"type": kind, **fields})
+    def _parse_other(self, data: dict) -> rt.ModelEvent | None:
+        if data.get("type") != "session.delegation.created":
+            return None
+        delegation = data.get("delegation") or {}
+        reply = as_id(delegation.get("id"))
+        if delegation.get("target") != "client" or not reply:
+            return None
+        return DelegationEvent(delegation_id=reply)
+
+    async def push_text(self, text: str, *, event_id: str = "") -> None:
+        """Tell Live what was typed, as OpenAI documents it.
+
+        See "Accept typed input" in the live delegation guide. The text is
+        quoted, so that nothing in it can end the quotation.
+        """
+        quoted = json.dumps(text, ensure_ascii=False)
+        content = f"The caller typed {quoted}. Reply aloud now."
+        if len(content.encode()) > MAX_APPEND_BYTES:
+            raise TextRefused("The text is too long")
+        await self.append(
+            "thinking",
+            content,
+            event_id=event_id or new_id("event_"),
+            delegation_id=None,
+        )
+
+    async def send_delegation_result(
+        self,
+        delegation_id: str,
+        content: str,
+        *,
+        event_id: str = "",
+    ) -> None:
+        if not delegation_id:
+            raise ValueError("A delegation ID is required")
+        await self._commentary(delegation_id, content, event_id)
+
+    async def send_session_result(self, content: str) -> None:
+        """Return a result without a delegation, for which the ID is null."""
+        await self._commentary(None, content)
+
+    async def _commentary(
+        self,
+        delegation_id: str | None,
+        content: str,
+        event_id: str = "",
+    ) -> None:
+        for chunk in _chunks(content):
+            await self.append(
+                "commentary",
+                chunk,
+                event_id=event_id or new_id("event_"),
+                delegation_id=delegation_id,
+            )
+            event_id = ""  # it names the first chunk only
+
+    async def interrupt_speech(self) -> None:
+        """Stop speaking. Work that was delegated goes on."""
+        await self.append(
+            "instructions",
+            "Stop speaking now and listen to the user.",
+            event_id=new_id("event_"),
+            delegation_id=None,
+        )
 
 
-class OpenAILiveWorker(LiveWorker):
+class OpenAILiveWorker(VoiceWorker):
+    timed = False  # the audio has no end time to compare captions with
+
     def __init__(self) -> None:
         super().__init__()
         self._turn = ""
@@ -43,9 +165,9 @@ class OpenAILiveWorker(LiveWorker):
         self._flush_timer: asyncio.TimerHandle | None = None
         self._segment_timer: asyncio.TimerHandle | None = None
 
-    async def _connect(self, params: dict) -> None:
+    def _build_model(self, params: dict) -> GPTLiveModel:
         name = params["model"]
-        self._ws = _LiveModel(
+        return GPTLiveModel(
             model=name,
             credential=OpenAICredential(
                 api_key=self._key,
@@ -55,18 +177,13 @@ class OpenAILiveWorker(LiveWorker):
                 name=name,
                 label=name,
                 input_sample_rate=24000,
-                interaction_mode="full_duplex",
-                delegation_backend="session_chat",
+                output_sample_rate=24000,
             ),
         )
-        self._ws.seen = self._seen
-        await self._ws.connect(self._instructions(params))
 
-    async def _push_audio(self, pcm: str) -> None:
-        await self._ws.push_audio(base64.b64decode(pcm))
-
-    async def _send(self, kind: str, **fields: Any) -> None:
-        await self._ws.control(kind, **fields)
+    def _add_typed(self, text: str, ident: str) -> None:
+        self._flush()  # what was being said comes first, on its own
+        super()._add_typed(text, ident)
 
     async def _mute(self) -> None:
         self._flush()
@@ -78,20 +195,23 @@ class OpenAILiveWorker(LiveWorker):
 
     async def interrupt(self, _params: dict, _request: Any = None) -> dict:
         await super().interrupt(_params)
-        await self._ws.interrupt_speech()
+        await self._model.interrupt_speech()
         return {}
 
     async def feedback(self, params: dict, _request: Any = None) -> dict:
-        if params["kind"] == "steered":
+        kind = params["kind"]
+        if kind == "steered":
             return {}  # only DashScope wants an answer to each delegation
-        if params["kind"] == "question":
-            await self._send(
-                "session.instructions.append",
+        if kind == "question":
+            await self._model.append(
+                "instructions",
+                params["text"],
                 delegation_id=params["reply"],
-                content=params["text"],
             )
+        elif kind == "standalone":
+            await self._model.send_session_result(params["text"])
         else:
-            await self._ws.send_delegation_result(
+            await self._model.send_delegation_result(
                 params["reply"],
                 params["text"],
             )
@@ -109,7 +229,8 @@ class OpenAILiveWorker(LiveWorker):
         self._emit_final(self._turn, self._words, generation)
         self._turn = self._words = ""
 
-    def _words_heard(self, delta: str) -> None:
+    def _heard(self, event: UserSpeechEvent) -> None:
+        delta = event.text
         if not (self._turn or delta.strip()):
             return
         if self._flush_timer:
@@ -123,48 +244,31 @@ class OpenAILiveWorker(LiveWorker):
             self._flush,
         )
 
-    def _handoff(self, event: Any) -> None:
-        reply = event.delegation_id
-        if event.target != "client" or not reply:
-            return
-        if self._muted:
+    def _delegate(self, event: DelegationEvent) -> None:
+        # The event does not say what it is about. While muted, only typed
+        # text can be waiting. Without any, the event is from before the mute.
+        if self._muted and not self._typed:
             logger.info("voice: delegation from before the mute ignored")
             return
         # The event has no text and its offset names no utterance. Hand over
         # the words that are here. Later ones belong to the next delegation.
         self._flush()
-        self._hand_over(reply, new_id("event_"))
+        self._hand_over(event.delegation_id, new_id("event_"))
 
-    async def _read_provider(self) -> None:
+    async def _receive(self) -> None:
         try:
-            async for event in self._ws.events():
-                if isinstance(
-                    event,
-                    (rt.SessionEndedEvent, rt.SessionClosedEvent),
-                ):
-                    return
-                self._observe(event)
+            await super()._receive()
         finally:
             self._flush()
 
-    def _observe(self, event: Any) -> None:
-        if isinstance(event, rt.ModelErrorEvent):
-            self._emit("notice", message=self._safe(event.message))
-        elif isinstance(event, rt.TimelineAudioDeltaEvent):
-            self._play(event.pcm)
-            if self._segment_timer:
-                self._segment_timer.cancel()
-            self._segment_timer = asyncio.get_running_loop().call_later(
-                SEGMENT_GAP,
-                self._end_segment,
-            )
-        elif isinstance(event, rt.TimelineTranscriptDeltaEvent):
-            if event.role == "user":
-                self._words_heard(event.delta)
-            else:
-                self._caption_delta(event.delta)
-        elif isinstance(event, rt.DelegationCreatedEvent):
-            self._handoff(event)
+    def _play(self, pcm: bytes, end: Any = None) -> None:
+        super()._play(pcm, end)
+        if self._segment_timer:
+            self._segment_timer.cancel()
+        self._segment_timer = asyncio.get_running_loop().call_later(
+            SEGMENT_GAP,
+            self._end_segment,
+        )
 
     def _end_segment(self) -> None:
         self._finish()

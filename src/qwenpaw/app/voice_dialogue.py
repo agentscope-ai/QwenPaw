@@ -22,6 +22,10 @@ from ..agents.context.scroll.continuation_summary import contains_secret
 from ..agents.context.scroll.serialize import strip_headline
 from ..agents.tools.agent_management import extract_agent_text_content
 from ..config.config import load_agent_config
+from ..plugins.voice import VoiceReplies
+from ..runtime.hooks import HookBase, HookContext, HookResult
+from ..runtime.message_convert import set_model_text
+from ..runtime.phases import Phase
 from ..schemas import AgentRequest, Message, TextContent
 from ..security.tool_guard.execution_level import ToolExecutionLevel
 from ..services.session_thinking import decision_model_configured
@@ -73,12 +77,15 @@ def _spoken(key: str, rows: list[tuple | None]) -> list[Message]:
     messages = []
     for i, row in enumerate(rows):
         role, text, interrupted = row or ("assistant", "", False)
+        metadata: dict = {VOICE_METADATA_KEY: {"interrupted": interrupted}}
+        if role == "assistant":
+            metadata["display_only"] = True  # no answer of the agent
         messages.append(
             Message(
                 id=f"msg_{key}_{i}",
                 role=role,
                 content=[TextContent(text=text)] if row else [],
-                metadata={VOICE_METADATA_KEY: {"interrupted": interrupted}},
+                metadata=metadata,
             ).completed(),
         )
     return messages
@@ -94,9 +101,8 @@ class Speech:
     """
 
     role: str
-    # Words by the audio segment they were captioned in. A user has just one.
-    words: dict[str, str] = field(default_factory=dict)
-    playing: set[str] = field(default_factory=set)
+    text: str = ""
+    playing: bool = False
     interrupted: bool = False
     key: str = field(default_factory=lambda: uuid4().hex)
     home: Any = None  # the run whose turn has the row, or _OWN
@@ -109,7 +115,7 @@ class Speech:
     @property
     def row(self) -> tuple | None:
         """What the chat shows. Until it was heard, that is only a place."""
-        text = "".join(self.words.values()).strip()
+        text = self.text.strip()
         if self.playing or not text or contains_secret(text):
             return None
         return self.role, text, self.interrupted
@@ -247,18 +253,80 @@ def splits_secret(rows: Iterable[tuple[str, str]]) -> bool:
     return False
 
 
-async def take_voice_context(workspace: Any, identity: dict) -> str:
-    """Consume the speech that the next typed input should know about."""
-    key = session_storage_identity(**identity)
-    unseen = workspace.voice_context.get(key)
-    if unseen is None:
-        return ""
-    rows = list(unseen.rows)
-    current = await context_generation(workspace, identity)
-    unseen.remove(rows)
-    if not unseen.rows and workspace.voice_context.get(key) is unseen:
-        del workspace.voice_context[key]
-    return _background(rows) if current == unseen.generation else ""
+class VoiceContextHook(HookBase):
+    """Give the model a voice handoff, or speech that was not handed over.
+
+    The first call in a workspace registers it. It outlives the call, as the
+    next typed input still has to get what the call left behind.
+    """
+
+    # Just before the run, so that commands and modes see the user's words.
+    phase = Phase.PRE_EXECUTE
+    name = "voice_context"
+    priority = 10
+
+    def __init__(self) -> None:
+        self.unseen: dict[tuple, _Unseen] = {}  # by session
+        self.calls: dict[VoiceDialogue, tuple] = {}  # open ones, and session
+
+    @classmethod
+    def of(cls, workspace: Any) -> VoiceContextHook:
+        """Return the workspace's hook. Raise if another one has its name."""
+        registry = workspace.plugins.hook_registry
+        for hook in registry.hooks_for(cls.phase):
+            if isinstance(hook, cls):
+                return hook
+        hook = cls()
+        registry.register(hook)
+        return hook
+
+    async def run(self, ctx: HookContext) -> HookResult:
+        request = ctx.request
+        if getattr(request, "channel", None) != "console":
+            return HookResult()
+        identity = {
+            "session_id": ctx.session_id,
+            "user_id": getattr(request, "user_id", None) or "",
+            "channel": "console",
+        }
+        key = session_storage_identity(**identity)
+        if key in self.calls.values():
+            self.allow_interrupts(ctx.workspace, key)
+        context = getattr(request, "request_context", None) or {}
+        if context.get("source") == VOICE_SOURCE and "voice_input" in context:
+            # The handoff was frozen with its background. Speech that came
+            # in while this turn was starting belongs to the next one.
+            set_model_text(ctx.input_msgs[-1], context["voice_input"])
+        elif self.unseen:
+            text = await self._take(ctx.workspace, identity)
+            if text:
+                ctx.inject_context(text, source=self.name)
+        return HookResult()
+
+    @staticmethod
+    def allow_interrupts(workspace: Any, key: tuple) -> None:
+        """Tell the session's run, if any, that a call may interrupt it."""
+        control = workspace.steer_runs.get(key)
+        if control is not None:
+            control.allow_interrupts()
+
+    def open(self, call: VoiceDialogue, key: tuple) -> None:
+        """Follow a call. A run that starts later is told by ``run``."""
+        self.calls[call] = key
+        self.allow_interrupts(call.workspace, key)
+
+    async def _take(self, workspace: Any, identity: dict) -> str:
+        """Consume the speech that the next typed input should know about."""
+        key = session_storage_identity(**identity)
+        unseen = self.unseen.get(key)
+        if unseen is None:
+            return ""
+        rows = list(unseen.rows)
+        current = await context_generation(workspace, identity)
+        unseen.remove(rows)
+        if not unseen.rows and self.unseen.get(key) is unseen:
+            del self.unseen[key]
+        return _background(rows) if current == unseen.generation else ""
 
 
 def _background(rows: Iterable[_Row]) -> str:
@@ -313,7 +381,7 @@ class Handoff:
     earlier: list[_Row] | None = None  # speech that no input has carried
 
     def __post_init__(self) -> None:
-        self.speech = self.speech or Speech("user", {"": self.text})
+        self.speech = self.speech or Speech("user", self.text)
 
     def model_text(self) -> str:
         """The whole input of the agent, for a new and a running turn alike."""
@@ -340,10 +408,8 @@ def _public_answer(event: dict) -> str:
 class ChatTurn:
     """Follow one Console run from the moment the call attached to it.
 
-    An answer belongs to the handoff that was active when the message
-    started. A follow-up takes over only once the run has applied it.
-    ``replies`` has the delegations that this run took, each ID once, for a
-    provider that is answered through the first of them.
+    Only public messages count. ``replies`` is the plugin's state for this
+    run, and decides which delegation each of them answers, if any.
     """
 
     def __init__(
@@ -353,15 +419,14 @@ class ChatTurn:
         queue: Any,
         on_answer: Callable[[str, str, str], None],
         on_steer: Callable[[str], None],
+        replies: VoiceReplies,
     ):
-        self.replies: list[str] = []
-        self.owner: Handoff | None = None
+        self.replies = replies
         self.latest: Handoff | None = None
         self.live = False  # the run has sent something
         self.waiting: list[Handoff] = []
         self.unapplied: dict[str, Handoff] = {}
         self.status: str | None = None
-        self._owners: dict[str, Handoff | None] = {}
         self._tracker = tracker
         self._chat_id = chat_id
         self._queue = queue
@@ -373,13 +438,10 @@ class ChatTurn:
     def done(self) -> bool:
         return self._task.done()
 
-    def join(self, item: Handoff) -> None:
+    def join(self, item: Handoff, applied: bool = False) -> None:
         """The run took this delegation. Never call it for a queued one."""
-        if item.reply in self.replies:
-            return
-        if self.replies:
+        if self.replies.join(item.reply, applied):
             self._on_steer(item.reply)
-        self.replies.append(item.reply)
 
     async def _follow(self) -> None:
         from .routers.console import _parse_sse_payload
@@ -403,20 +465,20 @@ class ChatTurn:
         if event.get("role") == "user":
             command = metadata.get("client_message_id")
             if command in self.unapplied:
-                self.owner = self.unapplied.pop(command)
-                self.join(self.owner)
+                self.join(self.unapplied.pop(command), applied=True)
             return
-        if event.get("type") != "message" or VOICE_METADATA_KEY in metadata:
+        if event.get("role") != "assistant" or event.get("type") != "message":
+            return  # tool and system text is not public
+        if VOICE_METADATA_KEY in metadata:
             return  # Live must not read out what it said itself
         ident = event.get("id") or ""
         if event.get("status") == "in_progress":
-            self._owners.setdefault(ident, self.owner)
+            self.replies.start(ident)
         elif event.get("status") == "completed":
-            owner = self._owners.get(ident, self.owner)
-            self._owners[ident] = None  # never forward a message twice
-            text = _public_answer(event)
-            if owner and text:
-                self._on_answer(owner.reply, text, self.replies[0])
+            answered = self.replies.complete(ident)
+            if answered and (text := _public_answer(event)):
+                reply, first = answered
+                self._on_answer(reply, text, first)
 
     async def detach(self) -> None:
         """Stop following. The run itself continues in Console."""
@@ -429,16 +491,30 @@ class ChatTurn:
 class VoiceDialogue:
     """Submit handoffs to the chat. Never wait for the agent to answer."""
 
-    def __init__(self, workspace: Any, chat: Conversation, zh: bool):
+    def __init__(
+        self,
+        workspace: Any,
+        chat: Conversation,
+        zh: bool,
+        replies: Callable[[bool], VoiceReplies],
+    ):
         self.workspace = workspace
         self.chat = chat
         self.zh = zh
+        self._replies = replies  # makes the state of each run
         self.approval_level: str | None = None
         self.turn: ChatTurn | None = None
+        # Typed runs that started before ``turn`` was finished here.
+        self._typed: deque[ChatTurn] = deque()
+        self._stop_mirror: Callable[[], None] = lambda: None
         # Each answer names its own delegation and the first one of its run.
+        # Both are empty for a typed run without a delegation.
         self.answers: deque[tuple[str, str, str]] = deque()
         self.steered: deque[str] = deque()  # later ones that a run took
         self._key = session_storage_identity(**chat.identity)
+        self._hook = VoiceContextHook.of(workspace)
+        self._hook.open(self, self._key)
+        self._context = self._hook.unseen
         # Utterances that some input has carried, and what admitting each
         # input removed from the unseen speech.
         self._delivered: set[str] = set()
@@ -510,10 +586,23 @@ class VoiceDialogue:
         if not line.playing and line.row == row and line in self.lines:
             self.lines.remove(line)
 
+    async def has(self, line: Speech) -> bool:
+        """Whether the chat has stored this entry, as a row or an input."""
+        try:
+            turn = await run_sync_io(
+                self.workspace.transcript_store.find_turn_for_message,
+                **self.chat.identity,
+                message_id=line.id,
+            )
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning("Voice record unknown (%s)", type(exc).__name__)
+            return False
+        return turn is not None
+
     # Speech that no input has carried yet
 
     def _unseen(self) -> _Unseen | None:
-        unseen = self.workspace.voice_context.get(self._key)
+        unseen = self._context.get(self._key)
         if unseen and unseen.generation == self.chat.generation:
             return unseen
         return None
@@ -526,7 +615,7 @@ class VoiceDialogue:
         unseen = self._unseen()
         if unseen is None:
             unseen = _Unseen(self.chat.generation)
-            self.workspace.voice_context[self._key] = unseen
+            self._context[self._key] = unseen
         unseen.rows.append(row)
 
     def history(self) -> list[dict[str, str]]:
@@ -567,7 +656,7 @@ class VoiceDialogue:
         unseen.remove(taken)
         self._taken[item.id] = taken
         if not unseen.rows:
-            del self.workspace.voice_context[self._key]
+            del self._context[self._key]
 
     def _give_back(self, item: Handoff) -> None:
         """The run ended before it read this input. The next one should."""
@@ -576,7 +665,35 @@ class VoiceDialogue:
         if taken:
             unseen = self._unseen() or _Unseen(self.chat.generation)
             unseen.rows = _speech([*taken, *unseen.rows])
-            self.workspace.voice_context[self._key] = unseen
+            self._context[self._key] = unseen
+
+    # Typed runs
+
+    def mirror_typed(self) -> None:
+        """From now until ``close``, follow what is started by typing."""
+        self._stop_mirror()
+        self._stop_mirror = self.workspace.task_tracker.observe_starts(
+            self.chat.chat_id,
+            self._follow_typed,
+            owner=self.workspace,
+        )
+
+    def _follow_typed(self, queue: Any) -> None:
+        turn = self._follow(queue, typed=True)
+        if self.turn is None:
+            self.turn = turn
+        else:
+            self._typed.append(turn)
+
+    def _follow(self, queue: Any, typed: bool = False) -> ChatTurn:
+        return ChatTurn(
+            self.workspace.task_tracker,
+            self.chat.chat_id,
+            queue,
+            lambda *answer: self.answers.append(answer),
+            self.steered.append,
+            self._replies(typed),
+        )
 
     # Inputs
 
@@ -641,22 +758,18 @@ class VoiceDialogue:
             # A turn typed in Console, or left by an earlier call. Follow
             # its new events only. Its replay belongs to nobody here.
             await tracker.detach_subscriber(chat_id, queue)
+            if self.turn is not None:
+                return False  # typed meanwhile, and followed already
             attached = await tracker.attach_materialized(chat_id)
             queue = attached[1] if attached else None
             if queue and not hasattr(queue, "run_task"):
                 raise RuntimeError("the running turn cannot be followed")
             if queue and not queue.run_task.done():
                 break
-        self.turn = ChatTurn(
-            tracker,
-            chat_id,
-            queue,
-            lambda *answer: self.answers.append(answer),
-            self.steered.append,
-        )
+        self.turn = self._follow(queue)
         if started:
-            self.turn.owner = self.turn.latest = item
-            self.turn.join(item)
+            self.turn.latest = item
+            self.turn.join(item, applied=True)
             self._settle(item, _OWN)
         return started
 
@@ -767,7 +880,7 @@ class VoiceDialogue:
                 for key, item in turn.unapplied.items()
                 if receipts.get(key) != "applied"
             }
-        self.turn = None
+        self.turn = self._typed.popleft() if self._typed else None
         completed = turn.status == "completed"
         for item in self._unknown:
             if item.id not in lost:
@@ -807,7 +920,11 @@ class VoiceDialogue:
 
     async def close(self) -> None:
         """Let go of the run and store what is left of the transcript."""
+        self._stop_mirror()
+        self._hook.calls.pop(self, None)
         turn, self.turn = self.turn, None
+        while self._typed:
+            await self._typed.popleft().detach()
         if turn:
             await turn.detach()
             await self._release(turn)

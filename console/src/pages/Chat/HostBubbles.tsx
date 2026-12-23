@@ -3,6 +3,7 @@ import { getHistoryContentFragment } from "./sessionApi/historyFragments";
 import { contentToRequestParts, type CopyableResponse } from "./utils";
 import { ForkBoundary } from "./ForkBoundary";
 import {
+  isDisplayOnly,
   projectTurnTimeline,
   type TimelineRow,
   selectTurnSteerReceipts,
@@ -609,14 +610,6 @@ function DefaultHostResponseCard({
   );
 }
 
-/** Whether the voice model of a live call said this, not the turn's agent. */
-function isSpoken(message?: IAgentScopeRuntimeMessage) {
-  const { metadata } = (message ?? {}) as {
-    metadata?: Record<string, unknown> | null;
-  };
-  return Boolean(metadata?.qwenpaw_voice);
-}
-
 function SteerResponseCard({
   renderPrepend,
   ...props
@@ -654,8 +647,9 @@ function SteerResponseCard({
   const hasSteer =
     receipts.length > 0 ||
     props.data.output.some((m) => m.role === "user") ||
-    // Speech between the messages of an agent stands on its own.
-    (props.data.output.some(isSpoken) && !props.data.output.every(isSpoken));
+    // A display-only row between the messages of an agent stands on its own.
+    (props.data.output.some(isDisplayOnly) &&
+      !props.data.output.every(isDisplayOnly));
   const timelineEnabled =
     hasSteer || (!history && Boolean(metadata?.steer_scope));
   const rows = useMemo((): TimelineRow<IAgentScopeRuntimeMessage>[] => {
@@ -708,9 +702,16 @@ function SteerResponseCard({
       row.kind === "assistant" || row.status === "applied" ? index : last,
     -1,
   );
+  // A display-only row gets its own prepend below. If the response starts with
+  // one, the prepend of the response must not describe that row a second time.
+  const [first] = props.data.output;
+  const responsePrepend =
+    first && isDisplayOnly(first)
+      ? renderPrepend?.(props.data.output.filter((m) => !isDisplayOnly(m)))
+      : props.contentPrepend;
   return (
     <div style={{ width: "100%", minWidth: 0 }}>
-      {props.contentPrepend}
+      {responsePrepend}
       {rows.map((row, index) => (
         <React.Fragment key={row.key}>
           {row.kind === "user" ? (
@@ -772,9 +773,7 @@ function SteerResponseCard({
                 messageId={`${props.messageId}:${row.key}`}
                 hideActions
                 contentPrepend={
-                  isSpoken(row.messages[0])
-                    ? renderPrepend?.(row.messages)
-                    : undefined
+                  row.displayOnly ? renderPrepend?.(row.messages) : undefined
                 }
                 data={
                   {
