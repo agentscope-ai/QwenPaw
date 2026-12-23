@@ -142,6 +142,8 @@ function CronJobsPage() {
   const [targetItems, setTargetItems] = useState<CronDispatchTargetItem[]>([]);
   const [targetChannels, setTargetChannels] = useState<string[]>(["console"]);
   const [targetsLoading, setTargetsLoading] = useState(false);
+  const [targetsError, setTargetsError] = useState(false);
+  const [targetsLoaded, setTargetsLoaded] = useState(false);
 
   const isOneTimeJob = (job: CronJob): job is OneTimeCronJob =>
     job.schedule?.type === "once" && typeof job.schedule?.run_at === "string";
@@ -163,10 +165,13 @@ function CronJobsPage() {
     setTargetsLoading(true);
     try {
       const res = await api.listCronDispatchTargets();
+      setTargetsError(false);
+      setTargetsLoaded(true);
       setTargetItems(res?.items || []);
       setTargetChannels(res?.channels?.length ? res.channels : ["console"]);
     } catch (error) {
       console.error("Failed to fetch cron dispatch targets", error);
+      setTargetsError(true);
       setTargetItems([]);
       setTargetChannels(["console"]);
     } finally {
@@ -1020,6 +1025,8 @@ function CronJobsPage() {
         targetItems={targetItems}
         targetChannels={targetChannels}
         targetsLoading={targetsLoading}
+        targetsError={targetsError}
+        targetsLoaded={targetsLoaded}
         onReloadTargets={loadDispatchTargets}
         onClose={handleDrawerClose}
         onSubmit={handleSubmit}
