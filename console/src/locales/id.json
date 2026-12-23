@@ -2510,6 +2510,8 @@
     "allSessions": "Semua sesi",
     "showingLatest": "Menampilkan {{count}} terbaru",
     "loadFailed": "Checkpoint tidak dapat dimuat",
+    "maintenanceRecommended": "Pemeliharaan disarankan",
+    "maintenanceHint": "Repositori checkpoint sekitar {{size}}. GC otomatis dijeda; jalankan pembersihan manual.",
     "retry": "Coba lagi",
     "more": "Tindakan lainnya",
     "noMatches": "Tidak ada checkpoint yang cocok.",

@@ -72,6 +72,13 @@ class FakeService:
         self.calls.append(("auto_settings", {}))
         return self.auto_enabled, 1.5
 
+    async def maintenance_status(self):
+        self.calls.append(("maintenance_status", {}))
+        return {
+            "maintenance_recommended": False,
+            "repository_size_mb": 12,
+        }
+
     async def set_auto_enabled(self, enabled: bool):
         self.calls.append(("set_auto_enabled", {"enabled": enabled}))
         self.auto_enabled = enabled
@@ -121,6 +128,19 @@ def _checkpoint_service(monkeypatch) -> FakeService:
 
     monkeypatch.setattr(router, "_service", get_service)
     return fake
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("checkpoint_service")
+async def test_status_includes_maintenance_fields():
+    result = await router.checkpoint_status(SimpleNamespace())
+    assert result == {
+        "auto_enabled": True,
+        "has_checkpoints": True,
+        "workspace_dir": str(Path("/workspace")),
+        "maintenance_recommended": False,
+        "repository_size_mb": 12,
+    }
 
 
 @pytest.mark.asyncio

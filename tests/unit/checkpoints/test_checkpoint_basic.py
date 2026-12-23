@@ -12,6 +12,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -860,6 +861,292 @@ def test_gc_preserves_stricter_shadow_git_limits(tmp_path: Path) -> None:
     git("config", "pack.threads", "0")
     git("config", "pack.windowMemory", "32m")
     assert engine._gc_command() == ("-c", "pack.threads=1", "gc")
+
+
+_GC_CALL = {
+    "session_id": SESSION_ID,
+    "user_id": USER_ID,
+    "channel": CHANNEL,
+}
+
+
+async def _seed_auto_checkpoints(
+    engine: CheckpointService,
+    tmp_path: Path,
+    count: int,
+) -> None:
+    for index in range(count):
+        _write_session(tmp_path, f"query {index}")
+        await engine.make_auto_checkpoint(
+            **_GC_CALL,
+            query=f"query {index}",
+        )
+
+
+def _record_git_calls(
+    monkeypatch: pytest.MonkeyPatch,
+    repository: CheckpointRepository,
+) -> list[tuple[str, ...]]:
+    calls: list[tuple[str, ...]] = []
+    original_run_git = repository.run_git
+
+    def recording_run_git(
+        *args: str,
+        input_text: str | None = None,
+        input_bytes: bytes | None = None,
+    ) -> str:
+        calls.append(args)
+        return original_run_git(
+            *args,
+            input_text=input_text,
+            input_bytes=input_bytes,
+        )
+
+    monkeypatch.setattr(repository, "run_git", recording_run_git)
+    return calls
+
+
+def test_repository_size_kb_sums_loose_packed_and_garbage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = CheckpointRepository(tmp_path)
+
+    def fake_run_git(*args: str, **kwargs: object) -> str:
+        return (
+            "count: 2\n"
+            "size: 2048\n"
+            "in-pack: 3\n"
+            "size-pack: 5120\n"
+            "packs: 1\n"
+            "size-garbage: 9999\n"
+        )
+
+    monkeypatch.setattr(repository, "run_git", fake_run_git)
+    assert repository.repository_size_kb() == 17167
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("over_limit", "expect_gc"),
+    [(True, False), (False, True)],
+)
+async def test_automatic_gc_respects_repo_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    over_limit: bool,
+    expect_gc: bool,
+) -> None:
+    engine = CheckpointService(tmp_path)
+    await _seed_auto_checkpoints(engine, tmp_path, 2)
+    calls = _record_git_calls(monkeypatch, engine.repository)
+    limit_kb = engine.gc_auto_max_repo_mb * 1024
+    monkeypatch.setattr(
+        engine.repository,
+        "repository_size_kb",
+        lambda: limit_kb + (1 if over_limit else 0),
+    )
+    result = await engine.gc(
+        **_GC_CALL,
+        keep_count=1,
+        keep_days=0,
+        automatic=True,
+    )
+    assert result.deleted_refs
+    assert any(call[0] == "update-ref" for call in calls)
+    if expect_gc:
+        assert any(call[-2:] == ("gc", "--auto") for call in calls)
+    else:
+        assert not any("gc" in call for call in calls)
+
+
+@pytest.mark.asyncio
+async def test_manual_gc_ignores_auto_repo_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = CheckpointService(tmp_path)
+    await _seed_auto_checkpoints(engine, tmp_path, 2)
+    calls = _record_git_calls(monkeypatch, engine.repository)
+    limit_kb = engine.gc_auto_max_repo_mb * 1024
+    monkeypatch.setattr(
+        engine.repository,
+        "repository_size_kb",
+        lambda: limit_kb + 1,
+    )
+    await engine.gc(**_GC_CALL, keep_count=1, keep_days=0)
+    assert any(call[-2:] == ("gc", "--auto") for call in calls)
+
+
+@pytest.mark.asyncio
+async def test_invalid_gc_config_is_rejected_before_refs_are_deleted(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = CheckpointService(tmp_path)
+    await _seed_auto_checkpoints(engine, tmp_path, 2)
+    config = engine.repository.config_file
+    config.write_text(
+        config.read_text(encoding="utf-8").replace(
+            "auto_max_repo_mb = 2048",
+            "auto_max_repo_mb = 0",
+        ),
+        encoding="utf-8",
+    )
+    engine.policy.reload(force=True)
+    calls = _record_git_calls(monkeypatch, engine.repository)
+    with pytest.raises(CheckpointError, match=r"gc\.auto_max_repo_mb"):
+        await engine.gc(
+            **_GC_CALL,
+            keep_count=1,
+            keep_days=0,
+            automatic=True,
+        )
+    assert not any(call[0] == "update-ref" for call in calls)
+
+
+@pytest.mark.asyncio
+async def test_maintenance_status_reports_repository_size_and_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = CheckpointService(tmp_path)
+    size = [4096 * 1024]
+    monkeypatch.setattr(
+        engine.repository,
+        "repository_size_kb",
+        lambda: size[0],
+    )
+    assert await engine.maintenance_status() == {
+        "maintenance_recommended": True,
+        "repository_size_mb": 4096,
+    }
+    async with engine.maintenance_lock:
+        task = asyncio.create_task(engine.maintenance_status())
+        await asyncio.sleep(0)
+        assert not task.done()
+    assert await task == {
+        "maintenance_recommended": True,
+        "repository_size_mb": 4096,
+    }
+    limit_kb = engine.gc_auto_max_repo_mb * 1024
+    size[0] = limit_kb
+    assert await engine.maintenance_status() == {
+        "maintenance_recommended": False,
+        "repository_size_mb": engine.gc_auto_max_repo_mb,
+    }
+    size[0] = limit_kb + 1
+    assert await engine.maintenance_status() == {
+        "maintenance_recommended": True,
+        "repository_size_mb": engine.gc_auto_max_repo_mb + 1,
+    }
+
+
+@pytest.mark.asyncio
+async def test_automatic_gc_can_be_disabled(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = CheckpointService(tmp_path)
+    await _seed_auto_checkpoints(engine, tmp_path, 2)
+    config = engine.repository.config_file
+    previous_mtime_ns = config.stat().st_mtime_ns
+    config.write_text(
+        config.read_text(encoding="utf-8").replace(
+            "auto_enabled = true",
+            "auto_enabled = false",
+        ),
+        encoding="utf-8",
+    )
+    stat = config.stat()
+    os.utime(
+        config,
+        ns=(
+            stat.st_atime_ns,
+            max(stat.st_mtime_ns, previous_mtime_ns + 1_000_000_000),
+        ),
+    )
+    calls = _record_git_calls(monkeypatch, engine.repository)
+    result = await engine.gc(
+        **_GC_CALL,
+        keep_count=1,
+        keep_days=0,
+        automatic=True,
+    )
+    assert result.deleted_refs
+    assert engine.repository.ref_exists(result.deleted_refs[0]) is False
+    assert any(call[0] == "update-ref" for call in calls)
+    assert not any("gc" in call for call in calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key", "default", "invalid"),
+    [
+        ("auto_enabled", "true", '"invalid"'),
+        ("auto_max_repo_mb", "2048", "0"),
+    ],
+)
+async def test_gc_auto_settings_reject_invalid_config(
+    tmp_path: Path,
+    key: str,
+    default: str,
+    invalid: str,
+) -> None:
+    engine = CheckpointService(tmp_path)
+    config = engine.repository.config_file
+    text = config.read_text(encoding="utf-8")
+    assert f"{key} = {default}" in text
+    config.write_text(
+        text.replace(f"{key} = {default}", f"{key} = {invalid}", 1),
+        encoding="utf-8",
+    )
+    rescued = CheckpointService(tmp_path)
+    with pytest.raises(CheckpointError, match=rf"gc\.{key}"):
+        await rescued.maintenance_status()
+
+
+@pytest.mark.asyncio
+async def test_runtime_auto_snapshot_passes_automatic_gc_flag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = SimpleNamespace(
+        workspace_dir=tmp_path,
+        auto_settings=AsyncMock(return_value=(True, 0.01)),
+        make_auto_checkpoint=AsyncMock(return_value="refs/auto/key/1"),
+        gc=AsyncMock(),
+    )
+    key = str(tmp_path)
+    monkeypatch.setattr(
+        RUNTIME,
+        "get_for_workspace_async",
+        AsyncMock(return_value=service),
+    )
+    monkeypatch.setitem(RUNTIME._services, key, service)
+    monkeypatch.setitem(
+        RUNTIME._last_auto_gc,
+        key,
+        time.monotonic() - 1000.0,
+    )
+    captured: dict[str, object] = {}
+
+    def capture_schedule(_key: str, factory, delay: float | None = None):
+        captured["factory"] = factory
+
+    monkeypatch.setattr(RUNTIME.debouncer, "schedule", capture_schedule)
+    await RUNTIME.schedule_auto_snapshot(
+        SimpleNamespace(workspace_dir=tmp_path),
+        **_GC_CALL,
+        query_text="hello",
+    )
+    factory = captured["factory"]
+    assert callable(factory)
+    await factory()
+    service.gc.assert_awaited_once_with(
+        **_GC_CALL,
+        automatic=True,
+    )
 
 
 @pytest.mark.asyncio

@@ -1776,6 +1776,8 @@
     "allSessions": "Tất cả phiên",
     "showingLatest": "Hiển thị {{count}} mục mới nhất",
     "loadFailed": "Không thể tải điểm kiểm tra",
+    "maintenanceRecommended": "Nên bảo trì",
+    "maintenanceHint": "Kho checkpoint khoảng {{size}}. GC tự động đã tạm dừng; hãy dọn dẹp thủ công.",
     "retry": "Thử lại",
     "more": "Thao tác khác",
     "noMatches": "Không có điểm kiểm tra phù hợp.",

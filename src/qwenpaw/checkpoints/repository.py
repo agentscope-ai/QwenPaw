@@ -140,6 +140,26 @@ class CheckpointRepository:
             raise CheckpointError(f"git {' '.join(args)} failed: {detail}")
         return proc.stdout.decode("utf-8", errors="replace").strip()
 
+    def repository_size_kb(self) -> int:
+        """Return loose, packed, and garbage object size in KiB."""
+        output = self.run_git("count-objects", "-v")
+        total_kb = 0
+        for line in output.splitlines():
+            name, separator, value = line.partition(":")
+            if not separator:
+                continue
+            if name.strip() not in {
+                "size",
+                "size-pack",
+                "size-garbage",
+            }:
+                continue
+            try:
+                total_kb += max(0, int(value.strip()))
+            except ValueError:
+                continue
+        return total_kb
+
     def ensure_repo(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.git_global_config.write_text("", encoding="utf-8")

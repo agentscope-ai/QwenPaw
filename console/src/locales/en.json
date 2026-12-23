@@ -1233,6 +1233,8 @@
     "allSessions": "All sessions",
     "showingLatest": "Latest {{count}} shown",
     "loadFailed": "Unable to load checkpoints",
+    "maintenanceRecommended": "Maintenance recommended",
+    "maintenanceHint": "Checkpoint repository is about {{size}}. Automatic GC is paused; run checkpoint cleanup manually.",
     "retry": "Retry",
     "more": "More actions",
     "noMatches": "No checkpoints match these filters.",

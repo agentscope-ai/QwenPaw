@@ -788,6 +788,8 @@
     "allSessions": "Todas as sessões",
     "showingLatest": "Exibindo os {{count}} mais recentes",
     "loadFailed": "Não foi possível carregar",
+    "maintenanceRecommended": "Manutenção recomendada",
+    "maintenanceHint": "O repositório de checkpoints tem cerca de {{size}}. A GC automática foi pausada; execute a limpeza manualmente.",
     "retry": "Tentar novamente",
     "more": "Mais ações",
     "noMatches": "Nenhum ponto corresponde aos filtros.",

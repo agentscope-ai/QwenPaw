@@ -729,6 +729,8 @@
     "allSessions": "すべてのセッション",
     "showingLatest": "最新{{count}}件を表示",
     "loadFailed": "チェックポイントを読み込めません",
+    "maintenanceRecommended": "メンテナンスを推奨",
+    "maintenanceHint": "チェックポイントのリポジトリは約 {{size}} です。自動 GC を一時停止しています。手動でクリーンアップしてください。",
     "retry": "再試行",
     "more": "その他の操作",
     "noMatches": "条件に一致するチェックポイントはありません。",
