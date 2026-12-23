@@ -51,14 +51,8 @@ it("runs one call per chat from the packaged bundle", async () => {
       { type: "history.changed" },
     );
   });
-  expect(screen.getByText("Delete it")).toBeInTheDocument();
+  expect(screen.queryByText("Delete it")).toBeNull();
   expect(refreshHistory).toHaveBeenCalledOnce();
-  click("Confirm");
-  expect(sockets[0].json().at(-1)).toEqual({
-    type: "confirm",
-    command_id: "1",
-  });
-
   // Another chat hangs up and never receives this call's history.
   view.rerender(page("other"));
   expect(sockets[0].json().at(-1)).toEqual({ type: "stop" });

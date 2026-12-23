@@ -2,19 +2,21 @@
 """Exercise steering through the real agent loop and transcript writer."""
 
 import asyncio
+import json
 from contextlib import aclosing
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from agentscope.agent import Agent, ReActConfig
-from agentscope.message import Msg, TextBlock, ToolCallBlock
+from agentscope.message import Msg, TextBlock, ThinkingBlock, ToolCallBlock
 from agentscope.tool import FunctionTool, Toolkit, ToolResponse
 from agentscope.permission import PermissionDecision, PermissionBehavior
 from agentscope.model import ChatModelBase, ChatResponse
 
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
+from qwenpaw.app.replay_message_state import ReplayMessageState
 from qwenpaw.app.workspace import workspace as workspace_module
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
@@ -159,6 +161,609 @@ async def test_normal_exit_continues_same_run_with_steer_in_model_input(
     store.close()
 
 
+class StreamingModel(ChatModelBase):
+    """A provider stream below AgentScope's own handling of cancellation."""
+
+    def __init__(self, *first):
+        super().__init__(None, "test", self.Parameters(), stream=True)
+        self.formatter = SimpleNamespace(supported_input_media_types=set())
+        self.first = first  # what the first request streams, then it hangs
+        self.log, self.inputs = [], []
+        self.waiting, self.go_on = asyncio.Event(), asyncio.Event()
+
+    async def count_tokens(self, *args, **kwargs):
+        return 1
+
+    async def _call_api(self, model_name, messages, *args, **kwargs):
+        self.inputs.append(str([m.model_dump() for m in messages]))
+        number = len(self.inputs)
+        self.log.append(f"request {number}")
+        if number == 1 and not self.first:
+            await self.hang()
+        return self.chunks(number)
+
+    async def hang(self):
+        self.waiting.set()
+        try:
+            await self.go_on.wait()
+        except asyncio.CancelledError:
+            self.log.append("cancelled")
+            raise
+
+    async def chunks(self, number):
+        try:
+            if number == 1:
+                for block in self.first:
+                    yield ChatResponse(content=[block], is_last=False)
+                await self.hang()
+            yield ChatResponse(
+                content=[TextBlock(text=f"answer {number}")],
+                is_last=False,
+            )
+        finally:
+            self.log.append(f"closed {number}")
+
+
+class SteeredRun:
+    """One console run, driven the way the runtime drives it."""
+
+    def __init__(self, tmp_path, model, *tools, max_iters=1):
+        self.store = TranscriptStore(tmp_path / "s.db")
+        self.model, self.on_item = model, None
+        # It reduces the stream by the rules of the Console client.
+        self.client = ReplayMessageState()
+        message = Message(
+            id="u1",
+            role="user",
+            content=[TextContent(text="go")],
+        )
+        self.recorder = TranscriptRecorder(
+            store=self.store,
+            request=SimpleNamespace(
+                session_id="s",
+                user_id="u",
+                channel="console",
+                request_context={},
+                input=[message],
+            ),
+        )
+        self.control = control = SteerControl(self.recorder)
+        allow = PermissionDecision(PermissionBehavior.ALLOW, "test")
+        self.agent = Agent(
+            "test",
+            "help",
+            model,
+            toolkit=Toolkit(
+                tools=[FunctionTool(tool, permission=allow) for tool in tools],
+            ),
+            middlewares=[SteerMiddleware(control)],
+            react_config=ReActConfig(max_iters=max_iters),
+        )
+        self.envelope = control.envelope = Envelope("s")
+
+    async def run(self):
+        await self.recorder.start()
+        self.envelope.bind_turn(self.recorder.turn_id, "u1", "scope")
+        user = Msg(
+            id="u1",
+            name="user",
+            role="user",
+            content=[TextBlock(text="go")],
+        )
+        events = AgentExecutor(self.agent, self.envelope).run([user])
+        try:
+            async with aclosing(events):
+                async for item in events:
+                    await self.observe(item)
+                    if self.on_item:
+                        await self.on_item(item)
+            async for item in self.envelope.finalize():
+                await self.observe(item)
+        finally:
+            await self.control.close()
+
+    async def observe(self, item):
+        await self.recorder.observe(item)
+        self.client.apply(item.model_dump(mode="json"))
+
+    async def steer(self, text="use green", interrupt=True, **fields):
+        content = [{"type": "text", "text": text}]
+        await self.control.accept(text, content, interrupt=interrupt, **fields)
+
+    def receipts(self):
+        return [r["status"] for r in self.store.list_steers(session_id="s")]
+
+    def history(self):
+        """What a reader gets back from the database."""
+        page = self.store.get_page(
+            session_id="s",
+            user_id="u",
+            channel="console",
+        )
+        return page.messages
+
+    def texts(self):
+        messages = [m for m in self.history() if m.type == "message"]
+        return [m.content[0].text for m in messages]
+
+
+HALF = TextBlock(text="half of it")
+CALL = ToolCallBlock(id="call", name="work", input='{"a": ')
+PARTIAL = {
+    "before the first token": [],
+    "text": [HALF],
+    "thinking": [ThinkingBlock(thinking="half a thought")],
+    "tool call": [HALF, CALL],
+    "whole tool call": [CALL, HALF],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", PARTIAL.values(), ids=PARTIAL.keys())
+@pytest.mark.parametrize("while_waiting", [True, False])
+async def test_a_queued_input_ends_the_generation_but_not_the_turn(
+    tmp_path,
+    partial,
+    while_waiting,
+):
+    """As with instant_interrupt in Codex 0.179."""
+    ran = []
+
+    async def work(a: str = ""):
+        """Work."""
+        ran.append(a)
+        return ToolResponse(content=[TextBlock(text="done")])
+
+    model = StreamingModel(*partial)
+    run = SteeredRun(tmp_path, model, work)
+
+    async def on_item(_item):
+        """Queue it while the run hands an event on, not in the model."""
+        run.on_item = None
+        await run.steer()
+
+    if partial and not while_waiting:
+        run.on_item = on_item
+    task = asyncio.create_task(run.run())
+    if not run.on_item:
+        await asyncio.wait_for(model.waiting.wait(), 2)
+        await run.steer()
+    await asyncio.wait_for(task, 2)
+
+    # The old stream is closed before the next request, not just ignored.
+    requests = [entry for entry in model.log if entry != "cancelled"]
+    if partial:
+        assert requests == ["request 1", "closed 1", "request 2", "closed 2"]
+    else:
+        assert model.log[:3] == ["request 1", "cancelled", "request 2"]
+    assert not ran
+    assert "go" in model.inputs[1] and "use green" in model.inputs[1]
+    # A text is finished once a call begins. The model and the history keep
+    # it, but nothing else of the response.
+    kept = while_waiting and partial == [HALF, CALL]
+    for context in (model.inputs[1], str(run.agent.state.context)):
+        assert context.count("half") == kept
+        assert "'id': 'call'" not in context and "id='call'" not in context
+    assert run.receipts() == ["applied"]
+    texts = ["half of it"] * kept + ["use green", "answer 2"]
+    assert run.texts() == ["go", *texts]
+    output = run.envelope.response.output
+    assert [m.id for m in run.history()[1:]] == [m.id for m in output]
+    assert [m.content[0].text for m in output] == texts
+    # The client is told how each of the others ended.
+    live = {m["id"]: m["status"] for m in run.client.messages.values()}
+    for message in output:
+        assert live.pop(message.id) == "completed"
+    assert set(live.values()) <= {"cancelled"}
+    assert run.envelope.response.status == RunStatus.Completed
+    run.store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["finished", "stopped"])
+async def test_calls_are_stored_once_their_response_is_over(tmp_path, ending):
+    ran = []
+
+    async def work(a: int = 0):
+        """Work."""
+        ran.append(a)
+        return ToolResponse(content=[TextBlock(text="done")])
+
+    class TwoCalls(StreamingModel):
+        async def chunks(self, number):
+            for i in range(2 if number == 1 else 0):
+                call = ToolCallBlock(id=f"c{i}", name="work", input="{}")
+                yield ChatResponse(content=[call], is_last=False)
+            if number == 1:
+                await self.hang()
+            else:
+                yield ChatResponse(content=[HALF], is_last=False)
+
+    model = TwoCalls(HALF)
+    run = SteeredRun(tmp_path, model, work, max_iters=3)
+    task = asyncio.create_task(run.run())
+    await asyncio.wait_for(model.waiting.wait(), 2)
+    # AgentScope has ended the first call, but the response goes on.
+    live = [m["status"] for m in run.client.messages.values()]
+    assert live == ["completed", "in_progress"] and not ran
+    if ending == "finished":
+        model.go_on.set()
+        await asyncio.wait_for(task, 2)
+        assert len(ran) == 2
+    else:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+        async for item in run.envelope.cancel_envelope():
+            await run.observe(item)
+    stored = [m.type for m in run.history()].count("plugin_call")
+    assert stored == 2
+    run.store.close()
+
+
+@pytest.mark.asyncio
+async def test_tools_that_ran_before_the_draft_are_kept(tmp_path):
+    runs = []
+
+    async def work():
+        """Work."""
+        runs.append(1)
+        return ToolResponse(content=[TextBlock(text="tool result")])
+
+    class ToolThenDraft(StreamingModel):
+        async def chunks(self, number):
+            blocks = {
+                1: ToolCallBlock(id="call", name="work", input="{}"),
+                2: HALF,
+            }
+            block = blocks.get(number, TextBlock(text="done"))
+            yield ChatResponse(content=[block], is_last=False)
+            if number == 2:
+                await self.hang()
+
+    model = ToolThenDraft(HALF)
+    run = SteeredRun(tmp_path, model, work, max_iters=3)
+    task = asyncio.create_task(run.run())
+    await asyncio.wait_for(model.waiting.wait(), 2)
+    await run.steer()
+    await asyncio.wait_for(task, 2)
+    assert runs == [1] and len(model.inputs) == 3
+    assert "tool result" in model.inputs[2] and "half" not in model.inputs[2]
+    output = run.envelope.response.output
+    types = ["plugin_call", "plugin_call_output", "message", "message"]
+    assert [m.type for m in output] == types
+    assert all(m.status == RunStatus.Completed for m in output)
+    assert [m.id for m in run.history()[1:]] == [m.id for m in output]
+    assert run.texts() == ["go", "use green", "done"]
+    run.store.close()
+
+
+@pytest.mark.asyncio
+async def test_a_later_stop_keeps_only_its_own_partial_answer(tmp_path):
+    class TwiceModel(StreamingModel):
+        async def chunks(self, number):
+            yield ChatResponse(
+                content=[TextBlock(text=f"half {number}")],
+                is_last=False,
+            )
+            await self.hang()
+
+    model = TwiceModel(HALF)
+    run = SteeredRun(tmp_path, model)
+    task = asyncio.create_task(run.run())
+    await asyncio.wait_for(model.waiting.wait(), 2)
+    model.waiting.clear()
+    await run.steer()
+    await asyncio.wait_for(model.waiting.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+    # What the runtime saves and sends after a stop.
+    assert run.envelope.collect_partial_blocks() == [("text", "half 2")]
+    async for item in run.envelope.cancel_envelope():
+        await run.observe(item)
+    assert run.texts() == ["go", "use green", "half 2"]
+    run.store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["ordinary", "invalid", "not stored"])
+async def test_only_a_queued_voice_input_ends_a_generation(
+    tmp_path,
+    monkeypatch,
+    why,
+):
+    model = StreamingModel(HALF)
+    run = SteeredRun(tmp_path, model, max_iters=3)
+    task = asyncio.create_task(run.run())
+    await asyncio.wait_for(model.waiting.wait(), 2)
+    if why == "ordinary":
+        await run.steer(interrupt=False)
+    elif why == "invalid":
+        with pytest.raises(ValueError):
+            await run.steer(" ")
+    else:
+        with monkeypatch.context() as broken:
+            broken.setattr(
+                run.store,
+                "accept_steer",
+                Mock(side_effect=OSError("disk")),
+            )
+            with pytest.raises(OSError):
+                await run.steer()
+    await asyncio.sleep(0.02)
+    assert model.log == ["request 1"]
+    model.go_on.set()
+    await asyncio.wait_for(task, 2)
+    expected = ["go", "half of itanswer 1"]
+    if why == "ordinary":
+        expected += ["use green", "answer 2"]
+    assert run.texts() == expected
+    assert "cancelled" not in model.log
+    run.store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial", [[], [HALF]], ids=["request", "stream"])
+async def test_a_stop_wins_over_an_interruption(tmp_path, partial):
+    """The stop comes while the interrupted generation is still closing."""
+
+    class StoppedModel(StreamingModel):
+        async def hang(self):
+            try:
+                await super().hang()
+            except asyncio.CancelledError:
+                asyncio.current_task().cancel()
+                raise
+
+    model = StoppedModel(*partial)
+    run = SteeredRun(tmp_path, model)
+    task = asyncio.create_task(run.run())
+    await asyncio.wait_for(model.waiting.wait(), 2)
+    await run.steer()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+    assert len(model.inputs) == 1
+    assert run.receipts() == ["failed"]
+    run.store.close()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_a_generation_still_ends_the_turn(tmp_path):
+    model = StreamingModel(HALF)
+    run = SteeredRun(tmp_path, model)
+    task = asyncio.create_task(run.run())
+    await asyncio.wait_for(model.waiting.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 2)
+    assert model.log == ["request 1", "cancelled", "closed 1"]
+    with pytest.raises(ValueError, match="no_active_turn"):
+        await run.steer()
+    run.store.close()
+
+
+@pytest.mark.asyncio
+async def test_an_error_of_the_model_is_still_an_error(tmp_path):
+    class BrokenModel(StreamingModel):
+        async def hang(self):
+            await super().hang()
+            raise RuntimeError("provider down")
+
+    model = BrokenModel(HALF)
+    model.go_on.set()
+    run = SteeredRun(tmp_path, model)
+    with pytest.raises(RuntimeError, match="provider down"):
+        await asyncio.wait_for(run.run(), 2)
+    run.store.close()
+
+
+@pytest.mark.asyncio
+async def test_each_new_input_ends_the_generation_before_it(tmp_path):
+    class SlowModel(StreamingModel):
+        async def chunks(self, number):
+            if number < 3:
+                self.waiting.set()
+                await self.go_on.wait()
+            yield ChatResponse(
+                content=[TextBlock(text=f"answer {number}")],
+                is_last=False,
+            )
+
+    model = SlowModel(HALF)
+    run = SteeredRun(tmp_path, model)
+    task = asyncio.create_task(run.run())
+    for text in ("use green", "no, use blue"):
+        await asyncio.wait_for(model.waiting.wait(), 2)
+        model.waiting.clear()
+        await run.steer(text)
+    await asyncio.wait_for(task, 2)
+    assert run.texts() == ["go", "use green", "no, use blue", "answer 3"]
+    assert len(model.inputs) == 3 and "use green" in model.inputs[2]
+    assert run.receipts() == ["applied", "applied"]
+    run.store.close()
+
+
+@pytest.mark.asyncio
+async def test_a_finished_answer_is_kept_and_not_asked_for_again(tmp_path):
+    model = StreamingModel()
+    model.go_on.set()
+    run = SteeredRun(tmp_path, model, max_iters=3)
+
+    async def on_item(item):
+        if getattr(item, "text", "") == "answer 1" and not item.delta:
+            run.on_item = None
+            await run.steer()
+
+    run.on_item = on_item
+    await asyncio.wait_for(run.run(), 2)
+    assert run.texts() == ["go", "answer 1", "use green", "answer 2"]
+    output = run.envelope.response.output
+    assert all(m.status == RunStatus.Completed for m in output)
+    assert "answer 1" in model.inputs[1] and len(model.inputs) == 2
+    run.store.close()
+
+
+@pytest.mark.asyncio
+async def test_a_queued_input_waits_for_the_tool(tmp_path):
+    started, release, runs = asyncio.Event(), asyncio.Event(), []
+
+    async def work():
+        """Work."""
+        runs.append(1)
+        started.set()
+        await release.wait()
+        return ToolResponse(content=[TextBlock(text="tool result")])
+
+    class ToolFirst(StreamingModel):
+        async def chunks(self, number):
+            block = TextBlock(text="done")
+            if number == 1:
+                block = ToolCallBlock(id="call", name="work", input="{}")
+            yield ChatResponse(content=[block], is_last=False)
+
+    model = ToolFirst(HALF)
+    run = SteeredRun(tmp_path, model, work, max_iters=3)
+    task = asyncio.create_task(run.run())
+    await asyncio.wait_for(started.wait(), 2)
+    await run.steer()
+    await asyncio.sleep(0.02)
+    assert len(model.inputs) == 1 and run.receipts() == ["accepted"]
+    release.set()
+    await asyncio.wait_for(task, 2)
+    assert runs == [1] and len(model.inputs) == 2
+    assert "tool result" in model.inputs[1] and "use green" in model.inputs[1]
+    assert run.receipts() == ["applied"]
+    run.store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("applied", [True, False])
+async def test_display_rows_around_a_steer(tmp_path, applied):
+    """They keep their place, and only an applied one enters the context."""
+    store = TranscriptStore(tmp_path / "s.db")
+    identity = {"session_id": "s", "user_id": "u", "channel": "console"}
+    request = SimpleNamespace(
+        **identity,
+        request_context={},
+        input=[
+            Message(id="u1", role="user", content=[TextContent(text="go")]),
+        ],
+    )
+    recorder = TranscriptRecorder(store=store, request=request)
+    await recorder.start()
+    control = SteerControl(recorder)
+    agent = Agent("test", "help", ControlledModel(control))
+    control.agent = agent
+    control.envelope = envelope = Envelope("s")
+    envelope.bind_turn(recorder.turn_id, "u1", "scope")
+
+    def row(ident, role, **metadata):
+        content = [TextContent(text=ident)]
+        return Message(
+            id=ident,
+            role=role,
+            content=content,
+            metadata=metadata,
+        ).completed()
+
+    shown = {"input_kind": "steer", "display_only": True}
+    reply = row("reply", "assistant", qwenpaw_voice={"interrupted": False})
+    reply.content = []  # it still plays, and only takes its place
+    assert await control.show(row("first", "user", **shown))
+    assert await control.show(row("said", "user", **shown))
+    assert await control.show(reply)
+    assert await control.show(row("second", "user", **shown))
+    live = envelope.take_shown()
+    assert [m.id for m in live] == ["first", "said", "second"]
+    for message in live:
+        await recorder.observe(message)
+    reply = reply.model_copy(update={"content": [TextContent(text="reply")]})
+    assert await control.show(reply)
+    for name in ("first", "second"):
+        await control.accept(
+            "c-" + name,
+            [{"type": "text", "text": name}],
+            user_message_id=name,
+        )
+    if applied:
+        output = [event.output async for event in control.apply(agent)]
+        assert [m.id for m in output] == ["first", "second"]
+        assert all("display_only" not in m.metadata for m in output)
+        for message in output:
+            await recorder.observe(message)
+    else:
+        await control.close("cancelled")
+    (live,) = envelope.take_shown()
+    assert live.id == "reply" and "after_user_message_id" not in live.metadata
+    await recorder.observe(live)
+    answer = row("answer", "assistant")
+    await recorder.observe(answer)
+    context = str(agent.state.context)
+    assert "said" not in context and "reply" not in context
+    assert ("second" in context) == applied
+    ids = [m.id for m in envelope.response.output]
+    assert sorted(ids) == ["first", "reply", "said", "second"]
+    store.write_runtime_state(
+        **identity,
+        turn_id=recorder.turn_id,
+        state={"agent": {"state": agent.state.model_dump(mode="json")}},
+    )
+    usage = {"usage": {"prompt_tokens": 1}, "context_usage": None}
+    store.attach_turn_usage(
+        session_id="s",
+        turn_id=recorder.turn_id,
+        **usage,
+    )
+    await recorder.finish("completed")
+
+    def texts(source, session="s"):
+        page = source.get_page(**{**identity, "session_id": session})
+        return [m.content[0].text for m in page.messages]
+
+    expected = ["go", "first", "said", "reply", "second", "answer"]
+    assert texts(store) == expected
+    page = store.get_page(**identity)
+    assert "qwenpaw_turn_usage" in page.messages[-1].metadata
+    index = store.get_user_message_page(**identity).items
+    assert [item.preview for item in index] == [
+        text for text in expected if text not in ("reply", "answer")
+    ]
+    replay = store.read_replay_page(
+        session_id="s",
+        turn_id=recorder.turn_id,
+        through=99,
+        after=-1,
+    )
+    # The live stream carried them, so a client that reconnects gets them.
+    assert [json.loads(payload)["id"] for _, payload in replay] == [
+        *("first", "said", "reply", "second"),
+    ]
+    store.rebuild_projections()
+    assert texts(store) == expected
+    assert store.can_fork_turn(session_id="s", turn_id=recorder.turn_id)
+    child = TranscriptStore(tmp_path / "child.db")
+    child.fork_completed_turn_from(
+        source_path=store.path,
+        source_session_id="s",
+        source_chat_id="chat",
+        turn_id=recorder.turn_id,
+        target_session_id="child",
+        target_user_id="u",
+        target_channel="console",
+    )
+    assert texts(child, "child") == expected
+    child.close()
+    # A turn that is over takes no new rows, but finishes those it has.
+    async for _ in envelope.finalize():
+        pass
+    assert not await control.show(row("late", "user", **shown))
+    reply = reply.model_copy(update={"content": [TextContent(text="more")]})
+    assert await control.show(reply)
+    assert texts(store) == [t.replace("reply", "more") for t in expected]
+    store.close()
+
+
 @pytest.mark.asyncio
 async def test_stop_during_commit_drains_context_before_snapshot(tmp_path):
     store = TranscriptStore(tmp_path / "s.db")
@@ -182,8 +787,8 @@ async def test_stop_during_commit_drains_context_before_snapshot(tmp_path):
     entered, release = asyncio.Event(), asyncio.Event()
     original = recorder.apply_steers
 
-    async def delayed(messages, step):
-        await original(messages, step)
+    async def delayed(messages, step, **fields):
+        await original(messages, step, **fields)
         entered.set()
         await release.wait()
 

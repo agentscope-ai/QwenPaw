@@ -11,6 +11,7 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -24,10 +25,11 @@ from fastapi import (
 )
 from pydantic import BaseModel
 
+from ...constant import WORKING_DIR
 from ...plugins.execution import PluginLaunchSpec, PluginProcess
 from ...plugins.execution.bootstrap import _hash_code_root
 from ...plugins.voice import VOICE
-from ...utils.io_utils import run_sync_io
+from ...utils.io_utils import run_async_to_completion, run_sync_io
 from ..agent_context import get_agent_for_request
 from ..auth import AuthMiddleware, owns_default_console_chat, verify_token
 from ..chats.resolver import is_app_owned_chat
@@ -38,8 +40,18 @@ router = APIRouter(prefix="/realtime-voice", tags=["console"])
 logger = logging.getLogger(__name__)
 
 PLUGIN = "voice-chat"
+PROTOCOL = 3  # of worker events and feedback, checked by both sides
 GPT_LIVE = "gpt_live:OpenAILiveWorker"
 TOKEN_SECONDS = 30
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+PROXY_HEADERS = (
+    "forwarded",
+    "via",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-real-ip",
+)
 
 
 class StartCall(BaseModel):
@@ -313,6 +325,48 @@ def _launch(loader: Any, grant: Grant) -> PluginLaunchSpec:
     )
 
 
+def _test_directory(socket: WebSocket, chat: Conversation) -> Path | None:
+    """Where to record the microphone for local QA, normally nowhere.
+
+    Only a file on this machine turns it on. The request cannot, and one
+    that did not come straight from a local browser gets no recording.
+    """
+    if chat.user_id != "default" or not socket.client:
+        return None
+    try:
+        # A local proxy hides the remote peer and can rewrite the host, but
+        # the browser still names the page that opened the call.
+        origin = urlsplit(socket.headers.get("origin", "")).hostname
+        hosts = {socket.client.host, socket.url.hostname, origin}
+        if not hosts <= LOOPBACK or any(
+            name in socket.headers for name in PROXY_HEADERS
+        ):
+            return None
+        root = WORKING_DIR.resolve() / "plugin-data" / PLUGIN
+        switch = root / "test-recordings" / ".enabled"
+        # A link anywhere below the working directory resolves elsewhere.
+        if switch.resolve() == switch and switch.is_file():
+            return switch.parent
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def _test_recording(socket: WebSocket, grant: Grant) -> dict:
+    if grant.endpoint.worker == GPT_LIVE:
+        return {}
+    directory = _test_directory(socket, grant.chat)
+    if directory is None:
+        return {}
+    return {
+        "test_recording": {
+            "directory": str(directory),
+            "rate": grant.endpoint.input_rate,
+            "chat": grant.chat.chat_id[:8],
+        },
+    }
+
+
 async def _listen(
     call: VoiceCall,
     audio: asyncio.Queue,
@@ -399,21 +453,26 @@ async def _serve(socket: WebSocket, grant: Grant) -> None:
         provider, endpoint = _selection(state, grant.ref.spec)
         if endpoint != grant.endpoint:
             raise PermissionError("Voice model changed during connection")
-        await process.call(
+        opened = await process.call(
             "voice.open",
             {
+                "protocol": PROTOCOL,
                 "api_key": provider.api_key,
                 "model": grant.ref.spec.model,
                 "history": history_text(snapshot) + dialogue.history(),
                 "language": "zh" if zh else "en",
+                **_test_recording(socket, grant),
             },
             timeout=20,
         )
+        if opened.get("protocol") != PROTOCOL:
+            raise RuntimeError("Voice Chat 0.15.3 or newer is required")
         await call.send("ready")
         await _attached(call, grant.endpoint.input_rate)
     finally:
         try:
-            await call.close()
+            # A newer call may cancel this one while it stores its last words.
+            await run_async_to_completion(call.close())
         finally:
             await process.stop()
 

@@ -1,7 +1,7 @@
 {
   "name": "qwenpaw-voice-chat",
   "private": true,
-  "version": "0.14.0",
+  "version": "0.15.3",
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",

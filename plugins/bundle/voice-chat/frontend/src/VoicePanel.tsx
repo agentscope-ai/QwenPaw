@@ -206,24 +206,6 @@ function CallCard({ call, onRetry }: { call: VoiceCall; onRetry: () => void }) {
             </p>
           ),
       )}
-      {state.proposal && (
-        <div className={styles.proposal} role="group" aria-label={t("confirm")}>
-          <span>{t("proposal")}</span>
-          <q>{state.proposal.text}</q>
-          <footer>
-            <Button size="small" onClick={() => call.answer("dismiss")}>
-              {t("dismiss")}
-            </Button>
-            <Button
-              size="small"
-              type="primary"
-              onClick={() => call.answer("confirm")}
-            >
-              {t("confirm")}
-            </Button>
-          </footer>
-        </div>
-      )}
       {state.notice && (
         <Alert
           key={state.notice}

@@ -96,6 +96,34 @@ describe("Chat bottom following", () => {
     s.control.dispose();
   });
 
+  it("tells SDK movement from a reader gesture before its own scroll listener", () => {
+    const s = setup(true);
+    const seen: boolean[] = [];
+    const scrollTo = (top: number) => {
+      document.body.addEventListener(
+        "scroll",
+        () => seen.push(s.control.isFollowing(s.scroll)),
+        { capture: true, once: true },
+      );
+      s.scroll.scrollTop = top;
+      s.scroll.dispatchEvent(new Event("scroll"));
+    };
+    s.flush();
+    scrollTo(-40);
+
+    // A smooth gesture passes through the bottom zone before it leaves.
+    s.manual(-10);
+    expect(s.control.isFollowing(s.scroll)).toBe(true);
+    scrollTo(-40);
+    expect(seen).toEqual([true, false]);
+    s.tick();
+    expect(s.control.isFollowing(s.scroll)).toBe(false);
+    s.control.resume();
+    expect(s.control.isFollowing(s.scroll)).toBe(true);
+    s.control.dispose();
+    expect(s.control.isFollowing(s.scroll)).toBe(false);
+  });
+
   it("does not treat a composer pointer release as a manual return to latest", () => {
     const s = setup(true);
     s.manual(-200);

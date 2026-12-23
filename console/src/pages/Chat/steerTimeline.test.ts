@@ -117,6 +117,42 @@ it("recovers committed text from receipts and preserves same-batch input order",
   ).toEqual(["applied", "applied"]);
 });
 
+it("keeps speech of a live call apart from the answers around it", () => {
+  const spoken = msg("live", "assistant", 1);
+  Object.assign(spoken.metadata, { qwenpaw_voice: { interrupted: false } });
+  const heard = msg("said", "user", 3);
+  Object.assign(heard.metadata, {
+    display_only: true,
+    client_message_id: undefined,
+  });
+  const output = [
+    msg("a1", "assistant", 0, "u1"),
+    spoken,
+    msg("a2", "assistant", 2, "u1"),
+    heard,
+  ];
+  // Nothing answers the last words, so no answer is announced below them.
+  expect(projectTurnTimeline(output, [], "t").map((r) => r.key)).toEqual([
+    "t:u1",
+    "voice:live",
+    "t:u1:a2",
+    "said",
+  ]);
+  const rows = projectTurnTimeline(
+    [...output, msg("a3", "assistant", 4, "u1")],
+    [],
+    "t",
+  );
+  expect(rows.map((r) => r.messages.map((m) => m.id))).toEqual([
+    ["a1"],
+    ["live"],
+    ["a2"],
+    ["said"],
+    ["a3"],
+  ]);
+  expect(new Set(rows.map((r) => r.key)).size).toBe(rows.length);
+});
+
 it("keeps an unbound segment anchored while its input body is still missing", () => {
   const output = [
     msg("a1", "assistant", 0, "u1"),

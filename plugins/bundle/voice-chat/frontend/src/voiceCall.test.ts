@@ -95,23 +95,6 @@ it("shows the latest words and stops a segment on request", async () => {
   ]);
 });
 
-it("answers only the proposal on screen", async () => {
-  const { call, socket } = await connected();
-  const sent = socket.sent.length;
-  call.answer("confirm");
-  expect(socket.sent).toHaveLength(sent);
-  socket.receive({ type: "proposal", command_id: "1", text: "Delete it" });
-  expect(call.state.proposal?.text).toBe("Delete it");
-  socket.receive({ type: "proposal.closed" });
-  expect(call.state.proposal).toBeUndefined();
-  socket.receive({ type: "proposal", command_id: "2", text: "Keep it" });
-  call.answer("confirm");
-  call.answer("confirm");
-  expect(socket.json().slice(2)).toEqual([
-    { type: "confirm", command_id: "2" },
-  ]);
-});
-
 it("hangs up locally at once and refreshes after the host has stored", async () => {
   const { call, socket, onHistoryChanged } = await connected();
   socket.receive({ type: "output.start", id: "a" });

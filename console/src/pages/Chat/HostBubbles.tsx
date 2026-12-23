@@ -609,9 +609,20 @@ function DefaultHostResponseCard({
   );
 }
 
-function SteerResponseCard(
-  props: React.ComponentProps<typeof DefaultHostResponseCard>,
-) {
+/** Whether the voice model of a live call said this, not the turn's agent. */
+function isSpoken(message?: IAgentScopeRuntimeMessage) {
+  const { metadata } = (message ?? {}) as {
+    metadata?: Record<string, unknown> | null;
+  };
+  return Boolean(metadata?.qwenpaw_voice);
+}
+
+function SteerResponseCard({
+  renderPrepend,
+  ...props
+}: React.ComponentProps<typeof DefaultHostResponseCard> & {
+  renderPrepend?: (output: IAgentScopeRuntimeMessage[]) => React.ReactNode;
+}) {
   const { t } = useTranslation();
   const showThinking = useSyncExternalStore(
     subscribeChatDisplayPreference,
@@ -641,7 +652,10 @@ function SteerResponseCard(
     [allReceipts, turnId, metadata, props.data.output],
   );
   const hasSteer =
-    receipts.length > 0 || props.data.output.some((m) => m.role === "user");
+    receipts.length > 0 ||
+    props.data.output.some((m) => m.role === "user") ||
+    // Speech between the messages of an agent stands on its own.
+    (props.data.output.some(isSpoken) && !props.data.output.every(isSpoken));
   const timelineEnabled =
     hasSteer || (!history && Boolean(metadata?.steer_scope));
   const rows = useMemo((): TimelineRow<IAgentScopeRuntimeMessage>[] => {
@@ -757,6 +771,11 @@ function SteerResponseCard(
               <DefaultHostResponseCard
                 messageId={`${props.messageId}:${row.key}`}
                 hideActions
+                contentPrepend={
+                  isSpoken(row.messages[0])
+                    ? renderPrepend?.(row.messages)
+                    : undefined
+                }
                 data={
                   {
                     ...props.data,
@@ -886,7 +905,7 @@ function HostResponseCardContent(props: {
   // slot so they land BETWEEN messages and Actions — actions always last.
   // Vendor change: see Response/Card.js DefaultResponseRender, which now
   // reads props.contentPrepend / props.contentAppend.
-  const contentPrepend =
+  const renderPrepend = (data: ChatResponseData) =>
     prependList.length === 0 ? null : (
       <>
         {prependList.map((e) => (
@@ -895,7 +914,7 @@ function HostResponseCardContent(props: {
             slot={ChatList.responsePrepend}
             pluginId={e.pluginId}
           >
-            {e.item.render({ data: props.data, isLast: props.isLast })}
+            {e.item.render({ data, isLast: props.isLast })}
           </PluginSlotBoundary>
         ))}
       </>
@@ -923,7 +942,10 @@ function HostResponseCardContent(props: {
         data={props.data as unknown as IAgentScopeRuntimeResponse}
         messageId={props.id}
         isLast={props.isLast}
-        contentPrepend={contentPrepend}
+        contentPrepend={renderPrepend(props.data)}
+        renderPrepend={(output) =>
+          renderPrepend({ ...props.data, output } as ChatResponseData)
+        }
         contentAppend={contentAppend}
       />
     </DeferHistoryContentContext.Provider>

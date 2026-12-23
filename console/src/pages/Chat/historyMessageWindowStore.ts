@@ -114,6 +114,8 @@ export interface HistoryWindowSnapshot {
   onNavigateToUserMessage: (
     message: HistoryUserMessage,
     mode: HistoryNavigationMode,
+    /** The window only fills its viewport. The reader did not ask for it. */
+    fill?: boolean,
   ) => void;
   onCancelPending: () => void;
   onReturnToLatest?: () => void;

@@ -29,6 +29,8 @@ function hasScrollableAncestor(
   return false;
 }
 
+export type BottomFollowController = ReturnType<typeof attachBottomFollow>;
+
 /** Own live following independently of SDK message insertion effects. */
 export function attachBottomFollow(
   scroll: HTMLElement,
@@ -122,9 +124,10 @@ export function attachBottomFollow(
     scroll.scrollTop = next;
     onScroll();
   };
+  const isManual = () => pointerDown || performance.now() < manualUntil;
   const onScroll = () => {
     const distance = distanceFromBottom(scroll);
-    if (pointerDown || performance.now() < manualUntil) {
+    if (isManual()) {
       following = distance <= BOTTOM_THRESHOLD_PX;
       savedTop = scroll.scrollTop;
     } else if (
@@ -184,6 +187,13 @@ export function attachBottomFollow(
   bottom();
   return {
     resume,
+    /** Capture listeners run before onScroll, so judge a live gesture here. */
+    isFollowing(target: HTMLElement): boolean {
+      if (disposed || target !== scroll) return false;
+      return isManual()
+        ? distanceFromBottom(scroll) <= BOTTOM_THRESHOLD_PX
+        : following;
+    },
     dispose() {
       disposed = true;
       cancelAnimationFrame(frame);

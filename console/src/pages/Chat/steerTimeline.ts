@@ -81,6 +81,13 @@ export function projectTurnTimeline<T extends TimelineMessage>(
 ): TimelineRow<T>[] {
   const rows: TimelineRow<T>[] = [];
   const segments = new Map<string, TimelineRow<T>>();
+  // Segments that speech of a live call has cut off from what follows it. The
+  // speech is no input, and it answers none.
+  const cut = new Set<string>();
+  const addSpeech = (row: TimelineRow<T>) => {
+    rows.push(row);
+    segments.forEach((_, key) => cut.add(key));
+  };
   const seen = new Set<string>();
   const present = new Set(messages.map((m) => m.id));
   const recovered = receipts.flatMap((r) =>
@@ -96,7 +103,7 @@ export function projectTurnTimeline<T extends TimelineMessage>(
   for (const msg of ordered) {
     if (msg.role === "user") {
       seen.add(msg.id);
-      rows.push({
+      const row: TimelineRow<T> = {
         kind: "user",
         key: String(msg.metadata?.client_message_id || msg.id),
         messageId: msg.id,
@@ -106,14 +113,25 @@ export function projectTurnTimeline<T extends TimelineMessage>(
           messageCreatedAt(msg) ??
           receipts.find((r) => r.user_message_id === msg.id)?.created_at,
         content: msg.content || [],
+      };
+      if (msg.metadata?.display_only) addSpeech(row);
+      else rows.push(row);
+      continue;
+    }
+    if (msg.metadata?.qwenpaw_voice) {
+      addSpeech({
+        kind: "assistant",
+        key: `voice:${msg.id}`,
+        messages: [msg],
       });
       continue;
     }
     const anchor = String(msg.metadata?.after_user_message_id || "initial");
     const key = `${turnId}:${anchor}`;
     let row = segments.get(key);
-    if (!row) {
+    if (!row || cut.delete(key)) {
       if (
+        !row &&
         segments.size > 0 &&
         !seen.has(anchor) &&
         !receipts.some((r) => r.user_message_id === anchor)
@@ -126,7 +144,11 @@ export function projectTurnTimeline<T extends TimelineMessage>(
           status: "syncing",
         });
       }
-      row = { kind: "assistant", key, messages: [] };
+      row = {
+        kind: "assistant",
+        key: row ? `${key}:${msg.id}` : key,
+        messages: [],
+      };
       segments.set(key, row);
       rows.push(row);
     }
@@ -162,7 +184,11 @@ export function projectTurnTimeline<T extends TimelineMessage>(
     else rows.push(row);
   }
   const last = rows[rows.length - 1];
-  if (last?.kind === "user" && last.status === "applied") {
+  if (
+    last?.kind === "user" &&
+    last.status === "applied" &&
+    !last.messages[0]?.metadata?.display_only
+  ) {
     rows.push({
       kind: "assistant",
       key: `${turnId}:${last.messageId}`,

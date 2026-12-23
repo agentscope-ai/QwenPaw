@@ -7,9 +7,11 @@ import json
 import logging
 import re
 import uuid
-from typing import Any
+from typing import Any, NamedTuple
 
+PROTOCOL = 3  # feedback can be "steered", and both sides check this
 WINDOW = 8  # host.event calls in flight
+DRAIN_SECONDS = 2
 MAX_QUEUED_AUDIO = 4_000_000
 
 logger = logging.getLogger(__name__)
@@ -17,6 +19,58 @@ logger = logging.getLogger(__name__)
 
 def new_id(prefix: str) -> str:
     return prefix + uuid.uuid4().hex[:24]
+
+
+class Entry(NamedTuple):
+    role: str
+    text: str
+    sources: tuple[str, ...]  # IDs of the utterances the text came from
+
+
+class Transcript:
+    """What both speakers said since the last delegation.
+
+    This follows the active transcript of Codex 0.179 (V3). Each speaker
+    extends their own open entry, the end of a turn only closes that entry,
+    and a delegation takes everything. Playback and storage never move it.
+    """
+
+    def __init__(self) -> None:
+        self.entries: list[Entry] = []
+        self._open: dict[str, int] = {}
+
+    def add(self, role: str, text: str, source: str = "") -> None:
+        index = self._open.get(role)
+        if index is None:
+            index = self._open[role] = len(self.entries)
+            self.entries.append(Entry(role, "", ()))
+        _, words, sources = self.entries[index]
+        if source and source not in sources:
+            sources += (source,)
+        self.entries[index] = Entry(role, words + text, sources)
+
+    def finish(self, role: str, text: str = "", source: str = "") -> None:
+        """Close an entry. A final text may extend it, never replace it."""
+        index = self._open.get(role)
+        words = "" if index is None else self.entries[index].text
+        if text != words and text.startswith(words):
+            self.add(role, text[len(words) :], source)
+        self._open.pop(role, None)
+
+    def has_user(self) -> bool:
+        return any(entry.role == "user" for entry in self.entries)
+
+    def take(self, body: str = "") -> list[Entry]:
+        """Cut here. The providers in this plugin never send a task body."""
+        body = body.strip()
+        if body and not any(
+            entry.role == "user" and entry.text.strip() == body
+            for entry in self.entries
+        ):
+            self.entries.append(Entry("user", body, ()))
+        taken, self.entries = self.entries, []
+        self._open.clear()
+        return taken
 
 
 class VoiceTransport:
@@ -58,6 +112,8 @@ class VoiceTransport:
     # Host to worker
 
     async def open(self, params: dict, _request: Any = None) -> dict:
+        if params.get("protocol") != PROTOCOL:
+            raise RuntimeError("This Voice Chat needs a newer QwenPaw")
         self._key = params["api_key"]
         self._zh = params.get("language") != "en"
         try:
@@ -68,7 +124,7 @@ class VoiceTransport:
             ) from None
         self._spawn(self._sender())
         self._spawn(self._read())
-        return {}
+        return {"protocol": PROTOCOL}
 
     async def _connect(self, params: dict) -> None:
         from websockets.asyncio.client import connect
@@ -121,6 +177,11 @@ class VoiceTransport:
             "error",
             message=self._text("实时语音连接已断开", "Voice connection lost"),
         )
+        # The host hangs up on "failed". Let it receive the last words first.
+        try:
+            await asyncio.wait_for(self._out.join(), DRAIN_SECONDS)
+        except asyncio.TimeoutError:
+            logger.warning("voice: the host did not take every event")
         # With a muted microphone there may be no next upload to fail.
         await self.ctx.set_state("failed")
 
@@ -152,6 +213,7 @@ class VoiceTransport:
         finally:
             if event["type"] == "output.audio":
                 self._queued_audio -= len(event["pcm"])
+            self._out.task_done()
             window.release()
 
     # Helpers

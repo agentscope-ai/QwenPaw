@@ -1682,6 +1682,33 @@ describe("durable transcript pagination", () => {
     },
   );
 
+  it("pages forward past turns without a user message", async () => {
+    const chatId = "66666666-6666-4666-8666-666666666666";
+    const page = (id: string, role: "user" | "assistant") => ({
+      messages: [msg({ id, role })],
+      has_more: false,
+      next_before: null,
+    });
+    const getMessages = vi
+      .spyOn(api, "getChatMessages")
+      .mockResolvedValueOnce(page("said-1", "assistant"))
+      .mockResolvedValueOnce(page("said-2", "assistant"))
+      .mockResolvedValueOnce(page("user-2", "user"))
+      .mockResolvedValueOnce(page("said-3", "assistant"));
+    // The caller only knows the last user message that it has.
+    for (const last of ["user-1", "user-1", "user-1", "user-2"])
+      await sessionApi.loadHistoryAtAnchor(
+        chatId,
+        "",
+        last,
+        undefined,
+        "append-newer",
+      );
+    expect(
+      getMessages.mock.calls.map(([, query]) => query?.after_message_id),
+    ).toEqual(["user-1", "said-1", "said-2", "user-2"]);
+  });
+
   it("continues a split user message and stops at its beginning", async () => {
     const chatId = "44444444-4444-4444-8444-444444444444";
     const fragment = (contentStart: number) =>
@@ -2124,6 +2151,39 @@ describe("durable transcript pagination", () => {
       ).toEqual(["prefix", "prefix"]);
     },
   );
+
+  it("stays on the latest page while older turns only extend it", async () => {
+    const chatId = "56565656-5656-4565-8565-565656565656";
+    vi.spyOn(api, "getChat").mockResolvedValue({
+      messages: [msg({ id: "turn-3", content: "third" })],
+      status: "idle",
+      history: { has_more: true, next_before: "3:0" },
+    });
+    vi.spyOn(api, "getChatMessages")
+      .mockResolvedValueOnce({
+        messages: [msg({ id: "turn-2", content: "second" })],
+        has_more: true,
+        next_before: "2:0",
+      })
+      .mockResolvedValue({
+        messages: [msg({ id: "turn-1", content: "first" })],
+        has_more: false,
+        next_before: null,
+      });
+
+    await sessionApi.getSession(chatId);
+    await sessionApi.loadOlderHistory(chatId, undefined, true);
+    expect(sessionApi.isBrowsingHistory(chatId)).toBe(false);
+    // A history window pages from its own oldest message.
+    await sessionApi.loadOlderHistory(chatId, undefined, true, "turn-2");
+    expect(sessionApi.isBrowsingHistory(chatId)).toBe(false);
+    expect(
+      sessionApi.showLatestHistory(chatId)?.map((item) => item.id),
+    ).toEqual(["turn-1", "turn-2", "turn-3"]);
+
+    await sessionApi.loadOlderHistory(chatId, undefined, false, "turn-1");
+    expect(sessionApi.isBrowsingHistory(chatId)).toBe(true);
+  });
 
   it("releases a failed page request so an explicit retry can succeed", async () => {
     const chatId = "44444444-4444-4444-8444-444444444444";

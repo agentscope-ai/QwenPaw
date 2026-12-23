@@ -24,9 +24,6 @@
   },
   "user": "You",
   "assistant": "Assistant",
-  "proposal": "Send this request to the chat?",
-  "confirm": "Confirm",
-  "dismiss": "Don't send",
   "spoken": "Voice chat",
   "interrupted": "Voice chat · interrupted",
   "settings": {

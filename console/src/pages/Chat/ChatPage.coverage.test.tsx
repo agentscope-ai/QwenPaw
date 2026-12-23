@@ -1033,6 +1033,395 @@ describe("ChatPage coverage", () => {
     );
   });
 
+  function mountVoicePanel() {
+    const mounted: { panel?: ChatPanelProps } = {};
+    chatExtensions.addPanel("voice", (props) => {
+      mounted.panel = props;
+      return <div data-testid="plugin-panel" />;
+    });
+    return mounted;
+  }
+
+  const spokenSession = (id: string, generating = false) => ({
+    id: "test-session",
+    name: "Voice chat",
+    messages: [storedUser(id)],
+    generating,
+  });
+
+  it("coalesces panel updates while the history is loading", async () => {
+    const mounted = mountVoicePanel();
+    let finish!: () => void;
+    const refresh = vi.mocked(sessionApi.refreshSession);
+    refresh
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve(spokenSession("older"));
+          }),
+      )
+      .mockResolvedValue(spokenSession("newest"));
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("plugin-panel");
+    const { panel } = mounted;
+    await act(async () => {
+      void panel!.refreshHistory();
+    });
+    await waitFor(() => expect(finish).toBeDefined());
+    await act(async () => {
+      void panel!.refreshHistory();
+      void panel!.refreshHistory();
+    });
+    expect(refresh).toHaveBeenCalledOnce();
+    await act(async () => finish());
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+    expect(mockSetSessionMessages).toHaveBeenLastCalledWith(
+      "test-session",
+      expect.arrayContaining([expect.objectContaining({ id: "newest" })]),
+    );
+  });
+
+  it.each([
+    ["at the bottom", 800, true],
+    ["reading earlier turns", 300, false],
+  ])("shows panel updates to a reader %s", async (_name, top, follows) => {
+    const { historyMessageWindow } = await import(
+      "./historyMessageWindowStore"
+    );
+    const source = sessionApi.bindToOwner();
+    vi.mocked(sessionApi.bindToOwner).mockReturnValueOnce({
+      ...source,
+      getSession: vi.fn(async () => spokenSession("existing-reader")),
+    });
+    const mounted = mountVoicePanel();
+    const view = renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("plugin-panel");
+    await waitFor(() =>
+      expect(historyMessageWindow.getSnapshot()).not.toBeNull(),
+    );
+    const rows = historyMessageWindow.getSnapshot()!.turnRows;
+    const portal = document.createElement("div");
+    portal.dataset.historyMessageWindow = "true";
+    Object.defineProperties(portal, {
+      scrollHeight: { value: 1000 },
+      clientHeight: { value: 200 },
+    });
+    portal.scrollTop = top;
+    view.container.append(portal);
+    const refresh = vi.mocked(sessionApi.refreshSession);
+    refresh.mockResolvedValue(spokenSession("spoken"));
+
+    await act(async () => mounted.panel!.refreshHistory());
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(mockSetSessionMessages).toHaveBeenLastCalledWith(
+        "test-session",
+        expect.arrayContaining([expect.objectContaining({ id: "spoken" })]),
+      ),
+    );
+    if (follows) {
+      expect(historyMessageWindow.getSnapshot()).toBeNull();
+      return;
+    }
+    expect(historyMessageWindow.getSnapshot()?.turnRows).toBe(rows);
+    expect(historyMessageWindow.getSnapshot()?.onReturnToLatest).toBeTypeOf(
+      "function",
+    );
+    expect(portal.scrollTop).toBe(top);
+  });
+
+  it("keeps an empty chat live through repeated panel updates", async () => {
+    const { historyMessageWindow } = await import(
+      "./historyMessageWindowStore"
+    );
+    const mounted = mountVoicePanel();
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("plugin-panel");
+    const refresh = vi.mocked(sessionApi.refreshSession);
+    const updates = [
+      ["first", false],
+      ["second", true],
+      ["third", false],
+      ["fourth", true],
+      ["last", false],
+    ] as const;
+    for (const [id, running] of updates) {
+      mockGetChatStatus.mockResolvedValue({
+        status: running ? "running" : "idle",
+      });
+      refresh.mockResolvedValue(spokenSession(id, running));
+      await act(async () => mounted.panel!.refreshHistory());
+      await waitFor(() =>
+        expect(
+          mockSetSessionMessages.mock.calls
+            .slice(-1)[0]?.[1]
+            .map((item: { id: string }) => item.id),
+        ).toEqual([id]),
+      );
+      // No history window may cover the live messages.
+      expect(historyMessageWindow.getSnapshot()).toBeNull();
+    }
+  });
+
+  it.each([
+    ["fills itself", true],
+    ["loads what the reader asked for", false],
+  ])("updates a short history window that %s", async (_name, fill) => {
+    const { historyMessageWindow } = await import(
+      "./historyMessageWindowStore"
+    );
+    const source = sessionApi.bindToOwner();
+    vi.mocked(sessionApi.bindToOwner).mockReturnValueOnce({
+      ...source,
+      getSession: vi.fn(async () => spokenSession("existing-reader")),
+    });
+    const mounted = mountVoicePanel();
+    const view = renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("plugin-panel");
+    await waitFor(() =>
+      expect(historyMessageWindow.getSnapshot()).not.toBeNull(),
+    );
+    const rows = historyMessageWindow.getSnapshot()!.turnRows;
+    const portal = document.createElement("div");
+    portal.dataset.historyMessageWindow = "true";
+    view.container.append(portal);
+    vi.mocked(sessionApi.loadHistoryAtAnchor).mockReturnValueOnce(
+      new Promise(() => {}),
+    );
+    act(() =>
+      historyMessageWindow.getSnapshot()!.onNavigateToUserMessage(
+        {
+          messageId: "existing-reader",
+          preview: "",
+          createdAt: "",
+          anchor: "",
+        },
+        "append-newer",
+        fill,
+      ),
+    );
+    expect(historyMessageWindow.getSnapshot()?.loading).toBe(true);
+    vi.mocked(sessionApi.refreshSession).mockResolvedValue(
+      spokenSession("spoken"),
+    );
+
+    await act(async () => mounted.panel!.refreshHistory());
+    await waitFor(() =>
+      expect(mockSetSessionMessages).toHaveBeenLastCalledWith(
+        "test-session",
+        expect.arrayContaining([expect.objectContaining({ id: "spoken" })]),
+      ),
+    );
+    if (fill) {
+      expect(historyMessageWindow.getSnapshot()).toBeNull();
+      return;
+    }
+    expect(historyMessageWindow.getSnapshot()?.turnRows).toBe(rows);
+    expect(historyMessageWindow.getSnapshot()?.onReturnToLatest).toBeTypeOf(
+      "function",
+    );
+  });
+
+  it.each([
+    ["follows the newest message", 0, false, false],
+    ["is moved by the SDK while following", -40, false, false],
+    ["was scrolled up slightly by the reader", -40, true, false],
+    ["was scrolled up by the reader", -400, true, false],
+    ["follows while its history window fills", 0, false, true],
+  ])("keeps a list that %s in place", async (_name, top, byReader, filling) => {
+    const { historyMessageWindow } = await import(
+      "./historyMessageWindowStore"
+    );
+    const loadOlder = vi.mocked(sessionApi.loadOlderHistory);
+    const isBrowsing = vi.mocked(sessionApi.isBrowsingHistory);
+    let browsing = false;
+    isBrowsing.mockImplementation(() => browsing);
+    loadOlder.mockClear();
+    // The session API leaves the latest page unless the load extends it.
+    loadOlder.mockImplementationOnce(async (_id, _signal, accumulate) => {
+      browsing = !accumulate;
+      return { messages: [storedUser("turn-1")], noMore: !filling };
+    });
+    try {
+      const mounted = mountVoicePanel();
+      const view = renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      await screen.findByTestId("plugin-panel");
+      const page = ["turn-2", "turn-3"].map(storedUser);
+      mockGetMessages.mockReturnValue(page);
+      mockGetSessionMessages.mockReturnValue(page);
+
+      // The latest page just overflows, with its first message still visible.
+      const scroller = document.createElement("div");
+      scroller.className =
+        "qwenpaw-chat-anywhere-message-list-bubble-scroll " +
+        "bubble-list-order-desc";
+      Object.defineProperties(scroller, {
+        clientHeight: { value: 500 },
+        scrollHeight: { value: 900 },
+      });
+      scroller.getBoundingClientRect = () => new DOMRect(0, 0, 600, 500);
+      const oldest = document.createElement("div");
+      oldest.id = "turn-2";
+      oldest.dataset.role = "user";
+      oldest.getBoundingClientRect = () => new DOMRect(0, 10, 600, 80);
+      scroller.append(oldest);
+      screen.getByTestId("chat-ui").append(scroller);
+      await act(async () => {});
+      if (byReader) fireEvent.wheel(scroller, { deltaY: top });
+      else scroller.scrollTop = top;
+      expect(scroller.scrollTop).toBe(top);
+      await act(async () => {
+        fireEvent.scroll(scroller);
+      });
+      await waitFor(() =>
+        expect(historyMessageWindow.getSnapshot()?.loading).toBe(false),
+      );
+      expect(loadOlder.mock.calls[0][2]).toBe(!byReader);
+      expect(
+        Boolean(historyMessageWindow.getSnapshot()!.initialScrollAnchor),
+      ).toBe(byReader);
+      const rows = historyMessageWindow.getSnapshot()!.turnRows;
+      expect(rows.flat().map((item) => item.id)).toEqual([
+        "turn-1",
+        "turn-2",
+        "turn-3",
+      ]);
+
+      const portal = document.createElement("div");
+      portal.dataset.historyMessageWindow = "true";
+      view.container.append(portal);
+      if (filling) {
+        loadOlder.mockReturnValueOnce(new Promise(() => {}));
+        act(() => historyMessageWindow.getSnapshot()!.onFillOlder(portal));
+        expect(loadOlder).toHaveBeenLastCalledWith(
+          "test-session",
+          expect.any(AbortSignal),
+          true,
+          "turn-1",
+        );
+        expect(historyMessageWindow.getSnapshot()?.loading).toBe(true);
+      }
+      vi.mocked(sessionApi.refreshSession).mockResolvedValue(
+        spokenSession("turn-4"),
+      );
+      await act(async () => mounted.panel!.refreshHistory());
+      await waitFor(() =>
+        expect(mockSetSessionMessages).toHaveBeenLastCalledWith(
+          "test-session",
+          expect.arrayContaining([expect.objectContaining({ id: "turn-4" })]),
+        ),
+      );
+      if (!byReader) {
+        expect(historyMessageWindow.getSnapshot()).toBeNull();
+        return;
+      }
+      expect(historyMessageWindow.getSnapshot()?.turnRows).toBe(rows);
+      expect(historyMessageWindow.getSnapshot()?.onReturnToLatest).toBeTypeOf(
+        "function",
+      );
+    } finally {
+      isBrowsing.mockImplementation(() => false);
+      loadOlder.mockReset();
+      loadOlder.mockResolvedValue({ messages: [], noMore: true });
+    }
+  });
+
+  it.each([
+    ["at the bottom", 800, true],
+    ["reading earlier turns", 300, false],
+  ])(
+    "settles a window opened during a run for a reader %s",
+    async (_name, top, follows) => {
+      const { historyMessageWindow } = await import(
+        "./historyMessageWindowStore"
+      );
+      const intervals = vi.spyOn(window, "setInterval");
+      const refresh = vi.mocked(sessionApi.refreshSession);
+      const mounted = mountVoicePanel();
+      const view = renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      await screen.findByTestId("plugin-panel");
+      const poll = intervals.mock.calls.find(
+        ([, delay]) => delay === 5000,
+      )![0] as () => void;
+      intervals.mockRestore();
+
+      // A background run attaches while no panel update is pending.
+      mockGetChatStatus.mockResolvedValue({ status: "running" });
+      refresh.mockResolvedValue(spokenSession("turn-2", true));
+      await act(async () => poll());
+      await waitFor(() => expect(mockRuntimeResume).toHaveBeenCalledOnce());
+      expect(historyMessageWindow.getSnapshot()).toBeNull();
+
+      // The short live list fills itself, which opens a window over the run.
+      mockGetLoading.mockReturnValue(true);
+      mockGetSessionMessages.mockReturnValue([storedUser("turn-2")]);
+      vi.mocked(sessionApi.loadOlderHistory).mockResolvedValueOnce({
+        messages: [storedUser("turn-1")],
+        noMore: true,
+      });
+      const scroller = document.createElement("div");
+      scroller.className =
+        "qwenpaw-chat-anywhere-message-list-bubble-scroll " +
+        "bubble-list-order-desc";
+      Object.defineProperties(scroller, {
+        clientHeight: { value: 500 },
+        scrollHeight: { value: 500 },
+      });
+      screen.getByTestId("chat-ui").append(scroller);
+      await waitFor(() =>
+        expect(historyMessageWindow.getSnapshot()).toMatchObject({
+          loading: false,
+          onReturnToLatest: expect.any(Function),
+        }),
+      );
+      const rows = historyMessageWindow.getSnapshot()!.turnRows;
+      const portal = document.createElement("div");
+      portal.dataset.historyMessageWindow = "true";
+      Object.defineProperties(portal, {
+        scrollHeight: { value: 1000 },
+        clientHeight: { value: 200 },
+      });
+      portal.scrollTop = top;
+      view.container.append(portal);
+
+      const expectSettled = async (id: string) => {
+        await waitFor(() =>
+          expect(mockSetSessionMessages).toHaveBeenLastCalledWith(
+            "test-session",
+            expect.arrayContaining([expect.objectContaining({ id })]),
+          ),
+        );
+        if (follows) {
+          expect(historyMessageWindow.getSnapshot()).toBeNull();
+          return;
+        }
+        expect(historyMessageWindow.getSnapshot()?.turnRows).toBe(rows);
+        expect(portal.scrollTop).toBe(top);
+      };
+      mockGetLoading.mockReturnValue(false);
+      mockGetChatStatus.mockResolvedValue({ status: "idle" });
+      refresh.mockResolvedValue(spokenSession("reply"));
+      await act(async () => poll());
+      await expectSettled("reply");
+
+      refresh.mockResolvedValue(spokenSession("turn-3"));
+      await act(async () => mounted.panel!.refreshHistory());
+      await expectSettled("turn-3");
+    },
+  );
+
   it("attaches an externally started run without remounting the chat", async () => {
     const setIntervalSpy = vi.spyOn(window, "setInterval");
     mockGetChatStatus.mockResolvedValue({ status: "running" });

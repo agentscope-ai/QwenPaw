@@ -1026,6 +1026,39 @@ describe("history message window store", () => {
     vi.useRealTimers();
   });
 
+  it("marks a newer page that only fills the viewport", () => {
+    vi.useFakeTimers();
+    const heights = (["clientHeight", "scrollHeight"] as const).map((name) =>
+      vi.spyOn(HTMLElement.prototype, name, "get").mockReturnValue(800),
+    );
+    const navigate = vi.fn();
+    historyMessageWindow.begin({
+      sessionId: "chat-1",
+      turnRows: [[storedUser("user-1")]],
+      canLoadOlder: false,
+      onLoadOlder: vi.fn(),
+      onFillOlder: vi.fn(),
+      onNavigateToUserMessage: navigate,
+    });
+    historyMessageWindow.setLoading("chat-1", false);
+    render(
+      createElement(
+        "div",
+        { className: "qwenpaw-chat-anywhere-message-list" },
+        createElement(HistoryMessageWindowCard),
+      ),
+    );
+    act(() => vi.runAllTimers());
+
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: "user-1" }),
+      "append-newer",
+      true,
+    );
+    heights.forEach((spy) => spy.mockRestore());
+    vi.useRealTimers();
+  });
+
   it("blocks automatic forward retries after a failed page", () => {
     const navigate = vi.fn();
     historyMessageWindow.begin({

@@ -1288,7 +1288,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       ...(continuation
         ? { before: continuation }
         : mode === "append-newer"
-        ? { after_message_id: targetMessageId }
+        ? { after_message_id: window.forwardAfter(targetMessageId) }
         : { before: anchor }),
       limit: mode === "append-newer" ? 1 : HISTORY_PAGE_TURN_LIMIT,
       signal,
@@ -1344,6 +1344,17 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
           }
         : undefined,
     );
+    // The caller pages on from its last user message. A turn without one
+    // leaves that where it was, so go on after the turn itself.
+    const last = result.messages[result.messages.length - 1];
+    const lastId = last && historyMessageId(last);
+    if (
+      !window.forwardFragment &&
+      targetMessageId &&
+      lastId &&
+      !messages.some((item) => item.role === ROLE_USER)
+    )
+      window.forwardTurn = { boundary: targetMessageId, after: lastId };
     this.historyWindows.set(backendId, window);
     return {
       messages,

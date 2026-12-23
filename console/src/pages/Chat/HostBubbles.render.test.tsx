@@ -845,6 +845,62 @@ it.each([false, true])(
   },
 );
 
+it("labels a spoken reply between two inputs of one turn", () => {
+  vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(
+    ({ content }) => <span>{content}</span>,
+  );
+  setAssistantMessageDisplayPreference("expanded");
+  extensions.lists[ChatList.responsePrepend] = [
+    {
+      pluginId: "test",
+      item: {
+        id: "label",
+        render: ({
+          data,
+        }: {
+          data: { output: Array<{ metadata?: Record<string, unknown> }> };
+        }) =>
+          data.output[0]?.metadata?.qwenpaw_voice ? <b>spoken-label</b> : null,
+      },
+    },
+  ];
+  const row = (id: string, role: string, metadata: object) => ({
+    id,
+    role,
+    type: "message",
+    status: "completed",
+    content: [{ type: "text", text: `text-${id}` }],
+    metadata,
+  });
+  const voice = { qwenpaw_voice: { interrupted: false } };
+  const output = [
+    row("a1", "assistant", { after_user_message_id: "u1" }),
+    row("said", "user", { input_kind: "steer", display_only: true }),
+    row("reply", "assistant", { ...voice, after_user_message_id: "said" }),
+    row("s1", "user", { input_kind: "steer", client_message_id: "c1" }),
+    row("a2", "assistant", { after_user_message_id: "s1" }),
+  ];
+  const { container } = render(
+    provider(
+      <HostResponseCard
+        id="turn"
+        data={
+          {
+            id: "r",
+            status: "completed",
+            output,
+            metadata: { qwenpaw_history: true },
+          } as never
+        }
+      />,
+    ),
+  );
+  expect(screen.getAllByText("spoken-label")).toHaveLength(1);
+  expect(container.textContent).toMatch(
+    /text-a1[\s\S]*text-said[\s\S]*spoken-label[\s\S]*text-reply[\s\S]*text-s1[\s\S]*text-a2/,
+  );
+});
+
 it("keeps streaming content and all attachment previews through steer receipt states", async () => {
   const { useSteerStore } = await import("../../stores/steerStore");
   vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(

@@ -167,6 +167,44 @@ def test_runtime_reset_advances_generation_without_losing_history(tmp_path):
     store.close()
 
 
+def test_paging_forward_goes_on_after_a_turn_without_a_user(tmp_path):
+    """Such a turn takes a page like any other, and is a boundary as well."""
+    store = TranscriptStore(tmp_path / "session.db")
+    for name in ("user-1", "said-1", "said-2", "user-2", "said-3"):
+        _start(store, name)
+        store.upsert_message(
+            session_id="session-1",
+            turn_id=name,
+            message=_message(
+                name,
+                name,
+                role="user" if name.startswith("user") else "assistant",
+            ),
+            ordinal=0,
+        )
+        store.finish_turn(
+            session_id="session-1",
+            turn_id=name,
+            status="completed",
+        )
+
+    def after(name):
+        page = store.get_page(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+            after_message_id=name,
+            limit=1,
+        )
+        return [item.id for item in page.messages]
+
+    assert after("user-1") == ["said-1"]
+    assert after("said-1") == ["said-2"]
+    assert after("said-2") == ["user-2"]
+    assert after("user-2") == ["said-3"]
+    store.close()
+
+
 def test_user_message_index_anchor_reads_target_turn(tmp_path):
     store = TranscriptStore(tmp_path / "session.db")
     for number in range(1, 8):

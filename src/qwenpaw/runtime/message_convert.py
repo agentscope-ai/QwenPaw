@@ -74,6 +74,19 @@ def _get_last_user_text(msgs: List[Any]) -> str | None:
     return None
 
 
+def set_model_text(msg: Any, text: str) -> None:
+    """Replace what the model reads. History keeps the user's own text."""
+    from agentscope.message import TextBlock
+
+    msg.metadata = {
+        **(msg.metadata or {}),
+        QWENPAW_USER_CONTENT_KEY: [
+            {"type": "text", "text": msg.get_text_content() or ""},
+        ],
+    }
+    msg.content = [TextBlock(type="text", text=text)]
+
+
 # pylint: disable=too-many-branches
 def _request_input_to_msgs(
     input_list: List[Any],

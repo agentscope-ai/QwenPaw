@@ -300,6 +300,77 @@ def test_steer_apply_rolls_back_batch_on_invalid_message(tmp_path):
     store.close()
 
 
+def test_display_rows_are_stored_together_or_not_at_all(tmp_path):
+    identity = {"session_id": "s", "user_id": "u", "channel": "console"}
+    with closing(TranscriptStore(tmp_path / "s.db")) as store:
+        for turn in ("t", "other"):
+            store.start_turn(**identity, turn_id=turn)
+        good, taken = (
+            Message(
+                id=ident,
+                role="user",
+                content=[TextContent(text=ident)],
+            ).completed()
+            for ident in ("good", "taken")
+        )
+        store.record_rows(
+            **identity,
+            turn_id="other",
+            messages=[(taken, 0)],
+        )
+        with pytest.raises(ValueError, match="another turn"):
+            store.record_rows(
+                **identity,
+                turn_id="t",
+                messages=[(good, 0), (taken, 1)],
+            )
+        owner = store.find_turn_for_message(session_id="s", message_id="good")
+        assert owner is None
+
+
+@pytest.mark.parametrize("with_marker", [False, True])
+def test_an_applied_input_is_checked_whatever_its_metadata_says(
+    tmp_path,
+    with_marker,
+):
+    identity = {"session_id": "s", "user_id": "u", "channel": "console"}
+    with closing(TranscriptStore(tmp_path / "s.db")) as store:
+        store.start_turn(**identity, turn_id="t")
+        receipt = store.accept_steer(
+            session_id="s",
+            turn_id="t",
+            client_message_id="c",
+            content=[{"type": "text", "text": "fix"}],
+        )
+        msg = Message(
+            id=receipt["user_message_id"],
+            role="user",
+            content=[TextContent(text="fix")],
+            metadata={"input_kind": "steer", "display_only": True},
+        ).completed()
+        store.apply_steers(
+            session_id="s",
+            turn_id="t",
+            messages=[(msg, 0)],
+            step_index=1,
+        )
+        marker = {"turn_id": "t", "message_ids": [msg.id]}
+        state = {
+            "middle_context": (
+                {"qwenpaw_steer_boundary": marker} if with_marker else {}
+            ),
+            "context": [msg.model_dump(mode="json")],
+        }
+        store.write_runtime_state(
+            **identity,
+            turn_id="t",
+            state={"agent": {"state": state}},
+        )
+        store.finish_turn(session_id="s", turn_id="t", status="completed")
+        allowed = store.can_fork_turn(session_id="s", turn_id="t")
+        assert allowed is with_marker
+
+
 @pytest.mark.parametrize(
     "with_marker, in_context",
     [(False, True), (True, False), (True, True)],

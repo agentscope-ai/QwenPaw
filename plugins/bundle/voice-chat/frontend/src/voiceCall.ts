@@ -16,17 +16,14 @@ export interface VoiceState {
   /** Latest words of each speaker. The chat keeps the transcript. */
   user: string;
   assistant: string;
-  /** A request that needs an on-screen confirmation of its exact words. */
-  proposal?: { command_id: string; text: string };
   notice?: string;
 }
 
 type ServerMessage =
-  | { type: "ready" | "history.changed" | "proposal.closed" }
+  | { type: "ready" | "history.changed" }
   | { type: "input.final"; text: string }
   | { type: "output.start" | "output.end"; id: string }
   | { type: "output.transcript"; id: string; text: string }
-  | { type: "proposal"; command_id: string; text: string }
   | { type: "notice" | "error"; message: string };
 
 export interface VoiceCallOptions {
@@ -88,12 +85,6 @@ export class VoiceCall {
   stopSpeaking(): void {
     this.player.interrupt();
     this.send({ type: "interrupt" });
-  }
-
-  answer(type: "confirm" | "dismiss"): void {
-    const { proposal } = this.state;
-    if (proposal) this.send({ type, command_id: proposal.command_id });
-    this.set({ proposal: undefined });
   }
 
   dismissNotice(): void {
@@ -170,12 +161,6 @@ export class VoiceCall {
       case "output.end":
         this.player.end(message.id);
         break;
-      case "proposal":
-        this.set({ proposal: message });
-        break;
-      case "proposal.closed":
-        this.set({ proposal: undefined });
-        break;
       case "history.changed":
         this.historyChanged();
         break;
@@ -218,7 +203,7 @@ export class VoiceCall {
       this.send({ type: "stop" });
       if (this.socket?.readyState === WebSocket.CONNECTING) this.socket.close();
     }
-    this.set({ proposal: undefined, notice: undefined, ...patch });
+    this.set({ notice: undefined, ...patch });
   }
 
   private set(patch: Partial<VoiceState>): void {

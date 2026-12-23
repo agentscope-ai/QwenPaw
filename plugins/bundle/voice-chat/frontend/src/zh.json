@@ -24,9 +24,6 @@
   },
   "user": "你",
   "assistant": "助手",
-  "proposal": "将这条要求发送到聊天？",
-  "confirm": "确认",
-  "dismiss": "不发送",
   "spoken": "语音聊天",
   "interrupted": "语音聊天 · 已打断",
   "settings": {

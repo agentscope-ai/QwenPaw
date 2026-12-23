@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextvars import ContextVar
 from dataclasses import dataclass
+from inspect import isasyncgen
 from typing import Any
 
 from agentscope.event import ReplyEndEvent
@@ -16,9 +18,19 @@ from agentscope.types import ReplyFinishedReason
 from .._session_signals import TRANSCRIPT_TURN_ID_CONTEXT_KEY
 from ..utils.io_utils import run_async_to_completion
 from ..schemas import Message
-from .message_convert import _request_input_to_msgs
+from .message_convert import _request_input_to_msgs, set_model_text
+
+logger = logging.getLogger(__name__)
 
 current_steer: ContextVar[Any] = ContextVar("current_steer", default=None)
+
+
+class _NewInput(BaseException):
+    """A queued input ended the generation, but neither run nor turn.
+
+    No Exception, because those are retried, and no CancelledError, because
+    AgentScope ends the reply on one.
+    """
 
 
 @dataclass
@@ -41,6 +53,7 @@ class SteerControl:
         self.envelope = None
         self.closed = False
         self.pending = []
+        self._generating = None  # the task that waits for the model
 
     def owns_request(self, request):
         context = getattr(request, "request_context", None) or {}
@@ -60,8 +73,21 @@ class SteerControl:
             return "iteration_limit"
         return None
 
-    async def accept(self, client_message_id, content, *, context=""):
-        """Admit input. Only the model reads ``context``, not the chat."""
+    async def accept(
+        self,
+        client_message_id,
+        content,
+        *,
+        model_text="",
+        user_message_id="",
+        interrupt=False,
+    ):
+        """Admit input. The model reads ``model_text``, the chat ``content``.
+
+        ``user_message_id`` names a display row of this turn that turns into
+        the input, in its place. ``interrupt`` ends the generation that is
+        under way, once the input is queued. Tools go on.
+        """
         fields = {
             "text": "text",
             "image": "image_url",
@@ -87,15 +113,84 @@ class SteerControl:
                     "accept_steer",
                     client_message_id=client_message_id,
                     content=content,
+                    user_message_id=user_message_id,
                 )
                 if receipt["status"] == "accepted" and not any(
                     r["client_message_id"] == client_message_id
                     for r in self.pending
                 ):
-                    self.pending.append({**receipt, "context": context})
+                    self.pending.append(
+                        {
+                            **receipt,
+                            "model_text": model_text,
+                            "interrupt": interrupt,
+                        },
+                    )
+                    if self._generating and self.interrupting:
+                        task, self._generating = self._generating, None
+                        task.cancel()
                 return receipt
 
             return await run_async_to_completion(persist())
+
+    async def show(self, message):
+        """Display something said during this turn. It is never an input.
+
+        The row takes the current position, which later versions of it keep.
+        Return False if the turn is over and does not have the row yet.
+        """
+        async with self.lock:
+            over = self.envelope is None or self.envelope.finalized
+            if over and not self.recorder.has_row(message.id):
+                return False
+            if self.envelope is not None:
+                self.envelope.number_row(message)
+            await self.recorder.record_row(message)
+            if not over and message.content:
+                self.envelope.show(message)
+            return True
+
+    @property
+    def interrupting(self):
+        """Whether a queued input has to be read before generating on."""
+        return not self.unavailable and any(
+            r["interrupt"] for r in self.pending
+        )
+
+    async def generate(self, call, *args, **kwargs):
+        """Await one step of the model, unless a new input ends it.
+
+        Like Codex, this checks what is queued already and then watches for
+        more. ``accept`` cancels the wait and clears ``_generating``, which
+        tells that apart from a stop.
+        """
+        if self.interrupting:
+            raise _NewInput
+        task = asyncio.current_task()
+        stops = task.cancelling()
+        self._generating = task
+        result = None
+        try:
+            result = await call(*args, **kwargs)
+        except (asyncio.CancelledError, Exception) as exc:
+            if self._generating:
+                raise
+            if not isinstance(exc, asyncio.CancelledError):
+                logger.warning(
+                    "Interrupted generation failed (%s)",
+                    type(exc).__name__,
+                )
+        finally:
+            interrupted = self._generating is None
+            self._generating = None
+        if not interrupted:
+            return result
+        stopped = task.uncancel() > stops
+        if isasyncgen(result):
+            await result.aclose()
+        if stopped:
+            raise asyncio.CancelledError
+        raise _NewInput
 
     async def apply(self, agent):
         async with self.lock:
@@ -125,8 +220,8 @@ class SteerControl:
                 return
             for receipt, msg, source in zip(batch, converted, messages):
                 msg.id = source.id
-                if receipt["context"]:
-                    msg.content.insert(0, TextBlock(text=receipt["context"]))
+                if receipt["model_text"]:
+                    set_model_text(msg, receipt["model_text"])
             context = [*agent.state.context, *converted]
 
             async def commit():
@@ -199,7 +294,57 @@ class SteerMiddleware(MiddlewareBase):
             yield event
 
     async def on_reasoning(self, agent, input_kwargs, next_handler):
-        async for event in self.control.apply(agent):
-            yield event
-        async for event in next_handler(**input_kwargs):
-            yield event
+        while True:
+            async for event in self.control.apply(agent):
+                yield event
+            try:
+                async for event in next_handler(**input_kwargs):
+                    yield event
+                return
+            except _NewInput:
+                # Ask again with the input, in the same turn and without
+                # spending an iteration.
+                pass
+            envelope = self.control.envelope
+            # AgentScope saves a response only as a whole. Texts that it
+            # finished before the interruption were sent, so they are kept.
+            if envelope.finished_texts:
+                # pylint: disable-next=protected-access
+                agent._save_to_context(
+                    [TextBlock(text=text) for text in envelope.finished_texts],
+                )
+            async for obj in envelope.interrupt_segment():
+                yield SteerOutput(obj)
+
+    async def on_model_call(self, agent, input_kwargs, next_handler):
+        generate, recorder = self.control.generate, self.control.recorder
+        result = await generate(next_handler, **input_kwargs)
+        if not isasyncgen(result):
+            return result
+
+        async def stream():
+            complete = False
+            # AgentScope ends a tool call once a chunk has nothing more of
+            # it, but the call is final only when the response is.
+            recorder.hold_calls()
+            try:
+                while True:
+                    try:
+                        if complete:
+                            chunk = await anext(result)
+                        else:
+                            chunk = await generate(anext, result)
+                    except StopAsyncIteration:
+                        return
+                    if chunk.is_last and not complete:
+                        complete = True
+                        await recorder.release_calls()
+                    yield chunk
+            except _NewInput:
+                recorder.drop_calls()
+                raise
+            finally:
+                await recorder.release_calls()
+                await result.aclose()
+
+        return stream()

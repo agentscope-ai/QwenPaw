@@ -582,49 +582,53 @@ export function HistoryMessageWindowCard() {
     }
   }, [current, turnRows, portalTarget, followBottom]);
 
-  const loadNewerHistory = useCallback(() => {
-    if (!current || current.loading || current.newerLoadFailed) return;
-    const lastUser = [...messages]
-      .reverse()
-      .find((item) => item.role === "user");
-    // Optimistic SDK identities cannot be used as durable history cursors.
-    // Keep the live response mounted and return to it only at the viewport edge.
-    if (
-      !current.pendingForwardFill &&
-      (!historyPagingId(lastUser) || current.canLoadNewer === false)
-    ) {
-      // Reaching the end of a complete historical range does not require
-      // remounting the SDK tree. Only a retained stream needs a handoff.
+  const loadNewerHistory = useCallback(
+    (...fill: [fill?: true]) => {
+      if (!current || current.loading || current.newerLoadFailed) return;
+      const lastUser = [...messages]
+        .reverse()
+        .find((item) => item.role === "user");
+      // Optimistic SDK identities cannot be used as durable history cursors.
+      // Keep the live response mounted and return to it only at the viewport edge.
       if (
-        current.canLoadNewer === false &&
-        !current.livePending &&
-        (current.livePending === false || historyPagingId(lastUser))
-      )
+        !current.pendingForwardFill &&
+        (!historyPagingId(lastUser) || current.canLoadNewer === false)
+      ) {
+        // Reaching the end of a complete historical range does not require
+        // remounting the SDK tree. Only a retained stream needs a handoff.
+        if (
+          current.canLoadNewer === false &&
+          !current.livePending &&
+          (current.livePending === false || historyPagingId(lastUser))
+        )
+          return;
+        const scroll = scrollRef.current;
+        if (
+          scroll &&
+          historyScrollEdges(scroll).end - scroll.scrollTop <= EDGE_TOLERANCE_PX
+        )
+          current.onReturnToLatest?.();
         return;
-      const scroll = scrollRef.current;
-      if (
-        scroll &&
-        historyScrollEdges(scroll).end - scroll.scrollTop <= EDGE_TOLERANCE_PX
-      )
-        current.onReturnToLatest?.();
-      return;
-    }
-    if (lastUser?.id) {
-      // A directory jump requests one following page. Further prefetching
-      // follows the reader's next scroll gesture instead of evicting the
-      // target before it can be read.
-      scrollIntentRef.current = null;
-      current.onNavigateToUserMessage(
-        {
-          messageId: lastUser.id,
-          preview: "",
-          createdAt: "",
-          anchor: "",
-        },
-        "append-newer",
-      );
-    }
-  }, [current, messages]);
+      }
+      if (lastUser?.id) {
+        // A directory jump requests one following page. Further prefetching
+        // follows the reader's next scroll gesture instead of evicting the
+        // target before it can be read.
+        scrollIntentRef.current = null;
+        current.onNavigateToUserMessage(
+          {
+            messageId: lastUser.id,
+            preview: "",
+            createdAt: "",
+            anchor: "",
+          },
+          "append-newer",
+          ...fill,
+        );
+      }
+    },
+    [current, messages],
+  );
 
   const prefetchHistory = useCallback(() => {
     const scroll = scrollRef.current;
@@ -763,7 +767,7 @@ export function HistoryMessageWindowCard() {
         scroll.clientHeight + 1
       ) {
         if (current.canLoadOlder) current.onFillOlder(scroll);
-        else loadNewerHistory();
+        else loadNewerHistory(true);
       }
     });
     return () => cancelAnimationFrame(frame);
