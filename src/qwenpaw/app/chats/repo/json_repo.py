@@ -25,6 +25,21 @@ from ....utils.sqlite_uri import sqlite_uri
 
 logger = logging.getLogger(__name__)
 
+DELETING_PREFIX = ".deleting-"
+
+
+def staged_storage_ids(directory: Path) -> set[str]:
+    """Identify pending transcript deletions without opening their files."""
+    # A failed directory scan must not look like an empty deletion set.
+    try:
+        return {
+            path.stem.removeprefix(DELETING_PREFIX)
+            for path in directory.iterdir()
+            if path.name.startswith(DELETING_PREFIX) and path.suffix == ".db"
+        }
+    except FileNotFoundError:
+        return set()
+
 
 class JsonChatRepository(BaseChatRepository):
     """chats.json repository (single-file storage).
@@ -70,7 +85,11 @@ class JsonChatRepository(BaseChatRepository):
                 chat
                 for chat in chats
                 if isinstance(chat, dict)
-                and (verify_bindings or not chat.get("storage_id"))
+                and (
+                    verify_bindings
+                    or not chat.get("storage_id")
+                    or "channel" not in chat
+                )
             ]
             if candidates:
                 recovered = self._recover_catalog_bindings(candidates)
@@ -118,6 +137,8 @@ class JsonChatRepository(BaseChatRepository):
                     "FROM transcript_files",
                 )
             }
+        directory = self._path.parent / "transcripts"
+        staged = None
         changed = False
         for chat in chats:
             if not isinstance(chat, dict):
@@ -125,21 +146,31 @@ class JsonChatRepository(BaseChatRepository):
             identity = session_storage_identity(
                 chat.get("session_id", ""),
                 chat.get("user_id", ""),
-                chat.get("channel", DEFAULT_CHANNEL),
+                chat.get("channel", ""),
             )
+            explicit = chat.get("storage_id")
+            owner = explicit or chat.get("id")
+            current = explicit
+            if "channel" not in chat:
+                # Channel-less ACP sessions have their own partition.
+                default = (*identity[:2], DEFAULT_CHANNEL)
+                if identity in bindings and not (
+                    explicit and explicit == bindings.get(default)
+                ):
+                    chat["channel"] = ""
+                    changed = True
+                else:
+                    identity = default
+                # ChatSpec fills a missing storage_id from the chat ID.
+                current = owner
             storage_id = bindings.get(identity)
-            current = chat.get("storage_id")
             if not storage_id or current == storage_id:
                 continue
-            # ChatSpec defaults already reproduce this legacy binding.
-            if (
-                "channel" not in chat
-                and not current
-                and chat.get("id") == storage_id
+            if staged is None:
+                staged = staged_storage_ids(directory)
+            if (owner != storage_id and owner in staged) or (
+                explicit and (directory / (explicit + ".db")).exists()
             ):
-                continue
-            directory = self._path.parent / "transcripts"
-            if current and (directory / (current + ".db")).exists():
                 raise ValueError(
                     "conflicting chat databases; recovery refused",
                 )
@@ -149,10 +180,7 @@ class JsonChatRepository(BaseChatRepository):
             except FileNotFoundError:
                 # Only fill absent bindings for genuinely missing files.
                 # A staged deletion still owns its original database.
-                staged = path.with_name(f".deleting-{path.name}")
-                if not current and staged not in directory.glob(
-                    ".deleting-*.db",
-                ):
+                if not explicit and storage_id not in staged:
                     chat["storage_id"] = storage_id
                     changed = True
                     continue

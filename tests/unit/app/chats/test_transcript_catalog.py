@@ -814,6 +814,38 @@ def test_query_catalog_does_not_recover_active_staged_delete(
         owner.close()
 
 
+def test_stale_catalog_preserves_staged_legacy_chat(tmp_path):
+    identity = dict(session_id="a", user_id="user-1", channel="console")
+    catalog = tmp_path / "transcript_catalog.db"
+    with closing(TranscriptCatalog(tmp_path)) as store:
+        _start(store, "a")
+        _finish(store, "a")
+    old = catalog.read_bytes()
+    with closing(TranscriptCatalog(tmp_path)) as store:
+        assert store.delete_session(**identity)
+        _start(store, "a")
+        _upsert(store, "a")
+        _finish(store, "a")
+        storage = store.storage_id_for(**identity)
+        staged = store._staged_path(store._store_path(storage))
+        assert store.stage_session_deletion(**identity)
+    live = catalog.read_bytes()
+    catalog.write_bytes(old)
+    index = tmp_path / "chats.json"
+    row = dict(id=storage, session_id="a", user_id="user-1")
+    original = json.dumps({"chats": [row]})
+    index.write_text(original)
+    with pytest.raises(ValueError, match="conflicting chat databases"):
+        TranscriptCatalog(tmp_path)
+    assert staged.exists()
+    assert index.read_text() == original
+    catalog.write_bytes(live)
+    with closing(TranscriptCatalog(tmp_path)) as store:
+        assert [m.id for m in store.get_page(**identity).messages] == [
+            "message-a",
+        ]
+
+
 @pytest.mark.parametrize(
     ("catalog_state", "expect_restored"),
     (
