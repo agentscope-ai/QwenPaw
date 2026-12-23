@@ -6,7 +6,6 @@ import {
   RefreshCw,
   SquareTerminal,
 } from "lucide-react";
-import { ConversationComposerControl } from "../../features/conversation/components/plugins/ConversationComposerControl";
 import type { ThinkingView } from "../../features/thinking/types";
 import { ConversationFileDrawer } from "../../features/conversation/components/ConversationFileDrawer";
 import type { FilePreviewReadResult } from "../../features/conversation/components/ConversationFilePreview";
@@ -983,26 +982,6 @@ export default function ActiveConversation({
                 )}
               </div>
             </div>
-            {busy && (
-              <ConversationComposerControl
-                target="stop"
-                label={t("chat.stop", "停止")}
-                disabled={run?.stopping}
-                pending={run?.stopping}
-                onActivate={async () => {
-                  await activation.stop();
-                }}
-              >
-                <Button
-                  autoInsertSpace={false}
-                  htmlType="button"
-                  disabled={run?.stopping}
-                  onClick={() => void activation.stop()}
-                >
-                  {t("chat.stop", "停止")}
-                </Button>
-              </ConversationComposerControl>
-            )}
           </header>
           {snapshot?.rateLimit &&
             state.session &&
@@ -1236,6 +1215,14 @@ export default function ActiveConversation({
               createRecall={recallFactory}
               attachmentsBlocked={attachmentsBlocked}
               submitDisabled={submitDisabled}
+              onStop={
+                busy
+                  ? async () => {
+                      await activation.stop();
+                    }
+                  : undefined
+              }
+              stopping={run?.stopping}
               attachments={state.attachments}
               attachmentNotice={
                 attachmentsBlocked ||

@@ -2737,6 +2737,15 @@ describe("independent next chat page", () => {
       const stop = await screen.findByRole("button", {
         name: i18n.t("chat.stop"),
       });
+      expect(stop.closest("header")).toBeNull();
+      const input = view.container.querySelector("textarea")!;
+      const send = () =>
+        screen.queryByRole("button", { name: i18n.t("chat.send") });
+      await waitFor(() => expect(send()).toBeNull());
+      fireEvent.change(input, { target: { value: "follow up" } });
+      expect(send()?.parentElement).toBe(stop.parentElement);
+      fireEvent.change(input, { target: { value: " " } });
+      expect(send()).toBeNull();
       fireEvent.click(stop);
       const details = await screen.findByText(
         i18n.t("chat.composer.stopDetails"),

@@ -1,5 +1,5 @@
 import { SettingsFeedbackTarget } from "./settingsFeedbackTarget";
-import { ArrowUp, SlidersHorizontal, Upload, X } from "lucide-react";
+import { ArrowUp, SlidersHorizontal, Square, Upload, X } from "lucide-react";
 import { ConversationComposerControl } from "../plugins/ConversationComposerControl";
 import { useComposerTriggers } from "../../hooks/useComposerTriggers";
 import { bindChatComposer } from "../../../../plugins/hostSdk/composer";
@@ -87,6 +87,8 @@ export interface ConversationComposerProps {
   attachmentControl?: ReactNode;
   disabled?: boolean;
   submitDisabled?: boolean;
+  onStop?(): Promise<void>;
+  stopping?: boolean;
   toolbar?: ReactNode;
   placeholder?: string;
   /** Resolves on acceptance, not after the complete backend execution. */
@@ -145,6 +147,8 @@ export const ConversationComposer = forwardRef<
     attachmentControl,
     disabled,
     submitDisabled,
+    onStop,
+    stopping,
     toolbar,
     placeholder,
     onSubmit,
@@ -922,6 +926,7 @@ export const ConversationComposer = forwardRef<
     }
   };
 
+  const hasDraft = Boolean(value.trim() || attachments.length);
   const sendDisabled = Boolean(
     disabled ||
       paste ||
@@ -933,7 +938,7 @@ export const ConversationComposer = forwardRef<
       recording ||
       uploading ||
       attachments.some((item) => item.status === "error") ||
-      (!value.trim() && !attachments.length),
+      !hasDraft,
   );
   const suggestionsVisible = Boolean(menuVisible && menu?.items.length);
   const activeSuggestionId =
@@ -1286,27 +1291,51 @@ export const ConversationComposer = forwardRef<
               }}
             />
           )}
-          <ConversationComposerControl
-            target="send"
-            label={t("chat.send", "发送")}
-            disabled={sendDisabled}
-            pending={pending}
-            onActivate={submit}
-          >
-            <Button
-              type="primary"
-              className={styles.send}
-              shape="circle"
-              title={t("chat.send", "发送")}
-              icon={<ArrowUp size={16} aria-hidden="true" />}
-              aria-label={t("chat.send", "发送")}
+          {onStop && (
+            <ConversationComposerControl
+              target="stop"
+              label={t("chat.stop", "停止")}
+              disabled={stopping}
+              pending={stopping}
+              onActivate={onStop}
+            >
+              <Button
+                className={styles.send}
+                shape="circle"
+                htmlType="button"
+                title={t("chat.stop", "停止")}
+                aria-label={t("chat.stop", "停止")}
+                icon={
+                  <Square size={14} fill="currentColor" aria-hidden="true" />
+                }
+                disabled={stopping}
+                onClick={() => void onStop()}
+              />
+            </ConversationComposerControl>
+          )}
+          {(!onStop || hasDraft) && (
+            <ConversationComposerControl
+              target="send"
+              label={t("chat.send", "发送")}
               disabled={sendDisabled}
-              onClick={() => {
-                editor.current?.focus();
-                void submit();
-              }}
-            />
-          </ConversationComposerControl>
+              pending={pending}
+              onActivate={submit}
+            >
+              <Button
+                type="primary"
+                className={styles.send}
+                shape="circle"
+                title={t("chat.send", "发送")}
+                icon={<ArrowUp size={16} aria-hidden="true" />}
+                aria-label={t("chat.send", "发送")}
+                disabled={sendDisabled}
+                onClick={() => {
+                  editor.current?.focus();
+                  void submit();
+                }}
+              />
+            </ConversationComposerControl>
+          )}
         </div>
       </div>
     </div>
