@@ -13,7 +13,10 @@ from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from ...constant import EnvVarLoader, SECRET_DIR
-from ...remote_access.platform_client import RelayPlatformError
+from ...remote_access.platform_client import (
+    RelayPlatformError,
+    normalize_platform_url,
+)
 from ...remote_access.run_state import RelayRuns
 from ...remote_access.runtime import PlatformRuntimeConnection
 from ...tauri.env import DESKTOP_APP_ENV, DESKTOP_CORS_ORIGINS
@@ -98,16 +101,19 @@ async def sync_runs(
     return runs.report()
 
 
-def _platform_origin() -> str | None:
-    parsed = urlsplit(
-        EnvVarLoader.get_str(
-            "QWENPAW_PLATFORM_URL",
-            "https://platform.agentscope.io",
-        ).strip(),
+def _platform_url() -> str:
+    return EnvVarLoader.get_str(
+        "QWENPAW_PLATFORM_URL",
+        "https://platform.agentscope.io",
     )
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+
+
+def _platform_origin() -> str | None:
+    try:
+        # Browsers omit default ports. Keep stored binding URLs unchanged.
+        return str(httpx.URL(normalize_platform_url(_platform_url())))
+    except (ValueError, httpx.InvalidURL):
         return None
-    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
 
 
 def _same_origin(request: Request) -> None:
@@ -119,14 +125,10 @@ def _same_origin(request: Request) -> None:
         and is_loopback_host(expected.hostname or "")
     ):
         return
-    if origin is None:
+    if origin is None or origin == f"{expected.scheme}://{expected.netloc}":
         return
-    if origin == f"{expected.scheme}://{expected.netloc}":
-        return
-    platform_origin = _platform_origin()
-    if platform_origin is not None and origin.lower() == platform_origin:
-        return
-    raise HTTPException(status_code=403, detail="Invalid request origin")
+    if origin.lower() != _platform_origin():
+        raise HTTPException(status_code=403, detail="Invalid request origin")
 
 
 def _error(exc: Exception) -> HTTPException:
@@ -164,10 +166,7 @@ async def login(body: LoginBody, request: Request) -> dict:
     mount = request.scope.get("root_path", "").rstrip("/")
     try:
         result = await (await _service(request)).account.start(
-            platform_url=EnvVarLoader.get_str(
-                "QWENPAW_PLATFORM_URL",
-                "https://platform.agentscope.io",
-            ),
+            platform_url=_platform_url(),
             name=body.name.strip(),
             callback_origin=str(request.base_url).removesuffix(f"{mount}/"),
             callback_base_path=mount,

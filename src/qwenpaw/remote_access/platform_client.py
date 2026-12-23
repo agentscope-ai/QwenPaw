@@ -88,7 +88,7 @@ class PlatformRelayClient:
         *,
         client: httpx.AsyncClient | None = None,
     ) -> None:
-        self.base_url = _normalize_platform_url(base_url)
+        self.base_url = normalize_platform_url(base_url)
         self._client = client
 
     async def register_node(
@@ -368,11 +368,12 @@ def _session(payload: Mapping[str, Any]) -> PlatformSession:
     )
 
 
-def _normalize_platform_url(value: str) -> str:
+def normalize_platform_url(value: str) -> str:
+    """Validate the configured Platform origin for login and browser access."""
     parsed = urlsplit(value.strip())
     if parsed.scheme not in {"https", "http"} or not parsed.hostname:
         raise ValueError("Platform URL must be an HTTP(S) origin")
-    if parsed.username or parsed.password:
+    if parsed.username is not None or parsed.port == 0:
         raise ValueError("Platform URL must be an HTTP(S) origin")
     if parsed.query or parsed.fragment or parsed.path not in {"", "/"}:
         raise ValueError("Platform URL must be an HTTP(S) origin")
