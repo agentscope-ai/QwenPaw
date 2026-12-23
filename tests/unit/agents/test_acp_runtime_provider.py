@@ -19,6 +19,8 @@ from qwenpaw.agents.acp.runtime_provider import (
 )
 from qwenpaw.agents.acp.server import QwenPawACPAgent
 from qwenpaw.config.config import ModelSlotConfig
+from qwenpaw.providers.multimodal_prober import ProbeResult
+from qwenpaw.providers.provider_manager import ProviderManager
 
 
 class _FakeManager:
@@ -450,3 +452,64 @@ async def test_failed_workspace_start_cleans_up(
     workspace.stop.assert_awaited_once_with(final=True)
     assert agent._workspace is None
     assert not agent._workspace_ready
+
+
+async def test_ephemeral_provider_probe_never_persists_and_reinstalls(
+    isolated_secret_dir,
+    monkeypatch,
+):
+    """Probing runtime-openai must update memory only and allow reinstall."""
+    agent = QwenPawACPAgent(
+        agent_id=f"default",
+        runtime_provider=_config(),
+    )
+    await agent._install_runtime_provider()
+    manager = ProviderManager.get_instance()
+
+    async def fake_probe(candidate, model_id, image_only=False):
+        del candidate, model_id, image_only
+        return ProbeResult(
+            supports_image=False,
+            supports_video=None,
+            image_message=f"no image",
+            video_message=f"skipped",
+        )
+
+    monkeypatch.setattr(
+        manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID).__class__,
+        f"probe_model_multimodal",
+        fake_probe,
+    )
+
+    result = await manager.probe_model_multimodal(
+        RUNTIME_OPENAI_PROVIDER_ID,
+        f"policy",
+        image_only=True,
+    )
+    assert result[f"supports_image"] is False
+
+    updated = manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID)
+    assert updated is not None
+    assert updated.models[0].supports_image is False
+    persisted_file = manager.custom_path / f"{RUNTIME_OPENAI_PROVIDER_ID}.json"
+    assert not persisted_file.exists()
+
+    await manager.save_provider_config_async(RUNTIME_OPENAI_PROVIDER_ID)
+    manager._save_provider(updated)
+    assert not persisted_file.exists()
+
+    stored_text = f"\n".join(
+        path.read_text(encoding=f"utf-8")
+        for path in isolated_secret_dir.rglob(f"*")
+        if path.is_file()
+    )
+    assert f"execution-secret" not in stored_text
+
+    # Unregister must still succeed even though probing rebuilt the provider.
+    agent._remove_runtime_provider()
+    assert manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID) is None
+
+    # Re-installing must not raise "already exists".
+    await agent._install_runtime_provider()
+    assert manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID) is not None
+    agent._remove_runtime_provider()

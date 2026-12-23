@@ -167,6 +167,18 @@ class ProviderManagerPersistenceMixin(
             )
         return candidate
 
+    def _is_ephemeral_provider(
+        self,
+        provider_id: str,
+        provider: Provider | None = None,
+    ) -> bool:
+        """Return whether a provider must never be written to disk."""
+        normalized = self._normalize_provider_id(provider_id)
+        ephemeral_ids = getattr(self, f"_ephemeral_provider_ids", set())
+        return normalized in ephemeral_ids or bool(
+            getattr(provider, f"ephemeral", False),
+        )
+
     async def _mutate_provider_async(
         self,
         provider_id: str,
@@ -184,8 +196,22 @@ class ProviderManagerPersistenceMixin(
                 return None
             candidate = provider.configuration_snapshot()
             result = await operation(candidate)
-            provider_path = await self._provider_config_path_async(provider_id)
             snapshot = candidate.configuration_snapshot()
+            is_ephemeral = self._is_ephemeral_provider(
+                provider_id,
+                provider,
+            ) or self._is_ephemeral_provider(provider_id, snapshot)
+            if is_ephemeral:
+                snapshot.ephemeral = True
+
+                async def commit_ephemeral() -> None:
+                    await self._commit_provider_snapshot(provider_id, snapshot)
+                    self._bump_provider_revision(provider_id)
+
+                await run_async_to_completion(commit_ephemeral())
+                return result
+
+            provider_path = await self._provider_config_path_async(provider_id)
 
             async def persist_and_commit() -> None:
                 await run_sync_io(
@@ -210,6 +236,8 @@ class ProviderManagerPersistenceMixin(
 
         Sensitive fields (``api_key``) are encrypted before writing.
         """
+        if self._is_ephemeral_provider(provider.id, provider):
+            return
         storage_kind: ProviderStorageKind = (
             "builtin" if is_builtin else "custom"
         )
@@ -423,7 +451,7 @@ class ProviderManagerPersistenceMixin(
         fields: set[str] | None,
     ) -> None:
         """Save a provider while its per-provider lock is held."""
-        provider_path = await self._provider_config_path_async(provider_id)
+        is_ephemeral = self._is_ephemeral_provider(provider_id, provider)
         if provider_id in self.plugin_providers:
             snapshot = self._merge_plugin_snapshot(
                 provider_id,
@@ -440,6 +468,11 @@ class ProviderManagerPersistenceMixin(
                 model_id=model_id,
                 fields=fields,
             )
+        if is_ephemeral or self._is_ephemeral_provider(provider_id, snapshot):
+            snapshot.ephemeral = True
+            await self._commit_provider_snapshot(provider_id, snapshot)
+            return
+        provider_path = await self._provider_config_path_async(provider_id)
         await run_sync_io(
             self._save_provider_snapshot_locked,
             provider_id,

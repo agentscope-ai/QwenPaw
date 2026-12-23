@@ -1,86 +1,141 @@
 # -*- coding: utf-8 -*-
-"""Rule generalization — widen an approved tool-call target via the LLM.
+"""Deterministic rule generalization for approved tool-call targets.
 
-When a user approves a tool call, future *similar* calls should be
-auto-approved without prompting again. Given the exact approved target
-(e.g. ``"git status"``, ``"/ws/src/foo.py"``), the LLM is asked for a
-conservative glob pattern (e.g. ``git *``, ``/ws/src/**``).
+Given an approved tool-call target (e.g. ``"git diff src/a.py"`` or
+``"/ws/src/foo.py"``), generates a conservative prefix/path pattern without
+calling any LLM.
 
-The LLM is untrusted: every pattern is validated by
-:func:`_is_safe_generalization` before use, and on any failure (no model,
-timeout, API/parse error, validation) we fall back to a literal exact
-match — the approved call is always recorded and never widened unsafely.
+Safety invariants:
+- Never widens destructive, privilege-escalating, interpreter, or network
+  downloader commands.
+- Never widens compound shell commands, commands with redirections, or
+  unparseable commands.
+- Never drops subcommands of multi-subcommand CLIs (``git status`` stays
+  exact ``git status``, never ``git *``; ``git diff a.py`` -> ``git diff *``).
+- Always verifies the resulting pattern still matches the original target
+  and preserves the command or parent-directory anchor.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from fnmatch import fnmatch
-from typing import Any, Optional
+from typing import Optional
 
-from ..token_usage.model_wrapper import auxiliary_model_usage
-from ..utils.model_response import (
-    consume_model_response,
-    extract_response_text,
-)
-from .tool_registry import DEFAULT_REGISTRY
+from wcmatch import glob as wc_glob
+
 from .policy import _parse_match
-
-# Historical private name kept for existing callers/tests.
-_extract_response_text = extract_response_text
+from .shell_parser import parse_shell_commands
+from .tool_registry import DEFAULT_REGISTRY
 
 logger = logging.getLogger(__name__)
 
+# Rule generalization applies only to ``shell`` and ``file`` targets.
+_GENERALIZABLE_TOOL_TYPES = (f"shell", f"file")
 
-# Rule generalization is opt-in per tool type: only ``shell`` and
-# ``file`` targets are widened (commands and paths have meaningful
-# structure to generalize). Anything else (network URLs, internal
-# tools, unknown) stays an exact match.
-_GENERALIZABLE_TOOL_TYPES = ("shell", "file")
-
-# Shell commands whose effect is destructive/escalating. We refuse to
-# widen these — the user approved one specific invocation, and ``rm *``
-# / ``sudo *`` would grant far more than they intended. These still get
-# recorded as exact matches, and builtin DENY/ASK rules continue to
-# guard sensitive targets at evaluate time.
+# Shell commands that must never be widened beyond an exact invocation.
 _NO_GENERALIZE_COMMANDS = frozenset(
     {
-        "rm",
-        "rmdir",
-        "dd",
-        "mkfs",
-        "sudo",
-        "chmod",
-        "chown",
-        "chgrp",
-        "kill",
-        "killall",
-        "pkill",
-        "reboot",
-        "shutdown",
-        "halt",
-        "poweroff",
-        "shred",
+        # Destructive / privilege-escalating / shell state commands.
+        f"rm",
+        f"rmdir",
+        f"dd",
+        f"mkfs",
+        f"sudo",
+        f"su",
+        f"doas",
+        f"pkexec",
+        f"runas",
+        f"chmod",
+        f"chown",
+        f"chgrp",
+        f"kill",
+        f"killall",
+        f"pkill",
+        f"reboot",
+        f"shutdown",
+        f"halt",
+        f"poweroff",
+        f"shred",
+        f"eval",
+        f"exec",
+        f"cd",
+        # Shells, general interpreters, arbitrary exec, and network tools.
+        f"bash",
+        f"sh",
+        f"zsh",
+        f"dash",
+        f"ksh",
+        f"cmd",
+        f"powershell",
+        f"pwsh",
+        f"python",
+        f"python3",
+        f"node",
+        f"deno",
+        f"bun",
+        f"perl",
+        f"ruby",
+        f"php",
+        f"awk",
+        f"sed",
+        f"env",
+        f"xargs",
+        f"find",
+        f"curl",
+        f"wget",
+        f"ssh",
+        f"scp",
+        f"rsync",
     },
 )
 
-# Hard ceiling on the LLM round-trip so a slow/hung provider can never
-# stall an approval indefinitely. On timeout we fall back to the exact
-# match, so the approved call is still recorded.
-GENERALIZE_TIMEOUT_SECONDS = 6.0
-
-_GENERALIZE_SYSTEM_PROMPT = (
-    "You generalize a single tool-call target into a conservative glob "
-    "pattern so that future, similar calls are auto-approved without "
-    "asking again. You MUST output ONLY the glob pattern — no "
-    "explanation, no quotes, no backticks, no tool name, no "
-    "parentheses, no leading/trailing whitespace."
+# Multi-subcommand CLIs whose first subcommand token must be preserved.
+_SUBCOMMAND_TOOLS = frozenset(
+    {
+        f"git",
+        f"gh",
+        f"docker",
+        f"kubectl",
+        f"cargo",
+        f"npm",
+        f"pnpm",
+        f"yarn",
+        f"uv",
+        f"pip",
+        f"pip3",
+        f"ruff",
+        f"systemctl",
+        f"brew",
+        f"apt",
+        f"apt-get",
+        f"helm",
+        f"terraform",
+        f"poetry",
+        f"conda",
+    },
 )
+
+# Two-level subcommand prefixes where the third token is also a subcommand.
+_NESTED_SUBCOMMANDS: dict[str, frozenset[str]] = {
+    f"npm": frozenset({f"run"}),
+    f"pnpm": frozenset({f"run"}),
+    f"yarn": frozenset({f"run"}),
+    f"docker": frozenset({f"compose", f"container", f"image", f"volume"}),
+    f"git": frozenset({f"remote", f"stash", f"submodule", f"worktree"}),
+    f"gh": frozenset({f"pr", f"issue", f"repo", f"run", f"workflow"}),
+    f"uv": frozenset({f"pip", f"tool", f"python"}),
+    f"conda": frozenset({f"env"}),
+}
+
+_GLOB_META_CHARS = frozenset(f"*?[]")
+
+# Builtin ask sources are never generalized or persisted.
+_BUILTIN_SOURCES = frozenset({f"builtin_rules"})
 
 
 def _exact_match(tool_name: str, target: str) -> str:
-    """The non-generalized fallback: a literal ``ToolName(target)``."""
+    """Return the non-generalized literal ``ToolName(target)`` match."""
     return f"{tool_name}({target})"
 
 
@@ -89,29 +144,23 @@ def _pattern_matches_target(
     target: str,
     tool_type: str,
 ) -> bool:
-    """True if ``pattern`` matches ``target`` under the policy's rules.
-
-    Mirrors :meth:`GovernanceRule.matches_tool_call`: shell tools use
-    :func:`fnmatch.fnmatch`, file/wildcard tools use ``wcmatch.glob``
-    with the same flags (including ``/**`` directory self-match).
-    """
-    if tool_type == "file":
-        from wcmatch import glob
-
+    """Return True if ``pattern`` matches ``target`` under policy semantics."""
+    if tool_type == f"file":
+        norm_target = target.replace(f"\\", f"/")
+        norm_pattern = pattern.replace(f"\\", f"/")
         flags = (
-            glob.GLOBSTAR
-            | glob.BRACE
-            | glob.NEGATE
-            | glob.SPLIT
-            | glob.DOTGLOB
+            wc_glob.GLOBSTAR
+            | wc_glob.BRACE
+            | wc_glob.NEGATE
+            | wc_glob.SPLIT
+            | wc_glob.DOTGLOB
         )
-        if glob.globmatch(target, pattern, flags=flags):
+        if wc_glob.globmatch(norm_target, norm_pattern, flags=flags):
             return True
-        if pattern.endswith("/**"):
-            if glob.globmatch(target, pattern[:-3], flags=flags):
+        if norm_pattern.endswith(f"/**"):
+            if wc_glob.globmatch(norm_target, norm_pattern[:-3], flags=flags):
                 return True
         return False
-    # shell / default
     return fnmatch(target, pattern)
 
 
@@ -120,190 +169,99 @@ def _is_safe_generalization(
     pattern: str,
     tool_type: str,
 ) -> bool:
-    """Validate an LLM-produced pattern before trusting it.
-
-    Three guards, all required:
-
-    1. **Well-formed**: non-empty, not a bare wildcard (``*`` / ``**`` /
-       ``*/*``) — a bare wildcard is an allow-all for the tool, which is
-       what ``add_session_allowall_rule`` is for, not generalization.
-    2. **Covers the original**: the pattern MUST still match ``target``
-       under the policy's matcher. If it doesn't, the just-approved call
-       would no longer be covered by the recorded rule — a correctness
-       bug — so we reject it.
-    3. **Anchor preserved**: the pattern must keep the target's anchor
-       (the leading command token for shell, the parent directory for
-       file). This blocks over-broad widening like ``git status`` →
-       ``*`` or ``/ws/src/a.py`` → ``/ws/**``.
-    """
-    p = pattern.strip().strip("\"'`“”‘’")
-    # Reject empty / bare-wildcard / root-level allow-alls.
-    if not p or p.strip("*?/ ") == "":
+    """Validate a generalized pattern before using it in a policy rule."""
+    p = pattern.strip().strip(f"\"'`\u201c\u201d\u2018\u2019")
+    if not p or p.strip(f"*?/ ") == f"":
         return False
 
-    # Guard 2: must re-match the approved target.
     if not _pattern_matches_target(p, target, tool_type):
         return False
 
-    # Guard 3: keep the anchor.
-    if tool_type == "shell":
-        # First whitespace-delimited token of the command must remain a
-        # literal prefix of the pattern (e.g. "git status" -> "git *").
-        head = target.strip().split(None, 1)[0] if target.strip() else ""
+    if tool_type == f"shell":
+        head = target.strip().split(None, 1)[0] if target.strip() else f""
         if not head or not p.startswith(head):
             return False
-        # Refuse to widen destructive/escalating commands — the user
-        # approved one specific call, not ``rm *`` / ``sudo *``.
-        if head in _NO_GENERALIZE_COMMANDS:
+        if head.lower().removesuffix(f".exe") in _NO_GENERALIZE_COMMANDS:
             return False
-    elif tool_type == "file":
-        # Parent directory must remain a prefix of the pattern at a path
-        # segment boundary, so the rule can't widen upward past the approved
-        # file's folder. A bare ``startswith(parent)`` is too loose: a pattern
-        # like ``/ws/src*/**`` passes it (and re-matches ``/ws/src/foo.py``)
-        # yet also matches sibling dirs ``/ws/src-bar/**``. Requiring the
-        # boundary char after ``parent`` closes that hole.
-        parent = target.rsplit("/", 1)[0] if "/" in target else ""
-        if parent and not (p.startswith(parent + "/") or p == parent):
+    elif tool_type == f"file":
+        sep = f"\\" if f"\\" in target and f"/" not in target else f"/"
+        parent = target.rsplit(sep, 1)[0] if sep in target else f""
+        if parent and not (p.startswith(f"{parent}{sep}") or p == parent):
             return False
     return True
 
 
-async def _build_model(agent_id: Optional[str]) -> Any:
-    """Build a fresh chat-model instance for *agent_id*.
-
-    Returns ``None`` if no model can be built — never raises.
-    """
-    try:
-        from ..agents.model_factory import create_model_and_formatter_async
-
-        model, _ = await create_model_and_formatter_async(agent_id=agent_id)
-        return model
-    except Exception as exc:  # noqa: BLE001 - never block generalization
-        logger.debug(
-            "rule generalization: could not build model instance (%s)",
-            exc,
-        )
-        return None
+def _has_glob_meta(token: str) -> bool:
+    """Return whether a token contains wildcard metacharacters."""
+    return any(ch in _GLOB_META_CHARS for ch in token)
 
 
-async def _consume_model_text(
-    model: Any,
-    messages: list,
-    **call_kwargs: Any,
-) -> str:
-    """Await ``model(messages, **call_kwargs)`` and return its text content.
+def _derive_shell_pattern(target: str) -> str:
+    """Derive a conservative argv-prefix pattern for a shell command."""
+    parsed = parse_shell_commands(target)
+    if (
+        parsed.is_compound
+        or parsed.has_redirection
+        or parsed.has_error
+        or len(parsed.commands) != 1
+    ):
+        return f""
 
-    Some providers return an ``async_generator`` that streams chunks;
-    others return a non-streaming response object. Streaming chunks are
-    assumed to carry cumulative text, so the latest non-empty chunk wins.
+    cmd = parsed.commands[0]
+    if (
+        cmd.raw_executable in _NO_GENERALIZE_COMMANDS
+        or cmd.executable in _NO_GENERALIZE_COMMANDS
+        or cmd.executable.startswith(f"mkfs.")
+    ):
+        return f""
 
-    ``disable_thinking=True`` here — a single neutral flag that each
-    provider's compat ``_call_api`` translates into its own thinking-disable
-    wire params (``enable_thinking=False`` / ``thinking={"type":"disabled"}``
-    / …). This is the lever that actually works for the DashScope provider
-    family, where setting ``parameters.thinking_enable`` on the instance is
-    masked or ignored.
-    """
-    return await consume_model_response(model, messages, **call_kwargs)
+    argv = cmd.raw_argv
+    if len(argv) < 2:
+        return f""
+
+    prefix_len = 1
+    if cmd.raw_executable in _SUBCOMMAND_TOOLS:
+        subcommand = argv[1]
+        if subcommand.startswith(f"-") or _has_glob_meta(subcommand):
+            return f""
+        prefix_len = 2
+        nested = _NESTED_SUBCOMMANDS.get(cmd.raw_executable, frozenset())
+        if subcommand in nested:
+            if len(argv) < 3:
+                return f""
+            third = argv[2]
+            if third.startswith(f"-") or _has_glob_meta(third):
+                return f""
+            prefix_len = 3
+        if len(argv) <= prefix_len:
+            return f""
+
+    prefix_tokens = argv[:prefix_len]
+    if any(_has_glob_meta(tok) for tok in prefix_tokens):
+        return f""
+
+    prefix = f" ".join(prefix_tokens)
+    if not target.startswith(f"{prefix} "):
+        return f""
+    return f"{prefix} *"
 
 
-def _extract_pattern(raw: str) -> str:
-    """Normalize raw LLM output into a single glob pattern.
-
-    Takes the first non-empty line and, if the model ignored the
-    "no parentheses" instruction and emitted ``ToolName(pattern)``,
-    unwraps it back to the inner pattern. Strips surrounding quotes.
-    """
-    if not raw:
-        return ""
-    stripped = raw.strip()
-    if not stripped:
-        return ""
-    line = stripped.splitlines()[0].strip()
-    if "(" in line and line.endswith(")"):
-        try:
-            _, inner = _parse_match(line)
-            line = inner
-        except (ValueError, IndexError):
-            pass
-    return line.strip().strip("\"'`“”‘’")
-
-
-async def _llm_generalize_pattern(
-    tool_name: str,
-    target: str,
-    tool_type: str,
-    agent_id: Optional[str] = None,
-) -> str:
-    """Ask the active chat model for a generalized glob pattern.
-
-    Returns "" on any failure (no model configured, API error, empty
-    output) so the caller can fall back to the exact match. Never
-    raises.
-    """
-    model = await _build_model(agent_id)
-    if model is None:
-        logger.debug(
-            "rule generalization skipped: no model available for agent=%s",
-            agent_id,
-        )
-        return ""
-
-    if tool_type == "shell":
-        guidance = (
-            "This is a shell command. Generalize CONSERVATIVELY: replace "
-            "varying arguments with '*' while KEEPING the command name and "
-            "any subcommand. Examples: 'git status' -> 'git *', "
-            "'npm run build' -> 'npm run *'. Do NOT widen destructive "
-            "commands (rm, dd, mkfs, sudo, chmod 777, > /dev/...) — return "
-            "them unchanged. Never output a bare '*'."
-        )
-    else:  # file
-        guidance = (
-            "This is a filesystem path. Generalize CONSERVATIVELY by "
-            "widening only the final path segment(s) using '**'. Keep the "
-            "parent directory. Examples: '/ws/src/foo.py' -> "
-            "'/ws/src/**', 'out/result.txt' -> 'out/**'. Never output a "
-            "bare '*' or a root '/**'."
-        )
-
-    user_text = (
-        f"tool_name: {tool_name}\n"
-        f"tool_type: {tool_type}\n"
-        f"target: {target}\n\n"
-        f"{guidance}\n\n"
-        "glob pattern:"
-    )
-
-    try:
-        from agentscope.message import Msg, TextBlock
-
-        messages = [
-            Msg(
-                name="system",
-                role="system",
-                content=[
-                    TextBlock(type="text", text=_GENERALIZE_SYSTEM_PROMPT),
-                ],
-            ),
-            Msg(
-                name="user",
-                role="user",
-                content=[TextBlock(type="text", text=user_text)],
-            ),
-        ]
-        # ``disable_thinking=True`` interpreted by compat layer
-        with auxiliary_model_usage():
-            raw = await _consume_model_text(
-                model,
-                messages,
-                disable_thinking=True,
-            )
-    except Exception as exc:
-        logger.debug("rule generalization LLM call failed (%s)", exc)
-        return ""
-    return _extract_pattern(raw)
+def _derive_file_pattern(target: str) -> str:
+    """Derive a parent-directory ``/**`` pattern for a filesystem path."""
+    cleaned = target.strip()
+    if not cleaned:
+        return f""
+    if f"/" in cleaned:
+        parent, _leaf = cleaned.rsplit(f"/", 1)
+        if not parent:
+            return f""
+        return f"{parent}/**"
+    if f"\\" in cleaned:
+        parent, _leaf = cleaned.rsplit(f"\\", 1)
+        if not parent or parent.endswith(f":"):
+            return f""
+        return f"{parent}\\**"
+    return f""
 
 
 async def generalize_rule_match(
@@ -311,25 +269,12 @@ async def generalize_rule_match(
     target: str,
     agent_id: Optional[str] = None,
 ) -> str:
-    """Return a generalized ``ToolName(pattern)`` match for an approved rule.
+    """Return a deterministic ``ToolName(pattern)`` match for an approval.
 
-    Delegates to the LLM via :func:`_llm_generalize_pattern` (bounded by
-    :data:`GENERALIZE_TIMEOUT_SECONDS`), then validates the result with
-    :func:`_is_safe_generalization`. Only ``shell`` and ``file`` tool types
-    are widened; everything else (and any failure) yields the exact
-    ``ToolName(target)``. See the module docstring for the safety rationale.
-
-    Args:
-        tool_name: policy tool name, e.g. "Bash"
-        target: tool's target argument value
-        agent_id: agent whose model should be used for generalization.
-            Forwarded to ``create_model_and_formatter`` so the same model
-            the agent runs on is reused, instead of falling back to the
-            global active model (which may be slower / different).
-
-    Returns:
-        match string, e.g. "Bash(git *)" or "Read(/ws/src/**)"
+    Only ``shell`` and ``file`` tool types are widened; everything else
+    (and any non-generalizable target) returns the exact ``ToolName(target)``.
     """
+    del agent_id
     exact = _exact_match(tool_name, target)
     if not target or not target.strip():
         return exact
@@ -338,54 +283,25 @@ async def generalize_rule_match(
     if tool_type not in _GENERALIZABLE_TOOL_TYPES:
         return exact
 
-    try:
-        pattern = await asyncio.wait_for(
-            _llm_generalize_pattern(tool_name, target, tool_type, agent_id),
-            timeout=GENERALIZE_TIMEOUT_SECONDS,
-        )
-    except asyncio.TimeoutError:
-        logger.warning(
-            "rule generalization timed out after %ss for %s(%s); "
-            "exact match used",
-            GENERALIZE_TIMEOUT_SECONDS,
-            tool_name,
-            target,
-        )
-        return exact
-    except Exception:
-        logger.debug(
-            "rule generalization failed; exact match used",
-            exc_info=True,
-        )
-        return exact
+    if tool_type == f"shell":
+        pattern = _derive_shell_pattern(target)
+    else:
+        pattern = _derive_file_pattern(target)
 
     if not pattern or not _is_safe_generalization(
         target,
         pattern,
         tool_type,
     ):
-        logger.debug(
-            "rule generalization rejected unsafe pattern %r for %s(%s); "
-            "exact match used",
-            pattern,
-            tool_name,
-            target,
-        )
         return exact
 
     generalized = f"{tool_name}({pattern})"
     logger.debug(
-        "generalized approved rule: %s -> %s",
+        f"generalized approved rule: %s -> %s",
         exact,
         generalized,
     )
     return generalized
-
-
-# ``GovernanceDecision.source`` values that mark a decision as driven by
-# builtin protection (resource ask: .env / .ssh / keys …). Builtin asks
-# are never generalized and never recorded — they ask every time.
-_BUILTIN_SOURCES = frozenset({"builtin_rules"})
 
 
 async def generalize_target_for_approval(
@@ -394,14 +310,7 @@ async def generalize_target_for_approval(
     source: str,
     agent_id: Optional[str] = None,
 ) -> str:
-    """Generalize the approved target for the approval card + persistence.
-
-    Returns:
-        The generalized target/pattern, e.g. ``"git *"`` or
-        ``"/ws/src/**"``. The caller shows it on the approval card and
-        passes it to ``add_approved_rule``, which re-wraps it as
-        ``ToolName(pattern)`` for persistence.
-    """
+    """Generalize an approved target for the approval card and rule storage."""
     if source in _BUILTIN_SOURCES:
         return target
     try:
@@ -414,8 +323,8 @@ async def generalize_target_for_approval(
         return pattern
     except Exception:
         logger.debug(
-            "pre-approval generalization failed for %s(%s); "
-            "card will show exact target",
+            f"pre-approval generalization failed for %s(%s); "
+            f"exact target used",
             tool_name,
             target,
             exc_info=True,

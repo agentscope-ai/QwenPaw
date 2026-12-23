@@ -115,6 +115,7 @@ class ProviderManager(
         self._discovery_generations: dict[str, int] = {}
         self._provider_revisions: dict[str, int] = {}
         self._provider_storage_paths: dict[tuple[str, str], Path] = {}
+        self._ephemeral_provider_ids: set[str] = set()
         self.root_path = SECRET_DIR / "providers"
         self.builtin_path = self.root_path / "builtin"
         self.custom_path = self.root_path / "custom"
@@ -1272,6 +1273,46 @@ class ProviderManager(
             self.builtin_providers.values(),
             refresh=refresh,
         )
+
+    def is_ephemeral_provider(
+        self,
+        provider_id: str,
+        provider: Provider | None = None,
+    ) -> bool:
+        """Return whether a provider is process-scoped and non-persistent."""
+        normalized = self._normalize_provider_id(provider_id)
+        ephemeral_ids = getattr(self, f"_ephemeral_provider_ids", set())
+        return normalized in ephemeral_ids or bool(
+            getattr(provider, f"ephemeral", False),
+        )
+
+    def register_ephemeral_provider(self, provider: Provider) -> None:
+        """Register an in-memory provider that must never be persisted."""
+        provider_id = self._normalize_provider_id(provider.id)
+        provider.ephemeral = True
+        self._ephemeral_provider_ids.add(provider_id)
+        self.custom_providers[provider_id] = provider
+
+    def unregister_ephemeral_provider(
+        self,
+        provider_id: str,
+        *,
+        request_session: str | None = None,
+    ) -> bool:
+        """Unregister an in-memory provider if it matches the owner session."""
+        normalized = self._normalize_provider_id(provider_id)
+        current = self.custom_providers.get(normalized)
+        if current is None:
+            self._ephemeral_provider_ids.discard(normalized)
+            return False
+        if (
+            request_session is not None
+            and getattr(current, f"_request_session", None) != request_session
+        ):
+            return False
+        self.custom_providers.pop(normalized, None)
+        self._ephemeral_provider_ids.discard(normalized)
+        return True
 
     def unregister_plugin_provider(self, provider_id: str) -> bool:
         """Remove a plugin provider from memory.

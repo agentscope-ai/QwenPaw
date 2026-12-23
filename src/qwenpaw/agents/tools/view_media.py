@@ -517,7 +517,16 @@ async def _probe_multimodal_if_needed(
         from ...providers.provider_manager import ProviderManager
 
         model_info, _ = await run_sync_io(_get_active_model_info)
-        if model_info is None or model_info.supports_multimodal is not None:
+        if model_info is None:
+            return None
+        if media_type == f"image" and model_info.supports_image is not None:
+            return None
+        if media_type == f"video" and model_info.supports_video is not None:
+            return None
+        if (
+            media_type not in {f"image", f"video"}
+            and model_info.supports_multimodal is not None
+        ):
             return None
 
         manager = ProviderManager.get_instance()
@@ -544,14 +553,16 @@ async def _probe_multimodal_if_needed(
                 active.model,
                 supports,
             )
-            # Fire full probe in background to persist video support too
-            asyncio.create_task(
-                manager.probe_model_multimodal(
-                    active.provider_id,
-                    active.model,
-                ),
-                context=detached_turn_context(),
-            )
+            # Only probe video in the background when image support is
+            # confirmed and video support is still unknown.
+            if supports is True and model_info.supports_video is None:
+                asyncio.create_task(
+                    manager.probe_model_multimodal(
+                        active.provider_id,
+                        active.model,
+                    ),
+                    context=detached_turn_context(),
+                )
         else:
             # video: must run full probe to get video result
             logger.info(
@@ -598,9 +609,12 @@ def _check_multimodal_support(media_type: str = "image") -> bool:
             return True
         if media_type == "video":
             return model_info.supports_video is True
-        if (
-            model_info.supports_image is True
-            or model_info.supports_multimodal is True
+        other_modality_only = model_info.supports_image is False and (
+            getattr(model_info, f"supports_audio", None) is True
+            or getattr(model_info, f"supports_video", None) is True
+        )
+        if model_info.supports_image is True or (
+            model_info.supports_multimodal is True and not other_modality_only
         ):
             return True
         try:

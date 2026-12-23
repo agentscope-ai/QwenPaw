@@ -479,3 +479,40 @@ def test_body_overflow_does_not_retry_or_fallback(status, message):
         "retryable": False,
         "fallback_eligible": False,
     }
+
+
+@pytest.mark.parametrize(
+    f"message",
+    [
+        f"Error code: 400 - content_filter triggered",
+        f"Rejected by content_safety guardrail",
+        f"Input contains sensitive content",
+        f"Upstream error (1026) blocked output",
+    ],
+)
+def test_content_safety_markers_classify_as_content_safety(
+    message: str,
+) -> None:
+    decision = classify_model_error(HttpError(400, message))
+    assert decision.kind == f"content_safety"
+    assert decision.retryable is False
+    assert decision.fallback_eligible is False
+
+
+@pytest.mark.parametrize(
+    f"error_code",
+    [f"content_filter", f"data_inspection_failed", f"datainspectionfailed"],
+)
+def test_structured_content_safety_codes_classify(error_code: str) -> None:
+    request = httpx.Request(f"POST", f"https://example.invalid")
+    response = httpx.Response(400, request=request)
+    error = openai.BadRequestError(
+        f"Error code: 400",
+        response=response,
+        body={f"error": {f"code": error_code}},
+    )
+
+    decision = classify_model_error(error)
+    assert decision.kind == f"content_safety"
+    assert decision.retryable is False
+    assert decision.fallback_eligible is False
