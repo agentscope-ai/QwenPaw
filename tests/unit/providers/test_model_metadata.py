@@ -533,6 +533,18 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
     assert ds_glm54.supports_tool_calling is True
     ds_q38f = dashscope.resolve_model_info(f"qwen3.8-flash")
     assert ds_q38f.input_token_limit == 983_616
+    assert ds_q38f.thinking_control.budget_default == 262_144
+    matches = model_metadata.model_metadata(
+        dashscope.id,
+        dashscope.base_url,
+        ds_q38f.id,
+    )
+    origin = matches[0].model.capability_provenance[f"thinking_control"]
+    assert origin[f"source"] == f"documentation"
+    assert origin[f"reference"] == (
+        f"https://help.aliyun.com/zh/model-studio/"
+        f"qwen-api-via-openai-chat-completions"
+    )
     assert ds_q38f.supports_image is True
     assert ds_q38f.supports_video is True
     assert ds_q38f.supports_tool_calling is True
@@ -697,6 +709,7 @@ def test_openai_undeclared_input_limits():
     for key in keys:
         models = {m.id: m for m in catalog.providers[key].models}
         for model_id in (
+            f"gpt-5.4",
             f"gpt-5.4-mini",
             f"gpt-5.6",
             f"gpt-5.6-luna",
@@ -771,6 +784,8 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         (f"dashscope", f"vanchin/deepseek-v4.1-flash-1214"),
         (f"dashscope", f"stepfun/step-5"),
         (f"dashscope", f"antdigital/ling-3.2-air"),
+        (f"openai", f"gpt-5.4"),
+        (f"openai-response", f"gpt-5.4"),
         (f"openai", f"gpt-5.4-mini"),
         (f"openai-response", f"gpt-5.4-mini"),
         (f"openai", f"gpt-5.6"),
@@ -854,6 +869,12 @@ def test_remote_update_preserves_documented_capabilities_consistency(
     assert before[(f"openai", f"gpt-6.3-astra-healthcare")][7] is False
     assert before[(f"openai-response", f"gpt-6.3-astra-healthcare")][7] is True
     for key in (f"openai", f"openai-response"):
+        assert before[(key, f"gpt-5.4")][:4] == (
+            1_050_000,
+            None,
+            1_050_000,
+            128_000,
+        )
         snapshot = before[(key, f"gpt-6-sol")]
         assert snapshot[:4] == (1_050_000, None, 1_050_000, 128_000)
         assert snapshot[7] is (key == f"openai-response")
@@ -985,6 +1006,7 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         },
         f"openai": {
             f"models": {
+                f"gpt-5.4": corrupt_row_with_input,
                 f"gpt-5.4-mini": corrupt_row_with_input,
                 f"gpt-5.6": corrupt_row_with_input,
                 f"gpt-5.6-luna": corrupt_row_with_input,

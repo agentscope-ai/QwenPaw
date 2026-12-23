@@ -1373,6 +1373,13 @@
           "reference": "https://developers.openai.com/api/docs/models/gpt-5.4",
           "updated_at": "2026-10-26"
         },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/models/gpt-5.4",
+          "updated_at": "2026-12-23",
+          "status": "unknown",
+          "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-5.4."
+        },
         "max_output_length": {
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-5.4",

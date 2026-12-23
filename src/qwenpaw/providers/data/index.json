@@ -176,7 +176,7 @@
     },
     "dashscope": {
       "path": "providers/dashscope.json",
-      "sha256": "56b52bfa2f8e15babb01f10ec1637ef125fdd997736ffb01746382dc2cf6ef4a",
+      "sha256": "b49160b4789c1874bfca9ebcdd03ffbe96f49271ab056e898de1b0151c193065",
       "api_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
       ],
@@ -555,9 +555,9 @@
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               },
               "thinking_control": {
-                "source": "catalog",
+                "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
-                "updated_at": "2026-12-21"
+                "updated_at": "2026-12-23"
               },
               "max_input_length": {
                 "source": "documentation",
@@ -600,7 +600,7 @@
               "kind": "budget",
               "budget_min": 1,
               "budget_max": 262144,
-              "budget_default": 131072,
+              "budget_default": 262144,
               "supports_off": true,
               "wire": "compat_budget"
             }
@@ -5383,7 +5383,7 @@
     },
     "openai": {
       "path": "providers/openai.json",
-      "sha256": "fbd0c5019f1e4f7097424433f1d56347bd14668748f2b0fb12d9360906dd9e43",
+      "sha256": "49905a151c281002ec844c5e16518fb403ea09e2f2004237446c1e5c2232e587",
       "api_urls": [
         "https://api.openai.com/v1"
       ],
@@ -6708,6 +6708,13 @@
                 "reference": "https://developers.openai.com/api/docs/models/gpt-5.4",
                 "updated_at": "2026-10-26"
               },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://developers.openai.com/api/docs/models/gpt-5.4",
+                "updated_at": "2026-12-23",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-5.4."
+              },
               "max_output_length": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-5.4",
@@ -7245,7 +7252,7 @@
     },
     "openai-response": {
       "path": "providers/openai-response.json",
-      "sha256": "a1b9c072e408b51d28902f0fa16d7e0670531026bd6895d9171efc123e4d2688",
+      "sha256": "7a87a72190bc0e54d46c5f129140904ad54240fb8b90f77c537cdd44495b6bad",
       "api_urls": [
         "https://api.openai.com/v1"
       ],
@@ -8509,6 +8516,13 @@
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-5.4",
                 "updated_at": "2026-10-26"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://developers.openai.com/api/docs/models/gpt-5.4",
+                "updated_at": "2026-12-23",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-5.4."
               },
               "max_output_length": {
                 "source": "documentation",

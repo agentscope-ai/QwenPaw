@@ -306,9 +306,9 @@
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
         },
         "thinking_control": {
-          "source": "catalog",
+          "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
-          "updated_at": "2026-12-21"
+          "updated_at": "2026-12-23"
         },
         "max_input_length": {
           "source": "documentation",
@@ -351,7 +351,7 @@
         "kind": "budget",
         "budget_min": 1,
         "budget_max": 262144,
-        "budget_default": 131072,
+        "budget_default": 262144,
         "supports_off": true,
         "wire": "compat_budget"
       }
