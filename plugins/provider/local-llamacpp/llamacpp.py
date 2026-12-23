@@ -684,23 +684,20 @@ class LlamaCppBackend(BinaryDownloads):
 
     @staticmethod
     def _is_port_available(port: int, host: str = "127.0.0.1") -> bool:
-        os_name = system_info.get_os_name()
-        # Match llama-server's POSIX bind after a switch leaves TIME_WAIT.
-        option = (
-            getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
-            if os_name == "windows"
-            else socket.SO_REUSEADDR
-        )
-        # macOS permits a reusable loopback bind over a wildcard listener.
-        hosts = (host, "0.0.0.0") if os_name == "macos" else (host,)
-        for address in hosts:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-                if option is not None:
-                    sock.setsockopt(socket.SOL_SOCKET, option, 1)
-                try:
-                    sock.bind((address, port))
-                except OSError:
-                    return False
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            if system_info.get_os_name() == "windows" and hasattr(
+                socket,
+                "SO_EXCLUSIVEADDRUSE",
+            ):
+                sock.setsockopt(
+                    socket.SOL_SOCKET,
+                    socket.SO_EXCLUSIVEADDRUSE,
+                    1,
+                )
+            try:
+                sock.bind((host, port))
+            except OSError:
+                return False
         return True
 
     def _resolve_server_port(self, requested_port: int | None) -> int:
