@@ -24,6 +24,8 @@ from .policy import (
     DEFAULT_AUTO_DEBOUNCE_SECONDS,
     DEFAULT_GC_KEEP_COUNT,
     DEFAULT_GC_KEEP_DAYS,
+    DEFAULT_GC_PACK_THREADS,
+    DEFAULT_GC_PACK_WINDOW_MEMORY_MB,
     DEFAULT_MEMORY_QUIESCE_TIMEOUT,
     DEFAULT_PRE_RESTORE_RETENTION_DAYS,
     DEFAULT_QUERY_PREVIEW_CHARS,
@@ -56,8 +58,6 @@ logger = logging.getLogger("qwenpaw.checkpoints")
 
 _REF_FIELD_SEPARATOR = "\x1f"
 _REF_RECORD_SEPARATOR = "\x1e"
-# Limit delta compression during GC without changing how snapshots are stored.
-_GIT_GC = ("-c", "pack.threads=1", "-c", "pack.windowMemory=128m", "gc")
 
 
 @dataclass(frozen=True)
@@ -1124,11 +1124,43 @@ class CheckpointService:
     def _compacting(self) -> bool:
         return self._compaction is not None and self._compaction.is_alive()
 
-    def _compact_repository(self) -> None:
+    def _gc_command(self) -> tuple[str, ...]:
+        threads = self.policy.number(
+            "gc",
+            "pack_threads",
+            DEFAULT_GC_PACK_THREADS,
+            minimum=1,
+            maximum=64,
+        )
+        memory_mb = self.policy.number(
+            "gc",
+            "pack_window_memory_mb",
+            DEFAULT_GC_PACK_WINDOW_MEMORY_MB,
+            minimum=1,
+            maximum=4096,
+        )
+        # Let Git parse size suffixes. Zero means auto threads or no limit.
+        args = []
+        for key, limit, value in (
+            ("pack.threads", threads, str(threads)),
+            ("pack.windowMemory", memory_mb * 1024**2, f"{memory_mb}m"),
+        ):
+            current = self.repository.run_git(
+                "config",
+                "--type=int",
+                "--default=0",
+                "--get",
+                key,
+            )
+            if not 0 < int(current) <= limit:
+                args.extend(("-c", f"{key}={value}"))
+        return (*args, "gc")
+
+    def _compact_repository(self, *command: str) -> None:
         # Full GC can take minutes. Keep Git's prune grace period so that
         # snapshots can safely write new objects while it runs.
         try:
-            self.repository.run_git(*_GIT_GC, timeout=None)
+            self.repository.run_git(*command, timeout=None)
         except (CheckpointError, OSError):
             logger.exception("Checkpoint repository compaction failed")
 
@@ -1245,6 +1277,10 @@ class CheckpointService:
             else:
                 keep_refs.append(ref)
 
+        # Validate before deleting refs or starting the background worker.
+        command: tuple[str, ...] = ()
+        if not dry_run and (compact or delete_refs) and not self._compacting:
+            command = self._gc_command()
         if not dry_run and delete_refs:
             commits_by_ref = {
                 record.ref: record.commit for record in scoped_records
@@ -1257,16 +1293,17 @@ class CheckpointService:
                 "--stdin",
                 input_text=commands,
             )
-        if not dry_run and not self._compacting:
+        if command:
             if compact:
                 # Unlike --auto, an explicit GC does not detach on its own.
                 self._compaction = threading.Thread(
                     target=self._compact_repository,
+                    args=command,
                     daemon=True,
                 )
                 self._compaction.start()
-            elif delete_refs:
-                self.repository.run_git(*_GIT_GC, "--auto")
+            else:
+                self.repository.run_git(*command, "--auto")
         return GcResult(
             deleted_refs=tuple(delete_refs),
             kept_refs=tuple(keep_refs),

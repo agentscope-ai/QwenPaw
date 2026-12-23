@@ -763,6 +763,15 @@ async def test_retention_gc_runs_bounded_auto_gc_only_after_deleting_refs(
     identity = dict(session_id=SESSION_ID, user_id=USER_ID, channel=CHANNEL)
     for query in ("expired", "head"):
         await engine.make_auto_checkpoint(query=query, **identity)
+    config = engine.repository.config_file
+    config.write_text("[gc]\npack_threads = 0\n", encoding="utf-8")
+    engine.policy.reload(force=True)
+    with pytest.raises(CheckpointError, match="gc.pack_threads"):
+        await engine.gc(keep_count=0, keep_days=0, **identity)
+
+    # Older workspaces have no packing options. The expired ref still exists.
+    config.write_text("[gc]\n", encoding="utf-8")
+    engine.policy.reload(force=True)
     calls.clear()
     result = await engine.gc(keep_count=0, keep_days=0, **identity)
     assert len(result.deleted_refs) == 1
@@ -785,6 +794,11 @@ async def test_compact_gc_reclaims_expired_packed_garbage_in_background(
 ) -> None:
     engine = CheckpointService(tmp_path)
     git = engine.repository.run_git
+    engine.repository.config_file.write_text(
+        "[gc]\npack_threads = 2\npack_window_memory_mb = 64\n",
+        encoding="utf-8",
+    )
+    engine.policy.reload(force=True)
     identity = dict(session_id=SESSION_ID, user_id=USER_ID, channel=CHANNEL)
     expired = git("hash-object", "-w", "--stdin", input_text="expired")
     git("update-ref", "refs/test/expired", expired)
@@ -823,7 +837,14 @@ async def test_compact_gc_reclaims_expired_packed_garbage_in_background(
     assert not engine._compacting
     assert len(calls) == 1
     args, kwargs = calls[0]
-    assert args[-1] == "gc" and kwargs["timeout"] is None
+    assert args == (
+        "-c",
+        "pack.threads=2",
+        "-c",
+        "pack.windowMemory=64m",
+        "gc",
+    )
+    assert kwargs["timeout"] is None
     objects = git(
         "cat-file",
         "--batch-all-objects",
@@ -831,6 +852,14 @@ async def test_compact_gc_reclaims_expired_packed_garbage_in_background(
     )
     assert {expired, recent} & set(objects.split()) == {recent}
     git("fsck", "--full", "--strict")
+
+
+def test_gc_preserves_stricter_shadow_git_limits(tmp_path: Path) -> None:
+    engine = CheckpointService(tmp_path)
+    git = engine.repository.run_git
+    git("config", "pack.threads", "0")
+    git("config", "pack.windowMemory", "32m")
+    assert engine._gc_command() == ("-c", "pack.threads=1", "gc")
 
 
 @pytest.mark.asyncio
