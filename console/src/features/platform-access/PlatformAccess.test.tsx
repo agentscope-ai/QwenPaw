@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
   reconnect: vi.fn(),
   bind: vi.fn(),
   nodes: vi.fn(),
+  nodeStatus: vi.fn(),
   disconnect: vi.fn(),
   mobile: vi.fn(),
   mobileStatus: vi.fn(),
@@ -18,7 +19,8 @@ const api = vi.hoisted(() => ({
   cancel: vi.fn(),
 }));
 
-vi.mock("./mode", () => ({ accessMode: "hosted" }));
+const mode = vi.hoisted(() => ({ accessMode: "hosted" }));
+vi.mock("./mode", () => mode);
 vi.mock("./api", () => ({
   platformAccessApi: api,
 }));
@@ -37,11 +39,12 @@ vi.mock("../../components/interaction/SharedModal", () => ({
   }) => (open ? <div>{children}</div> : null),
 }));
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
 }));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mode.accessMode = "hosted";
   usePlatformAccess.setState({ connection: null, panel: null });
   api.status.mockRejectedValue(new Error("Invalid Platform session"));
 });
@@ -105,4 +108,29 @@ describe("hosted platform access", () => {
     expect(api.login).not.toHaveBeenCalled();
     expect(api.mobile).not.toHaveBeenCalled();
   });
+});
+
+it("retries saving this device even when it occupies the last slot", async () => {
+  mode.accessMode = "local";
+  api.status.mockResolvedValue({
+    status: "not_connected",
+    logged_in: true,
+    node_id: null,
+    pending_node_id: "pending",
+  });
+  api.nodes.mockResolvedValue({
+    quota: { used: 1, limit: 1, can_bind: false },
+    nodes: [{ id: "pending", name: "Office", created_at: "2026-01-02" }],
+  });
+  api.nodeStatus.mockResolvedValue({});
+  usePlatformAccess.getState().open("account");
+  render(<PlatformMobileButton />);
+  await screen.findByText("Office");
+  expect(screen.queryByText("platformAccess.freeSlot")).toBeNull();
+  expect(screen.getByText("platformAccess.thisDevice")).toBeInTheDocument();
+  fireEvent.click(
+    screen.getByRole("button", { name: /platformAccess\.retryBind/ }),
+  );
+  await waitFor(() => expect(api.bind).toHaveBeenCalledOnce());
+  expect(api.mobile).not.toHaveBeenCalled();
 });

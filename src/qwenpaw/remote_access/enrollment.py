@@ -34,6 +34,7 @@ class RelayEnrollmentStatus:
     name: str | None = None
     authorization_url: str | None = None
     node_id: str | None = None
+    pending_node_id: str | None = None
     account_id: str | None = None
     account_name: str | None = None
     logged_in: bool = False
@@ -66,6 +67,16 @@ class RelayEnrollmentService:
         self._pending: PendingOAuth | None = None
         self._unsaved_node: tuple[RelayNodeState, RegisteredNode] | None = None
 
+    def _pending_registration(
+        self,
+        state: RelayNodeState,
+    ) -> RegisteredNode | None:
+        """Match the in-memory credential across account token refreshes."""
+        saved = self._unsaved_node
+        if saved and saved[0] == replace(state, session=None):
+            return saved[1]
+        return None
+
     async def status(self) -> RelayEnrollmentStatus:
         """Return current identity without exposing any credentials."""
         pending = self._pending
@@ -77,6 +88,7 @@ class RelayEnrollmentService:
         except RelayNodeStateError:
             return RelayEnrollmentStatus(status="recovery_required")
         registered = state.registered_node if state else None
+        unsaved = self._pending_registration(state) if state else None
         status = "connected" if registered else "not_connected"
         if pending:
             status = "authorization_pending"
@@ -89,6 +101,7 @@ class RelayEnrollmentService:
             name=state.name if state else None,
             authorization_url=pending.authorization_url if pending else None,
             node_id=registered.node_id if registered else None,
+            pending_node_id=unsaved.node_id if unsaved else None,
             account_id=state.account_id if state else None,
             account_name=state.account_name if state else None,
             logged_in=bool(state and state.session),
@@ -228,10 +241,8 @@ class RelayEnrollmentService:
                 "Disconnect the existing Platform node binding first",
             )
         # Platform only returns the Node credential on first registration.
-        identity = replace(state, session=None)
-        if self._unsaved_node and self._unsaved_node[0] == identity:
-            registered = self._unsaved_node[1]
-        else:
+        registered = self._pending_registration(state)
+        if registered is None:
             client = self._client_factory(state.platform_url)
             enrollment = await client.create_oauth_enrollment(
                 access_token=access_token,
@@ -250,7 +261,7 @@ class RelayEnrollmentService:
                     replace(state, recovery_node_id=registered.node_id),
                 )
                 return
-            self._unsaved_node = identity, registered
+            self._unsaved_node = replace(state, session=None), registered
         await self.store.save_async(
             replace(state, registered_node=registered, recovery_node_id=None),
         )

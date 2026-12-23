@@ -279,7 +279,8 @@ async def revoke_node(node_id: UUID, request: Request) -> Response:
     """Revoke another node using the signed-in Platform account."""
     _same_origin(request)
     account = (await _service(request)).account
-    if (await account.status()).node_id == str(node_id):
+    current = await account.status()
+    if str(node_id) in (current.node_id, current.pending_node_id):
         raise HTTPException(
             status_code=409,
             detail="Use Disconnect to remove this device",

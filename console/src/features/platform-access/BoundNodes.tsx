@@ -26,10 +26,12 @@ function Presence({ online, pending }: { online?: boolean; pending: boolean }) {
 
 export function BoundNodes({
   currentId,
+  pendingId,
   busy,
   action,
 }: {
   currentId: string | null;
+  pendingId?: string | null;
   busy: boolean;
   action: (operation: () => Promise<unknown>) => Promise<void>;
 }) {
@@ -42,7 +44,9 @@ export function BoundNodes({
       onError: () => {}, // Show the retry action inline.
     },
   );
-  const full = !currentId && data?.quota.can_bind === false;
+  // Retrying a local save needs no additional Platform slot.
+  const thisDeviceId = currentId ?? pendingId;
+  const full = !thisDeviceId && data?.quota.can_bind === false;
   const visible = (!currentId || expanded) && !!data?.nodes.length;
   const presence = useRequest(platformAccessApi.nodeStatus, {
     ready: visible,
@@ -159,7 +163,7 @@ export function BoundNodes({
                       <code>ID {shortId}</code>
                     </div>
                   </div>
-                  {node.id === currentId ? (
+                  {node.id === thisDeviceId ? (
                     <span className={styles.current}>
                       {t("platformAccess.thisDevice")}
                     </span>

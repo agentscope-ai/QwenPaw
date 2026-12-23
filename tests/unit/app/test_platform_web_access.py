@@ -506,7 +506,7 @@ def platform_login_app(tmp_path, monkeypatch):
         time.time() + 3600,
     )
     platform.register_node.return_value = RegisteredNode(
-        "node",
+        "89d70541-db48-4bbb-9a18-9e1976832276",
         "node-secret",
         "nonce",
         1,
@@ -709,10 +709,16 @@ async def test_platform_callback_retries_node_save_without_registering_twice(
             assert "platform-node.json" not in callback.text
             status = (await client.get(api)).json()
             assert status["logged_in"] and not status["node_id"]
+            assert status["pending_node_id"] == node.node_id
+            assert "node-secret" not in json.dumps(status)
+            revoke = await client.delete(f"{api}/nodes/{node.node_id}")
+            assert revoke.status_code == 409
+            platform.account_request.assert_not_awaited()
             retry = await client.post(api + "/bind")
             assert retry.status_code == 200, retry.text
         else:
             assert callback.status_code == 200, callback.text
+        assert (await client.get(api)).json()["pending_node_id"] is None
         assert len(attempts) == refusals + 1
         platform.exchange_oauth_code.assert_awaited_once()
         platform.register_node.assert_awaited_once()

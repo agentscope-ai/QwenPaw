@@ -9,6 +9,7 @@ export interface PlatformConnection {
     | "recovery_required";
   platform_url: string | null;
   node_id: string | null;
+  pending_node_id?: string | null;
   deployment_id?: string;
   account_id: string | null;
   account_name: string | null;

@@ -257,6 +257,7 @@ function PlatformAccessDialog() {
       <BoundNodes
         key={`${connection.account_id}/${connection.node_id}`}
         currentId={connection.node_id}
+        pendingId={connection.pending_node_id}
         busy={busy}
         action={action}
       />
