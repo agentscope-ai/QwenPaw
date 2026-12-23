@@ -17,6 +17,7 @@ from qwenpaw.app.chats.provider_migration import _record_matches, _signature
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
+from qwenpaw.app.chats.storage_factory import open_secondary_storage
 from qwenpaw.agents.context.scroll.history import HistoryStore
 from qwenpaw.agents.context.types import LogEntry
 from qwenpaw.schemas import Message, TextContent
@@ -28,6 +29,26 @@ def _message(message_id: str, text: str) -> Message:
         role="user",
         content=[TextContent(text=text)],
     ).completed()
+
+
+def test_portable_export_rejects_case_colliding_storage_ids(tmp_path):
+    catalog = TranscriptCatalog(tmp_path)
+    try:
+        # Populate only the catalog so this test also works on volumes which
+        # cannot physically represent both filenames in the first place.
+        with sqlite3.connect(tmp_path / "transcript_catalog.db") as db:
+            db.executemany(
+                "INSERT INTO transcript_files VALUES (?, ?, ?, ?)",
+                [
+                    ("CaseId", "one", "u", "console"),
+                    ("caseid", "two", "u", "console"),
+                ],
+            )
+        with pytest.raises(ValueError, match="path collision"):
+            catalog.export_workspace_snapshot(tmp_path / "export")
+        assert not list((tmp_path / "export").rglob("*.db"))
+    finally:
+        catalog.close()
 
 
 def _start(catalog: TranscriptCatalog, session_id: str) -> None:
@@ -592,11 +613,8 @@ def test_read_only_catalog_does_not_recover_running_turn(
         ordinal=1,
     )
 
-    reader = TranscriptCatalog(
-        tmp_path,
-        recover_orphaned_turns=False,
-        recover_on_open=False,
-    )
+    reader, owned = open_secondary_storage(tmp_path)
+    assert owned
     page = reader.get_page(
         session_id="session-a",
         user_id="user-1",

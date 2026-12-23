@@ -12,8 +12,10 @@ import os
 import threading
 import time
 import zipfile
+import json
 from pathlib import Path
 from types import SimpleNamespace
+import pytest
 
 
 from qwenpaw.backup._ops import create_helpers as ch
@@ -37,7 +39,10 @@ def _meta(**overrides) -> SimpleNamespace:
         "include_skill_pool": False,
     }
     scope.update(overrides)
-    return SimpleNamespace(scope=SimpleNamespace(**scope))
+    return SimpleNamespace(
+        scope=SimpleNamespace(**scope),
+        sqlite_session_exports=[],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -46,6 +51,107 @@ def _meta(**overrides) -> SimpleNamespace:
 
 
 class TestAddAgentWorkspaces:
+    @pytest.mark.parametrize(
+        "broken",
+        [
+            b'{"session_storage":',
+            b'{"session_storage":{"backend":"my/plugin","options":[]}}',
+        ],
+    )
+    def test_ambiguous_agent_config_rejects_backup(
+        self,
+        tmp_path,
+        broken,
+    ):
+        from qwenpaw.exceptions import ConfigurationException
+
+        ws = tmp_path / "agent-ws"
+        ws.mkdir()
+        (ws / "agent.json").write_bytes(broken)
+        other = tmp_path / "other"
+        other.mkdir()
+        (other / "note.txt").write_text("other workspace", encoding="utf-8")
+
+        with _zip(tmp_path) as zf:
+            with pytest.raises(ConfigurationException):
+                ch.add_agent_workspaces(
+                    zf,
+                    [
+                        ("agent-2", SimpleNamespace(workspace_dir=other)),
+                        ("agent-1", SimpleNamespace(workspace_dir=ws)),
+                    ],
+                )
+            assert zf.namelist() == []
+        assert (ws / "agent.json").read_bytes() == broken
+
+    def test_live_selection_mismatch_rejects_backup(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        from qwenpaw.config.config import SessionStorageConfig
+        from qwenpaw.exceptions import ConfigurationException
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / "agent.json").write_text(
+            json.dumps(
+                {
+                    "session_storage": {
+                        "backend": "my/plugin",
+                        "options": {"password": "dummy-secret"},
+                    },
+                },
+            ),
+        )
+        monkeypatch.setattr(
+            "qwenpaw.app.chats.storage_factory.live_session_storage",
+            lambda _: SimpleNamespace(selection=SessionStorageConfig()),
+        )
+        with _zip(tmp_path) as zf:
+            with pytest.raises(ConfigurationException, match="differs"):
+                ch.add_agent_workspaces(
+                    zf,
+                    [("a", SimpleNamespace(workspace_dir=ws))],
+                )
+            assert zf.namelist() == []
+
+    def test_archive_removes_storage_credentials(self, tmp_path, monkeypatch):
+        from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
+        from qwenpaw.config.config import SessionStorageConfig
+
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        selection = SessionStorageConfig(
+            backend="my/plugin",
+            options={"password": "dummy-secret"},
+        )
+        (ws / "agent.json").write_text(
+            json.dumps({"session_storage": selection.model_dump()}),
+        )
+        catalog = TranscriptCatalog(tmp_path / "external")
+        monkeypatch.setattr(
+            "qwenpaw.app.chats.storage_factory.live_session_storage",
+            lambda _: SimpleNamespace(
+                selection=selection,
+                export_workspace_snapshot=catalog.export_workspace_snapshot,
+            ),
+        )
+        try:
+            with _zip(tmp_path) as zf:
+                ch.add_agent_workspaces(
+                    zf,
+                    [("a", SimpleNamespace(workspace_dir=ws))],
+                )
+                content = zf.read(f"{PREFIX_WORKSPACES}a/agent.json")
+                assert b"dummy-secret" not in content
+                assert json.loads(content)["session_storage"] == {
+                    "backend": "sqlite",
+                    "options": {},
+                }
+        finally:
+            catalog.close()
+
     def test_adds_workspace_files(self, tmp_path):
         ws = tmp_path / "agent-ws"
         ws.mkdir()

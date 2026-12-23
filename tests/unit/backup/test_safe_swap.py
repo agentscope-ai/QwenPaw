@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import io
+import os
 import zipfile
 from contextlib import nullcontext
 from pathlib import Path
@@ -47,6 +48,37 @@ def _snapshot(root: Path) -> dict[str, str]:
         for path in sorted(root.rglob("*"))
         if path.is_file()
     }
+
+
+def test_extract_rejects_case_collisions_before_writing(tmp_path):
+    dst = tmp_path / "workspace"
+    dst.mkdir()
+    (dst / "keep.txt").write_text("live")
+    with _make_zip(
+        {
+            "workspace/transcripts/CaseId.db": "first",
+            "workspace/transcripts/caseid.db": "second",
+        },
+    ) as archive:
+        with pytest.raises(ValueError, match="path collision"):
+            extract_to_tmp(archive, "workspace/", dst)
+    assert (dst / "keep.txt").read_text() == "live"
+    assert not list(tmp_path.rglob("*.db"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows aliases trailing dots")
+@pytest.mark.parametrize("directory", ["", "transcripts/"])
+def test_extract_preserves_ordinary_trailing_dot_files(tmp_path, directory):
+    dst = tmp_path / "workspace"
+    with _make_zip(
+        {
+            f"workspace/{directory}example": "first",
+            f"workspace/{directory}example.": "second",
+        },
+    ) as archive:
+        staged = extract_to_tmp(archive, "workspace/", dst)
+    assert (staged / directory / "example").read_text() == "first"
+    assert (staged / directory / "example.").read_text() == "second"
 
 
 def _tmp_dir(dst: Path) -> Path:

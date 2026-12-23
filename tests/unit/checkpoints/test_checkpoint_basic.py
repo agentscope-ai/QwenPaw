@@ -39,6 +39,40 @@ USER_ID = "user"
 CHANNEL = "console"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failed_method",
+    ["read_runtime_state", "read_provider_state"],
+)
+async def test_snapshot_maps_provider_read_failure(
+    tmp_path,
+    monkeypatch,
+    failed_method,
+):
+    from unittest.mock import Mock
+    from qwenpaw.app.chats.storage_contracts import SessionStorageError
+
+    store = Mock()
+    store.read_runtime_state.return_value = None
+    getattr(store, failed_method).side_effect = SessionStorageError(
+        "connection lost",
+    )
+    service = CheckpointService(tmp_path)
+    monkeypatch.setattr(service, "_transcript_store", lambda: (store, False))
+    with pytest.raises(
+        CheckpointError,
+        match="Session storage is unavailable",
+    ):
+        await service.make_snapshot_result(
+            kind="snap",
+            session_id=SESSION_ID,
+            user_id=USER_ID,
+            channel=CHANNEL,
+        )
+    store.export_session_database.assert_not_called()
+    store.close.assert_not_called()
+
+
 class _Workspace:
     def __init__(self, workspace_dir: Path) -> None:
         self.workspace_dir = workspace_dir

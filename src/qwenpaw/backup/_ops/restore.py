@@ -288,6 +288,7 @@ def _stage_agents(
     staged_dirs: list[Path],
     dst_map: dict[str, Path],
     new_aids: list[str],
+    sqlite_session_exports: list[str] | None = None,
 ) -> None:
     """Stage each requested agent workspace from *zf*."""
     for aid in agent_ids:
@@ -313,6 +314,30 @@ def _stage_agents(
             )
         cleanup_stale_restore_artifacts(dst)
         staged_workspace = extract_to_tmp(zf, prefix, dst)
+        try:
+            from ...app.chats.portable import (
+                session_manifest,
+                validate_session_snapshots,
+            )
+
+            manifest = session_manifest(
+                staged_workspace,
+                require_bindings=aid in (sqlite_session_exports or []),
+            )
+            validate_session_snapshots(
+                staged_workspace,
+                {
+                    str(path): str(path)
+                    for path in staged_workspace.rglob("*.db")
+                },
+                manifest,
+            )
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+            discard_tmp(dst)
+            raise BackupValidationError(
+                "session_database_invalid",
+                f"Agent '{aid}' session snapshot failed validation: {exc}",
+            ) from exc
         try:
             history_db = configured_history_db_path(staged_workspace)
             if not history_db.is_relative_to(staged_workspace.resolve()):
@@ -469,6 +494,7 @@ def _stage_all(
             staged_dirs,
             dst_map,
             new_aids,
+            sqlite_session_exports=meta.sqlite_session_exports,
         )
     except BaseException:
         for d in staged_dirs:

@@ -170,15 +170,15 @@ def build_scroll_components(
 
         sc = lcc.scroll_config
         trc = lcc.tool_result_pruning_config
-        from ...app.chats.transcript_catalog import (
-            resolve_session_database_path,
+        from ...app.chats.storage_factory import (
+            resolve_recall_path,
         )
 
         if ephemeral:
             # Temporary runs retain legacy Recall without a session DB.
             db_path = Path(workspace_dir) / sc.db_filename
         else:
-            db_path = resolve_session_database_path(
+            db_path = resolve_recall_path(
                 workspace_dir,
                 session_id=session_id,
                 user_id=user_id,

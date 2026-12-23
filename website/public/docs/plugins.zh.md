@@ -49,6 +49,37 @@ SDK 使用语义版本策略：同主版本保持公开契约兼容，新增接�
 `PluginApi`、`PluginLoader`、`PluginRegistry`、`PluginLifecycle` 的历史导出保留兼容，
 新插件不能把它们或下划线属性作为公开 SDK 使用。
 
+## 会话存储插件
+
+`qwenpaw.session_storage` 扩展允许插件负责单个 Agent 工作区的会话持久化。
+它复用现有的 `extensions` 能力，不替换记忆存储，也不引入通用数据库驱动框架。
+
+声明 SDK version `1.2` 或更高版本，并启用 `extensions` 能力。在 manifest 的 `extensions` 中声明
+`{"point": "qwenpaw.session_storage", "id": "database"}`，并注册工厂：
+
+```python
+from qwenpaw.plugins.session_storage import SESSION_STORAGE, SessionStorageSpec
+from .backend import open_storage  # 自己实现 SessionStorage。
+
+
+def register(ctx):
+    ctx.register_extension(
+        SESSION_STORAGE,
+        SessionStorageSpec("database", open_storage, api_version=1),
+    )
+```
+
+从插件的 `register` 方法调用上述函数。通过[会话存储配置](./config#会话存储)
+选择后端；该页面也说明重启、迁移，以及 SQLite Recall 和恢复要求。
+
+使用 `qwenpaw.plugins.session_storage` 的公共类型实现 `SessionStorage`。
+工厂必须同步返回独立管理连接、支持多线程调用的实例。使用
+`session_storage_identity` 归一化身份键，使用 `open_sqlite_snapshot` 转换便携 SQLite 格式。
+
+实现前请阅读[完整契约与实现说明](https://github.com/agentscope-ai/QwenPaw/blob/main/src/qwenpaw/app/chats/README.md)，
+其中集中说明 API 版本、依赖准入、事务与恢复语义、生命周期规则及独立公共 SDK 样例。
+提供者仍需验证自身的事务、并发、崩溃恢复和快照转换。
+
 ## 编写工具
 
 将下面代码保存为 `hello-sdk/main.py`：
