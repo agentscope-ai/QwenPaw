@@ -662,6 +662,31 @@ def test_minimax_output_limit_references():
             assert origin[f"reference"] == url
 
 
+def test_thinking_control_references():
+    """Thinking controls cite the provider's reasoning settings."""
+    cn = f"https://help.aliyun.com/zh/model-studio/deep-thinking"
+    intl = (
+        f"https://docs.modelstudio.console.alibabacloud.com"
+        f"/en/model-studio/deep-thinking"
+    )
+    kimi = f"https://www.kimi.com/code/docs/en/kimi-code/models.html"
+    cases = {
+        f"dashscope": (f"glm-5.4", cn),
+        f"aliyun-tokenplan": (f"glm-5.4", cn),
+        f"aliyun-tokenplan-intl": (f"glm-5.4", intl),
+        f"kimi-codingplan": (f"kimi-for-coding", kimi),
+    }
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        tuple(cases),
+    )
+    for key, (model_id, url) in cases.items():
+        models = {m.id: m for m in catalog.providers[key].models}
+        origin = models[model_id].capability_provenance[f"thinking_control"]
+        assert origin[f"source"] == f"documentation"
+        assert origin[f"reference"] == url
+
+
 def test_openai_undeclared_input_limits():
     """Context minus max output is not a documented input limit."""
     keys = (f"openai", f"openai-response")
@@ -672,6 +697,10 @@ def test_openai_undeclared_input_limits():
     for key in keys:
         models = {m.id: m for m in catalog.providers[key].models}
         for model_id in (
+            f"gpt-5.4-mini",
+            f"gpt-5.6",
+            f"gpt-5.6-luna",
+            f"gpt-5.6-terra",
             f"gpt-6-sol",
             f"gpt-6.1-terra",
             f"gpt-6.1-terra-healthcare",
@@ -742,6 +771,14 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         (f"dashscope", f"vanchin/deepseek-v4.1-flash-1214"),
         (f"dashscope", f"stepfun/step-5"),
         (f"dashscope", f"antdigital/ling-3.2-air"),
+        (f"openai", f"gpt-5.4-mini"),
+        (f"openai-response", f"gpt-5.4-mini"),
+        (f"openai", f"gpt-5.6"),
+        (f"openai-response", f"gpt-5.6"),
+        (f"openai", f"gpt-5.6-luna"),
+        (f"openai-response", f"gpt-5.6-luna"),
+        (f"openai", f"gpt-5.6-terra"),
+        (f"openai-response", f"gpt-5.6-terra"),
         (f"openai", f"gpt-6-sol"),
         (f"openai-response", f"gpt-6-sol"),
         (f"openai", f"gpt-6.3-astra-healthcare"),
@@ -948,6 +985,10 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         },
         f"openai": {
             f"models": {
+                f"gpt-5.4-mini": corrupt_row_with_input,
+                f"gpt-5.6": corrupt_row_with_input,
+                f"gpt-5.6-luna": corrupt_row_with_input,
+                f"gpt-5.6-terra": corrupt_row_with_input,
                 f"gpt-6-sol": corrupt_row_with_input,
                 f"gpt-6.3-astra-healthcare": {
                     f"tool_call": True,

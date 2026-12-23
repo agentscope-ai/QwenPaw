@@ -121,6 +121,11 @@
           "updated_at": "2026-12-21",
           "status": "unknown",
           "note": "Kimi Coding Plan docs do not declare a separate max output length."
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-23"
         }
       },
       "supports_audio": false,

@@ -959,6 +959,11 @@
           "source": "documentation",
           "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-4",
           "updated_at": "2026-12-22"
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deep-thinking",
+          "updated_at": "2026-12-23"
         }
       }
     },

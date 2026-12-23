@@ -176,7 +176,7 @@
     },
     "dashscope": {
       "path": "providers/dashscope.json",
-      "sha256": "9204319208625267577a8389c8506ace745cf303a8b5b26be2d0056c60c746aa",
+      "sha256": "56b52bfa2f8e15babb01f10ec1637ef125fdd997736ffb01746382dc2cf6ef4a",
       "api_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
       ],
@@ -1061,6 +1061,11 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
                 "updated_at": "2026-12-22"
+              },
+              "thinking_control": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking",
+                "updated_at": "2026-12-23"
               }
             }
           },
@@ -2236,7 +2241,7 @@
     },
     "aliyun-tokenplan": {
       "path": "providers/aliyun-tokenplan.json",
-      "sha256": "c04e481ddac22f4bd13393122ba096996c139fe117bcb8ebe2cab1f9128c48bf",
+      "sha256": "47e7dfc6670c6be0a0de9126c9ca408f676c3fa57de34bf5930b375353648086",
       "api_urls": [
         "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
       ],
@@ -3202,6 +3207,11 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
                 "updated_at": "2026-12-22"
+              },
+              "thinking_control": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking",
+                "updated_at": "2026-12-23"
               }
             }
           },
@@ -3345,7 +3355,7 @@
     },
     "aliyun-tokenplan-intl": {
       "path": "providers/aliyun-tokenplan-intl.json",
-      "sha256": "54c8bde42fa31c298d9899a0979a5852b9809da1387682cc1d09934c81abb884",
+      "sha256": "2c842b6dc3e00914d7f31b2ed0793e45d11ba3267e8e3e0b91bf7201ddabb14f",
       "api_urls": [
         "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
       ],
@@ -4311,6 +4321,11 @@
                 "source": "documentation",
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-4",
                 "updated_at": "2026-12-22"
+              },
+              "thinking_control": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deep-thinking",
+                "updated_at": "2026-12-23"
               }
             }
           },
@@ -5368,7 +5383,7 @@
     },
     "openai": {
       "path": "providers/openai.json",
-      "sha256": "6c7a7315d392d1da540a23a8a9c5d8158021da8de149ba0f97a95798581eaf74",
+      "sha256": "fbd0c5019f1e4f7097424433f1d56347bd14668748f2b0fb12d9360906dd9e43",
       "api_urls": [
         "https://api.openai.com/v1"
       ],
@@ -6777,7 +6792,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-5.6-luna",
-                "updated_at": "2026-10-26"
+                "updated_at": "2026-12-23",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-5.6-luna."
               },
               "supports_image": {
                 "source": "documentation",
@@ -6817,8 +6834,6 @@
               }
             },
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
-            "input_token_limit": 922000,
             "probe_source": "documentation",
             "max_output_length_updated_at": "2026-10-26",
             "thinking_control": {
@@ -6874,7 +6889,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-5.4-mini",
-                "updated_at": "2026-10-26"
+                "updated_at": "2026-12-23",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-5.4-mini."
               },
               "supports_image": {
                 "source": "documentation",
@@ -6904,8 +6921,6 @@
               }
             },
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
-            "input_token_limit": 272000,
             "probe_source": "documentation",
             "max_output_length_updated_at": "2026-10-26",
             "pricing": {
@@ -6954,7 +6969,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-5.6-sol",
-                "updated_at": "2026-10-26"
+                "updated_at": "2026-12-23",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-5.6."
               },
               "supports_image": {
                 "source": "documentation",
@@ -6994,8 +7011,6 @@
               }
             },
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
-            "input_token_limit": 922000,
             "probe_source": "documentation",
             "max_output_length_updated_at": "2026-10-26",
             "thinking_control": {
@@ -7056,7 +7071,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-5.6-terra",
-                "updated_at": "2026-10-26"
+                "updated_at": "2026-12-23",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-5.6-terra."
               },
               "supports_image": {
                 "source": "documentation",
@@ -7096,8 +7113,6 @@
               }
             },
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
-            "input_token_limit": 922000,
             "probe_source": "documentation",
             "max_output_length_updated_at": "2026-10-26",
             "thinking_control": {
@@ -7230,7 +7245,7 @@
     },
     "openai-response": {
       "path": "providers/openai-response.json",
-      "sha256": "d11808938442d6907e0e0b5fbb9d8f84f8c3b2adbbebc76caeb7aa86670a1c83",
+      "sha256": "a1b9c072e408b51d28902f0fa16d7e0670531026bd6895d9171efc123e4d2688",
       "api_urls": [
         "https://api.openai.com/v1"
       ],
@@ -8579,7 +8594,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-5.6-luna",
-                "updated_at": "2026-10-26"
+                "updated_at": "2026-12-23",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-5.6-luna."
               },
               "supports_image": {
                 "source": "documentation",
@@ -8619,8 +8636,6 @@
               }
             },
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
-            "input_token_limit": 922000,
             "probe_source": "documentation",
             "max_output_length_updated_at": "2026-10-26",
             "thinking_control": {
@@ -8676,7 +8691,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-5.4-mini",
-                "updated_at": "2026-10-26"
+                "updated_at": "2026-12-23",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-5.4-mini."
               },
               "supports_image": {
                 "source": "documentation",
@@ -8706,8 +8723,6 @@
               }
             },
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
-            "input_token_limit": 272000,
             "probe_source": "documentation",
             "max_output_length_updated_at": "2026-10-26",
             "pricing": {
@@ -8756,7 +8771,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-5.6-sol",
-                "updated_at": "2026-10-26"
+                "updated_at": "2026-12-23",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-5.6."
               },
               "supports_image": {
                 "source": "documentation",
@@ -8796,8 +8813,6 @@
               }
             },
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
-            "input_token_limit": 922000,
             "probe_source": "documentation",
             "max_output_length_updated_at": "2026-10-26",
             "thinking_control": {
@@ -8858,7 +8873,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-5.6-terra",
-                "updated_at": "2026-10-26"
+                "updated_at": "2026-12-23",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-5.6-terra."
               },
               "supports_image": {
                 "source": "documentation",
@@ -8898,8 +8915,6 @@
               }
             },
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
-            "input_token_limit": 922000,
             "probe_source": "documentation",
             "max_output_length_updated_at": "2026-10-26",
             "thinking_control": {
@@ -10486,7 +10501,7 @@
     },
     "kimi-codingplan": {
       "path": "providers/kimi-codingplan.json",
-      "sha256": "443fc356ea475a813e5f1b27957af2f02457b06a21cd48137472ac4d90c56926",
+      "sha256": "3c12c8a00592717ab20eacbe36b5273bc2e6b6b85668407a848d5ac0270531ea",
       "api_urls": [
         "https://api.kimi.com/coding/v1"
       ],
@@ -10614,6 +10629,11 @@
                 "updated_at": "2026-12-21",
                 "status": "unknown",
                 "note": "Kimi Coding Plan docs do not declare a separate max output length."
+              },
+              "thinking_control": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-23"
               }
             },
             "supports_audio": false,
