@@ -204,6 +204,8 @@
       "config_overrides": [],
       "max_input_length": 1000000,
       "max_input_length_configured": false,
+      "input_token_limit": 983616,
+      "input_token_limit_source": "catalog",
       "generate_kwargs": {},
       "relay_reasoning": false,
       "thinking_enabled": true,
@@ -234,6 +236,12 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-23",
+          "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
         },
         "max_output_length": {
           "source": "documentation",
@@ -425,10 +433,12 @@
       "config_overrides": [],
       "max_input_length": 1000000,
       "max_input_length_configured": false,
+      "input_token_limit": 983616,
+      "input_token_limit_source": "catalog",
       "generate_kwargs": {},
       "relay_reasoning": false,
       "thinking_enabled": true,
-      "max_output_length": 65536,
+      "max_output_length": 131072,
       "max_output_length_source": "catalog",
       "billing": "paid",
       "supports_tool_calling": true,
@@ -453,6 +463,17 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-23",
+          "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-23"
         },
         "supports_image": {
           "source": "documentation",
@@ -489,6 +510,8 @@
       "config_overrides": [],
       "max_input_length": 1000000,
       "max_input_length_configured": false,
+      "input_token_limit": 983616,
+      "input_token_limit_source": "catalog",
       "generate_kwargs": {},
       "relay_reasoning": false,
       "thinking_enabled": true,
@@ -517,6 +540,12 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-23",
+          "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
         },
         "max_output_length": {
           "source": "documentation",
@@ -1098,32 +1127,32 @@
       "capability_provenance": {
         "max_input_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
           "updated_at": "2026-12-22"
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
           "updated_at": "2026-12-22"
         },
         "supports_image": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
           "updated_at": "2026-12-22"
         },
         "supports_video": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
           "updated_at": "2026-12-22"
         },
         "supports_audio": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
           "updated_at": "2026-12-22"
         },
         "supports_tool_calling": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
           "updated_at": "2026-12-22"
         }
       }
@@ -3150,32 +3179,32 @@
       "capability_provenance": {
         "max_input_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "supports_image": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "supports_video": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "supports_audio": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "supports_tool_calling": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
           "updated_at": "2026-12-22"
         }
       }
@@ -3197,32 +3226,32 @@
       "capability_provenance": {
         "max_input_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "supports_image": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "supports_video": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "supports_audio": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "supports_tool_calling": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu",
           "updated_at": "2026-12-22"
         }
       }
@@ -3244,32 +3273,32 @@
       "capability_provenance": {
         "max_input_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "supports_image": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "supports_video": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "supports_audio": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "supports_tool_calling": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash-by-zhipu",
           "updated_at": "2026-12-22"
         }
       }
@@ -3291,32 +3320,32 @@
       "capability_provenance": {
         "max_input_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "supports_image": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "supports_video": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "supports_audio": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu",
           "updated_at": "2026-12-22"
         },
         "supports_tool_calling": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu",
           "updated_at": "2026-12-22"
         }
       }
@@ -3385,32 +3414,32 @@
       "capability_provenance": {
         "max_input_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/models",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash-by-vanchin",
           "updated_at": "2026-12-22"
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/models",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash-by-vanchin",
           "updated_at": "2026-12-22"
         },
         "supports_image": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/models",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash-by-vanchin",
           "updated_at": "2026-12-22"
         },
         "supports_video": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/models",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash-by-vanchin",
           "updated_at": "2026-12-22"
         },
         "supports_audio": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/models",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash-by-vanchin",
           "updated_at": "2026-12-22"
         },
         "supports_tool_calling": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/models",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash-by-vanchin",
           "updated_at": "2026-12-22"
         }
       }

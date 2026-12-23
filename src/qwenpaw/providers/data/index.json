@@ -176,7 +176,7 @@
     },
     "dashscope": {
       "path": "providers/dashscope.json",
-      "sha256": "1e1330c2fdb660d950355217589e25cf6db8824b014b18b307ef2e37f78f8f7d",
+      "sha256": "9204319208625267577a8389c8506ace745cf303a8b5b26be2d0056c60c746aa",
       "api_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
       ],
@@ -453,6 +453,8 @@
             "config_overrides": [],
             "max_input_length": 1000000,
             "max_input_length_configured": false,
+            "input_token_limit": 983616,
+            "input_token_limit_source": "catalog",
             "generate_kwargs": {},
             "relay_reasoning": false,
             "thinking_enabled": true,
@@ -483,6 +485,12 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+                "updated_at": "2026-12-23",
+                "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
               },
               "max_output_length": {
                 "source": "documentation",
@@ -674,10 +682,12 @@
             "config_overrides": [],
             "max_input_length": 1000000,
             "max_input_length_configured": false,
+            "input_token_limit": 983616,
+            "input_token_limit_source": "catalog",
             "generate_kwargs": {},
             "relay_reasoning": false,
             "thinking_enabled": true,
-            "max_output_length": 65536,
+            "max_output_length": 131072,
             "max_output_length_source": "catalog",
             "billing": "paid",
             "supports_tool_calling": true,
@@ -702,6 +712,17 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-23",
+                "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-23"
               },
               "supports_image": {
                 "source": "documentation",
@@ -738,6 +759,8 @@
             "config_overrides": [],
             "max_input_length": 1000000,
             "max_input_length_configured": false,
+            "input_token_limit": 983616,
+            "input_token_limit_source": "catalog",
             "generate_kwargs": {},
             "relay_reasoning": false,
             "thinking_enabled": true,
@@ -766,6 +789,12 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-23",
+                "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
               },
               "max_output_length": {
                 "source": "documentation",
@@ -1347,32 +1376,32 @@
             "capability_provenance": {
               "max_input_length": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
                 "updated_at": "2026-12-22"
               },
               "max_output_length": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
                 "updated_at": "2026-12-22"
               },
               "supports_image": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
                 "updated_at": "2026-12-22"
               },
               "supports_video": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
                 "updated_at": "2026-12-22"
               },
               "supports_audio": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
                 "updated_at": "2026-12-22"
               },
               "supports_tool_calling": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air",
+                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
                 "updated_at": "2026-12-22"
               }
             }

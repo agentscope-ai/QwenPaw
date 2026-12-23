@@ -526,7 +526,7 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
     assert q35.supports_video is True
     assert q35.supports_tool_calling is True
     assert dashscope.resolve_model_info(f"qwen3.7-max").max_output_length == (
-        65_536
+        131_072
     )
     ds_glm54 = dashscope.resolve_model_info(f"glm-5.4")
     assert ds_glm54.supports_video is True
@@ -603,6 +603,36 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
     )
 
 
+def test_dashscope_direct_provider_references():
+    """Direct-provider fields must cite the matching deployment."""
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        (f"dashscope",),
+    )
+    models = {m.id: m for m in catalog.providers[f"dashscope"].models}
+    pages = {
+        f"antdigital/ling-3.2-air": f"ling-3-2-air-by-antdigital",
+        f"ZHIPU/GLM-5.4": f"glm-5-4-by-zhipu",
+        f"ZHIPU/GLM-5.3": f"glm-5-3-by-zhipu",
+        f"ZHIPU/GLM-5.3-Flash": f"glm-5-3-flash-by-zhipu",
+        f"ZHIPU/GLM-5.3-FlashX": f"glm-5-3-flashx-by-zhipu",
+        f"vanchin/deepseek-v4.1-flash-1214": f"deepseek-v4-1-flash-by-vanchin",
+    }
+    for model_id, page in pages.items():
+        url = f"https://help.aliyun.com/zh/model-studio/{page}"
+        for field in (
+            f"max_input_length",
+            f"max_output_length",
+            f"supports_image",
+            f"supports_video",
+            f"supports_audio",
+            f"supports_tool_calling",
+        ):
+            origin = models[model_id].capability_provenance[field]
+            assert origin[f"source"] == f"documentation"
+            assert origin[f"reference"] == url
+
+
 def _capability_snapshot(model: ModelInfo) -> tuple:
     """Capture resolved limits and modality/tool flags for diff checks."""
     return (
@@ -642,6 +672,9 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         (f"aliyun-codingplan-intl", f"kimi-k2.5"),
         (f"dashscope", f"qwen4-max"),
         (f"dashscope", f"qwen4-35b-a3b"),
+        (f"dashscope", f"qwen3.8-max"),
+        (f"dashscope", f"qwen3.7-max"),
+        (f"dashscope", f"qwen3.7-plus"),
         (f"dashscope", f"qwen3.8-flash"),
         (f"dashscope", f"qwen3.8-omni-flash"),
         (f"dashscope", f"deepseek-v4-pro"),
@@ -707,6 +740,13 @@ def test_remote_update_preserves_documented_capabilities_consistency(
     assert before[(f"aliyun-codingplan", f"qwen3.5-plus")][5] is True
     assert before[(f"aliyun-codingplan", f"kimi-k2.5")][5] is True
     assert before[(f"dashscope", f"MiniMax/MiniMax-M3")][3] is None
+    for model_id in (f"qwen3.8-max", f"qwen3.7-max", f"qwen3.7-plus"):
+        assert before[(f"dashscope", model_id)][:4] == (
+            1_000_000,
+            983_616,
+            983_616,
+            131_072,
+        )
     assert before[(f"dashscope", f"kimi-k3.1-pro")][5] is False
     for model_id in (f"kimi/kimi-k3.1-pro", f"kimi/kimi-k3.1-pro-highspeed"):
         snapshot = before[(f"dashscope", model_id)]
@@ -808,6 +848,9 @@ def test_remote_update_preserves_documented_capabilities_consistency(
             f"models": {
                 f"qwen4-max": corrupt_row_with_input,
                 f"qwen4-35b-a3b": corrupt_row_with_input,
+                f"qwen3.8-max": corrupt_row_with_input,
+                f"qwen3.7-max": corrupt_row_with_input,
+                f"qwen3.7-plus": corrupt_row_with_input,
                 f"qwen3.8-flash": corrupt_row_with_input,
                 f"qwen3.8-omni-flash": corrupt_row_with_input,
                 f"deepseek-v4-pro": {
