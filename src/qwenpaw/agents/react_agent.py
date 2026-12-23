@@ -12,9 +12,12 @@ as constructor parameters and does not build them internally.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import re
+import secrets
 import uuid
 from collections.abc import Awaitable, Callable
 from inspect import isasyncgen
@@ -29,13 +32,22 @@ from agentscope.event import (
     TextBlockEndEvent,
     TextBlockStartEvent,
 )
-from agentscope.message import HintBlock, Msg, TextBlock
+from agentscope.message import (
+    HintBlock,
+    Msg,
+    TextBlock,
+    ThinkingBlock,
+    ToolCallBlock,
+    ToolResultBlock,
+    ToolResultState,
+)
 from agentscope.model import FinishedReason
 from agentscope.state import AgentState
 from agentscope.tool import Toolkit
 
 from .context.base import ContextManager
 from .context.overflow_recovery import call_with_overflow_recovery
+from .context.scroll.serialize import is_headline_only, strip_headline
 from .context.types import DecisionCompactionResult
 from .injected_events import merge_injected_events
 from .skill_system import get_workspace_skills_dir
@@ -57,6 +69,7 @@ from ..token_usage.model_wrapper import set_conversation_context_tokens
 from ..providers.completion_reason import COMPLETION_METADATA_KEY
 from ..utils.io_utils import run_async_to_completion, run_sync_io
 from ..constant import (
+    GOAL_COMPLETED_METADATA_KEY,
     LOOP_CONTINUATION_MESSAGE_TAG,
     MEDIA_UNSUPPORTED_PLACEHOLDER,
     QWENPAW_MESSAGE_TAG_KEY,
@@ -105,6 +118,18 @@ _VIDEO_PART_REJECTION_RE = re.compile(
     r"\b(?:unknown|unexpected)\s+(?:variant|field|part|content(?: type)?)"
     r"\s*[:=]?\s*[`'\"]?(?:video_url|input_video)\b",
 )
+_NON_VIDEO_MEDIA_RE = re.compile(
+    r"\b(?:images?|image_url|input_image|audios?|input_audio|"
+    r"files?|input_file|pdf|vision|media|multimodal)\b",
+    re.IGNORECASE,
+)
+_VIDEO_ACCOUNT_REJECTION_RE = re.compile(
+    r"\bvideo\s+inputs?\s+(?:isn't|is\s+not|aren't|are\s+not)\s+"
+    r"(?:available|enabled|allowed)\b",
+    re.IGNORECASE,
+)
+_VIDEO_ACCOUNT_REJECTION_TTL_SECONDS = 300.0
+_VIDEO_ACCOUNT_SCOPE_HMAC_KEY = secrets.token_bytes(32)
 
 
 _GLOBAL_MEDIA_CAPABILITY_PATTERNS = (
@@ -319,6 +344,8 @@ class QwenPawAgent(Agent):
     # middleware says it emits them. ``_reasoning`` then merges them live
     # into the events it forwards.
     _injected_events: asyncio.Queue[Any] | None = None
+    # Reply ID, sole completion call ID and text from that model call.
+    _goal_answer: tuple[str, str, str] | None = None
 
     def __init__(
         self,
@@ -519,6 +546,24 @@ class QwenPawAgent(Agent):
         tool_call_extras = collect_transient_tool_call_extras(block_list)
 
         super()._save_to_context(block_list, usage)
+        # Capture only the model call that requested completion. The
+        # accumulated assistant message can include much earlier progress.
+        calls = [b for b in block_list if isinstance(b, ToolCallBlock)]
+        if calls:
+            self._goal_answer = None
+            if len(calls) == 1 and calls[0].name == f"update_goal":
+                text = f"\n".join(
+                    b.text for b in block_list if isinstance(b, TextBlock)
+                )
+                answer = strip_headline(text) or f""
+                # Strip only for the blank check. A second removable
+                # headline makes the candidate ambiguous.
+                if answer.strip() and strip_headline(answer) == answer:
+                    self._goal_answer = (
+                        self.state.reply_id,
+                        calls[0].id,
+                        answer,
+                    )
         if tool_call_extras:
             last_msg = self._get_last_msg()
             if last_msg is not None and last_msg.role == "assistant":
@@ -774,6 +819,59 @@ class QwenPawAgent(Agent):
         if key is None:
             return False
         return get_capability_cache().get(key, "rejects_video", False)
+
+    def _video_account_scope_fingerprint(
+        self,
+        model_key: str,
+    ) -> str | None:
+        """Return a process-only fingerprint for stable credentials."""
+        model = getattr(self, "model", None)
+        try:
+            fallback_models = getattr(model, "_models", None)
+            if isinstance(fallback_models, list) and len(fallback_models) > 1:
+                return None
+            credential = getattr(model, "credential", None)
+            api_key = getattr(credential, "api_key", None)
+            get_secret_value = getattr(api_key, "get_secret_value", None)
+            if callable(get_secret_value):
+                api_key = get_secret_value()  # pylint: disable=not-callable
+            endpoint = getattr(credential, "base_url", None)
+            organization = getattr(credential, "organization", None)
+        except Exception:
+            return None
+        if not isinstance(api_key, str) or not api_key.strip():
+            return None
+        if api_key.strip().lower() == "oauth-per-request":
+            return None
+
+        identity = "\0".join(
+            (
+                model_key,
+                type(credential).__qualname__,
+                str(endpoint or ""),
+                str(organization or ""),
+                api_key,
+            ),
+        )
+        return hmac.new(
+            _VIDEO_ACCOUNT_SCOPE_HMAC_KEY,
+            identity.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+
+    def _model_account_rejects_video(self) -> bool:
+        """Check for a short-lived rejection scoped to this account."""
+        model_key = self._get_model_key()
+        if model_key is None:
+            return False
+        fingerprint = self._video_account_scope_fingerprint(model_key)
+        if fingerprint is None:
+            return False
+        cached_fingerprint = get_capability_cache().get(
+            model_key,
+            "rejects_video_account",
+        )
+        return cached_fingerprint == fingerprint
 
     def _proactive_strip_media_blocks(self) -> int:
         """Proactively strip media blocks from memory before model call.
@@ -1283,15 +1381,13 @@ class QwenPawAgent(Agent):
         if QwenPawAgent._is_content_safety_error(exc):
             return False
         error_str = " ".join(str(exc).lower().split())
+        if QwenPawAgent._is_video_account_rejection_error(exc):
+            return True
         # Schema errors can list image/audio parts as accepted alternatives.
         if _VIDEO_PART_REJECTION_RE.search(error_str):
             return True
         # Broader rejections must retain the existing media-free fallback.
-        if re.search(
-            r"\b(?:images?|image_url|input_image|audios?|input_audio|"
-            r"files?|input_file|pdf|vision|media|multimodal)\b",
-            error_str,
-        ):
+        if _NON_VIDEO_MEDIA_RE.search(error_str):
             return False
         return bool(
             _VIDEO_COUNT_LIMIT_RE.search(error_str)
@@ -1305,9 +1401,49 @@ class QwenPawAgent(Agent):
         )
 
     @staticmethod
+    def _is_video_account_rejection_error(exc: Exception) -> bool:
+        """Identify account-level video permission rejections."""
+        if QwenPawAgent._is_content_safety_error(exc):
+            return False
+
+        body = getattr(exc, "body", None)
+        error_codes = [getattr(exc, "code", None)]
+        if isinstance(body, dict):
+            error_codes.append(body.get("code"))
+            nested_error = body.get("error")
+            if isinstance(nested_error, dict):
+                error_codes.append(nested_error.get("code"))
+        has_account_code = any(
+            isinstance(code, str) and code.lower() == "video_not_available"
+            for code in error_codes
+        )
+        message = str(exc)
+        if not has_account_code and not _VIDEO_ACCOUNT_REJECTION_RE.search(
+            message,
+        ):
+            return False
+
+        if not QwenPawAgent._is_explicit_media_capability_error(exc):
+            return True
+        if QwenPawAgent._is_global_media_capability_error(exc):
+            return False
+
+        # A video restriction can accompany a broader rejection. Check
+        # other media in the rejection itself, not in a separate suggestion
+        # such as "Send images instead."
+        return not any(
+            pattern.search(sentence)
+            for sentence in re.split(r"[.!?;\n]", message)
+            if _NON_VIDEO_MEDIA_RE.search(sentence)
+            for pattern in _EXPLICIT_UNSUPPORTED_MEDIA_PATTERNS
+        )
+
+    @staticmethod
     def _is_video_capability_error(exc: Exception) -> bool:
         """Allow learning only for rejected video types or zero budgets."""
-        if not QwenPawAgent._is_video_fallback_error(exc):
+        account_rejection = QwenPawAgent._is_video_account_rejection_error(exc)
+        video_fallback = QwenPawAgent._is_video_fallback_error(exc)
+        if account_rejection or not video_fallback:
             return False
         limit = _VIDEO_COUNT_LIMIT_RE.search(str(exc).lower())
         return limit is None or int(limit.group(1)) == 0
@@ -1754,6 +1890,49 @@ class QwenPawAgent(Agent):
         async for evt in super()._execute_tool_call(tool_call, kept_rules):
             yield evt
 
+    def _recover_goal_answer(
+        self,
+        final: Msg,
+        stored: Msg | None,
+    ) -> Msg | None:
+        """Reuse delivered text only after a confirmed goal and index line."""
+        # OpenAI Chat Completions and DashScope adapters report explicit
+        # finish reasons. Never infer a normal stop from missing metadata.
+        if (
+            not self._goal_answer
+            or stored is None
+            or stored.id != self.state.reply_id
+            or (self._model_completion or {}).get(f"finish_reason") != f"stop"
+        ):
+            return None
+        reply_id, call_id, answer = self._goal_answer
+        if reply_id != stored.id or final.id != reply_id:
+            return None
+        if not all(
+            isinstance(b, (ThinkingBlock, TextBlock)) for b in final.content
+        ):
+            return None
+        if not is_headline_only(final.get_text_content(separator=f"") or f""):
+            return None
+        result = next(
+            (
+                b
+                for b in reversed(stored.content)
+                if not isinstance(b, (ThinkingBlock, TextBlock))
+            ),
+            None,
+        )
+        if (
+            not isinstance(result, ToolResultBlock)
+            or result.id != call_id
+            or result.name != f"update_goal"
+            or result.state != ToolResultState.SUCCESS
+            or result.metadata.get(GOAL_COMPLETED_METADATA_KEY) is not True
+        ):
+            return None
+        # reply() needs the text. Streaming clients already received it.
+        return final.model_copy(update={f"content": [TextBlock(text=answer)]})
+
     # pylint: disable=too-many-branches,too-many-statements
     async def _reasoning(
         self,
@@ -1810,8 +1989,8 @@ class QwenPawAgent(Agent):
         should_strip_audio = (
             not should_strip_media and self._model_rejects_audio()
         )
-        should_strip_video = (
-            not should_strip_media and self._model_rejects_video()
+        should_strip_video = not should_strip_media and (
+            self._model_rejects_video() or self._model_account_rejects_video()
         )
         if should_strip_media:
             if self._uses_request_time_media_normalization():
@@ -2063,6 +2242,24 @@ class QwenPawAgent(Agent):
                 if (
                     model_key
                     and video_fallback_retry
+                    and self._is_video_account_rejection_error(e)
+                ):
+                    account_fingerprint = (
+                        self._video_account_scope_fingerprint(
+                            model_key,
+                        )
+                    )
+                    if account_fingerprint:
+                        get_capability_cache().learn(
+                            model_key,
+                            "rejects_video_account",
+                            account_fingerprint,
+                            ttl_seconds=(_VIDEO_ACCOUNT_REJECTION_TTL_SECONDS),
+                            log=False,
+                        )
+                elif (
+                    model_key
+                    and video_fallback_retry
                     and self._is_video_capability_error(e)
                 ):
                     get_capability_cache().learn(
@@ -2121,6 +2318,7 @@ class QwenPawAgent(Agent):
 
         # Model produced text (wants to stop).
         if stop_result.action == StopAction.INTERRUPT_AND_CONTINUE:
+            self._goal_answer = None
             logger.info(
                 "Stop handler BLOCKED exit: %s",
                 stop_result.reason,
@@ -2155,10 +2353,17 @@ class QwenPawAgent(Agent):
         if stored_msg is not None and stored_msg.id == self.state.reply_id:
             self._attach_model_completion(stored_msg)
         if not has_answer_content(outgoing_msg.content):
-            raise RuntimeError(
-                f"The model returned an empty answer. "
-                f"Please retry or switch models.",
+            recovered = (
+                self._recover_goal_answer(outgoing_msg, stored_msg)
+                if stop_result.final_message is None
+                else None
             )
+            if recovered is None:
+                raise RuntimeError(
+                    f"The model returned an empty answer. "
+                    f"Please retry or switch models.",
+                )
+            outgoing_msg = recovered
         self._attach_fallback_notices(outgoing_msg, fallback_sink)
         self._attach_media_omission_notice(outgoing_msg)
         yield outgoing_msg
@@ -2475,6 +2680,7 @@ class QwenPawAgent(Agent):
 
     async def _reply(self, **kwargs: Any) -> Any:
         """Drain history writes off the event loop at stream boundaries."""
+        self._goal_answer = None
         # One user turn: the omission count accumulates across every
         # reasoning iteration this turn runs, including the ones a tool call
         # starts.
@@ -2518,6 +2724,7 @@ class QwenPawAgent(Agent):
                         await self._flush_context_save()
             finally:
                 self._defer_context_save = False
+                self._goal_answer = None
 
     def _register_tool_call_hooks(self) -> None:
         """Register per-tool default timeouts on the ToolCoordinator."""

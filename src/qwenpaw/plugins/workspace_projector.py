@@ -136,6 +136,46 @@ class WorkspaceProjector:
         intent.bindings[key] = token
         return True
 
+    def bind_workspace_token(
+        self,
+        kind: str,
+        name: str,
+        plugin_id: str,
+        workspace: Any,
+        *,
+        token: Any,
+    ) -> bool:
+        """Record a live workspace binding for an active intent."""
+        intent = self._find(kind, name, plugin_id)
+        if (
+            intent is None
+            or not intent.active
+            or not self.start_allowed(kind, name, plugin_id, workspace)
+        ):
+            return False
+        self._remember(intent, workspace, token)
+        return True
+
+    def clear_workspace_binding(
+        self,
+        kind: str,
+        name: str,
+        plugin_id: str,
+        workspace: Any,
+        *,
+        expected: Any = None,
+    ) -> bool:
+        """Remove a workspace binding after its owned channel stops."""
+        intent = self._find(kind, name, plugin_id)
+        if intent is None or not self._has_binding(intent, workspace):
+            return False
+        key = _workspace_key(workspace)
+        if expected is not None and intent.bindings[key] is not expected:
+            return False
+        intent.bindings.pop(key, None)
+        intent.workspaces.pop(key, None)
+        return True
+
     def intend(
         self,
         kind: str,

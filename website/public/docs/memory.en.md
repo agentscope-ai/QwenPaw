@@ -535,9 +535,12 @@ Normal Markdown additions and edits are indexed incrementally. Rebuild only afte
 POST /api/agents/{agentId}/memory/reindex?scope=all
 POST /api/agents/{agentId}/memory/reindex?scope=bm25
 POST /api/agents/{agentId}/memory/reindex?scope=embedding
+POST /api/agents/{agentId}/memory/reindex?scope=tag
 ```
 
-`bm25` rebuilds only the keyword index, `embedding` rebuilds only vectors, and the default `all` rebuilds BM25 first and Embedding second. The `embedding` and `all` scopes require an enabled Embedding configuration and return HTTP `409` otherwise; use `bm25` when no vector model is configured. A rebuild uses the already-ingested chunks from `memory/` and `digest/`; it does not reparse or delete source memory and does not rebuild the Wikilink graph. CPU and memory use may rise, and only one rebuild can run per Agent.
+`bm25` rebuilds only the keyword index, `embedding` rebuilds only vectors, `tag` rebuilds only the tag index, and the default `all` rebuilds the BM25, embedding, and tag indexes. The `embedding` and `all` scopes require an enabled Embedding configuration and return HTTP `409` otherwise; use `bm25` or `tag` when no vector model is configured. A rebuild uses the already-ingested chunks from `memory/` and `digest/`; it does not reparse or delete source memory and does not rebuild the Wikilink graph. CPU and memory use may rise, and only one rebuild or undo can run at a time per Agent. If the server detects an active maintenance operation when it checks a new rebuild or undo request, it returns HTTP `409` with `{"detail": {"code": "memory_reindex_conflict", "message": "Memory index maintenance is already running"}}`. In the current pinned ReMe `0.4.2.0`, a large local tag rebuild can block the event loop until the maintenance slot has already been released, so two sequential tag rebuilds may both succeed; this will be addressed by a future ReMe dependency upgrade.
+
+If the tag index becomes unavailable, the Console explains why the pane is empty and offers **Rebuild index**, which runs a tag-only rebuild without requiring an embedding model. A successful rebuild refreshes the tag list.
 
 After an Embedding change, vector search remains unavailable until an `embedding` or `all` rebuild succeeds; BM25 remains available. To abandon a pending vector-space change before rebuilding, use the Console undo action or call:
 

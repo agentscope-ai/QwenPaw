@@ -5,6 +5,7 @@ from copy import deepcopy
 
 from .messages import Attachment, ContentBlock, Message
 from .errors import SDKError
+from .storage import _restore_preview_url
 
 _PREVIEWS = "_sdk_attachment_previews"
 
@@ -366,7 +367,7 @@ def _from_block(block, previews=None, block_metadata=None, path="0"):
                 url,
                 source.media_type,
                 block.name or "",
-                (previews or {}).get(path, ""),
+                _restore_preview_url(url, (previews or {}).get(path, "")),
             ),
             **common,
         )

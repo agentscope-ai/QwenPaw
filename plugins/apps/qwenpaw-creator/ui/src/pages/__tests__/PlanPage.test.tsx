@@ -179,7 +179,10 @@ describe("PlanPage Timeline/Element frontend", () => {
       seedProject(project);
       installMockFetch(pollRoutes());
       renderPage("/project/p1/plan?element=edit-opening");
-      expect(await screen.findByTitle("100% 完成的成片")).toBeInTheDocument();
+      // The literal percent survives in at least one title (thumb + header
+      // may both carry the name, so assert presence rather than uniqueness).
+      const titled = await screen.findAllByTitle("100% 完成的成片");
+      expect(titled.length).toBeGreaterThan(0);
     },
   );
 

@@ -13,7 +13,6 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -30,14 +29,12 @@ from ..constant import (
     DOCS_ENABLED,
     LOG_LEVEL_ENV,
     PROJECT_NAME,
-    SECRET_DIR,
     WORKING_DIR,
 )
 from ..envs import load_envs_into_environ
 from ..providers.provider_manager import ProviderManager
 from ..process_ownership import backend_instance
 from ..remote_access.run_state import RelayRuns
-from ..remote_access.runtime import PlatformRuntimeConnection
 from ..shutdown import WORKSPACE_SHUTDOWN_SECONDS
 from ..utils.daily_telemetry import start_daily_telemetry
 from ..utils.io_utils import run_sync_io
@@ -48,13 +45,17 @@ from ..utils.logging import (
 )
 from ..utils.startup_display import AgentStartupDisplay
 from ..utils.system_info import summarize_python_environment
+from .base_path import (
+    BasePathMiddleware,
+    ConsoleIndexResponse,
+    initialize_server_base_path,
+)
 from .auth import (
     AuthMiddleware,
     RuntimeBoundaryMiddleware,
     TrustedProxySchemeMiddleware,
     auto_register_from_env,
     check_proxy_config_sanity,
-    platform_runtime_headers,
 )
 from .exception_handlers import register_exception_handlers
 from .response_compression import ResponseCompressionMiddleware
@@ -77,6 +78,7 @@ from .routers.tool_calls import router as tool_calls_router
 from .routers.voice import voice_router
 from .routers.remote_access import (
     callback_router as platform_callback_router,
+    create_local_platform_connection,
     runtime_router as platform_runtime_router,
 )
 from .routers.console_frontend import create_console_frontend_router
@@ -102,6 +104,7 @@ mimetypes.add_type("image/svg+xml", ".svg")
 # Load persisted env vars into os.environ at module import time
 # so they are available before the lifespan starts.
 load_envs_into_environ()
+_BASE_PATH = initialize_server_base_path()
 
 
 async def _shutdown_plugins(app: FastAPI) -> list[str]:
@@ -321,6 +324,24 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     auto_register_from_env()
     check_proxy_config_sanity()
 
+    # A background task can only run while this process owns its asyncio
+    # task. Anything still marked ``running`` was orphaned by a restart and
+    # would otherwise poll as running forever.
+    try:
+        from .task_store import reconcile_running
+
+        reconciled = await reconcile_running()
+        if reconciled:
+            logger.warning(
+                "Marked %d orphaned background task(s) as failed",
+                reconciled,
+            )
+    except Exception:
+        logger.warning(
+            "Background task reconciliation failed",
+            exc_info=True,
+        )
+
     try:
         from ..utils.telemetry import (
             collect_and_upload_telemetry,
@@ -498,6 +519,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     app.state.plugin_loader = None
     app.state.plugin_registry = None
     app.state.pawapp_scan_pending = True
+    app.state.frontend_plugins_pending = True
     app.state.channel_management = None
     app.state.channel_qrcode_sessions = None
 
@@ -620,6 +642,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 plugin_loader.registry,
                 host_port=server_port(app),
                 trusted_proxy=is_trusted_proxy,
+                base_path=_BASE_PATH,
             )
             plugin_loader.registry.channel_ingress_service = (
                 app.state.channel_ingress
@@ -737,6 +760,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
 
             logger.debug("Activating loaded plugins...")
             await plugin_loader.activate_all_loaded()
+            app.state.frontend_plugins_pending = False
             from ..plugins._providers import restore_selected_providers
 
             restore_selected_providers(plugin_loader.registry)
@@ -829,6 +853,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 # Observe failure even when no request is waiting for it.
                 startup_plugins_ready.exception()
             app.state.pawapp_scan_pending = False
+            app.state.frontend_plugins_pending = False
             if not app.state.market_ready.is_set():
                 app.state.market_startup_failed = True
                 app.state.market_ready.set()
@@ -838,6 +863,16 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     community_service = CommunityConnectionService()
     app.state.community_connection_service = community_service
     community_task = asyncio.create_task(community_service.poll_loop())
+    # Background-task completion notices: wake idle callers (see
+    # task_notification_delivery). One process-wide loop is enough while
+    # the server runs a single uvicorn worker.
+    from .task_notification_delivery import run_sweep as run_task_sweep
+    from .task_store import run_purge_loop
+
+    notification_task = asyncio.create_task(
+        run_task_sweep(workspace_registry),
+    )
+    retention_task = asyncio.create_task(run_purge_loop())
     _bg_task = asyncio.create_task(_background_startup())
     daily_telemetry = start_daily_telemetry()
     api_address = read_last_api()
@@ -845,12 +880,10 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     app.state.platform_connection = None
     if api_address is not None:
         host, port = api_address
-        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
-        base_url = str(httpx.URL(scheme="http", host=host, port=port))
-        app.state.platform_connection = PlatformRuntimeConnection(
-            SECRET_DIR,
-            lambda: (base_url, platform_runtime_headers()),
-            runs=app.state.relay_runs,
+        app.state.platform_connection = create_local_platform_connection(
+            host,
+            port,
+            app.state.relay_runs,
         )
         await app.state.platform_connection.start()
 
@@ -879,6 +912,12 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
             )
         await stop("daily telemetry", daily_telemetry.close)
         await stop("community polling", cancel_task, community_task)
+        await stop(
+            "task notification sweep",
+            cancel_task,
+            notification_task,
+        )
+        await stop("task retention", cancel_task, retention_task)
         await stop("community connection", community_service.close)
 
         if not _bg_task.done():
@@ -1015,7 +1054,11 @@ _INDEX_NO_CACHE_HEADERS = {
 @app.get("/")
 def read_root():
     if _CONSOLE_INDEX and _CONSOLE_INDEX.exists():
-        return FileResponse(_CONSOLE_INDEX, headers=_INDEX_NO_CACHE_HEADERS)
+        return ConsoleIndexResponse(
+            _CONSOLE_INDEX,
+            base_path=_BASE_PATH,
+            headers=_INDEX_NO_CACHE_HEADERS,
+        )
     return {
         "message": (
             f"{PROJECT_NAME} web console is not available. "
@@ -1116,8 +1159,9 @@ if os.path.isdir(_CONSOLE_STATIC_DIR):
 
     def _serve_console_index():
         if _CONSOLE_INDEX and _CONSOLE_INDEX.exists():
-            return FileResponse(
+            return ConsoleIndexResponse(
                 _CONSOLE_INDEX,
+                base_path=_BASE_PATH,
                 headers=_INDEX_NO_CACHE_HEADERS,
             )
 
@@ -1145,6 +1189,8 @@ if os.path.isdir(_CONSOLE_STATIC_DIR):
         name="qwenpaw_console_spa_catchall",
     )
     def _console_spa(full_path: str):
+        if full_path == "index.html":
+            return _serve_console_index()
         # Prevent catching common system/special paths
         if full_path in ("docs", "redoc", "openapi.json"):
             raise HTTPException(status_code=404, detail="Not Found")
@@ -1164,3 +1210,6 @@ if os.path.isdir(_CONSOLE_STATIC_DIR):
                 return FileResponse(static_file, stat_result=file_stat)
 
         return _serve_console_index()
+
+
+app.add_middleware(BasePathMiddleware, base_path=_BASE_PATH)

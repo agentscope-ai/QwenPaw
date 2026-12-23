@@ -3,6 +3,8 @@
 
 # pylint: disable=protected-access
 
+import errno
+import json
 import sqlite3
 import subprocess
 import sys
@@ -15,6 +17,65 @@ import pytest
 from qwenpaw.backup._ops.create_helpers import add_agent_workspaces
 from qwenpaw.backup._ops import sqlite_snapshot
 from qwenpaw.backup._utils.constants import PREFIX_WORKSPACES
+
+
+def test_plain_file_staging_write_failure_aborts_worker(tmp_path):
+    source = tmp_path / "notes.txt"
+    source.write_bytes(b"readable workspace data")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    # A directory at the output path fails on Windows and POSIX alike.
+    (staging / "0").mkdir()
+
+    with pytest.raises(RuntimeError, match="SQLite snapshot failed"):
+        sqlite_snapshot.stage_workspace_files([source], staging)
+
+
+def test_missing_plain_source_is_skipped_while_readable_file_is_staged(
+    tmp_path,
+):
+    missing = tmp_path / "missing.txt"
+    source = tmp_path / "notes.txt"
+    content = b"workspace data longer than the SQLite header"
+    source.write_bytes(content)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+
+    snapshots, sidecars = sqlite_snapshot.stage_workspace_files(
+        [missing, source],
+        staging,
+    )
+
+    assert snapshots == {str(source): str(staging / "1")}
+    assert (staging / "1").read_bytes() == content
+    assert sidecars == set()
+
+
+def test_plain_file_partial_copy_failure_aborts_staging(tmp_path, monkeypatch):
+    source = tmp_path / "notes.txt"
+    source.write_bytes(b"workspace data longer than the SQLite header")
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    manifest = staging / "manifest.json"
+    manifest.write_text(json.dumps([str(source)]), encoding="utf-8")
+
+    def fail_during_copy(handle, copy):
+        copy.write(handle.read(1))
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(
+        sqlite_snapshot.shutil,
+        "copyfileobj",
+        fail_during_copy,
+    )
+
+    with pytest.raises(OSError) as exc_info:
+        sqlite_snapshot._stage(manifest)
+
+    assert exc_info.value.errno == errno.ENOSPC
+    assert (staging / "0").read_bytes() == source.read_bytes()[:17]
+    # The worker must not replace its input with a successful result manifest.
+    assert json.loads(manifest.read_text(encoding="utf-8")) == [str(source)]
 
 
 def test_live_wal_snapshot_restores_committed_data(tmp_path):

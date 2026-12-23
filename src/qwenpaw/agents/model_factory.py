@@ -95,7 +95,11 @@ from ..utils.media_paths import (
     media_basename,
     file_url_to_path as _file_url_to_path,
     local_media_path as _local_media_path,
+    path_to_file_url,
+    strip_windows_verbatim_prefix,
+    windows_io_path,
 )
+from ..utils.outbound_media import resolve_history_media
 
 # Only SDK single-request consumers opt into construction-time ownership.
 # Normal agent construction retains its existing provider lifecycle.
@@ -186,6 +190,7 @@ def _read_local_media(
     max_bytes: int = MAX_INLINE_MEDIA_BYTES,
 ) -> _LocalMediaRead:
     """Inspect and, when allowed, encode a local file synchronously."""
+    path = windows_io_path(path)
     try:
         size = os.path.getsize(path)
         if not os.path.isfile(path):
@@ -1398,7 +1403,9 @@ def _media_source_key(block: dict) -> str | None:
     if not url:
         return None
     raw = _file_url_to_path(url)
-    if os.path.isabs(raw):
+    # A slash-rooted file URI stays local even when Windows requires a
+    # drive for isabs() (Python 3.13+).
+    if os.path.isabs(raw) or url.startswith(f"file:///"):
         return os.path.normpath(raw)
     return url
 
@@ -1828,12 +1835,12 @@ def _reasoning_by_assistant_segment(
 
 def _local_path_to_file_url(path: str) -> str:
     """Build an unescaped file URL compatible with upstream formatters."""
-    normalized_path = path.replace("\\", "/")
+    normalized_path = strip_windows_verbatim_prefix(path).replace("\\", "/")
     return f"file://{normalized_path}"
 
 
-# pylint: disable=too-many-branches
-def _fixup_media_list(items: list) -> None:
+# pylint: disable-next=too-many-branches,too-many-statements
+def _fixup_media_list(items: list, *, prepare_media: bool = False) -> None:
     """Normalize media blocks in a list in-place.
 
     - Normalizes local source URLs while preserving typed ``file://`` URIs.
@@ -1853,62 +1860,52 @@ def _fixup_media_list(items: list) -> None:
             else getattr(block, "type", None)
         )
 
-        if btype in _MEDIA_BLOCK_TYPES:
-            # Dict block (1.x format)
-            if isinstance(block, dict):
-                source = block.get("source")
-                if not (
-                    isinstance(source, dict)
-                    and source.get("type") == "url"
-                    and isinstance(source.get("url"), str)
-                ):
-                    continue
-                if source["url"].startswith("file://"):
-                    source["url"] = _file_url_to_path(source["url"])
-                url = source["url"]
+        if btype in _MEDIA_BLOCK_TYPES or btype == f"data":
+            if btype != f"data" and not isinstance(block, dict):
+                continue
+            source = _media_source_value(block, f"source")
+            url = _media_source_value(source, f"url")
+            if isinstance(source, dict) and not isinstance(url, str):
+                continue
+            if _media_source_value(source, f"type") != f"url" or not url:
+                continue
+            url = str(url)
+            if url.startswith(f"file://"):
+                local = _file_url_to_path(url)
+            elif btype == f"data" or url.startswith(
+                (f"http://", f"https://", f"data:"),
+            ):
+                continue
             else:
-                continue  # Pydantic media blocks handled by 2.0 formatter
-
-            if not url.startswith(
-                ("http://", "https://", "data:"),
-            ) and not os.path.exists(url):
+                local = url
+            path = resolve_history_media(local)
+            if not os.path.exists(path) or os.path.isdir(path):
                 logger.warning(
-                    "Media file no longer exists, "
-                    "replacing with placeholder: %s",
-                    url,
+                    f"Media file no longer exists, "
+                    f"replacing with placeholder: {local}",
                 )
+                kind = btype
+                if btype == f"data":
+                    mime = _media_source_value(source, f"media_type", f"")
+                    kind = (mime or f"media").split(f"/")[0]
                 items[i] = TextBlock(
-                    type="text",
-                    text=(
-                        f"[{btype.title()} unavailable"
-                        f" — file deleted from disk]"
-                    ),
+                    text=f"[{kind.title()} unavailable "
+                    f"— file deleted from disk]",
                 )
-        elif btype == "data":
-            # 2.0 DataBlock — decode percent-encoded file:// URLs and
-            # check if local file still exists. Keep the file scheme so
-            # formatters do not mistake the local path for a remote URL.
-            source = getattr(block, "source", None)
-            url_str = str(getattr(source, "url", "")) if source else ""
-            if url_str.startswith("file://"):
-                local_path = _file_url_to_path(url_str)
-                if not os.path.exists(local_path):
-                    mt = getattr(source, "media_type", "") or ""
-                    media_name = mt.split("/")[0] or "media"
-                    logger.warning(
-                        "Media file no longer exists, "
-                        "replacing with placeholder: %s",
-                        local_path,
-                    )
-                    items[i] = TextBlock(
-                        type="text",
-                        text=(
-                            f"[{media_name.title()} unavailable"
-                            f" — file deleted from disk]"
-                        ),
-                    )
-                elif source is not None:
-                    source.url = _local_path_to_file_url(local_path)
+                continue
+
+            # The media reader decodes its input once. Other attachments go
+            # straight to SDK formatters, which expect unescaped local paths.
+            if prepare_media and _media_kind(block):
+                value = path_to_file_url(path)
+            elif isinstance(source, dict):
+                value = strip_windows_verbatim_prefix(path)
+            else:
+                value = _local_path_to_file_url(path)
+            if isinstance(source, dict):
+                source[f"url"] = value
+            else:
+                source.url = value
         elif btype == "file":
             if isinstance(block, dict):
                 source = block.get("source") or {}
@@ -1951,7 +1948,7 @@ def _fixup_media_list(items: list) -> None:
                 else getattr(block, "output", None)
             )
             if isinstance(output, list):
-                _fixup_media_list(output)
+                _fixup_media_list(output, prepare_media=prepare_media)
 
 
 _EXACT_REASONING_REPLAY_PROVIDER_IDS = frozenset({"deepseek"})
@@ -2301,10 +2298,9 @@ def _create_file_block_support_formatter(
                             bid = _battr(block, "id", "")
                             extra_contents[bid].append(ec)
 
-            # Convert file:// URLs to paths for all media blocks,
-            # and replace deleted local files with text placeholders.
+            # Resolve legacy snapshots off-loop before media preparation.
             fixup_tasks = [
-                run_sync_io(_fixup_media_list, msg.content)
+                run_sync_io(_fixup_media_list, msg.content, prepare_media=True)
                 for msg in normalized_msgs
                 if isinstance(msg.content, list)
             ]

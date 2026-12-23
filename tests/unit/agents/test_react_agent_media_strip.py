@@ -70,6 +70,10 @@ _VIDEO_SCHEMA_ERROR = (
 _VIDEO_ZERO_LIMIT = (
     "At most 0 video(s) may be provided in one prompt. (parameter=video)"
 )
+_VIDEO_ACCOUNT_REJECTION = (
+    "Video input isn't available on this account yet. It opens up as your "
+    "account builds history. Send text or images instead."
+)
 
 
 def _agent_with_context(context: list) -> QwenPawAgent:
@@ -756,10 +760,28 @@ async def test_payload_rejection_without_safe_retry_raises(
     assert _dump_context(agent.state.context) == original_dump
 
 
-def _error(status: int, message: str) -> httpx.Response:
+def _error(
+    status: int,
+    message: str,
+    code: str | None = None,
+) -> httpx.Response:
+    error = {"message": message, "type": "invalid_request_error"}
+    if code is not None:
+        error["code"] = code
+    return httpx.Response(status, json={"error": error})
+
+
+def _video_account_rejection() -> httpx.Response:
     return httpx.Response(
-        status,
-        json={"error": {"message": message, "type": "invalid_request_error"}},
+        403,
+        json={
+            "error": {
+                "message": _VIDEO_ACCOUNT_REJECTION,
+                "type": "permission_error",
+                "param": None,
+                "code": "video_not_available",
+            },
+        },
     )
 
 
@@ -818,6 +840,11 @@ async def video_session(monkeypatch, tmp_path):
         model="test-video",
         model_key="test:video",
         formatter=OpenAIChatFormatter(),
+        credential=SimpleNamespace(
+            api_key="test-account-key",
+            base_url="https://provider.test/v1",
+            organization="test-org",
+        ),
     )
     agent.formatter = model_factory._install_model_formatter(agent.model)
     agent.state.context = [
@@ -1044,7 +1071,9 @@ async def test_generic_400_with_historical_tool_video_recovers_each_turn(
         else:
             assert "Video loaded: history.mp4" in tool_results["view_video"]
         assert "attachment.zip" in tool_results["send_file_to_user"]
-        assert "File sent successfully." in tool_results["send_file_to_user"]
+        assert (
+            f"File prepared for delivery." in tool_results["send_file_to_user"]
+        )
     for key in ("rejects_video", "rejects_audio", "rejects_media"):
         assert not session.cache.get("test:video", key, False)
     assert not agent.formatter._qwenpaw_force_strip_media
@@ -1177,7 +1206,10 @@ async def test_generic_400_media_free_retry_is_attempted_only_once(
 
 @pytest.mark.parametrize(
     ("status", "message"),
-    [(422, _VIDEO_SCHEMA_ERROR), (400, _VIDEO_ZERO_LIMIT)],
+    [
+        (422, _VIDEO_SCHEMA_ERROR),
+        (400, _VIDEO_ZERO_LIMIT),
+    ],
     ids=["deepseek-schema", "zero-video-budget"],
 )
 async def test_video_rejection_recovers_and_next_turn_skips_video(
@@ -1200,19 +1232,144 @@ async def test_video_rejection_recovers_and_next_turn_skips_video(
     assert [msg.model_dump() for msg in agent.state.context] == before
 
 
-@pytest.mark.parametrize("other_type", ["image", "audio"])
+@pytest.mark.parametrize(
+    "rejection",
+    [
+        _video_account_rejection(),
+        _error(403, _VIDEO_ACCOUNT_REJECTION),
+        _error(403, "Video input is not available. Send images instead."),
+        _error(
+            403,
+            "This model does not support video. Send images instead.",
+            "video_not_available",
+        ),
+    ],
+    ids=["account-code", "account-text", "image-alternative", "video-only"],
+)
+async def test_video_account_rejection_recovers_and_next_turn_skips_video(
+    video_session,
+    caplog,
+    rejection,
+):
+    session = video_session
+    agent = session.agent
+    before = [msg.model_dump() for msg in agent.state.context]
+    session.errors.append(rejection)
+
+    first = [event async for event in agent._reasoning()]
+    second = [event async for event in agent._reasoning()]
+
+    assert [events[-1].content[0].text for events in (first, second)] == [
+        "done",
+        "done",
+    ]
+    _assert_recovery(session, [2, 0, 0], learned=False)
+    account_fingerprint = agent._video_account_scope_fingerprint(
+        "test:video",
+    )
+    assert account_fingerprint is not None
+    cached_fingerprint = session.cache.get(
+        "test:video",
+        "rejects_video_account",
+    )
+    assert cached_fingerprint == account_fingerprint
+    assert "test-account-key" not in caplog.text
+    assert [msg.model_dump() for msg in agent.state.context] == before
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("api_key", "different-account-key"),
+        ("base_url", "https://other-provider.test/v1"),
+        ("organization", "other-org"),
+    ],
+)
+async def test_video_account_rejection_cache_isolated_by_credentials(
+    video_session,
+    field,
+    value,
+):
+    session = video_session
+    agent = session.agent
+    session.errors.append(_video_account_rejection())
+
+    _ = [event async for event in agent._reasoning()]
+    setattr(agent.model.credential, field, value)
+    _ = [event async for event in agent._reasoning()]
+
+    video_counts = [
+        model_factory._count_wire_video_blocks(request)
+        for request in session.requests
+    ]
+    assert video_counts == [2, 0, 2]
+
+
+async def test_video_account_rejection_skips_cache_for_dynamic_credentials(
+    video_session,
+):
+    session = video_session
+    agent = session.agent
+    agent.model.credential.api_key = "oauth-per-request"
+    session.errors.append(_video_account_rejection())
+
+    _ = [event async for event in agent._reasoning()]
+    _ = [event async for event in agent._reasoning()]
+
+    video_counts = [
+        model_factory._count_wire_video_blocks(request)
+        for request in session.requests
+    ]
+    assert video_counts == [2, 0, 2]
+
+
+async def test_video_account_rejection_cache_expires(
+    video_session,
+    monkeypatch,
+):
+    session = video_session
+    now = [100.0]
+    monkeypatch.setattr(
+        model_capability_cache.time,
+        "monotonic",
+        lambda: now[0],
+    )
+    session.errors.append(_video_account_rejection())
+
+    _ = [event async for event in session.agent._reasoning()]
+    now[0] += 300
+    _ = [event async for event in session.agent._reasoning()]
+
+    video_counts = [
+        model_factory._count_wire_video_blocks(request)
+        for request in session.requests
+    ]
+    assert video_counts == [2, 0, 2]
+
+
+@pytest.mark.parametrize("code", [None, "video_not_available"])
+@pytest.mark.parametrize(
+    ("message", "learn_global"),
+    [
+        ("This model does not support video or image input", False),
+        ("This model does not support video or audio input", False),
+        (
+            "Video input is not available. "
+            "This model does not support image or video input.",
+            False,
+        ),
+        ("Video input is not available. This model is text-only.", True),
+    ],
+)
 async def test_mixed_media_rejection_uses_media_free_retry(
     video_session,
-    other_type,
+    message,
+    learn_global,
+    code,
 ):
     session = video_session
     before = _dump_context(session.agent.state.context)
-    session.errors.append(
-        _error(
-            400,
-            f"This model does not support video or {other_type} input",
-        ),
-    )
+    session.errors.append(_error(400, message, code))
     events = [event async for event in session.agent._reasoning()]
 
     assert events[-1].content[0].text == "done"
@@ -1221,13 +1378,14 @@ async def test_mixed_media_rejection_uses_media_free_retry(
         for request in session.requests
     ] == [["image_url", "input_audio", "video_url", "video_url"], []]
     assert _dump_context(session.agent.state.context) == before
+    assert session.cache.get("test:video", "rejects_video_account") is None
     assert {
         key: session.cache.get("test:video", key, False)
         for key in ("rejects_video", "rejects_audio", "rejects_media")
     } == {
         "rejects_video": False,
         "rejects_audio": False,
-        "rejects_media": False,
+        "rejects_media": learn_global,
     }
     assert {
         kind: getattr(
@@ -1345,6 +1503,7 @@ async def test_video_cache_expires_and_is_scoped_to_model(
         ("unknown variant `input_video`", True, True),
         ("This model does not support video input", True, True),
         ("video input is not supported", True, True),
+        (_VIDEO_ACCOUNT_REJECTION, True, False),
         ("At most 2 videos may be provided in one prompt", True, False),
         ("unknown variant `input_audio`, expected `video_url`", False, False),
         ("unknown variant `image_url`", False, False),
@@ -1362,6 +1521,40 @@ def test_video_classifier_distinguishes_capability_from_request_limits(
         "retry": QwenPawAgent._is_video_fallback_error(error),
         "learn": QwenPawAgent._is_video_capability_error(error),
     } == {"retry": retry, "learn": learn}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Send text or images instead.",
+        "Video input is not available. This model does not support video.",
+    ],
+)
+def test_video_classifier_uses_structured_account_rejection_code(message):
+    error = SimpleNamespace(
+        code="video_not_available",
+        body={
+            "message": message,
+            "type": "permission_error",
+            "param": None,
+            "code": "video_not_available",
+        },
+    )
+
+    assert QwenPawAgent._is_video_fallback_error(error) is True
+    assert QwenPawAgent._is_video_account_rejection_error(error) is True
+    assert QwenPawAgent._is_video_capability_error(error) is False
+
+
+def test_account_video_cache_skips_models_with_fallbacks():
+    agent = _reasoning_agent()
+    agent.model = SimpleNamespace(
+        model_key="test:video",
+        credential=SimpleNamespace(api_key="test-account-key"),
+        _models=[object(), object()],
+    )
+
+    assert agent._video_account_scope_fingerprint("test:video") is None
 
 
 # ---------------------------------------------------------------------------
