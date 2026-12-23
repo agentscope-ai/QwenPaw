@@ -42,6 +42,7 @@ from ...utils.shell_normalization import (
     normalize_posix_line_continuations,
     shell_execution_path,
 )
+from .shell_context import get_shell_context_env
 
 _logger = logging.getLogger(__name__)
 
@@ -1121,6 +1122,12 @@ async def _execute_in_sandbox(
             "PATH",
         )
         sandbox_env[path_key] = env[path_key]
+    # Carry per-turn context into the sandbox too. Policy-provided env_vars
+    # (including env_blacklist masks) keep precedence over context values.
+    sandbox_env_keys = {key.upper() for key in sandbox_env}
+    for key, value in get_shell_context_env().items():
+        if key.upper() not in sandbox_env_keys:
+            sandbox_env[key] = value
 
     ctx = get_call_context()
     # Under ToolCallContext the coordinator owns kill via cancellable_wait /
@@ -1435,6 +1442,17 @@ def resolve_shell_command_timeout(timeout: float = 60.0) -> float:
     return timeout
 
 
+def _build_subprocess_env() -> dict[str, str]:
+    """Build the environment passed to shell subprocesses."""
+    # Ensure the venv Python is on PATH for subprocesses.  User-level bins
+    # (``~/.local/bin`` etc.) are added first so that daemon subprocesses can
+    # locate user-installed CLIs — see ``_ensure_user_bins_on_path``.
+    env = _ensure_user_bins_on_path(os.environ.copy())
+    env["PATH"] = shell_execution_path(env.get("PATH"))
+    env.update(get_shell_context_env())
+    return env
+
+
 # TODO: Add dedicated support for long-running processes through a managed
 #  session model. Keep processes under framework ownership, return a session ID
 #  while they are running, capture stdout and stderr in bounded head-and-tail
@@ -1551,11 +1569,7 @@ async def execute_shell_command(
     else:
         working_dir = get_tool_base_dir()
 
-    # Ensure the venv Python is on PATH for subprocesses.  User-level bins
-    # (``~/.local/bin`` etc.) are added first so that daemon subprocesses can
-    # locate user-installed CLIs — see ``_ensure_user_bins_on_path``.
-    env = _ensure_user_bins_on_path(os.environ.copy())
-    env["PATH"] = shell_execution_path(env.get("PATH"))
+    env = _build_subprocess_env()
 
     if sandbox_config is not None and not isinstance(
         sandbox_config,
