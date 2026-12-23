@@ -179,7 +179,7 @@ class PlatformRelayClient:
         path: str,
         access_token: str,
         body: Mapping[str, Any] | None = None,
-    ) -> Mapping[str, Any]:
+    ) -> Mapping[str, Any] | list[Any]:
         """Call a trusted user-level endpoint from the Console backend."""
         result = await self._request_raw(
             method,
@@ -188,6 +188,8 @@ class PlatformRelayClient:
             headers={"Authorization": f"Bearer {access_token}"},
         )
         data = result.get("data")
+        if path == "/api/v1/qwenpaw-relay/nodes" and isinstance(data, list):
+            return data
         if data is None:
             return {}
         if not isinstance(data, Mapping):

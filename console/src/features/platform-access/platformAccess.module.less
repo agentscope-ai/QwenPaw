@@ -109,6 +109,82 @@
 }
 .accountActions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 8px;
+}
+.bindings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+.revokeConfirm {
+  width: min(320px, calc(100vw - 64px));
+  overflow-wrap: anywhere;
+}
+.bindingHeader,
+.nodeList li,
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.toggle {
+  flex: 1;
+  min-height: var(--app-control-md);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--app-text-secondary);
+  font: inherit;
+  text-align: start;
+  &:enabled {
+    cursor: pointer;
+  }
+  strong {
+    margin-inline-start: auto;
+    color: var(--app-text);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+}
+.nodeList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: min(32vh, 240px);
+  overflow-y: auto;
+  li {
+    justify-content: space-between;
+    border-top: 1px solid var(--app-border);
+    padding-block: 10px;
+  }
+  li > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  strong {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+  li > span {
+    flex-shrink: 0;
+  }
+  li > span,
+  div > span {
+    font-size: 12px;
+    color: var(--app-text-secondary);
+  }
+  button {
+    flex-shrink: 0;
+    padding-inline: 4px;
+  }
+}
+.bindings button {
+  min-height: var(--app-hit-target);
 }

@@ -207,6 +207,13 @@ async def test_oauth_binding_retry_refresh_and_local_logout(
     proof_origin,
 ):
     node_id = "89d70541-db48-4bbb-9a18-9e1976832276"
+    old_id = "fba5a649-b8c7-46a8-ad7e-94991dc0e816"
+    old_node = {
+        "id": old_id,
+        "name": "Office",
+        "created_at": "2026-01-02T03:04:05",
+    }
+    nodes = [{**old_node, "public_key_thumbprint": "private"}]
 
     class Platform:
         base_url = platform_url
@@ -226,8 +233,43 @@ async def test_oauth_binding_retry_refresh_and_local_logout(
 
         async def create_oauth_enrollment(self, **_kwargs):
             if self.fail:
-                raise RelayPlatformError("quota", "Quota", status_code=409)
+                assert (
+                    await service.status()
+                ).status == "authorization_pending"
+                raise RelayPlatformError(
+                    "ASP.BIZ.QWENPAW_RELAY_NODE_QUOTA_EXCEEDED",
+                    "Quota",
+                    status_code=409,
+                )
             return EnrollmentToken("enrollment", 60, 1, "enrollment-nonce")
+
+        async def account_request(self, method, path, token, body):
+            def respond(request):
+                assert request.headers["Authorization"] == "Bearer new-access"
+                if request.url.path == "/api/v1/qwenpaw-relay/quota":
+                    data = {
+                        "used": len(nodes),
+                        "limit": 1,
+                        "can_bind": not nodes,
+                    }
+                elif request.url.path == "/api/v1/qwenpaw-relay/nodes":
+                    data = nodes
+                else:
+                    assert request.method == "DELETE"
+                    assert request.url.path == (
+                        f"/api/v1/qwenpaw-relay/nodes/{old_id}"
+                    )
+                    nodes.clear()
+                    data = None
+                return httpx.Response(200, json={"data": data})
+
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(respond),
+            ) as http:
+                return await PlatformRelayClient(
+                    self.base_url,
+                    client=http,
+                ).account_request(method, path, token, body)
 
         async def register_node(self, **kwargs):
             def register_response(request):
@@ -305,16 +347,43 @@ async def test_oauth_binding_retry_refresh_and_local_logout(
             state_value="wrong",
             code="code",
         )
-    with pytest.raises(RelayPlatformError):
-        await service.complete_oauth(
-            nonce=nonce,
-            state_value=query["state"][0],
-            code="code",
+    app = FastAPI()
+    app.state.platform_connection = connection
+    app.include_router(platform_router, prefix="/api")
+    app.include_router(remote_access.callback_router)
+    api = "/api/remote-access/platform"
+    path = api + "/nodes"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://127.0.0.1",
+    ) as client:
+        old = f"{path}/{old_id}"
+        assert (await client.get(path)).status_code == 409
+        assert (await client.delete(old)).status_code == 409
+        callback = await client.get(
+            f"/callback/{nonce}",
+            params={"state": query["state"][0], "code": "code"},
         )
-    assert (await service.status()).logged_in
-    assert (await service.status()).node_id is None
-    Platform.fail = False
-    assert (await service.bind()).node_id == node_id
+        assert "Node limit reached" in callback.text
+        assert (await service.status()).logged_in
+        assert (await service.status()).status == "not_connected"
+        assert (await service.status()).node_id is None
+        assert (await client.get(path)).json() == {
+            "quota": {"used": 1, "limit": 1, "can_bind": False},
+            "nodes": [old_node],
+        }
+        denied = await client.delete(
+            old,
+            headers={"Origin": "https://other.test"},
+        )
+        assert denied.status_code == 403
+        assert (await client.delete(path + "/invalid")).status_code == 422
+        assert nodes
+        assert (await client.delete(old)).status_code == 204
+        assert (await client.get(path)).json()["quota"]["can_bind"]
+        Platform.fail = False
+        assert (await service.bind()).node_id == node_id
+        assert (await client.delete(f"{path}/{node_id}")).status_code == 409
     assert store.load().session.access_token == "new-access"
     raw = store.path.read_text()
     assert "new-access" not in raw and "new-refresh" not in raw
@@ -345,10 +414,6 @@ async def test_oauth_binding_retry_refresh_and_local_logout(
     store.path.write_text("{", encoding="utf-8")
     await connection.start()
     assert store.path.exists()
-    app = FastAPI()
-    app.state.platform_connection = connection
-    app.include_router(platform_router, prefix="/api")
-    api = "/api/remote-access/platform"
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://127.0.0.1",

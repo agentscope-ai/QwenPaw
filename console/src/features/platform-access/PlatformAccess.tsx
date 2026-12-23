@@ -18,6 +18,7 @@ import {
   type MobileLogin,
   type MobileLoginStatus,
 } from "./api";
+import { BoundNodes } from "./BoundNodes";
 import { usePlatformAccess } from "./store";
 import styles from "./platformAccess.module.less";
 import { isPlatformWebApp } from "../platform-web/client";
@@ -233,12 +234,22 @@ function PlatformAccessDialog() {
       }
     });
 
+  const bindings = panel &&
+    connection?.logged_in &&
+    connection.status !== "authorization_pending" && (
+      <BoundNodes
+        key={`${connection.account_id}/${connection.node_id}`}
+        currentId={connection.node_id}
+        busy={busy}
+        action={action}
+      />
+    );
   const complete = status?.status === "exchanged";
   return (
     <SharedModal
       open={panel !== null}
       onCancel={() => open(null)}
-      className={panel === "mobile" ? styles.mobileModal : undefined}
+      className={styles.mobileModal}
       footer={null}
       title={t(
         panel === "account"
@@ -248,20 +259,27 @@ function PlatformAccessDialog() {
       width={400}
     >
       <div className={styles.content}>
-        {panel === "mobile" && (
-          <Tooltip
-            title={t("platformAccess.mobileHelp")}
-            placement="bottom"
-            trigger={["hover", "focus", "click"]}
-          >
-            <Button
-              type="text"
-              className={styles.helpButton}
-              icon={<CircleHelp size={18} aria-hidden />}
-              aria-label={t("platformAccess.qrDetails")}
-            />
-          </Tooltip>
-        )}
+        <Tooltip
+          title={
+            <>
+              {panel === "mobile" && <p>{t("platformAccess.mobileHelp")}</p>}
+              {t("platformAccess.quotaHelp")}
+            </>
+          }
+          placement="bottom"
+          trigger={["hover", "focus", "click"]}
+        >
+          <Button
+            type="text"
+            className={styles.helpButton}
+            icon={<CircleHelp size={18} aria-hidden />}
+            aria-label={t(
+              panel === "mobile"
+                ? "platformAccess.qrDetails"
+                : "platformAccess.boundNodes",
+            )}
+          />
+        </Tooltip>
         {error && <Alert type="error" message={error} />}
         {recoveryRequired && (
           <Alert type="warning" message={t("platformAccess.bindingExpired")} />
@@ -313,6 +331,7 @@ function PlatformAccessDialog() {
                 </strong>
               </div>
             )}
+            {bindings}
             {recoveryRequired ? null : !connection?.logged_in ? (
               <Button type="primary" loading={busy} onClick={login} block>
                 {t(
@@ -325,16 +344,7 @@ function PlatformAccessDialog() {
               <Button type="primary" onClick={() => open("mobile")} block>
                 {t("platformAccess.addToPhone")}
               </Button>
-            ) : (
-              <Button
-                type="primary"
-                loading={busy}
-                onClick={() => action(platformAccessApi.bind)}
-                block
-              >
-                {t("platformAccess.retryBind")}
-              </Button>
-            )}
+            ) : null}
             {(canDisconnect || connection?.logged_in) && (
               <div className={styles.accountActions}>
                 {connection?.logged_in && (
@@ -360,7 +370,7 @@ function PlatformAccessDialog() {
                     }
                   >
                     <Button type="text" danger loading={busy}>
-                      {t("platformAccess.disconnect")}
+                      {t("platformAccess.disconnectThis")}
                     </Button>
                   </Popconfirm>
                 )}
@@ -462,6 +472,7 @@ function PlatformAccessDialog() {
             )}
           </>
         )}
+        {panel === "mobile" && ready && bindings}
       </div>
     </SharedModal>
   );
