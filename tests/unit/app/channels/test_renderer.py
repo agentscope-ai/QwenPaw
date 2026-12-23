@@ -517,15 +517,22 @@ def streaming_channel():
         ):
             self.delta_calls.append((stream_type, accumulated_text))
 
-    ch = SpyChannel()
-    # Disable flush throttle so logic-path runs instantly in tests
-    ch._STREAM_DELTA_MIN_INTERVAL_S = 999.0
-    return ch
+    return SpyChannel()
 
 
 class TestStreamingChunkSplitting:
     @pytest.mark.asyncio
-    async def test_single_segment_accumulates(self, streaming_channel):
+    async def test_single_segment_accumulates(
+        self,
+        streaming_channel,
+        monkeypatch,
+    ):
+        # Only subsequent previews depend on elapsed time.
+        monkeypatch.setattr(
+            "qwenpaw.app.channels.base.time",
+            SimpleNamespace(monotonic=lambda: 0.0),
+        )
+        streaming_channel._STREAM_DELTA_MIN_INTERVAL_S = 1.0
         req = SimpleNamespace(
             user_id="u",
             session_id="console:u",
@@ -535,22 +542,18 @@ class TestStreamingChunkSplitting:
         msg_id_to_stream_type = {"m1": "message"}
         buffers = {"message": ""}
 
-        await streaming_channel._on_stream_content_delta(
-            req,
-            "u",
-            SimpleNamespace(delta=True, msg_id="m1", index=0, text="hello"),
-            send_meta,
-            msg_id_to_stream_type,
-            buffers,
-        )
-        await streaming_channel._on_stream_content_delta(
-            req,
-            "u",
-            SimpleNamespace(delta=True, msg_id="m1", index=0, text=" world"),
-            send_meta,
-            msg_id_to_stream_type,
-            buffers,
-        )
+        for text in ("hello", " world"):
+            await streaming_channel._on_stream_content_delta(
+                req,
+                "u",
+                SimpleNamespace(delta=True, msg_id="m1", index=0, text=text),
+                send_meta,
+                msg_id_to_stream_type,
+                buffers,
+            )
+            await asyncio.gather(*streaming_channel._stream_flush_tasks)
+
+        assert streaming_channel.delta_calls == [("message", "hello")]
         # No split yet — single segment
         assert streaming_channel.end_calls == []
         assert buffers["message"] == "hello world"

@@ -35,6 +35,7 @@ from qwenpaw.channel_protocol.models import (
     OutboundResult,
     SendParams,
 )
+from qwenpaw.channel_protocol.targets import encode_reply_target
 from qwenpaw.config.config import (
     AgentProfileConfig,
     AgentProfileRef,
@@ -990,13 +991,15 @@ async def test_failed_tool_cleanup_releases_each_send_now_route_once(
         for call in rpc.await_args_list
         if call.args[0] == "channel.response.finish"
     ] == (["/sendnow B", "/sendnow C"] if has_discard else [])
-    assert [call.args[0] for call in send.await_args_list] == [
-        "/sendnow B",
-        "/sendnow C",
-    ]
-    for call in send.await_args_list:
+    expected_target = encode_reply_target(user_id="alice", session_id="room")
+    for call, handle in zip(
+        send.await_args_list,
+        ["/sendnow B", "/sendnow C"],
+        strict=True,
+    ):
         target, parts, metadata = call.args
-        assert target == metadata["response_handle"]
+        assert target == expected_target
+        assert metadata["response_handle"] == handle
         assert parts[0].text == failure
 
 

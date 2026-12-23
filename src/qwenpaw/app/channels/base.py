@@ -1511,8 +1511,8 @@ class BaseChannel(ABC):
         )
 
         # --- Non-blocking flush with in-flight guard ---
-        flush_meta = self._get_stream_flush_meta(send_meta, stream_type)
-        now = time.monotonic()
+        flushes = send_meta.setdefault("_stream_flush", {})
+        flush_meta = flushes.setdefault(stream_type, {})
 
         # Guard 1: previous flush still in-flight
         task = flush_meta.get("task")
@@ -1533,13 +1533,14 @@ class BaseChannel(ABC):
         if send_meta.get(f"_reply_unknown"):
             return True
 
-        # Guard 2: minimum interval not elapsed
-        if self._STREAM_DELTA_MIN_INTERVAL_S > 0:
-            if (
-                now - flush_meta.get("last_ts", 0.0)
-                < self._STREAM_DELTA_MIN_INTERVAL_S
-            ):
-                return True
+        # Only throttle a stream that has already sent a preview.
+        now = time.monotonic()
+        last_ts = flush_meta.get("last_ts")
+        if (
+            last_ts is not None
+            and now - last_ts < self._STREAM_DELTA_MIN_INTERVAL_S
+        ):
+            return True
 
         # Fire-and-forget flush
         flush_meta["last_ts"] = now
@@ -2743,22 +2744,6 @@ class BaseChannel(ABC):
                 task = state.get("task")
                 if task is None or task.done():
                     flushes.pop(kind, None)
-
-    def _get_stream_flush_meta(
-        self,
-        send_meta: Dict[str, Any],
-        stream_type: str,
-    ) -> Dict[str, Any]:
-        """Return per-stream_type flush state dict from *send_meta*."""
-        key = "_stream_flush"
-        if key not in send_meta:
-            send_meta[key] = {}
-        if stream_type not in send_meta[key]:
-            send_meta[key][stream_type] = {
-                "task": None,
-                "last_ts": 0.0,
-            }
-        return send_meta[key][stream_type]
 
     async def _safe_streaming_delta(
         self,
