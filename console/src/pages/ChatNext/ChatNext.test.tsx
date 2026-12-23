@@ -3163,6 +3163,22 @@ it("discovers a backend run during admission and resumes its display after an ac
   }
 });
 
+it("hides context management while typing in an empty conversation", async () => {
+  const { factory } = setup([]);
+  const view = await renderWithComposer(
+    <ChatNext target={{ kind: "chat", session }} createRuntime={factory} />,
+  );
+  try {
+    expect(view.container.querySelector("[data-usage-compact]")).toBeNull();
+    fireEvent.change(view.container.querySelector("textarea")!, {
+      target: { value: "draft" },
+    });
+    expect(view.container.querySelector("[data-usage-compact]")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
 function openUsagePanel() {
   const trigger = screen.getByTitle(
     i18n.t("chat.turnUsagePopover.manageContext"),

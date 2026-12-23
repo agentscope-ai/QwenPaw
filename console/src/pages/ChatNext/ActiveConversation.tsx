@@ -1324,55 +1324,59 @@ export default function ActiveConversation({
                   )}
                   <ConversationSettings
                     usage={
-                      <ConversationUsage
-                        compact
-                        maxInputLength={maxInputLength}
-                        snapshot={snapshot?.usage}
-                        disabled={
-                          settingsBusy ||
-                          state.submitting ||
-                          busy ||
-                          unresolved ||
-                          run?.observation !== "idle"
-                        }
-                        onCommand={
-                          agent?.backend === "qwenpaw" && state.session
-                            ? (command) => {
-                                if (conversationActivity.isFrozen()) return;
-                                setCommandError("");
-                                void (async () => {
-                                  try {
-                                    const preparation =
-                                      prepareSubmission(command);
-                                    const result = await activation.submitInput(
-                                      command,
-                                      [],
-                                      true,
-                                      { ...preparation, requireIdle: true },
-                                    );
-                                    preparation.settle(
-                                      result.outcome,
-                                      result.steered,
-                                    );
-                                    if (result.outcome === "rejected")
-                                      setCommandError(
-                                        t(
-                                          "chat.contextCommandRejected",
-                                          "上下文管理命令未发送，请确认会话空闲后重试。",
-                                        ),
+                      snapshot &&
+                      snapshot.records.length > 0 && (
+                        <ConversationUsage
+                          compact
+                          maxInputLength={maxInputLength}
+                          snapshot={snapshot?.usage}
+                          disabled={
+                            settingsBusy ||
+                            state.submitting ||
+                            busy ||
+                            unresolved ||
+                            run?.observation !== "idle"
+                          }
+                          onCommand={
+                            agent?.backend === "qwenpaw" && state.session
+                              ? (command) => {
+                                  if (conversationActivity.isFrozen()) return;
+                                  setCommandError("");
+                                  void (async () => {
+                                    try {
+                                      const preparation =
+                                        prepareSubmission(command);
+                                      const result =
+                                        await activation.submitInput(
+                                          command,
+                                          [],
+                                          true,
+                                          { ...preparation, requireIdle: true },
+                                        );
+                                      preparation.settle(
+                                        result.outcome,
+                                        result.steered,
                                       );
-                                  } catch (cause) {
-                                    setCommandError(
-                                      cause instanceof Error
-                                        ? cause.message
-                                        : String(cause),
-                                    );
-                                  }
-                                })();
-                              }
-                            : undefined
-                        }
-                      />
+                                      if (result.outcome === "rejected")
+                                        setCommandError(
+                                          t(
+                                            "chat.contextCommandRejected",
+                                            "上下文管理命令未发送，请确认会话空闲后重试。",
+                                          ),
+                                        );
+                                    } catch (cause) {
+                                      setCommandError(
+                                        cause instanceof Error
+                                          ? cause.message
+                                          : String(cause),
+                                      );
+                                    }
+                                  })();
+                                }
+                              : undefined
+                          }
+                        />
+                      )
                     }
                     advisor={
                       loop.snapshot.selectedId === "advisor" ||
