@@ -116,6 +116,8 @@
     "signOut": "Đăng xuất khỏi Platform",
     "localIdentity": "Tài khoản cục bộ",
     "addToPhone": "Thêm vào điện thoại",
+    "reopenHosted": "Mở lại QwenPaw này từ Platform để lấy mã QR đăng nhập trên điện thoại.",
+    "recheck": "Kiểm tra lại phiên Platform",
     "notSignedIn": "Chưa đăng nhập",
     "connection": "Nút cục bộ",
     "online": "Trực tuyến",

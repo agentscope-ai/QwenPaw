@@ -116,6 +116,8 @@
     "signOut": "Platform からログアウト",
     "localIdentity": "ローカルアカウント",
     "addToPhone": "スマートフォンに追加",
+    "reopenHosted": "スマートフォン用のログイン QR コードを取得するには、Platform からこの QwenPaw を開き直してください。",
+    "recheck": "Platform セッションを再確認",
     "notSignedIn": "未ログイン",
     "connection": "ローカルノード",
     "online": "オンライン",

@@ -265,6 +265,7 @@ async def test_oauth_binding_retry_refresh_and_local_logout(
                     ]
                 else:
                     assert request.method == "DELETE"
+                    assert store.mutation_lock.locked()
                     assert request.url.path == (
                         f"/api/v1/qwenpaw-relay/nodes/{old_id}"
                     )
@@ -639,6 +640,10 @@ async def test_existing_node_requires_explicit_disconnect(
         assert "Disconnect this device" in callback.text
         assert status["status"] == "recovery_required"
         assert node_id not in callback.text
+        assert (
+            await client.delete(f"{api}/nodes/{node_id}")
+        ).status_code == 409
+        platform.account_request.assert_not_awaited()
         assert platform.register_node.await_count == 1
         retry_bind = await client.post(api + "/bind")
         assert retry_bind.status_code == 409

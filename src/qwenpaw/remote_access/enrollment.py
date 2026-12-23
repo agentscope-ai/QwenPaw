@@ -10,6 +10,7 @@ import secrets
 import time
 import uuid
 import base64
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -315,17 +316,23 @@ class RelayEnrollmentService:
     async def account_request(self, method: str, path: str, body=None):
         """Call a fixed account endpoint using the protected user login."""
         session = await self.active_session()
-        state = await asyncio.to_thread(self.store.load)
-        if state is None:
-            raise ValueError("Sign in to Platform first")
-        client = self._client_factory(state.platform_url)
+        nodes = "/api/v1/qwenpaw-relay/nodes/"
+        revoking = method == "DELETE" and path.startswith(nodes)
         try:
-            return await client.account_request(
-                method,
-                path,
-                session.access_token,
-                body,
-            )
+            # Serialize the ownership check and DELETE with enrollment.
+            async with self._lock if revoking else nullcontext():
+                state = await asyncio.to_thread(self.store.load)
+                if state is None or state.session != session:
+                    raise ValueError("Platform login changed; retry")
+                if revoking:
+                    self._require_other_node(state, path.removeprefix(nodes))
+                client = self._client_factory(state.platform_url)
+                return await client.account_request(
+                    method,
+                    path,
+                    session.access_token,
+                    body,
+                )
         except RelayPlatformError as exc:
             if exc.status_code == 401:
                 # An expired or canceled QR authorization also returns 401.
@@ -353,6 +360,12 @@ class RelayEnrollmentService:
                             status_code=410,
                         ) from exc
             raise
+
+    def _require_other_node(self, state: RelayNodeState, node_id: str) -> None:
+        node = state.registered_node or self._pending_registration(state)
+        current_id = node.node_id if node else state.recovery_node_id
+        if node_id == current_id:
+            raise ValueError("Use Disconnect to remove this device")
 
     async def revoke_binding(self, state: RelayNodeState | None) -> bool:
         """Revoke a detached binding using only its captured credentials."""

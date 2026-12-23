@@ -116,6 +116,8 @@
     "signOut": "Sair da Platform",
     "localIdentity": "Conta local",
     "addToPhone": "Adicionar ao celular",
+    "reopenHosted": "Reabra este QwenPaw pela Platform para obter um código QR de login no celular.",
+    "recheck": "Verificar novamente a sessão da Platform",
     "notSignedIn": "Sessão não iniciada",
     "connection": "Nó local",
     "online": "Online",

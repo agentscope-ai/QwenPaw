@@ -116,6 +116,8 @@
     "signOut": "Выйти из Platform",
     "localIdentity": "Локальный аккаунт",
     "addToPhone": "Добавить на телефон",
+    "reopenHosted": "Снова откройте этот QwenPaw через Platform, чтобы получить QR-код для входа с телефона.",
+    "recheck": "Повторно проверить сеанс Platform",
     "notSignedIn": "Вход не выполнен",
     "connection": "Локальный узел",
     "online": "В сети",

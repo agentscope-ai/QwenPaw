@@ -116,6 +116,8 @@
     "signOut": "Keluar dari Platform",
     "localIdentity": "Akun lokal",
     "addToPhone": "Tambahkan ke ponsel",
+    "reopenHosted": "Buka kembali QwenPaw ini dari Platform untuk mendapatkan kode QR masuk di ponsel.",
+    "recheck": "Periksa kembali sesi Platform",
     "notSignedIn": "Belum masuk",
     "connection": "Node lokal",
     "online": "Online",
