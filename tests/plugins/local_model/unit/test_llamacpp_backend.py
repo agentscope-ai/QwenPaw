@@ -775,18 +775,20 @@ async def test_list_devices_raises_when_not_installed(
 
 
 @pytest.mark.parametrize(
-    ("cuda_version", "expected"),
+    ("arch", "cuda_version", "expected_target"),
     [
-        ("12.3", None),
-        ("12.4", "12.4"),
-        ("12.8", "12.4"),
-        ("13.0", "13.1"),
+        ("x64", "12.3", "win-cpu-x64"),
+        ("x64", "12.4", "win-cuda-12.4-x64"),
+        ("x64", "12.8", "win-cuda-12.4-x64"),
+        ("x64", "13.0", "win-cuda-13.1-x64"),
+        ("arm64", "12.8", "win-cpu-arm64"),
     ],
 )
-def test_init_maps_supported_windows_cuda_versions(
+def test_selects_supported_windows_runtime(
     monkeypatch: pytest.MonkeyPatch,
+    arch: str,
     cuda_version: str,
-    expected: str | None,
+    expected_target: str,
 ) -> None:
     monkeypatch.setattr(
         downloader_module.system_info,
@@ -796,22 +798,18 @@ def test_init_maps_supported_windows_cuda_versions(
     monkeypatch.setattr(
         downloader_module.system_info,
         "get_architecture",
-        lambda: "x64",
+        lambda: arch,
     )
     monkeypatch.setattr(
         downloader_module.system_info,
         "get_cuda_version",
         lambda: cuda_version,
     )
-    monkeypatch.setattr(
-        downloader_module.system_info,
-        "get_macos_version",
-        lambda: None,
-    )
 
     downloader = LlamaCppBackend()
 
-    assert downloader.cuda_version == expected
+    filename = downloader._build_filename("b0")
+    assert filename == f"llama-b0-bin-{expected_target}.zip"
 
 
 def _patch_httpx_client(

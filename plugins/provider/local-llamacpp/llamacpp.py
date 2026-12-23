@@ -872,7 +872,7 @@ class LlamaCppBackend(BinaryDownloads):
         return "cpu"
 
     def _resolve_cuda_version(self) -> Optional[str]:
-        if self.os_name != "windows":
+        if self.os_name != "windows" or self.arch != "x64":
             return None
 
         cuda_version = system_info.get_cuda_version()
