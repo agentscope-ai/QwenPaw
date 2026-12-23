@@ -188,7 +188,10 @@ class PlatformRelayClient:
             headers={"Authorization": f"Bearer {access_token}"},
         )
         data = result.get("data")
-        if path == "/api/v1/qwenpaw-relay/nodes" and isinstance(data, list):
+        if isinstance(data, list) and path in {
+            "/api/v1/qwenpaw-relay/nodes",
+            "/api/v1/qwenpaw-web/targets",
+        }:
             return data
         if data is None:
             return {}

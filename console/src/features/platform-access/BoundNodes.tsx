@@ -1,11 +1,28 @@
 import { useState } from "react";
 import { useRequest } from "ahooks";
-import { Alert, Button, Popconfirm } from "antd";
-import { ChevronDown, ChevronUp, CircleAlert, RefreshCw } from "lucide-react";
+import { Alert, Button, Tooltip } from "antd";
+import { ChevronDown, CircleAlert, Monitor, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAppMessage } from "../../hooks/useAppMessage";
 import { platformAccessApi } from "./api";
 import styles from "./platformAccess.module.less";
+
+function Presence({ online, pending }: { online?: boolean; pending: boolean }) {
+  const { t } = useTranslation();
+  const label =
+    online === undefined
+      ? pending
+        ? "common.loading"
+        : "platformAccess.unknownStatus"
+      : online
+      ? "platformAccess.online"
+      : "platformAccess.offline";
+  return (
+    <span className={styles.presence} data-online={online}>
+      {t(label)}
+    </span>
+  );
+}
 
 export function BoundNodes({
   currentId,
@@ -17,7 +34,7 @@ export function BoundNodes({
   action: (operation: () => Promise<unknown>) => Promise<void>;
 }) {
   const { t, i18n } = useTranslation();
-  const { message } = useAppMessage();
+  const { message, modal } = useAppMessage();
   const [expanded, setExpanded] = useState(false);
   const { data, loading, error, refresh } = useRequest(
     platformAccessApi.nodes,
@@ -26,7 +43,15 @@ export function BoundNodes({
     },
   );
   const full = !currentId && data?.quota.can_bind === false;
-  const visible = expanded || full;
+  const visible = (!currentId || expanded) && !!data?.nodes.length;
+  const presence = useRequest(platformAccessApi.nodeStatus, {
+    ready: visible,
+    refreshDeps: [data],
+    pollingInterval: visible ? 30000 : 0,
+    pollingWhenHidden: false,
+    onError: () => {}, // Presence is optional for managing a binding.
+  });
+
   const disconnect = (id: string) =>
     action(async () => {
       try {
@@ -48,117 +73,141 @@ export function BoundNodes({
       }
     });
 
+  const title = (
+    <>
+      {t("platformAccess.boundNodes")}
+      {data && (
+        <span className={styles.count}>
+          {data.quota.used} / {data.quota.limit}
+        </span>
+      )}
+    </>
+  );
+
   return (
     <>
-      {error ? (
-        <Alert
-          type="warning"
-          message={t("platformAccess.nodesUnavailable")}
-          action={
-            <Button type="text" loading={loading} onClick={refresh}>
-              {t("common.retry")}
-            </Button>
-          }
-        />
-      ) : data ? (
-        <section className={styles.bindings}>
-          {full && (
-            <Alert
-              type="warning"
-              showIcon
-              icon={<CircleAlert size={16} />}
-              message={t("platformAccess.quotaReached")}
-              description={t("platformAccess.freeSlot")}
-            />
-          )}
-          <div className={styles.bindingHeader}>
+      <section className={styles.bindings} aria-busy={loading}>
+        <div className={styles.bindingHeader}>
+          {currentId && data?.nodes.length ? (
             <button
               type="button"
               className={styles.toggle}
               onClick={() => setExpanded(!expanded)}
-              disabled={full || !data.nodes.length}
-              aria-expanded={visible}
+              aria-expanded={expanded}
             >
-              {t("platformAccess.boundNodes")}
-              <strong>
-                {data.quota.used} / {data.quota.limit}
-              </strong>
-              {!full &&
-                data.nodes.length > 0 &&
-                (expanded ? (
-                  <ChevronUp size={16} />
-                ) : (
-                  <ChevronDown size={16} />
-                ))}
+              {title}
+              <ChevronDown size={16} aria-hidden />
             </button>
+          ) : (
+            <h3>{title}</h3>
+          )}
+          <Tooltip title={t("common.refresh")} trigger={["hover", "focus"]}>
             <Button
+              className={styles.refresh}
               type="text"
               aria-label={t("common.refresh")}
-              icon={<RefreshCw size={15} />}
+              icon={<RefreshCw size={16} />}
               loading={loading}
               disabled={busy}
               onClick={refresh}
             />
-          </div>
-          {visible && data.nodes.length > 0 && (
-            <ul className={styles.nodeList}>
-              {data.nodes.map((node) => {
-                const shortId = node.id.slice(-8);
-                return (
-                  <li key={node.id}>
-                    <div>
+          </Tooltip>
+        </div>
+        {error && (
+          <Alert
+            type="warning"
+            message={t("platformAccess.nodesUnavailable")}
+          />
+        )}
+        {!data && loading && (
+          <span className={styles.hint} role="status">
+            {t("common.loading")}
+          </span>
+        )}
+        {visible && (
+          <ul className={styles.nodeList}>
+            {data.nodes.map((node) => {
+              const shortId = node.id.slice(-8);
+              const date = new Date(node.created_at);
+              return (
+                <li key={node.id}>
+                  <Monitor
+                    size={20}
+                    strokeWidth={1.75}
+                    aria-hidden
+                    className={styles.monitor}
+                  />
+                  <div className={styles.nodeDetails}>
+                    <div className={styles.nodeTitle}>
                       <strong title={node.name}>{node.name}</strong>
-                      <span>
-                        {new Date(node.created_at).toLocaleString(
-                          i18n.language,
-                        )}{" "}
-                        · {shortId}
-                      </span>
+                      <Presence
+                        online={
+                          presence.error ? undefined : presence.data?.[node.id]
+                        }
+                        pending={presence.loading}
+                      />
                     </div>
-                    {node.id === currentId ? (
-                      <span>{t("platformAccess.thisDevice")}</span>
-                    ) : (
-                      <Popconfirm
-                        classNames={{ root: styles.revokeConfirm }}
-                        placement="topRight"
-                        title={t("platformAccess.revokeConfirm", {
-                          name: node.name,
-                          id: shortId,
-                        })}
-                        icon={null}
-                        okText={t("platformAccess.disconnect")}
-                        okButtonProps={{ danger: true }}
-                        cancelText={t("common.cancel")}
-                        onConfirm={() => disconnect(node.id)}
+                    <div className={styles.nodeMeta}>
+                      <time
+                        dateTime={node.created_at}
+                        title={date.toLocaleString(i18n.language)}
                       >
-                        <Button
-                          type="link"
-                          danger
-                          disabled={busy || loading}
-                          aria-label={`${t("platformAccess.disconnect")} ${
-                            node.name
-                          } · ${shortId}`}
-                        >
-                          {t("platformAccess.disconnect")}
-                        </Button>
-                      </Popconfirm>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-      ) : (
-        <span className={styles.hint} role="status">
-          {t("common.loading")}
-        </span>
-      )}
-      {!currentId && (
+                        {t("platformAccess.boundAt", {
+                          date: date.toLocaleDateString(i18n.language),
+                        })}
+                      </time>
+                      <code>ID {shortId}</code>
+                    </div>
+                  </div>
+                  {node.id === currentId ? (
+                    <span className={styles.current}>
+                      {t("platformAccess.thisDevice")}
+                    </span>
+                  ) : (
+                    <Button
+                      className={styles.revoke}
+                      disabled={busy || loading || !!error}
+                      aria-label={`${t("platformAccess.disconnect")} ${
+                        node.name
+                      } · ${shortId}`}
+                      onClick={() =>
+                        modal.confirm({
+                          className: styles.revokeConfirm,
+                          centered: true,
+                          icon: null,
+                          title: t("platformAccess.revokeConfirm", {
+                            name: node.name,
+                            id: shortId,
+                          }),
+                          content: t("platformAccess.revokeImpact"),
+                          okText: t("platformAccess.disconnect"),
+                          okButtonProps: { danger: true },
+                          autoFocusButton: "cancel",
+                          cancelText: t("common.cancel"),
+                          onOk: () => disconnect(node.id),
+                        })
+                      }
+                    >
+                      {t("platformAccess.disconnect")}
+                    </Button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {full && !error && (
+          <p className={styles.limit} role="status">
+            <CircleAlert size={16} aria-hidden />
+            {t("platformAccess.freeSlot")}
+          </p>
+        )}
+      </section>
+      {!currentId && !full && (data || error) && (
         <Button
           type="primary"
           loading={busy}
-          disabled={loading || (!error && full)}
+          disabled={loading}
           onClick={retry}
           block
         >

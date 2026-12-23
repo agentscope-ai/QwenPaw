@@ -227,6 +227,31 @@ async def list_nodes(request: Request, response: Response) -> NodeBindings:
         raise _error(exc) from exc
 
 
+@router.get("/nodes/status")
+async def node_status(request: Request, response: Response) -> dict[str, bool]:
+    """Read live Relay presence separately from persistent bindings."""
+    _same_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    account = (await _service(request)).account
+    try:
+        targets = await account.account_request(
+            "GET",
+            "/api/v1/qwenpaw-web/targets",
+        )
+    except (ValueError, RelayPlatformError) as exc:
+        raise _error(exc) from exc
+    if not isinstance(targets, list):
+        raise HTTPException(status_code=502, detail="Invalid Platform targets")
+    return {
+        target["id"]: target["online"]
+        for target in targets
+        if isinstance(target, dict)
+        and target.get("kind") == "bound"
+        and isinstance(target.get("id"), str)
+        and isinstance(target.get("online"), bool)
+    }
+
+
 @router.delete("/nodes/{node_id}", status_code=204)
 async def revoke_node(node_id: UUID, request: Request) -> Response:
     """Revoke another node using the signed-in Platform account."""

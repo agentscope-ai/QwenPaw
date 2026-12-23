@@ -254,6 +254,13 @@ async def test_oauth_binding_retry_refresh_and_local_logout(
                     }
                 elif request.url.path == "/api/v1/qwenpaw-relay/nodes":
                     data = nodes
+                elif request.url.path == "/api/v1/qwenpaw-web/targets":
+                    data = [
+                        {"kind": "bound", "id": old_id, "online": False},
+                        {"kind": "bound", "id": node_id, "online": True},
+                        {"kind": "cloud", "id": old_id, "online": True},
+                        {"kind": "bound", "id": "bad", "online": "false"},
+                    ]
                 else:
                     assert request.method == "DELETE"
                     assert request.url.path == (
@@ -359,6 +366,7 @@ async def test_oauth_binding_retry_refresh_and_local_logout(
     ) as client:
         old = f"{path}/{old_id}"
         assert (await client.get(path)).status_code == 409
+        assert (await client.get(f"{path}/status")).status_code == 409
         assert (await client.delete(old)).status_code == 409
         callback = await client.get(
             f"/callback/{nonce}",
@@ -372,6 +380,9 @@ async def test_oauth_binding_retry_refresh_and_local_logout(
             "quota": {"used": 1, "limit": 1, "can_bind": False},
             "nodes": [old_node],
         }
+        presence = await client.get(f"{path}/status")
+        assert presence.json() == {old_id: False, node_id: True}
+        assert presence.headers["cache-control"] == "no-store"
         denied = await client.delete(
             old,
             headers={"Origin": "https://other.test"},

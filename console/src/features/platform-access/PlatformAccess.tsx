@@ -5,6 +5,7 @@ import {
   CircleAlert,
   CircleHelp,
   LogIn,
+  LogOut,
   RefreshCw,
   Smartphone,
   UserRound,
@@ -256,7 +257,7 @@ function PlatformAccessDialog() {
           ? "platformAccess.account"
           : "platformAccess.addToPhone",
       )}
-      width={400}
+      width={464}
     >
       <div className={styles.content}>
         <Tooltip
@@ -311,11 +312,31 @@ function PlatformAccessDialog() {
                 <strong>{localAccount}</strong>
               </div>
             )}
-            <div className={styles.identity}>
-              <span>{t("platformAccess.account")}</span>
-              <strong>
-                {connection?.account_name || t("platformAccess.notSignedIn")}
-              </strong>
+            <div className={styles.accountRow}>
+              <span className={styles.avatar}>
+                <UserRound size={20} strokeWidth={1.75} aria-hidden />
+              </span>
+              <div>
+                <span>{t("platformAccess.account")}</span>
+                <strong>
+                  {connection?.account_name || t("platformAccess.notSignedIn")}
+                </strong>
+              </div>
+              {connection?.logged_in && (
+                <Tooltip
+                  title={t("platformAccess.signOut")}
+                  trigger={["hover", "focus"]}
+                >
+                  <Button
+                    type="text"
+                    className={styles.signOut}
+                    icon={<LogOut size={16} />}
+                    aria-label={t("platformAccess.signOut")}
+                    disabled={busy}
+                    onClick={() => action(platformAccessApi.logout)}
+                  />
+                </Tooltip>
+              )}
             </div>
             {connection?.node_id && (
               <div className={styles.identity}>
@@ -345,36 +366,23 @@ function PlatformAccessDialog() {
                 {t("platformAccess.addToPhone")}
               </Button>
             ) : null}
-            {(canDisconnect || connection?.logged_in) && (
-              <div className={styles.accountActions}>
-                {connection?.logged_in && (
-                  <Button
-                    type="text"
-                    loading={busy}
-                    onClick={() => action(platformAccessApi.logout)}
-                  >
-                    {t("platformAccess.signOut")}
-                  </Button>
-                )}
-                {canDisconnect && (
-                  <Popconfirm
-                    title={t("platformAccess.disconnectConfirm")}
-                    onConfirm={() =>
-                      action(async () => {
-                        const result = await platformAccessApi.disconnect();
-                        if (!result.remote_cleanup_confirmed)
-                          message.warning(
-                            t("platformAccess.remoteCleanupUnconfirmed"),
-                          );
-                      })
-                    }
-                  >
-                    <Button type="text" danger loading={busy}>
-                      {t("platformAccess.disconnectThis")}
-                    </Button>
-                  </Popconfirm>
-                )}
-              </div>
+            {canDisconnect && (
+              <Popconfirm
+                title={t("platformAccess.disconnectConfirm")}
+                onConfirm={() =>
+                  action(async () => {
+                    const result = await platformAccessApi.disconnect();
+                    if (!result.remote_cleanup_confirmed)
+                      message.warning(
+                        t("platformAccess.remoteCleanupUnconfirmed"),
+                      );
+                  })
+                }
+              >
+                <Button type="text" danger loading={busy}>
+                  {t("platformAccess.disconnectThis")}
+                </Button>
+              </Popconfirm>
             )}
             {connection?.status === "authorization_pending" && (
               <p role="status">{t("platformAccess.waitingLogin")}</p>

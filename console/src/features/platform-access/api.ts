@@ -54,6 +54,7 @@ export const platformAccessApi = {
   reconnect: () => request<void>(`${base}/reconnect`, { method: "POST" }),
   bind: () => request(`${base}/bind`, { method: "POST", body: "{}" }),
   nodes: () => request<NodeBindings>(`${base}/nodes`),
+  nodeStatus: () => request<Record<string, boolean>>(`${base}/nodes/status`),
   revokeNode: (id: string) =>
     request<void>(`${base}/nodes/${encodeURIComponent(id)}`, {
       method: "DELETE",
