@@ -707,11 +707,11 @@ def test_remote_update_preserves_documented_capabilities_consistency(
     assert before[(f"aliyun-codingplan", f"qwen3.5-plus")][5] is True
     assert before[(f"aliyun-codingplan", f"kimi-k2.5")][5] is True
     assert before[(f"dashscope", f"MiniMax/MiniMax-M3")][3] is None
-    assert (
-        before[(f"dashscope", f"kimi/kimi-k3.1-pro-highspeed")][3] == 1_048_576
-    )
-    assert before[(f"dashscope", f"kimi/kimi-k3.1-pro")][3] == 1_048_576
-    assert before[(f"dashscope", f"kimi/kimi-k3.1-pro")][5] is False
+    assert before[(f"dashscope", f"kimi-k3.1-pro")][5] is False
+    for model_id in (f"kimi/kimi-k3.1-pro", f"kimi/kimi-k3.1-pro-highspeed"):
+        snapshot = before[(f"dashscope", model_id)]
+        assert snapshot[3] == 1_048_576
+        assert snapshot[5] is True
     assert before[(f"openai", f"gpt-6.3-astra-healthcare")][7] is False
     assert before[(f"openai-response", f"gpt-6.3-astra-healthcare")][7] is True
 
@@ -821,16 +821,8 @@ def test_remote_update_preserves_documented_capabilities_consistency(
                     f"modalities": {f"input": [f"text", f"video"]},
                     f"limit": {f"context": 262_144, f"output": 32_768},
                 },
-                f"kimi/kimi-k3.1-pro-highspeed": {
-                    f"tool_call": False,
-                    f"modalities": {f"input": [f"text", f"video"]},
-                    f"limit": {f"context": 262_144, f"output": 32_768},
-                },
-                f"kimi/kimi-k3.1-pro": {
-                    f"tool_call": False,
-                    f"modalities": {f"input": [f"text", f"video"]},
-                    f"limit": {f"context": 262_144, f"output": 32_768},
-                },
+                f"kimi/kimi-k3.1-pro-highspeed": corrupt_row,
+                f"kimi/kimi-k3.1-pro": corrupt_row,
                 f"MiniMax/MiniMax-M3": corrupt_row,
                 f"ZHIPU/GLM-5.4": corrupt_row,
                 f"vanchin/deepseek-v4.1-flash-1214": corrupt_row,

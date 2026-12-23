@@ -880,7 +880,7 @@
       "supports_tool_calling": true,
       "supports_image": true,
       "supports_audio": false,
-      "supports_video": false,
+      "supports_video": true,
       "billing": "paid",
       "is_free": false,
       "released_at": "2026-10-23",
@@ -890,33 +890,33 @@
       "capability_provenance": {
         "max_input_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
+          "updated_at": "2026-12-23"
         },
         "supports_image": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
+          "updated_at": "2026-12-23"
         },
         "supports_video": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
+          "updated_at": "2026-12-23"
         },
         "supports_audio": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
+          "updated_at": "2026-12-23"
         },
         "supports_tool_calling": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
+          "updated_at": "2026-12-23"
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
+          "updated_at": "2026-12-23"
         }
       },
       "max_output_length": 1048576,
@@ -3328,7 +3328,7 @@
       "supports_tool_calling": true,
       "supports_image": true,
       "supports_audio": false,
-      "supports_video": false,
+      "supports_video": true,
       "billing": "paid",
       "is_free": false,
       "released_at": "2026-10-23",
@@ -3336,34 +3336,33 @@
       "capability_provenance": {
         "max_input_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",
+          "updated_at": "2026-12-23"
         },
         "supports_image": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",
+          "updated_at": "2026-12-23"
         },
         "supports_video": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22",
-          "note": "DashScope kimi-k3.1-pro doc declares text and image input only (video unsupported)."
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",
+          "updated_at": "2026-12-23"
         },
         "supports_audio": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",
+          "updated_at": "2026-12-23"
         },
         "supports_tool_calling": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",
+          "updated_at": "2026-12-23"
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",
+          "updated_at": "2026-12-23"
         }
       },
       "max_output_length": 1048576,
