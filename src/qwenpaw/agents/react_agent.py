@@ -1456,10 +1456,24 @@ class QwenPawAgent(Agent):
         """Freeze local images before they enter a provider request."""
         await freeze_local_images_async(self.state.context)
         prepared = await super()._prepare_model_input()
+        state = self.state
+        manager = getattr(self, "_context_manager", None)
+        if hasattr(manager, "project_model_messages"):
+            messages = prepared["messages"]
+            projected = manager.project_model_messages(messages)
+            if projected is not messages:
+                prepared["messages"] = projected
+                state = self.state.model_copy(
+                    update={
+                        "context": projected[
+                            len(messages) - len(self.state.context) :
+                        ],
+                    },
+                )
         set_conversation_context_tokens(None)
         try:
             stats = await estimate_context_tokens(
-                self.state,
+                state,
                 EstimatedTokenCounter(),
                 int(getattr(self.model, f"context_size", 0) or 0),
             )

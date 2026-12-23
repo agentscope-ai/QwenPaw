@@ -43,19 +43,21 @@ flowchart LR
     N -->|Yes| O[Batch-fold acknowledged old active-turn results]
     O --> P{Fits effective hard limit?}
     P -->|Yes| M
-    P -->|No| Q[CONTEXT_UNFIT]
+    P -->|No| R{Safe checkpoint fits?}
+    R -->|Yes| M
+    R -->|No| Q[CONTEXT_UNFIT]
 ```
 
 Key properties:
 
 - **Durable first**: `ScrollContextManager` persists live turns to `{working_dir}/history.db` before any eviction.
-- **Active turn protected**: the latest user request and its in-progress tool chain are never evicted mid-task. Only at the effective hard limit may old tool results already acknowledged by a successful model call fold to exact recall pointers; pending, unread, and the five newest results remain verbatim.
+- **Active turn protected**. Scroll keeps the current user request. If the turn itself overflows, Scroll can resume from a checkpoint while preserving recent and unread evidence.
 - **No lossy-summary dependency**: raw evicted content remains authoritative in `history.db` and the `EvictionIndex`. A continuation summary is only a compact task-state cache; a failed update preserves the previous valid summary and never blocks eviction.
 - **Recallable raw history**: each index line carries a `seq` span. The agent can call `recall_history(op="expand", lo, hi)` to read the full original rows (or `ms.expand(lo, hi)` in the `recall_history_python` REPL).
 - **Cross-session memory**: history rows include `session_id` and `agent_id`, so recall can search this agent's past sessions and, when explicitly widened, other agents in the same workspace.
 - **Fallback-safe**: if scroll cannot be wired or its recall tools cannot run safely, QwenPaw falls back to native context management instead of evicting history that cannot be recalled.
 
-Index tiers roll up only when they reach their 10-block capacity; pressure does not compact the index early. Scroll enters pre-trimming only when input is **strictly above** the automatic trigger (80% by default); input exactly at or below the trigger stops without folding tool results or evicting dialogue. Above the trigger, Scroll batch-folds eligible completed-turn tool results (long text or acknowledged inline media) except those in the active turn and the five newest results globally, then recounts once. If the context is now at or below the trigger, it stops; otherwise it proceeds with normal eviction. After rebuilding, completed-result folding remains the final pressure valve above `max(trigger, reserve)`. If the input still exceeds the effective hard limit, Scroll batch-folds acknowledged old active-turn results and recounts once. Explicit `/compact` skips the pre-trim stage and performs the requested eviction.
+Index tiers roll up only when they reach their 10-block capacity; pressure does not compact the index early. Scroll enters pre-trimming only when input is **strictly above** the automatic trigger (80% by default); input exactly at or below the trigger stops without folding tool results or evicting dialogue. Above the trigger, Scroll batch-folds eligible completed-turn tool results (long text or acknowledged inline media) except those in the active turn and the five newest results globally, then recounts once. If the context is now at or below the trigger, it stops; otherwise it proceeds with normal eviction. After rebuilding, completed-result folding can still run above `max(trigger, reserve)`. If the input still exceeds the effective hard limit, Scroll batch-folds acknowledged old active-turn results and recounts once. If that fails, Scroll checks whether a checkpoint can fit. Explicit `/compact` skips the pre-trim stage and performs the requested eviction.
 
 ## Storage Layout
 
@@ -139,7 +141,7 @@ The split uses AgentScope's token accounting and pairing-safe compression helper
 
 ### Active-Turn Protection and the Pressure Pipeline
 
-A long tool-running turn (a `/heartbeat` cron run, a multi-search task) can exceed the reserve budget by itself, and the token-based split would then evict the **current request** along with old history — leaving the model staring at an old message plus an index, and answering the wrong thing. Scroll therefore relieves automatic pressure in four escalating stages, each engaging only if the previous one wasn't enough:
+A long tool-running turn (a `/heartbeat` cron run, a multi-search task) can exceed the reserve budget by itself, and the token-based split would then evict the **current request** along with old history — leaving the model staring at an old message plus an index, and answering the wrong thing. Scroll therefore relieves automatic pressure in five stages, each engaging only if the previous one wasn't enough:
 
 1. **Pre-trim** — after durable persistence, Scroll batch-replaces completed-turn tool results over 200 characters, and acknowledged completed-turn results containing inline media, with exact recall pointers, except for the complete active turn and the five newest tool results globally. It applies the whole batch before recounting once. Reaching at most the configured trigger stops the pipeline without dialogue eviction.
 2. **Evict** — if pre-trimming cannot reach the trigger, finished turns before the active turn fold into the eviction index (the normal archival path). Explicit `/compact` starts here because the user requested eviction.
@@ -151,7 +153,13 @@ A long tool-running turn (a `/heartbeat` cron run, a multi-search task) can exce
 
    The request text, tool calls, reasoning, active turn, and recent result tail stay verbatim under normal pressure. Every folded output is recoverable by its exact tool-call ID (it was persisted before folding, like everything else). `recall_tool` returns bounded pages; follow `next_cursor` when present. If it reports a saved full-output `file_path`, use `read_file` to read that artifact in bounded chunks. The stub points at the structured tool on purpose: it runs in-process without a sandbox, so the re-read works even on platforms where the Python REPL cannot run.
 
-4. **Active-turn hard-limit fold** — Scroll reserves `min(4096, 5% of context_size)` tokens for the next model output. If the input still exceeds the resulting effective hard limit, it batch-replaces old active-turn tool results already included in a successful model request with exact `recall_tool` pointers, then recounts once. The current request, pending calls, unread results, and five newest results remain verbatim. A failed or interrupted model request never acknowledges its inputs. If the protected contents still cannot fit, Scroll raises `CONTEXT_UNFIT` instead of changing unread evidence, resetting the session, or retrying forever.
+4. **Active-turn hard-limit fold** — Scroll reserves `min(4096, 5% of context_size)` tokens for the next model output. If the input still exceeds the resulting effective hard limit, it batch-replaces old active-turn tool results already included in a successful model request with exact `recall_tool` pointers, then recounts once. The current request, pending calls, unread results, and five newest results remain verbatim. A failed or interrupted model request never acknowledges its inputs.
+
+5. **Mid-turn checkpoint** — With `running.light_context_config.context_compact_config.enabled` enabled, Scroll can make one summary request if ordinary compaction still leaves the input above the effective hard limit or the provider rejects it for context overflow. Manual `/compact` reuses saved checkpoints without creating one.
+
+   At a completed batch boundary, Scroll summarizes earlier acknowledged steps and starts a fresh tool chain. The model sees the user request, progress summary, the five newest results and any unread results with their original arguments as text evidence, followed by any finalization hints in order. The original reply stays in session history. To recover earlier arguments, call `recall_history(op="recall_tool", tool_call_id="call_abc")` with the actual call ID. Pass each returned `next_cursor` as `cursor` until there are no more pages.
+
+   Scroll skips checkpointing if calls are pending, protected results contain media, or archived calls do not match the original IDs, names and arguments. If the input still exceeds the hard limit, Scroll reports `CONTEXT_UNFIT`.
 
 ### Eviction Index
 

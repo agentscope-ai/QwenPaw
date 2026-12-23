@@ -459,6 +459,7 @@ class CommandHandler(ConversationCommandHandlerMixin):
             if scroll_mgr is not None:
                 try:
                     scroll_mgr.load_state(self._scroll_state or {})
+                    scroll_mgr.reconcile_loaded_context(agent)
                     await scroll_mgr.compress(
                         agent,
                         forced_cfg,
