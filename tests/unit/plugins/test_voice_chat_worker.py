@@ -75,12 +75,78 @@ def test_calls_and_runs_share_no_state():
     assert (line.text, line.playing, line.interrupted) == ("Yes", False, False)
 
     first, second = one.replies(False), one.replies(True)
-    assert not first.join("a", applied=True) and first.join("b")
+    assert first.join("a", applied=True) is False
     assert first.complete("m") == ("a", "a")
     assert first.complete("m") is None
     assert second.first == "" and second.complete("m") == ("", "")
-    assert not second.join("b", applied=True)
+    assert second.join("b", applied=True) is False
     assert second.complete("n") == ("b", "b") and first.first == "a"
+
+
+# +1: the run accepted delegation 1, !1: it applied it, <m: message m started,
+# >m: it was completed. Expected is the delegation that each >m answers.
+@pytest.mark.parametrize(
+    ("typed", "steps", "expected"),
+    [
+        (False, "!1 <m >m >m", ["1", None]),
+        (False, "!1 <m +2 !2 >m >m", ["2", None]),
+        (False, "!1 <m +2 >m <n !2 >n", ["2", "2"]),
+        (False, "!1 <m !2 >m +2 <n >n", ["2", "2"]),
+        (False, "!1 <a +2 >a <b +3 >b !2 >c !3 >d", ["2", "3", "3", "3"]),
+        (False, "!1 +2 !2 <m !3 >m +3 >n", ["3", "3"]),
+        (False, "!1 +2 !3 +3 <m >m", ["3"]),
+        (False, "!1 +3 !2 !3 <m >m", ["3"]),
+        (False, "!1 +2 !2 >a <b +1 >b !1 >c", ["2", "1", "1"]),
+        (False, "!1 <m +1 !1 >m", ["1"]),
+        (False, "!1 +1 +2 !1 <m >m !2 >n", ["2", "2"]),
+        (False, "!1 +2 +2 !2 >a !2 >b +3 >c", ["2", "2", "3"]),
+        (False, "!1 !1 +1 >a +2 !2 !1 >b +1 >c", ["1", "1", "1"]),
+        (False, "!1 +2 !2 +3 !3 !2 >q +2 >r", ["2", "2"]),
+        (False, "!1 !2 +2 +3 !3 !2 >q +2 >r", ["2", "2"]),
+        (False, "!1 !2 +2 !3 +3 !2 >q +2 >r", ["2", "2"]),
+        (False, "!1 !2 +2 +2 +3 !2 >q !3 >r", ["3", "3"]),
+        (False, "<m >m <n +1 >n", [None, "1"]),
+        (True, "<m >m <n +1 >n !1 >o", ["", "1", "1"]),
+    ],
+    ids=[
+        "repeated",
+        "repeated after a switch",
+        "accepted before applied",
+        "applied before accepted",
+        "several",
+        "several, applied before accepted",
+        "lost event",
+        "lost answer to an earlier one",
+        "earlier ID again",
+        "correction",
+        "correction and another",
+        "corrections in a row",
+        "corrections of the first, applied before accepted",
+        "used ID, applied before accepted",
+        "used ID, both times applied before accepted",
+        "used ID, always applied before accepted",
+        "correction after a swapped pair, and another",
+        "before the call",
+        "typed",
+    ],
+)
+def test_a_message_answers_the_delegation_active_at_its_end(
+    typed,
+    steps,
+    expected,
+):
+    replies, answered = _load("plugin").Replies(typed), []
+    for step in steps.split():
+        op, ident = step[0], step[1:]
+        if op in "+!":
+            # A host sends an acknowledgement if this is true.
+            assert replies.join(ident, applied=op == "!") is False
+        elif op == "<":
+            replies.start(ident)
+        else:
+            answer = replies.complete(ident)
+            answered.append(answer and answer[0])
+    assert answered == expected
 
 
 class Provider:
@@ -1375,31 +1441,44 @@ async def test_feedback_answers_its_own_delegation(live):
     assert not live.peer.of("error")
 
 
-async def test_a_run_reports_to_its_first_delegation(live):
+# What a host of plugin 0.16.4 can send, with its ``first`` and "steered".
+FEEDBACK = (
+    {"reply": "2", "kind": "steered"},
+    {"reply": "2", "kind": "approval", "text": "wait", "first": "1"},
+    {"reply": "2", "kind": "result", "text": "350 GB", "first": "1"},
+    # The next run, and a request that no run took.
+    {"reply": "3", "kind": "result", "text": "done", "first": "3"},
+    {"reply": "4", "kind": "question", "text": "ask"},
+)
+
+
+async def test_feedback_goes_only_to_the_delegation_it_names(live):
     await live.start()
     before = len(live.provider.sent)
-    for params in (
-        {"reply": "2", "kind": "steered"},
-        {"reply": "2", "kind": "approval", "text": "wait", "first": "1"},
-        {"reply": "2", "kind": "result", "text": "350 GB", "first": "1"},
-        # The next run, and a request that no run took.
-        {"reply": "3", "kind": "result", "text": "done", "first": "3"},
-        {"reply": "4", "kind": "question", "text": "ask"},
-    ):
-        await live.worker.feedback(params)
-    acknowledgement = (
-        "This was sent to steer the previous background agent task."
-    )
+    for params in FEEDBACK:
+        assert await live.worker.feedback(params) == {}
     assert [
         (e["type"], e["delegation_id"], e["content"])
         for e in live.provider.sent[before:]
     ] == [
-        ("session.commentary.append", "2", acknowledgement),
-        ("session.thinking.append", "1", "wait"),
-        ("session.commentary.append", "1", "350 GB"),
+        ("session.thinking.append", "2", "wait"),
+        ("session.commentary.append", "2", "350 GB"),
         ("session.commentary.append", "3", "done"),
         ("session.instruction.append", "4", "ask"),
     ]
+
+
+async def test_gpt_live_feedback_goes_only_to_the_delegation_it_names(gpt):
+    for params in FEEDBACK:
+        assert await gpt.worker.feedback(params) == {}
+    sent = gpt.sent()
+    assert [(e["type"], e["delegation_id"], e["content"]) for e in sent] == [
+        ("session.commentary.append", "2", "wait"),
+        ("session.commentary.append", "2", "350 GB"),
+        ("session.commentary.append", "3", "done"),
+        ("session.instructions.append", "4", "ask"),
+    ]
+    assert len({e["event_id"] for e in sent}) == 4
 
 
 # Local test recording
@@ -1640,7 +1719,7 @@ async def test_a_standalone_answer_names_no_delegation(live, tmp_path):
     await live.worker.feedback(answer)
     (sent,) = live.provider.of("commentary.append")
     assert list(sent) == ["type", "event_id", "content"]
-    assert sent["content"] == "[BACKEND] private result"
+    assert sent["content"] == "private result"
     assert not live.worker._transcript.has_user()
     receipt = {
         "type": "session.commentary.appended",
@@ -1659,12 +1738,13 @@ async def test_a_standalone_answer_names_no_delegation(live, tmp_path):
     assert "private" not in text
 
 
-async def test_a_standalone_answer_is_marked_only_once(live):
+@pytest.mark.parametrize("text", ["done", "[BACKEND] done", "C: 1\n\nD: 2"])
+async def test_a_standalone_answer_is_sent_word_for_word(live, text):
     await live.start()
-    answer = {"reply": "", "kind": "standalone", "text": "[BACKEND] done"}
+    answer = {"reply": "", "kind": "standalone", "text": text}
     await live.worker.feedback(answer)
     (sent,) = live.provider.of("commentary.append")
-    assert sent["content"] == "[BACKEND] done"
+    assert sent["content"] == text and "delegation_id" not in sent
 
 
 async def test_gpt_live_gets_a_standalone_answer_for_the_session(gpt):
@@ -1923,7 +2003,7 @@ async def test_gpt_live_runs_in_its_process_on_the_host_agentscope(tmp_path):
                     "sources": [heard["turn"]],
                 },
             ]
-            # What DashScope needs for its timeouts changes nothing here.
+            # A host of 0.16.4 may still send these two. Neither goes out.
             await process.call(
                 "voice.feedback",
                 {"kind": "steered", "reply": "work"},

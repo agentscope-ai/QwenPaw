@@ -24,20 +24,6 @@ from worker import (
 
 logger = logging.getLogger(__name__)
 
-# REALTIME_V2_STEER_ACKNOWLEDGEMENT of Codex 0.180.
-_STEERED = "This was sent to steer the previous background agent task."
-# REALTIME_BACKEND_TEXT_PREFIX of Codex 0.180 V2. DashScope files session text
-# without a delegation under the user, so this marks what the backend wrote.
-_BACKEND = "[BACKEND] "
-# What each kind of feedback is sent as. In tests, a delegation that got an
-# approval notice as commentary never spoke the result that followed it.
-_CHANNELS = {
-    "approval": "thinking",
-    "question": "instruction",
-    "result": "commentary",
-    "steered": "commentary",
-    "standalone": "commentary",  # for the session, without a delegation
-}
 _RECEIPTS = {
     "session.thinking.appended": "thinking",
     "session.commentary.appended": "commentary",
@@ -132,6 +118,52 @@ class DashScopeLiveModel(LiveModel):
             raise ValueError("A delegation ID is required")
         await self.append(
             "commentary",
+            content,
+            event_id=event_id or new_id("event_"),
+            delegation_id=delegation_id,
+        )
+
+    async def send_session_result(
+        self,
+        content: str,
+        *,
+        event_id: str = "",
+    ) -> None:
+        """Return a result without a delegation.
+
+        DashScope refuses an empty ID, so the field is left out.
+        """
+        await self.append(
+            "commentary",
+            content,
+            event_id=event_id or new_id("event_"),
+        )
+
+    async def send_progress(
+        self,
+        delegation_id: str,
+        content: str,
+        *,
+        event_id: str = "",
+    ) -> None:
+        """In tests, a delegation that got an approval notice as commentary
+        never spoke the result that followed it."""
+        await self.append(
+            "thinking",
+            content,
+            event_id=event_id or new_id("event_"),
+            delegation_id=delegation_id,
+        )
+
+    async def send_instruction(
+        self,
+        delegation_id: str,
+        content: str,
+        *,
+        event_id: str = "",
+    ) -> None:
+        await self.append(
+            "instruction",
             content,
             event_id=event_id or new_id("event_"),
             delegation_id=delegation_id,
@@ -253,48 +285,6 @@ class LiveWorker(VoiceWorker):
             for item in self._pending:
                 self._trace("handoff.retired", ref=item.reply)
             self._pending.clear()
-
-    async def feedback(self, params: dict, _request: Any = None) -> dict:
-        """Give Live an answer, or an instruction such as asking again.
-
-        Here each delegation without an answer times out by itself. So, as in
-        Codex V2, what a run reports goes to its first delegation, and a later
-        one that the run took gets only the acknowledgement. The answer to a
-        typed message is "standalone" and names no delegation. DashScope
-        refuses an empty ID, so the field is left out.
-        """
-        kind = params["kind"]
-        reply = None
-        event_id = new_id("event_")  # the receipt names only this
-        content = _STEERED if kind == "steered" else params["text"]
-        if kind == "standalone":
-            await self._model.append(
-                _CHANNELS[kind],
-                _BACKEND + content.removeprefix(_BACKEND),
-                event_id=event_id,
-            )
-        else:
-            reply = params.get("first") or params["reply"]
-            if kind == "result":
-                await self._model.send_delegation_result(
-                    reply,
-                    content,
-                    event_id=event_id,
-                )
-            else:
-                await self._model.append(
-                    _CHANNELS[kind],
-                    content,
-                    event_id=event_id,
-                    delegation_id=reply,
-                )
-        self._trace(
-            "feedback.sent",
-            ref=reply,
-            receipt=event_id,
-            phase=kind,
-        )
-        return {}
 
     def _delegate(self, event: SnapshotDelegationEvent) -> None:
         reply, end = event.delegation_id, event.end_ms

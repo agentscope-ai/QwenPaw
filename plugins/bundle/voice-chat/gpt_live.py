@@ -126,9 +126,37 @@ class GPTLiveModel(LiveModel):
             raise ValueError("A delegation ID is required")
         await self._commentary(delegation_id, content, event_id)
 
-    async def send_session_result(self, content: str) -> None:
+    async def send_session_result(
+        self,
+        content: str,
+        *,
+        event_id: str = "",
+    ) -> None:
         """Return a result without a delegation, for which the ID is null."""
-        await self._commentary(None, content)
+        await self._commentary(None, content, event_id)
+
+    async def send_progress(
+        self,
+        delegation_id: str,
+        content: str,
+        *,
+        event_id: str = "",
+    ) -> None:
+        await self._commentary(delegation_id, content, event_id)
+
+    async def send_instruction(
+        self,
+        delegation_id: str,
+        content: str,
+        *,
+        event_id: str = "",
+    ) -> None:
+        await self.append(
+            "instructions",
+            content,
+            event_id=event_id or new_id("event_"),
+            delegation_id=delegation_id,
+        )
 
     async def _commentary(
         self,
@@ -196,25 +224,6 @@ class OpenAILiveWorker(VoiceWorker):
     async def interrupt(self, _params: dict, _request: Any = None) -> dict:
         await super().interrupt(_params)
         await self._model.interrupt_speech()
-        return {}
-
-    async def feedback(self, params: dict, _request: Any = None) -> dict:
-        kind = params["kind"]
-        if kind == "steered":
-            return {}  # only DashScope wants an answer to each delegation
-        if kind == "question":
-            await self._model.append(
-                "instructions",
-                params["text"],
-                delegation_id=params["reply"],
-            )
-        elif kind == "standalone":
-            await self._model.send_session_result(params["text"])
-        else:
-            await self._model.send_delegation_result(
-                params["reply"],
-                params["text"],
-            )
         return {}
 
     # GPT-Live transcribes word by word. Join the words of one utterance for

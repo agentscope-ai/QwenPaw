@@ -18,7 +18,7 @@ from typing import Any, AsyncIterator, NamedTuple
 
 from agentscope import realtime as rt
 
-PROTOCOL = 3  # feedback can be "steered", and both sides check this
+PROTOCOL = 3  # both sides check this
 WINDOW = 8  # host.event calls in flight
 DRAIN_SECONDS = 2
 MAX_QUEUED_AUDIO = 4_000_000
@@ -151,7 +151,36 @@ class LiveModel(rt.RealtimeModelBase):
         *,
         event_id: str = "",
     ) -> None:
-        """Return the result of a delegation, to be spoken."""
+        """Return a result of this delegation. The model may speak it."""
+
+    @abstractmethod
+    async def send_session_result(
+        self,
+        content: str,
+        *,
+        event_id: str = "",
+    ) -> None:
+        """Return a result that belongs to no delegation, unmarked."""
+
+    @abstractmethod
+    async def send_progress(
+        self,
+        delegation_id: str,
+        content: str,
+        *,
+        event_id: str = "",
+    ) -> None:
+        """Say what a delegation is waiting for."""
+
+    @abstractmethod
+    async def send_instruction(
+        self,
+        delegation_id: str,
+        content: str,
+        *,
+        event_id: str = "",
+    ) -> None:
+        """Tell the model how to go on with a delegation."""
 
     # Session
 
@@ -468,10 +497,6 @@ class VoiceWorker:
     def _delegate(self, event: Any) -> None:
         raise NotImplementedError
 
-    async def feedback(self, params: dict, _request: Any = None) -> dict:
-        """Give the voice model what the chat has to say."""
-        raise NotImplementedError
-
     def _failed(self, event: LiveErrorEvent) -> None:
         self._emit("notice", message=self._safe(event.message))
 
@@ -577,6 +602,29 @@ class VoiceWorker:
     async def _unmute(self) -> None:
         self._muted = False
         await self._model.unmute()
+
+    async def feedback(self, params: dict, _request: Any = None) -> dict:
+        """Give the voice model what the chat has to say.
+
+        It goes to the delegation in ``reply`` and to no other. The host may
+        also name the ``first`` one of the run, which has no use here.
+        """
+        kind = params["kind"]
+        if kind == "steered":
+            return {}  # V3 acknowledges no delegation
+        model, reply, text = self._model, params["reply"], params["text"]
+        ident = new_id("event_")  # a receipt may name only this
+        if kind == "standalone":
+            reply = None
+            await model.send_session_result(text, event_id=ident)
+        elif kind == "question":
+            await model.send_instruction(reply, text, event_id=ident)
+        elif kind == "approval":
+            await model.send_progress(reply, text, event_id=ident)
+        else:
+            await model.send_delegation_result(reply, text, event_id=ident)
+        self._trace("feedback.sent", ref=reply, receipt=ident, phase=kind)
+        return {}
 
     async def interrupt(self, _params: dict, _request: Any = None) -> dict:
         self._finish(interrupted=True)

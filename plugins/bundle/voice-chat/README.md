@@ -22,7 +22,7 @@ Talk in the current Console chat with a full-duplex voice model. The voice model
 | DashScope (Beijing) | `qwen-audio-*-realtime`, for example `qwen-audio-4.0-realtime-preview` | Uses the conversation since the previous delegation. A summary alone cannot start work. |
 | OpenAI, or a custom HTTPS gateway that implements the Live WebSocket | `gpt-live-*`, for example `gpt-live-1.2` | Uses the transcript available at the delegation event, which can end mid-sentence. Live verification is pending. |
 
-Version 0.16.4 needs the host that comes with it (voice protocol 3), and that host needs version 0.16.4 or newer of the plugin. An older host cannot load this version. Update both together. With an older plugin, the host reports voice as disabled, so the voice button is hidden and the microphone is not opened. To get it back, update the plugin. API callers find the cause in `reason` of `/realtime-voice/capabilities`, and `/realtime-voice/sessions` answers 409 with the same text. No separate voice confirmation is shown. Normal chat tool approvals still apply.
+Version 0.16.5 works with the host that came with version 0.16.4 (voice protocol 3) and needs no host update from there. That host needs version 0.16.4 or newer of the plugin. An older host cannot load this version. With an older plugin, the host reports voice as disabled, so the voice button is hidden and the microphone is not opened. To get it back, update the plugin. API callers find the cause in `reason` of `/realtime-voice/capabilities`, and `/realtime-voice/sessions` answers 409 with the same text. No separate voice confirmation is shown. Normal chat tool approvals still apply.
 
 ## Privacy and cost
 
@@ -41,10 +41,18 @@ For local testing with DashScope, the user of this machine can create an empty f
 - The agent reads a transcript, which can contain recognition errors. The last utterance before a delegation is the request.
 - The chat shows each utterance as soon as its transcript arrives, and each reply of the voice model once it has played. They are separate messages in spoken order. The chat does not say which reply belongs to which utterance, because the providers do not either.
 - If you say something while no work is running, start work by typing, and only then the voice model delegates what you said, it is handled once the current turn ends.
-- The voice model gets each public message of the agent once it is complete, not while it is being written.
-- With DashScope, the results and approval progress of a turn go to its first delegation. Each later one gets a single acknowledgement once the turn has accepted it. Rely on the app for tools that wait for approval, as the voice may not mention them.
-- With DashScope, answers to typed messages have no delegation. They are sent as session text (`session.commentary.append` without `delegation_id`), which DashScope records as user input. The plugin therefore marks them with `[BACKEND] ` as background information. The voice model may still not mention them, or may take them for the user's words.
-- DashScope reports an error for a delegation that has no answer after about 120 seconds. The work continues, and its result appears in the chat.
+- Results and approval progress go to the latest delegation that the running turn has accepted. That includes a message which the turn began before it and completes after it. Later delegations get no acknowledgement. Rely on the app for tools that wait for approval, as the voice may not mention them.
+- Answers to typed messages have no delegation. They are sent unchanged as text of the session: with a null `delegation_id` for GPT-Live, and without one for DashScope. DashScope records such text as user input, so its voice model may not mention it, or may take it for the user's words.
+- DashScope reports an error for a delegation that has no answer after about 120 seconds, which includes one that a later delegation replaced. The work continues, and its result appears in the chat.
+
+### Differences from Codex V3
+
+Which delegation is active, and which results are sent for it, follows V3 (`FramelessBidi`) of Codex rust-v0.180.0-alpha.5. These parts differ:
+
+- **No streaming.** Codex can append a message to its delegation while it is being written. Here the voice model gets each public message once it is complete. Neither provider adapter has a confirmed equivalent of the incremental context of V3. When a DashScope result was replayed in two parts under the same delegation ID, both were received and written, but the voice stopped after part of the content. The same result in one piece was spoken normally. The host also checks a complete message for credentials before anything is sent.
+- **Messages during a switch.** In Codex, a new delegation drops the open streams of the previous one, and a message that was not streamed goes to the delegation that is active when it is complete. Here only complete messages exist, so all of them follow that second rule. A new delegation is active once the running turn has accepted it. One that is still queued or was refused changes nothing.
+- **Work from before the call.** Without a delegation, only the answers to messages typed during the call are sent, not those of a turn that was already running.
+- **No guarantee of speech.** As in V3, a result is context for the voice model, which decides whether and how to speak about it. The plugin neither forces nor repeats it, and has no other text-to-speech.
 
 ## Build from source
 

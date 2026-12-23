@@ -289,7 +289,7 @@ async def test_follow_up_steers_the_running_turn(console, typed_first):
     # A typed turn has no delegation before the follow-up.
     first = "second" if typed_first else "first"
     assert list(dialogue.answers) == [("second", "answer 2", first)]
-    assert list(dialogue.steered) == ([] if typed_first else ["second"])
+    assert not dialogue.steered
     assert len(console.requests) == 1 and len(console.model.inputs) == 2
     # The model reads the whole delegation and nothing beside it. The chat
     # shows only the user's words.
@@ -390,16 +390,14 @@ async def test_hanging_up_leaves_the_turn_running(console):
     assert not following.steered
 
 
-async def test_a_run_is_answered_through_its_first_delegation(console):
+async def test_a_run_answers_only_its_latest_delegation(console):
     console.model.uses_tool = True
     dialogue = new_dialogue(console, CHAT, False)
     await dialogue.submit(spoken("weather", "1", "a"))
     await asyncio.wait_for(console.model.started.wait(), 5)
-    # An ID can come back with a correction. It is work, but needs no second
-    # acknowledgement, and the first one still waits for the result.
+    # An ID can come back with a correction, also after other ones.
     for text, reply in (("disk", "2"), ("D", "3"), ("C", "3"), ("rain", "1")):
         await dialogue.submit(spoken(text, reply, text))
-    assert list(dialogue.steered) == ["2", "3"]
     console.model.release.set()
     await settle(dialogue)
     assert list(dialogue.answers) == [("1", "answer 2", "1")]
@@ -408,7 +406,7 @@ async def test_a_run_is_answered_through_its_first_delegation(console):
     await dialogue.submit(spoken("tasks", "2", "tasks"))
     await settle(dialogue)
     assert dialogue.answers[-1] == ("2", "answer 3", "2")
-    assert list(dialogue.steered) == ["2", "3"]
+    assert not dialogue.steered
     assert len(console.requests) == 2 and console.model.tool_runs == 1
 
 
@@ -597,7 +595,7 @@ async def test_follow_up_waits_until_the_turn_can_take_it(monkeypatch, status):
     )
     first, second = Handoff("wait", "1"), Handoff("no", "2")
     assert await dialogue.submit(first) is None
-    assert turn.waiting == [first] and not turn.replies.taken
+    assert turn.waiting == [first] and not turn.replies.first
     # Its words wait as well, so that the run can show them as its input.
     assert dialogue.lines == [first.speech] and first.speech.home is None
     control = steerable()
@@ -628,8 +626,8 @@ async def test_follow_up_waits_until_the_turn_can_take_it(monkeypatch, status):
     messages = [call.args[0] for call in control.show.await_args_list]
     assert [m.id for m in messages] == [first.speech.id, second.speech.id]
     Conversation.save.assert_not_awaited()
-    # The run never took the second one, so nothing says that it did.
-    assert turn.replies.taken == ["1"]
+    # The run never took the second one, so it replaced nothing.
+    assert turn.replies.complete("answer") == ("1", "1")
     steered.assert_not_called()
 
 
@@ -657,9 +655,12 @@ async def test_a_refused_follow_up_is_shown_and_not_retried(
     assert "couldn't verify" in await dialogue.submit(spoken("no", "2", "2"))
     assert await dialogue.poll() is None
     refuse.assert_awaited_once()
-    assert not dialogue.steered
     assert rows(console).count(("user", "no")) == 1
     assert said(dialogue) == ["no"]
+    # The delegation that the run did take is still the one it answers.
+    console.model.release.set()
+    await settle(dialogue)
+    assert list(dialogue.answers) == [("1", "answer 1", "1")]
     await dialogue.close()
     assert rows(console).count(("user", "no")) == 1
 
@@ -696,7 +697,8 @@ async def test_the_receipt_decides_an_unknown_follow_up(
         await asyncio.wait_for(turn._task, 5)
         notice = await dialogue.poll()
         assert (notice is None) == stored
-        assert list(dialogue.steered) == (["2"] if stored else [])
+        assert dialogue.answers[-1][0] == ("2" if stored else "1")
+        assert not dialogue.steered
     assert len(calls) == 1
     assert rows(console).count(("user", "no")) == 1
     # What the run has read is not background of the next input as well.
@@ -877,7 +879,9 @@ async def test_an_applied_follow_up_that_lost_its_event_is_done(
     await settle(dialogue)
     assert rows(console).count(("user", "no")) == 1
     assert not said(dialogue)
-    assert list(dialogue.steered) == ["2"]
+    # It was accepted, which is enough to get the answer.
+    assert list(dialogue.answers) == [("2", "answer 2", "1")]
+    assert not dialogue.steered
 
 
 async def test_an_accepted_follow_up_the_run_never_read_is_background(
@@ -1705,7 +1709,7 @@ def message(ident, status, text="", **fields):
     }
 
 
-async def test_approval_and_result_name_the_first_delegation(
+async def test_approval_and_result_name_the_latest_delegation(
     speaker,
     monkeypatch,
 ):
@@ -1731,11 +1735,8 @@ async def test_approval_and_result_name_the_first_delegation(
     pending.append(SimpleNamespace(request_id="1", owner_agent_id="agent"))
     for _ in range(2):
         await call.refresh()
-    expected = [
-        ("steered", "reply-only C", None),
-        ("steered", "reply-I agree", None),
-        ("approval", "reply-I agree", "reply-disk"),
-    ]
+    # The last field is what the host still adds. No worker reads it.
+    expected = [("approval", "reply-I agree", "reply-disk")]
     assert feedback() == expected
     # The app shows the request, and nothing said has decided it.
     notices = [c.args[0] for c in call.socket.send_json.await_args_list]
@@ -1940,7 +1941,7 @@ async def test_a_failing_observer_does_not_reach_the_typed_run(
         await speaker.call.close()
 
 
-async def test_only_public_answers_go_to_their_own_request():
+async def test_only_public_answers_go_to_the_active_request():
     answers, steered = [], []
 
     async def follow(*_):
@@ -1962,6 +1963,10 @@ async def test_only_public_answers_go_to_their_own_request():
     turn._observe(message("1", "in_progress"))
     turn._observe(message("x", "completed", "thinking", type="reasoning"))
     turn._observe(message("x", "completed", "tool", type="plugin_call"))
+    turn.join(second)  # accepted, and not applied yet
+    for _ in range(2):
+        turn._observe(message("1", "completed", "begun before"))
+    turn.join(Handoff("c", "third"))
     turn._observe(
         message(
             "2",
@@ -1971,15 +1976,15 @@ async def test_only_public_answers_go_to_their_own_request():
             metadata={"client_message_id": second.id},
         ),
     )
-    turn._observe(message("1", "completed", "late first"))
-    turn._observe(message("1", "completed", "late first"))
+    assert not turn.unapplied
     turn._observe(message("3", "completed", "x" * 5000))
     turn._observe(message("4", "completed", "password=hunter2hunter2"))
     turn._observe(message("5", "cancelled", "half of an answer"))
-    assert answers[0] == ("first", "late first", "first")
-    assert answers[1][::2] == ("second", "first")
+    assert answers[0] == ("second", "begun before", "first")
+    # That the second one was applied does not replace the third.
+    assert answers[1][::2] == ("third", "first")
     assert len(answers[1][1]) < 2100
-    assert len(answers) == 2 and steered == ["second"]
+    assert len(answers) == 2 and not steered
 
 
 async def test_a_typed_run_forwards_public_answers_until_a_handoff():
@@ -2001,7 +2006,11 @@ async def test_a_typed_run_forwards_public_answers_until_a_handoff():
         turn._observe(message(role, "completed", "private", role=role))
     turn._observe(message("1", "completed", "typed"))
     turn._observe(message("2", "in_progress"))
-    turn.join(Handoff("a", "first"), applied=True)
-    turn._observe(message("2", "completed", "overtaken"))
+    turn.join(Handoff("a", "first"))
+    turn._observe(message("2", "completed", "taken over"))
     turn._observe(message("3", "completed", "spoken"))
-    assert answers == [("", "typed", ""), ("first", "spoken", "first")]
+    assert answers == [
+        ("", "typed", ""),
+        ("first", "taken over", "first"),
+        ("first", "spoken", "first"),
+    ]

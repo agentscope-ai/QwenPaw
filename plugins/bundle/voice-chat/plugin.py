@@ -42,50 +42,60 @@ class Clip:
 
 
 class Replies:
-    """The delegations of one run.
+    """The active delegation of one run, as in Codex V3.
 
-    An answer belongs to the delegation that was active when the message
-    started. A follow-up takes over only once the run has applied it.
-    ``taken`` has each ID once, for a provider that is answered through the
-    first of them.
+    The latest delegation that the run accepted is the active one. A public
+    message goes to the one that is active when the message is complete,
+    whenever it started.
+
+    The host reports each input as accepted and as applied, and only the one
+    that started the run just as applied. Inputs are applied in the order in
+    which they were accepted. The two reports of one input can be swapped,
+    but no other input is accepted between them. Only reports that still
+    miss their other half are kept, as an ID can come back for a new input.
 
     The answers of a ``typed`` run from before any delegation are forwarded
     as well, without one, like the standalone handoffs of Codex.
     """
 
     def __init__(self, typed: bool) -> None:
-        self.taken: list[str] = []
         self._typed = typed
-        self._owner: str | None = None
-        self._owners: dict[str, str | None] = {}
+        self._first = ""
+        self._active = ""
+        self._unapplied: list[str] = []  # accepted, the active one is last
+        self._early = ""  # applied, but not reported as accepted yet
         self._completed: set[str] = set()
 
     @property
     def first(self) -> str:
-        return self.taken[0] if self.taken else ""
+        """Only for the host's contract. It decides nothing here."""
+        return self._first
 
     def join(self, reply: str, applied: bool = False) -> bool:
-        if applied:
-            self._owner = reply
-        if reply in self.taken:
-            return False
-        self.taken.append(reply)
-        return len(self.taken) > 1
+        self._first = self._first or reply
+        if not applied:
+            if reply != self._early:
+                self._unapplied.append(reply)
+            self._early = ""
+            self._active = reply
+        elif reply in self._unapplied:
+            del self._unapplied[: self._unapplied.index(reply) + 1]
+        else:
+            self._unapplied.clear()  # all of these came before it
+            self._early = reply if self._active else ""
+            self._active = reply
+        return False  # V3 acknowledges no delegation
 
     def start(self, message: str) -> None:
-        self._owners.setdefault(message, self._owner)
+        """Only for the host's contract. Completion decides."""
 
     def complete(self, message: str) -> tuple[str, str] | None:
         if message in self._completed:
             return None  # never forward a message twice
         self._completed.add(message)
-        owner = self._owners.get(message, self._owner)
-        if owner:
-            return owner, self.first
-        if self._typed and self._owner is None:
-            return "", ""
-        # Once a delegation took over, only its own answer is spoken.
-        return None
+        if self._active:
+            return self._active, self._first
+        return ("", "") if self._typed else None
 
 
 class CallState:

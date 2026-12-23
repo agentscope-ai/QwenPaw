@@ -1,7 +1,7 @@
 {
   "id": "voice-chat",
   "name": "Voice Chat",
-  "version": "0.16.4",
+  "version": "0.16.5",
   "description": "Talk in the current Console chat with a configured full-duplex voice model.",
   "description_i18n": {
     "zh-CN": "使用已配置的全双工语音模型在当前聊天中通话。",
