@@ -12,6 +12,7 @@ import json
 import logging
 import sqlite3
 import tempfile
+import threading
 import time
 import weakref
 from dataclasses import dataclass
@@ -55,6 +56,8 @@ logger = logging.getLogger("qwenpaw.checkpoints")
 
 _REF_FIELD_SEPARATOR = "\x1f"
 _REF_RECORD_SEPARATOR = "\x1e"
+# Limit delta compression during GC without changing how snapshots are stored.
+_GIT_GC = ("-c", "pack.threads=1", "-c", "pack.windowMemory=128m", "gc")
 
 
 @dataclass(frozen=True)
@@ -86,6 +89,7 @@ class CheckpointService:
         self._query_waiters: set[asyncio.Task] = set()
         self.lock = asyncio.Lock()
         self.maintenance_lock = asyncio.Lock()
+        self._compaction: threading.Thread | None = None
         self._restores = RestoreService(self)
 
     @property
@@ -669,6 +673,8 @@ class CheckpointService:
                 self.query_gate.set()
 
     def _reset_unlocked(self) -> None:
+        if self._compacting:
+            raise CheckpointError("Checkpoint compaction is still running")
         self.repository.reset()
         self.policy.reload(force=True)
 
@@ -1098,7 +1104,7 @@ class CheckpointService:
         keep_days: int | None = None,
         pre_restore_days: int | None = None,
     ) -> GcResult:
-        """Delete collectible auto/pre-restore refs and run git gc."""
+        """Delete eligible refs and schedule Git maintenance when needed."""
         async with self.maintenance_lock:
             async with self.lock:
                 return await run_sync_io(
@@ -1113,6 +1119,18 @@ class CheckpointService:
                     keep_days,
                     pre_restore_days,
                 )
+
+    @property
+    def _compacting(self) -> bool:
+        return self._compaction is not None and self._compaction.is_alive()
+
+    def _compact_repository(self) -> None:
+        # Full GC can take minutes. Keep Git's prune grace period so that
+        # snapshots can safely write new objects while it runs.
+        try:
+            self.repository.run_git(*_GIT_GC, timeout=None)
+        except (CheckpointError, OSError):
+            logger.exception("Checkpoint repository compaction failed")
 
     @staticmethod
     def _kept_auto_refs_by_session(
@@ -1239,7 +1257,16 @@ class CheckpointService:
                 "--stdin",
                 input_text=commands,
             )
-            self.repository.run_git("gc", "--auto")
+        if not dry_run and not self._compacting:
+            if compact:
+                # Unlike --auto, an explicit GC does not detach on its own.
+                self._compaction = threading.Thread(
+                    target=self._compact_repository,
+                    daemon=True,
+                )
+                self._compaction.start()
+            elif delete_refs:
+                self.repository.run_git(*_GIT_GC, "--auto")
         return GcResult(
             deleted_refs=tuple(delete_refs),
             kept_refs=tuple(keep_refs),

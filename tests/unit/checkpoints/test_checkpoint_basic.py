@@ -9,6 +9,7 @@ import asyncio
 import os
 import shutil
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -517,6 +518,9 @@ async def test_gc_requires_confirmation_and_compacts_auto_checkpoints(
 
     applied = await _run(workspace, "gc --compact --confirm")
     assert "**Checkpoint cleanup complete**" in applied
+    assert engine._compaction is not None
+    await asyncio.to_thread(engine._compaction.join, 10)
+    assert not engine._compacting
 
     after = await engine.timeline(
         session_id=SESSION_ID,
@@ -720,7 +724,7 @@ async def test_snapshot_reuses_index_and_timeline_batches_git_reads(
 
 
 @pytest.mark.asyncio
-async def test_gc_skips_git_maintenance_when_nothing_is_deleted(
+async def test_retention_gc_runs_bounded_auto_gc_only_after_deleting_refs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -754,7 +758,79 @@ async def test_gc_skips_git_maintenance_when_nothing_is_deleted(
         channel=CHANNEL,
     )
     assert result.deleted_refs == ()
-    assert not any(call[0] == "gc" for call in calls)
+    assert not any("gc" in call for call in calls)
+
+    identity = dict(session_id=SESSION_ID, user_id=USER_ID, channel=CHANNEL)
+    for query in ("expired", "head"):
+        await engine.make_auto_checkpoint(query=query, **identity)
+    calls.clear()
+    result = await engine.gc(keep_count=0, keep_days=0, **identity)
+    assert len(result.deleted_refs) == 1
+    assert [call for call in calls if "gc" in call] == [
+        (
+            "-c",
+            "pack.threads=1",
+            "-c",
+            "pack.windowMemory=128m",
+            "gc",
+            "--auto",
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_compact_gc_reclaims_expired_packed_garbage_in_background(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = CheckpointService(tmp_path)
+    git = engine.repository.run_git
+    identity = dict(session_id=SESSION_ID, user_id=USER_ID, channel=CHANNEL)
+    expired = git("hash-object", "-w", "--stdin", input_text="expired")
+    git("update-ref", "refs/test/expired", expired)
+    git("repack", "-a", "-d")
+    git("update-ref", "-d", "refs/test/expired")
+    month_ago = time.time() - 30 * 86_400
+    for pack in (engine.repository.git_dir / "objects/pack").glob("*.pack"):
+        os.utime(pack, (month_ago, month_ago))
+    recent = git("hash-object", "-w", "--stdin", input_text="recent")
+
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def slow_git(*args, **kwargs):
+        if "gc" in args:
+            calls.append((args, kwargs))
+            started.set()
+            assert release.wait(10)
+        return git(*args, **kwargs)
+
+    monkeypatch.setattr(engine.repository, "run_git", slow_git)
+    await engine.gc(compact=True, dry_run=True, **identity)
+    assert engine._compaction is None
+    try:
+        result = await engine.gc(compact=True, **identity)
+        assert not result.deleted_refs
+        assert await asyncio.to_thread(started.wait, 5)
+        assert await engine.graph_entries() == []
+        await engine.gc(compact=True, **identity)
+        with pytest.raises(CheckpointError, match="compaction"):
+            await engine.reset()
+    finally:
+        release.set()
+        assert engine._compaction is not None
+        await asyncio.to_thread(engine._compaction.join, 10)
+    assert not engine._compacting
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert args[-1] == "gc" and kwargs["timeout"] is None
+    objects = git(
+        "cat-file",
+        "--batch-all-objects",
+        "--batch-check=%(objectname)",
+    )
+    assert {expired, recent} & set(objects.split()) == {recent}
+    git("fsck", "--full", "--strict")
 
 
 @pytest.mark.asyncio
