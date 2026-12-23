@@ -145,7 +145,7 @@
     "boundNodes": "Bound nodes",
     "quotaHelp": "Accounts start with one local node. Community contributions can raise the limit. Offline and signed-out nodes still count until disconnected.",
     "quotaReached": "Local node limit reached",
-    "freeSlot": "Disconnect an old node, then select Retry binding to connect this device.",
+    "freeSlot": "Disconnect an old node, then select “Retry connection” on this device.",
     "thisDevice": "This device",
     "revokeConfirm": "Disconnect {{name}} ({{id}})? Remote access will stop. Local data will be kept.",
     "revoked": "Node disconnected",
