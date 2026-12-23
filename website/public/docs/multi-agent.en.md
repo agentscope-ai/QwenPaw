@@ -717,8 +717,8 @@ Add named slots to the parent’s `agent.json` using providers and models you ha
 ```json
 {
   "subagent_model_choices": {
-    "fast": {"provider_id": "local", "model": "small"},
-    "review": {"provider_id": "cloud", "model": "large"}
+    "fast": { "provider_id": "local", "model": "small" },
+    "review": { "provider_id": "cloud", "model": "large" }
   }
 }
 ```

@@ -716,8 +716,8 @@ cp -r ~/.qwenpaw/workspaces ~/backups/workspaces-$(date +%Y%m%d)
 ```json
 {
   "subagent_model_choices": {
-    "fast": {"provider_id": "local", "model": "small"},
-    "review": {"provider_id": "cloud", "model": "large"}
+    "fast": { "provider_id": "local", "model": "small" },
+    "review": { "provider_id": "cloud", "model": "large" }
   }
 }
 ```
