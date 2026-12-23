@@ -1,7 +1,7 @@
 {
   "id": "yuanbao",
   "name": "Yuanbao",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "channel",
   "description": "Tencent Yuanbao protobuf gateway and COS media transport.",
   "author": "QwenPaw Team",

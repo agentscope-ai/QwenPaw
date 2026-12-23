@@ -589,6 +589,14 @@ class ChannelDriver:
         ch: ChannelWorkerContext,
         target: ReplyTarget,
     ) -> ReplyTarget:
+        """Validate or normalize an outbound target before route allocation.
+
+        Raise ChannelDeliveryError(
+            "OUTBOUND_TARGET_UNKNOWN",
+            side_effect_possible=False,
+        ) when the destination cannot be resolved so the host classifies it as
+        a non-retryable delivery failure instead of an internal RPC error.
+        """
         return target
 
     async def send(

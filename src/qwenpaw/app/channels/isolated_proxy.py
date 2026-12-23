@@ -35,7 +35,10 @@ from qwenpaw.channel_protocol.host import (
 from qwenpaw.channel_protocol.rpc import JSONRPC_INTERNAL_ERROR
 from qwenpaw.channel_protocol.normalization import normalize_inbound_event
 from qwenpaw.channel_protocol.completed_text import project_completed_text
-from qwenpaw.channel_protocol.targets import encode_reply_target
+from ...channel_protocol.targets import (
+    decode_reply_target,
+    encode_reply_target,
+)
 from qwenpaw.channel_protocol.response_policy import (
     ResponsePolicy,
     SendFormatPolicy,
@@ -143,6 +146,7 @@ class ChannelDeliveryError(RuntimeError):
         self.state = result.state.value
         self.reason_code = result.reason_code or "PLATFORM_SEND_FAILED"
         self.side_effect_possible = self.state in {"unknown", "timeout"}
+        self.retryable = bool(result.retryable)
         super().__init__(self.reason_code)
 
 
@@ -150,7 +154,7 @@ class _ChannelLifecycleError(ChannelDeliveryError):
     """A host lifecycle fence, never a recoverable platform delivery error."""
 
 
-class _ResponseOpenDeliveryError(RpcError):
+class _ResponseOpenDeliveryError(ChannelDeliveryError):
     """A closed, determinate refusal from this response.open RPC only."""
 
     def __init__(self, error):
@@ -182,7 +186,7 @@ class _ResponseOpenDeliveryError(RpcError):
             )
         self.result = result
         self.continue_on_delivery_error = data["continue_on_delivery_error"]
-        super().__init__(error.code, error.message, data=data)
+        super().__init__(result)
 
 
 class IsolatedChannelProxy(BaseChannel):
@@ -1209,12 +1213,67 @@ class IsolatedChannelProxy(BaseChannel):
     def to_handle_from_target(self, *, user_id, session_id):
         return encode_reply_target(user_id=user_id, session_id=session_id)
 
+    @staticmethod
+    def _target_identity_str(value):
+        """Normalize a target identity field to str, rejecting booleans."""
+        if value is None or isinstance(value, bool):
+            return f""
+        return value if isinstance(value, str) else str(value)
+
     def get_to_handle_from_request(self, request):
-        meta = getattr(request, "channel_meta", None) or {}
-        return meta.get("response_handle") or self.to_handle_from_target(
-            user_id=request.user_id,
-            session_id=request.session_id,
+        """Return a stable, replayable outbound target for the request."""
+        user_id = self._target_identity_str(
+            getattr(request, f"user_id", f""),
         )
+        session_id = self._target_identity_str(
+            getattr(request, f"session_id", f""),
+        )
+        if user_id or session_id:
+            return self.to_handle_from_target(
+                user_id=user_id,
+                session_id=session_id,
+            )
+        meta = getattr(request, f"channel_meta", None) or {}
+        return meta.get(f"response_handle") or f""
+
+    def prepare_replay(self, to_handle, meta=None):
+        """Prepare a replayable target handle and cleaned metadata.
+
+        Drops ephemeral response handles and runtime state while preserving
+        platform routing fields and enforcing the _reply_unknown fence.
+        """
+        to_handle, clean_meta = super().prepare_replay(to_handle, meta)
+        response_handle = clean_meta.pop(f"response_handle", None)
+        if meta and meta.get(f"_bot_prefix_from_config"):
+            clean_meta.pop(f"bot_prefix", None)
+
+        try:
+            if decode_reply_target(to_handle) is not None:
+                return to_handle, clean_meta
+            native = to_handle.strip()
+        except ProtocolValidationError:
+            native = f""
+        reply_prefixes = (
+            (f"{self.channel}:reply:", f"sdk:reply:")
+            if self.channel
+            else (f"sdk:reply:",)
+        )
+        if (
+            native
+            and to_handle != response_handle
+            and not native.startswith(reply_prefixes)
+        ):
+            return to_handle, clean_meta
+
+        user_id = self._target_identity_str(clean_meta.get(f"user_id"))
+        session_id = self._target_identity_str(clean_meta.get(f"session_id"))
+        if not (user_id.strip() or session_id.strip()):
+            raise ValueError(f"OUTBOUND_TARGET_UNKNOWN")
+        target = self.to_handle_from_target(
+            user_id=user_id,
+            session_id=session_id,
+        )
+        return target, clean_meta
 
     def get_on_reply_sent_args(self, request, to_handle):
         return request.user_id, request.session_id
@@ -1300,8 +1359,12 @@ class IsolatedChannelProxy(BaseChannel):
                         **fields,
                     )
             finally:
-                if not meta.get("_reply_unknown"):
-                    meta.pop("response_handle", None)
+                # _response_scope already finished this ephemeral route; drop
+                # it and its non-serializable policy cache unless delivery is
+                # unknown.
+                if not meta.get(f"_reply_unknown"):
+                    meta.pop(f"response_handle", None)
+                    meta.pop(f"_response_policy", None)
         return await self._send_operation_owned(
             to_handle,
             meta,
@@ -1374,7 +1437,10 @@ class IsolatedChannelProxy(BaseChannel):
         scope = self._response_context.get()
         if scope is not None:
             scope["meta"] = meta
-        route = await self._route(to_handle, meta)
+        try:
+            route = await self._route(to_handle, meta)
+        except _ResponseOpenDeliveryError as exc:
+            raise ChannelDeliveryError(exc.result) from exc
         deferred_format = None
         if _format_entry is not None:
             response_policy = await self._response_policy(to_handle, meta)
@@ -2117,12 +2183,19 @@ class IsolatedChannelProxy(BaseChannel):
                         meta,
                     )
             finally:
-                if not meta.get("_reply_unknown"):
-                    meta.pop("response_handle", None)
+                # _response_scope already finished this ephemeral route; drop
+                # it and its non-serializable policy cache unless delivery is
+                # unknown.
+                if not meta.get(f"_reply_unknown"):
+                    meta.pop(f"response_handle", None)
+                    meta.pop(f"_response_policy", None)
         return await self._send_parts_owned(to_handle, normalized, meta)
 
     async def _send_parts_owned(self, to_handle, parts, meta):
-        response_policy = await self._response_policy(to_handle, meta)
+        try:
+            response_policy = await self._response_policy(to_handle, meta)
+        except _ResponseOpenDeliveryError as exc:
+            raise ChannelDeliveryError(exc.result) from exc
         policy = response_policy.send_format or SendFormatPolicy()
         if policy.parts_preserve_order:
             outgoing = self._ordered_content_parts(
@@ -2234,10 +2307,33 @@ class IsolatedChannelProxy(BaseChannel):
             and isinstance(cached[1], ResponsePolicy)
         ):
             return cached[1]
-        value = await self.channel_process.call(
-            "channel.response.describe",
-            {**self._identity().to_mapping(), "response_handle": route},
-        )
+        try:
+            value = await self.channel_process.call(
+                f"channel.response.describe",
+                {
+                    **self._identity().to_mapping(),
+                    f"response_handle": route,
+                },
+            )
+        except RpcError as exc:
+            reason_code = (
+                exc.data.get(f"reason_code")
+                if isinstance(exc.data, dict)
+                else None
+            )
+            if reason_code in {
+                f"RESPONSE_CLOSED",
+                f"RESPONSE_HANDLE_UNKNOWN",
+            }:
+                raise ChannelDeliveryError(
+                    OutboundResult(
+                        f"unroutable",
+                        DeliveryState.FAILED,
+                        reason_code,
+                        retryable=False,
+                    ),
+                ) from exc
+            raise
         capabilities = self.descriptor.capabilities
         if (
             isinstance(value, dict)
@@ -2614,7 +2710,7 @@ class IsolatedChannelProxy(BaseChannel):
             policy = await self._response_policy(to_handle, send_meta)
         except _ResponseOpenDeliveryError as exc:
             if not isolated and not exc.continue_on_delivery_error:
-                raise
+                raise ChannelDeliveryError(exc.result) from exc
             self._require_enabled()
             if self._identity() != identity:
                 raise _ChannelLifecycleError(
