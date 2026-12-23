@@ -2850,6 +2850,13 @@ class IsolatedChannelProxy(BaseChannel):
                     content_parts=parts,
                 )
         elif RAW_COMPLETED_TEXT_CAPABILITY in self.descriptor.capabilities:
+            # Raw text bypasses the renderer, so apply the reasoning display
+            # setting before a worker can treat it as an ordinary answer.
+            if (
+                self._resolve_stream_type(event) == "reasoning"
+                and not self._display_config.show_thinking
+            ):
+                return
             parts, sources = project_completed_text(
                 event,
                 policy.raw_completed_text or "content",
