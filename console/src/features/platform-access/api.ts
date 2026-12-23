@@ -36,6 +36,11 @@ export interface PlatformConnection {
   } | null;
 }
 
+interface NodeBindings {
+  quota: { used: number; limit: number; can_bind: boolean };
+  nodes: { id: string; name: string; created_at: string }[];
+}
+
 export interface MobileLogin {
   request_id: string;
   url: string;
@@ -102,6 +107,10 @@ export const platformAccessApi = {
   logout: () => access("/logout", "POST", {}),
   reconnect: () => access<void>("/reconnect", "POST"),
   bind: () => access("/bind", "POST", {}),
+  nodes: () => access<NodeBindings>("/nodes"),
+  nodeStatus: () => access<Record<string, boolean>>("/nodes/status"),
+  revokeNode: (id: string) =>
+    access<void>(`/nodes/${encodeURIComponent(id)}`, "DELETE"),
   disconnect: () => access<{ remote_cleanup_confirmed: boolean }>("", "DELETE"),
   mobile: () => access<MobileLogin>("/mobile", "POST", {}),
   mobileStatus: (id: string) =>

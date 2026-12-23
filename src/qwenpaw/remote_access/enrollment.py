@@ -68,14 +68,14 @@ class RelayEnrollmentService:
 
     async def status(self) -> RelayEnrollmentStatus:
         """Return current identity without exposing any credentials."""
-        try:
-            state = await asyncio.to_thread(self.store.load)
-        except RelayNodeStateError:
-            return RelayEnrollmentStatus(status="recovery_required")
         pending = self._pending
         if pending and pending.expires_at <= time.monotonic():
             self._pending = None
             pending = None
+        try:
+            state = await asyncio.to_thread(self.store.load)
+        except RelayNodeStateError:
+            return RelayEnrollmentStatus(status="recovery_required")
         registered = state.registered_node if state else None
         status = "connected" if registered else "not_connected"
         if pending:
@@ -198,8 +198,8 @@ class RelayEnrollmentService:
                 redirect_uri=pending.redirect_uri,
                 code_verifier=pending.verifier,
             )
-            self._pending = None
             if current.account_id and current.account_id != session.user_id:
+                self._pending = None
                 await client.revoke_oauth_refresh_token(session.refresh_token)
                 raise ValueError(
                     "Disconnect before switching Platform accounts",
@@ -210,12 +210,16 @@ class RelayEnrollmentService:
                 account_name=session.display_name,
                 session=session,
             )
-            await self.store.save_async(current)
-            if (
-                current.registered_node is None
-                and current.recovery_node_id is None
-            ):
-                await self._enroll(current, session.access_token)
+            # Keep the Console polling until enrollment has a final result.
+            try:
+                await self.store.save_async(current)
+                if (
+                    current.registered_node is None
+                    and current.recovery_node_id is None
+                ):
+                    await self._enroll(current, session.access_token)
+            finally:
+                self._pending = None
         return await self.status()
 
     async def _enroll(self, state: RelayNodeState, access_token: str) -> None:

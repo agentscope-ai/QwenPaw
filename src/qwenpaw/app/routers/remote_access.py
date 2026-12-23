@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 import sys
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -13,7 +14,7 @@ from uuid import UUID
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from ...constant import EnvVarLoader, SECRET_DIR
 from ...remote_access.platform_client import RelayPlatformError
@@ -34,6 +35,25 @@ runtime_router = APIRouter(
     prefix="/api/remote-access",
     include_in_schema=False,
 )
+
+
+class BoundNode(BaseModel):
+    """Expose only the fields needed to identify a binding."""
+
+    id: UUID
+    name: str
+    created_at: datetime
+
+
+class NodeQuota(BaseModel):
+    used: int = Field(ge=0)
+    limit: int = Field(ge=0)
+    can_bind: bool
+
+
+class NodeBindings(BaseModel):
+    quota: NodeQuota
+    nodes: list[BoundNode]
 
 
 class LoginBody(BaseModel):
@@ -229,6 +249,76 @@ async def bind(request: Request) -> dict:
         raise _error(exc) from exc
 
 
+@router.get("/nodes")
+async def list_nodes(request: Request, response: Response) -> NodeBindings:
+    """Manage bindings even when this device could not enroll."""
+    _same_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    account = (await _service(request)).account
+    try:
+        quota = await account.account_request(
+            "GET",
+            "/api/v1/qwenpaw-relay/quota",
+        )
+        nodes = await account.account_request(
+            "GET",
+            "/api/v1/qwenpaw-relay/nodes",
+        )
+        return NodeBindings.model_validate({"quota": quota, "nodes": nodes})
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Invalid Platform node list or quota",
+        ) from exc
+    except (ValueError, RelayPlatformError) as exc:
+        raise _error(exc) from exc
+
+
+@router.get("/nodes/status")
+async def node_status(request: Request, response: Response) -> dict[str, bool]:
+    """Read live Relay presence separately from persistent bindings."""
+    _same_origin(request)
+    response.headers["Cache-Control"] = "no-store"
+    account = (await _service(request)).account
+    try:
+        targets = await account.account_request(
+            "GET",
+            "/api/v1/qwenpaw-web/targets",
+        )
+    except (ValueError, RelayPlatformError) as exc:
+        raise _error(exc) from exc
+    if not isinstance(targets, list):
+        raise HTTPException(status_code=502, detail="Invalid Platform targets")
+    return {
+        target["id"]: target["online"]
+        for target in targets
+        if isinstance(target, dict)
+        and target.get("kind") == "bound"
+        and isinstance(target.get("id"), str)
+        and isinstance(target.get("online"), bool)
+    }
+
+
+@router.delete("/nodes/{node_id}", status_code=204)
+async def revoke_node(node_id: UUID, request: Request) -> Response:
+    """Revoke another node using the signed-in Platform account."""
+    _same_origin(request)
+    account = (await _service(request)).account
+    if (await account.status()).node_id == str(node_id):
+        raise HTTPException(
+            status_code=409,
+            detail="Use Disconnect to remove this device",
+        )
+    try:
+        await account.account_request(
+            "DELETE",
+            f"/api/v1/qwenpaw-relay/nodes/{node_id}",
+        )
+    except (ValueError, RelayPlatformError) as exc:
+        raise _error(exc) from exc
+    return Response(status_code=204)
+
+
 @router.post("/mobile")
 async def mobile(request: Request) -> dict:
     """Issue a short-lived, single-use QR login, never a Node token."""
@@ -307,6 +397,7 @@ async def callback(
     request: Request,
 ) -> HTMLResponse:
     """Complete a validated Console PKCE callback from Platform."""
+    message = "Platform connected. Return to QwenPaw."
     try:
         service = await _service(request)
         result = await service.account.complete_oauth(
@@ -316,14 +407,22 @@ async def callback(
         )
         await service.start()
     except (ValueError, RelayPlatformError) as exc:
-        raise _error(exc) from exc
-    message = "Platform connected. Return to QwenPaw."
-    if result.status == "recovery_required":
+        if (
+            not isinstance(exc, RelayPlatformError)
+            or exc.code != "ASP.BIZ.QWENPAW_RELAY_NODE_QUOTA_EXCEEDED"
+        ):
+            raise _error(exc) from exc
         message = (
-            "Signed in to Platform, but the local node credential is missing. "
-            "Return to QwenPaw, select Disconnect node under Platform account, "
-            "then sign in again."
+            "Signed in. Node limit reached. Return to QwenPaw to "
+            "disconnect an old node, then retry binding."
         )
+    else:
+        if result.status == "recovery_required":
+            message = (
+                "Signed in, but the local node credential is missing. "
+                "Return to QwenPaw, select Disconnect this device under "
+                "Platform account, then sign in again."
+            )
     return HTMLResponse(
         "<!doctype html><meta charset=utf-8>"
         "<title>QwenPaw Platform</title>"

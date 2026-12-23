@@ -5,6 +5,7 @@ import {
   CircleAlert,
   CircleHelp,
   LogIn,
+  LogOut,
   RefreshCw,
   Smartphone,
   UserRound,
@@ -20,6 +21,7 @@ import {
   type MobileLoginStatus,
   type PlatformConnection,
 } from "./api";
+import { BoundNodes } from "./BoundNodes";
 import { usePlatformAccess } from "./store";
 import styles from "./platformAccess.module.less";
 import { isPlatformWebApp } from "../platform-web/client";
@@ -242,35 +244,54 @@ function PlatformAccessDialog() {
       }
     });
 
+  const bindings = panel &&
+    !isHostedConsole &&
+    !recoveryRequired &&
+    connection?.logged_in &&
+    connection.status !== "authorization_pending" && (
+      <BoundNodes
+        key={`${connection.account_id}/${connection.node_id}`}
+        currentId={connection.node_id}
+        busy={busy}
+        action={action}
+      />
+    );
   const complete = status?.status === "exchanged";
   return (
     <SharedModal
       open={panel !== null}
       onCancel={() => open(null)}
-      className={panel === "mobile" ? styles.mobileModal : undefined}
+      className={styles.mobileModal}
       footer={null}
       title={t(
         panel === "account"
           ? "platformAccess.account"
           : "platformAccess.addToPhone",
       )}
-      width={400}
+      width={464}
     >
       <div className={styles.content}>
-        {panel === "mobile" && (
-          <Tooltip
-            title={t("platformAccess.mobileHelp")}
-            placement="bottom"
-            trigger={["hover", "focus", "click"]}
-          >
-            <Button
-              type="text"
-              className={styles.helpButton}
-              icon={<CircleHelp size={18} aria-hidden />}
-              aria-label={t("platformAccess.qrDetails")}
-            />
-          </Tooltip>
-        )}
+        <Tooltip
+          title={
+            <>
+              {panel === "mobile" && <p>{t("platformAccess.mobileHelp")}</p>}
+              {!isHostedConsole && t("platformAccess.quotaHelp")}
+            </>
+          }
+          placement="bottom"
+          trigger={["hover", "focus", "click"]}
+        >
+          <Button
+            type="text"
+            className={styles.helpButton}
+            icon={<CircleHelp size={18} aria-hidden />}
+            aria-label={t(
+              panel === "mobile"
+                ? "platformAccess.qrDetails"
+                : "platformAccess.boundNodes",
+            )}
+          />
+        </Tooltip>
         {error && (
           <Alert
             type="error"
@@ -303,104 +324,98 @@ function PlatformAccessDialog() {
             {t("platformAccess.reconnect")}
           </Button>
         )}
-        {panel === "account" || !ready ? (
+        {isHostedConsole && !ready ? (
+          <Button
+            type="primary"
+            icon={<RefreshCw size={16} />}
+            loading={busy}
+            onClick={() => action(refresh)}
+            block
+          >
+            {t("platformAccess.recheck")}
+          </Button>
+        ) : panel === "account" || !ready ? (
           <>
-            {isHostedConsole && !ready ? (
-              <Button
-                type="primary"
-                icon={<RefreshCw size={16} />}
-                loading={busy}
-                onClick={() => action(refresh)}
-                block
-              >
-                {t("platformAccess.recheck")}
-              </Button>
-            ) : (
-              <>
-                {localAccount && (
-                  <div className={styles.identity}>
-                    <span>{t("platformAccess.localIdentity")}</span>
-                    <strong>{localAccount}</strong>
-                  </div>
-                )}
-                <div className={styles.identity}>
-                  <span>{t("platformAccess.account")}</span>
-                  <strong>
-                    {connection?.account_name ||
-                      t("platformAccess.notSignedIn")}
-                  </strong>
-                </div>
-                {connection?.node_id && (
-                  <div className={styles.identity}>
-                    <span>{t("platformAccess.connection")}</span>
-                    <strong>
-                      {t(
-                        `platformAccess.${
-                          connection.transport_status === "stopped"
-                            ? "offline"
-                            : connection.transport_status
-                        }`,
-                      )}
-                    </strong>
-                  </div>
-                )}
-                {recoveryRequired ? null : !connection?.logged_in ? (
-                  <Button type="primary" loading={busy} onClick={login} block>
-                    {t(
-                      connection?.account_name
-                        ? "platformAccess.signInAgain"
-                        : "platformAccess.signIn",
-                    )}
-                  </Button>
-                ) : ready ? (
-                  <Button type="primary" onClick={() => open("mobile")} block>
-                    {t("platformAccess.addToPhone")}
-                  </Button>
-                ) : (
+            {localAccount && (
+              <div className={styles.identity}>
+                <span>{t("platformAccess.localIdentity")}</span>
+                <strong>{localAccount}</strong>
+              </div>
+            )}
+            <div className={styles.accountRow}>
+              <span className={styles.avatar}>
+                <UserRound size={20} strokeWidth={1.75} aria-hidden />
+              </span>
+              <div>
+                <span>{t("platformAccess.account")}</span>
+                <strong>
+                  {connection?.account_name || t("platformAccess.notSignedIn")}
+                </strong>
+              </div>
+              {connection?.logged_in && (
+                <Tooltip
+                  title={t("platformAccess.signOut")}
+                  trigger={["hover", "focus"]}
+                >
                   <Button
-                    type="primary"
-                    loading={busy}
-                    onClick={() => action(platformAccessApi.bind)}
-                    block
-                  >
-                    {t("platformAccess.retryBind")}
-                  </Button>
+                    type="text"
+                    className={styles.signOut}
+                    icon={<LogOut size={16} />}
+                    aria-label={t("platformAccess.signOut")}
+                    disabled={busy}
+                    onClick={() => action(platformAccessApi.logout)}
+                  />
+                </Tooltip>
+              )}
+            </div>
+            {connection?.node_id && (
+              <div className={styles.identity}>
+                <span>{t("platformAccess.connection")}</span>
+                <strong>
+                  {t(
+                    `platformAccess.${
+                      connection.transport_status === "stopped"
+                        ? "offline"
+                        : connection.transport_status
+                    }`,
+                  )}
+                </strong>
+              </div>
+            )}
+            {bindings}
+            {recoveryRequired ? null : !connection?.logged_in ? (
+              <Button type="primary" loading={busy} onClick={login} block>
+                {t(
+                  connection?.account_name
+                    ? "platformAccess.signInAgain"
+                    : "platformAccess.signIn",
                 )}
-                {(canDisconnect || connection?.logged_in) && (
-                  <div className={styles.accountActions}>
-                    {connection?.logged_in && (
-                      <Button
-                        type="text"
-                        loading={busy}
-                        onClick={() => action(platformAccessApi.logout)}
-                      >
-                        {t("platformAccess.signOut")}
-                      </Button>
-                    )}
-                    {canDisconnect && (
-                      <Popconfirm
-                        title={t("platformAccess.disconnectConfirm")}
-                        onConfirm={() =>
-                          action(async () => {
-                            const result = await platformAccessApi.disconnect();
-                            if (!result.remote_cleanup_confirmed)
-                              message.warning(
-                                t("platformAccess.remoteCleanupUnconfirmed"),
-                              );
-                          })
-                        }
-                      >
-                        <Button type="text" danger loading={busy}>
-                          {t("platformAccess.disconnect")}
-                        </Button>
-                      </Popconfirm>
-                    )}
-                  </div>
-                )}
-                {connection?.status === "authorization_pending" && (
-                  <p role="status">{t("platformAccess.waitingLogin")}</p>
-                )}
-              </>
+              </Button>
+            ) : connection.node_id ? (
+              <Button type="primary" onClick={() => open("mobile")} block>
+                {t("platformAccess.addToPhone")}
+              </Button>
+            ) : null}
+            {canDisconnect && (
+              <Popconfirm
+                title={t("platformAccess.disconnectConfirm")}
+                onConfirm={() =>
+                  action(async () => {
+                    const result = await platformAccessApi.disconnect();
+                    if (!result.remote_cleanup_confirmed)
+                      message.warning(
+                        t("platformAccess.remoteCleanupUnconfirmed"),
+                      );
+                  })
+                }
+              >
+                <Button type="text" danger loading={busy}>
+                  {t("platformAccess.disconnectThis")}
+                </Button>
+              </Popconfirm>
+            )}
+            {connection?.status === "authorization_pending" && (
+              <p role="status">{t("platformAccess.waitingLogin")}</p>
             )}
           </>
         ) : complete ? (
@@ -496,6 +511,7 @@ function PlatformAccessDialog() {
             )}
           </>
         )}
+        {panel === "mobile" && ready && bindings}
       </div>
     </SharedModal>
   );
