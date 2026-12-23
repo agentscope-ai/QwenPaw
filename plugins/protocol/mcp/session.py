@@ -10,8 +10,19 @@ _REGISTRY = Registry()
 
 
 class ClientSession(_ClientSession):
-    def __init__(self, read_stream, write_stream, *, logger):
-        super().__init__(read_stream, write_stream)
+    def __init__(
+        self,
+        read_stream,
+        write_stream,
+        *,
+        logger,
+        elicitation_callback=None,
+    ):
+        super().__init__(
+            read_stream,
+            write_stream,
+            elicitation_callback=elicitation_callback,
+        )
         self._logger = logger
 
     async def _validate_tool_result(self, name, result):
