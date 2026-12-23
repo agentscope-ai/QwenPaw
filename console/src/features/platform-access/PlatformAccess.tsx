@@ -15,7 +15,6 @@ import { ApiError } from "../../api/request";
 import { useAppMessage } from "../../hooks/useAppMessage";
 import { SharedModal } from "../../components/interaction/SharedModal";
 import {
-  isHostedConsole,
   platformAccessApi,
   type MobileLogin,
   type MobileLoginStatus,
@@ -24,12 +23,14 @@ import {
 import { BoundNodes } from "./BoundNodes";
 import { usePlatformAccess } from "./store";
 import styles from "./platformAccess.module.less";
-import { isPlatformWebApp } from "../platform-web/client";
+import { accessMode } from "./mode";
 import { WorkspaceSwitcher } from "../platform-web/WorkspaceSwitcher";
 import {
   openExternalAuthorization,
   reserveExternalPopup,
 } from "../../utils/openExternalLink";
+
+const isHostedConsole = accessMode === "hosted";
 
 function failure(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -51,7 +52,8 @@ export function PlatformAccount({
 }) {
   const { t } = useTranslation();
   const { connection, open } = usePlatformAccess();
-  if (isPlatformWebApp) return <WorkspaceSwitcher className={className} />;
+  if (accessMode === "platform-web")
+    return <WorkspaceSwitcher className={className} />;
   const label = connection?.logged_in
     ? connection.account_name
     : t(isHostedConsole ? "platformAccess.account" : "platformAccess.signIn");
@@ -63,7 +65,7 @@ export function PlatformAccount({
       aria-label={t("platformAccess.account")}
       onClick={() => {
         onSelect();
-        open(isHostedConsole ? "mobile" : "account");
+        open("account");
       }}
     >
       {connection?.logged_in ? <UserRound size={18} /> : <LogIn size={18} />}
@@ -75,7 +77,7 @@ export function PlatformAccount({
 export function PlatformMobileButton() {
   const { t } = useTranslation();
   const open = usePlatformAccess((state) => state.open);
-  if (isPlatformWebApp) return <WorkspaceSwitcher />;
+  if (accessMode === "platform-web") return <WorkspaceSwitcher />;
   return (
     <>
       <Tooltip title={t("platformAccess.addToPhone")}>

@@ -114,7 +114,7 @@ def _via_platform_gateway(request: Request) -> bool:
         return False
     console = re.fullmatch(
         r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.qwenpaw\."
-        r"(platform\.agentscope\.io)",
+        r"(platform(?:-pre)?\.agentscope\.io)",
         hosts[0].lower(),
     )
     return bool(

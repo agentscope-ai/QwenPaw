@@ -8,6 +8,7 @@ import {
   LogOut,
   Monitor,
   RefreshCw,
+  Smartphone,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
@@ -16,6 +17,7 @@ import {
   webRequest,
   type WebTarget,
 } from "./client";
+import { consoleHost } from "./context";
 import styles from "./platformWeb.module.less";
 
 export function WorkspaceSwitcher({ className }: { className?: string }) {
@@ -78,6 +80,27 @@ export function WorkspaceSwitcher({ className }: { className?: string }) {
               label: t("webApp.refresh"),
               onClick: () => action(() => webRequest("/host/reload", {})),
             },
+            ...(consoleHost?.canDisconnectNodes
+              ? [
+                  {
+                    key: "devices",
+                    icon: <Monitor size={16} />,
+                    label: t("platformAccess.boundNodes"),
+                    onClick: () => action(() => webRequest("/host/devices")),
+                  },
+                ]
+              : []),
+            ...(consoleHost?.canAddToPhone
+              ? [
+                  {
+                    key: "addToPhone",
+                    icon: <Smartphone size={16} />,
+                    label: t("platformAccess.addToPhone"),
+                    onClick: () =>
+                      action(() => webRequest("/host/add-to-phone")),
+                  },
+                ]
+              : []),
             {
               key: "install",
               icon: <Download size={16} />,

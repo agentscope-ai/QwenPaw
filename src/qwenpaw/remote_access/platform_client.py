@@ -392,7 +392,7 @@ def _normalize_platform_url(value: str) -> str:
     parsed = urlsplit(value.strip())
     if parsed.scheme not in {"https", "http"} or not parsed.hostname:
         raise ValueError("Platform URL must be an HTTP(S) origin")
-    if parsed.username or parsed.password:
+    if parsed.username is not None or parsed.port == 0:
         raise ValueError("Platform URL must be an HTTP(S) origin")
     if parsed.query or parsed.fragment or parsed.path not in {"", "/"}:
         raise ValueError("Platform URL must be an HTTP(S) origin")

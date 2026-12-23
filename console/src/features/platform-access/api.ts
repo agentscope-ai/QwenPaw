@@ -1,15 +1,5 @@
 import { ApiError, request } from "../../api/request";
-
-export function hostedPlatformOrigin(origin: string): string | null {
-  const match =
-    /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.qwenpaw\.(platform\.agentscope\.io)$/.exec(
-      origin,
-    );
-  return match ? `https://${match[1]}` : null;
-}
-
-const hostedOrigin = hostedPlatformOrigin(window.location.origin);
-export const isHostedConsole = hostedOrigin !== null;
+import { hostedOrigin } from "./mode";
 
 export interface PlatformConnection {
   status:

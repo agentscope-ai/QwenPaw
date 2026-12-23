@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   logout: vi.fn(),
   reconnect: vi.fn(),
   bind: vi.fn(),
+  nodes: vi.fn(),
   disconnect: vi.fn(),
   mobile: vi.fn(),
   mobileStatus: vi.fn(),
@@ -17,8 +18,8 @@ const api = vi.hoisted(() => ({
   cancel: vi.fn(),
 }));
 
+vi.mock("./mode", () => ({ accessMode: "hosted" }));
 vi.mock("./api", () => ({
-  isHostedConsole: true,
   platformAccessApi: api,
 }));
 vi.mock("../../hooks/useAppMessage", () => ({
@@ -46,6 +47,32 @@ beforeEach(() => {
 });
 
 describe("hosted platform access", () => {
+  it("opens mobile access without local account actions or Relay", async () => {
+    api.status.mockResolvedValue({
+      status: "connected",
+      logged_in: true,
+      node_id: null,
+      deployment_id: "cloud",
+      account_name: "Cloud user",
+      transport_status: "stopped",
+    });
+    api.mobile.mockResolvedValue({
+      request_id: "scan",
+      url: "https://platform.test/m/#ticket=scan",
+      expires_at: Date.now() / 1000 + 60,
+    });
+    api.cancel.mockResolvedValue(undefined);
+    usePlatformAccess.getState().open("account");
+    const view = render(<PlatformMobileButton />);
+    await waitFor(() => expect(api.mobile).toHaveBeenCalledOnce());
+    expect(screen.queryByText("platformAccess.nodeOffline")).toBeNull();
+    expect(screen.queryByLabelText("platformAccess.signOut")).toBeNull();
+    expect(api.nodes).not.toHaveBeenCalled();
+    expect(api.bind).not.toHaveBeenCalled();
+    view.unmount();
+    expect(api.cancel).toHaveBeenCalledWith("scan");
+  });
+
   it("offers a session recheck instead of local login when hosted session fails", async () => {
     render(<PlatformMobileButton />);
     fireEvent.click(
@@ -67,7 +94,7 @@ describe("hosted platform access", () => {
       screen.queryByRole("button", { name: "platformAccess.signOut" }),
     ).toBeNull();
     expect(
-      screen.queryByRole("button", { name: "platformAccess.disconnect" }),
+      screen.queryByRole("button", { name: "platformAccess.disconnectThis" }),
     ).toBeNull();
     await waitFor(() => expect(api.status).toHaveBeenCalled());
     const initialCalls = api.status.mock.calls.length;

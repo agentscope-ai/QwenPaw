@@ -461,6 +461,21 @@ async def test_platform_login_callback_under_mount(tmp_path, mount):
             headers={"origin": "https://other.test"},
         )
         assert denied.status_code == 403
+        # The Web App uses its own session, even for an embedded Console.
+        base = f"{mount}/api/remote-access/platform"
+        for method, route in (
+            ("POST", "/mobile"),
+            ("GET", "/nodes"),
+            ("GET", "/nodes/status"),
+            ("DELETE", "/nodes/00000000-0000-0000-0000-000000000001"),
+            ("POST", "/logout"),
+        ):
+            denied = await client.request(
+                method,
+                base + route,
+                headers={"Origin": "https://platform.agentscope.io"},
+            )
+            assert denied.status_code == 403
         login = await client.post(
             login_path,
             json={"name": "Office"},
@@ -542,7 +557,7 @@ def test_platform_managed_detection_uses_sandbox_marker_and_cache(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "zone",
-    [None, "platform.agentscope.io"],
+    [None, "platform.agentscope.io", "platform-pre.agentscope.io"],
 )
 async def test_hosted_console_cannot_start_local_relay(monkeypatch, zone):
     if zone:
