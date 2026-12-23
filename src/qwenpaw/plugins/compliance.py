@@ -159,6 +159,12 @@ PUBLIC_API = MappingProxyType(
             "ProviderSpec",
             "ProviderHandle",
         ),
+        "qwenpaw.plugins.web_search": (
+            "WebSearchSpec",
+            "WebSearchRequest",
+            "WebSearchContext",
+            "WebSearchResult",
+        ),
         "qwenpaw.plugins.transcription": (
             "TranscriptionSpec",
             "TranscriptionContext",
@@ -322,6 +328,7 @@ _MEMBER_VERSIONS = {
     "qwenpaw.plugins.modes.ModeContext": (("identity", "1.2.0"),),
     "qwenpaw.plugins.PluginContext": (
         ("register_harness", "1.1.0"),
+        ("register_web_search", "1.3.0"),
         ("register_transcription", "1.1.0"),
         ("register_stop", "1.2.0"),
         ("register_shell_backend", "1.2.0"),
@@ -358,6 +365,7 @@ _MEMBER_VERSIONS = {
         ("harness_status", "1.1.0"),
         ("run_harness", "1.1.0"),
         ("transcribe", "1.1.0"),
+        ("web_search", "1.3.0"),
         ("transcription_status", "1.1.0"),
         ("process_channels", "1.2.0"),
         # Existing 1.0 keyword forwarding is now explicit in the signature.
@@ -387,6 +395,10 @@ _MEMBER_VERSIONS = {
 }
 
 _EXPORT_VERSIONS = {
+    **{
+        f"qwenpaw.plugins.web_search.{name}": "1.3.0"
+        for name in PUBLIC_API["qwenpaw.plugins.web_search"]
+    },
     **{
         f"{module}.{name}": "1.1.0"
         for module in (
@@ -484,7 +496,7 @@ class CheckReport:
     runtime_checked: bool = False
     package_hash: str = ""
     sdk_version: str = SDK_VERSION
-    rules_version: str = "1.2.0"
+    rules_version: str = "1.3.0"
     checked_at: str = ""
     plugin_id: str = ""
     declared_sdk_version: str = ""
@@ -561,7 +573,10 @@ def check_plugin(directory: str | Path) -> CheckReport:
         from .dependency_gate import manifest_requirements
 
         parsed_manifest = PluginManifest.from_dict(manifest)
+        from ._web_search import validate_declarations
+
         validate_sdk(parsed_manifest.sdk, parsed_manifest.id)
+        validate_declarations(parsed_manifest)
         manifest_requirements(manifest)
         compatibility = (
             "compatible"

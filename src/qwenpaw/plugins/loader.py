@@ -2024,6 +2024,10 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
             what="register()",
             plugin_id=plugin_id,
         )
+        if sdk_definition:
+            from ._web_search import validate_manifest
+
+            validate_manifest(api)
         if sdk_definition and (
             "harnesses" in (manifest_dict.get("meta") or {})
             or self.registry.backend_registry_initialized
@@ -2451,7 +2455,10 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
         plugin_id = manifest.id
         from .sdk_version import validate_sdk
 
+        from ._web_search import validate_declarations
+
         validate_sdk(manifest.sdk, manifest.id)
+        search_ids = validate_declarations(manifest)
         if not self.lifecycle.delegate.owns_commit(plugin_id):
             raise RuntimeError(
                 f"Plugin '{plugin_id}' commit is not owned by this process",
@@ -2558,6 +2565,10 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         config or {},
                         saved_definition=saved_plugin_def,
                     )
+                    if search_ids and result.definition is None:
+                        raise RuntimeError(
+                            "Web search entry.backend did not load",
+                        )
                     if result.definition is not None:
                         register = (
                             self._reregister_body

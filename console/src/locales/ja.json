@@ -3119,6 +3119,8 @@
     "webSearchApiKeyLabel": "APIキー（任意）",
     "webSearchQuotaHintBefore": "未登録時は1日100回まで。",
     "webSearchQuotaHintAfter": "で登録すると1日1,000回無料に。",
+    "webSearchFirecrawlKeyHintBefore": "任意。キーが未設定の場合や認証に失敗した場合は匿名検索を試みます。キーは ",
+    "webSearchFirecrawlKeyHintAfter": " で取得。",
     "webSearchTavilyKeyHintBefore": "任意。未設定または認証に失敗した場合は無料検索を使用します。キーは ",
     "webSearchTavilyKeyHintAfter": " で取得。",
     "active": "個が有効",
@@ -3276,6 +3278,22 @@
       "runtime": "実行と自動化",
       "migration": "アプリの移行",
       "other": "未分類"
+    },
+    "searchBuiltins": "組み込み",
+    "searchPlugin": "プラグイン",
+    "searchLoadError": "検索設定を読み込めません。",
+    "searchInvalid": "必須項目と範囲を確認してください。",
+    "searchPartial": "設定済みです。選択を確認してください。",
+    "searchUnconfirmed": "保存結果を確認できないため再試行を停止しました。検索設定を再読み込みするか開き直し、現在のプロバイダーと設定を確認してください。",
+    "searchChanged": "検索プラグインの変更により保存を停止しました。検索設定を再読み込みするか、開き直して確認してください。",
+    "searchReload": "下書きを破棄して再読み込み",
+    "searchConflict": "保存を確認できませんでした。入力内容は保持されています。設定を確認して再試行してください。",
+    "searchReset": "変更された項目を再設定",
+    "searchStatus": {
+      "disabled": "無効です。再度有効にしてください。",
+      "missing": "元の配布元から再インストールしてください。",
+      "failed": "読み込み失敗。プラグインを確認してください。",
+      "unavailable": "このバージョンでは利用できません。"
     },
     "webSearchConfigLoadError": "このプロバイダーの認証情報を読み込めませんでした。保存前に再試行してください。"
   },

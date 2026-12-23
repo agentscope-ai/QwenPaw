@@ -4093,6 +4093,8 @@
     "webSearchApiKeyLabel": "API 密钥（可选）",
     "webSearchQuotaHintBefore": "未注册每日限 100 次，前往 ",
     "webSearchQuotaHintAfter": " 注册可享每日 1000 次免费额度。",
+    "webSearchFirecrawlKeyHintBefore": "可选。未配置密钥或鉴权失败时将尝试匿名搜索。前往 ",
+    "webSearchFirecrawlKeyHintAfter": " 获取密钥。",
     "webSearchTavilyKeyHintBefore": "可选。未配置或鉴权失败时将使用免费搜索。前往 ",
     "webSearchTavilyKeyHintAfter": " 获取密钥。",
     "active": "个已激活",
@@ -4248,6 +4250,22 @@
     "filterEnabled": "已启用",
     "filterDisabled": "未启用",
     "enabledCount": "已启用 {{enabled}} / {{total}}",
+    "searchBuiltins": "内置",
+    "searchPlugin": "插件",
+    "searchLoadError": "无法加载搜索配置。",
+    "searchInvalid": "请核对必填项和字段范围。",
+    "searchPartial": "设置已保存，请确认当前搜索后端。",
+    "searchUnconfirmed": "无法确认保存结果，已暂停重试。请重新加载或重新打开搜索配置，核对当前服务商和设置。",
+    "searchChanged": "搜索插件已变更，保存已暂停。请重新加载或重新打开搜索配置，核对后再编辑。",
+    "searchReload": "放弃草稿并重新加载",
+    "searchConflict": "未能确认保存结果，已保留当前输入。请检查配置后重试。",
+    "searchReset": "字段已变更，请重新填写",
+    "searchStatus": {
+      "disabled": "插件已停用，启用后可恢复。",
+      "missing": "未安装，请从原来源重新安装。",
+      "failed": "插件加载失败，请检查插件状态。",
+      "unavailable": "当前版本不再提供该后端。"
+    },
     "webSearchConfigLoadError": "无法加载该搜索提供商的凭证，请重试后再保存。"
   },
   "modelConfig": {

@@ -7,7 +7,7 @@ from packaging.version import InvalidVersion, Version
 
 from .errors import SDKCompatibilityError
 
-SDK_VERSION = "1.2.0"
+SDK_VERSION = "1.3.0"
 SDK_CAPABILITIES = frozenset(
     {
         "tools",
@@ -27,6 +27,7 @@ SDK_CAPABILITIES = frozenset(
         "skills",
         "markets",
         "providers",
+        "web_search",
         "transcription",
         "memory",
         "events",
@@ -95,6 +96,8 @@ def validate_sdk(declaration, plugin_id=None):
         raise SDKCompatibilityError("harnesses requires SDK version >= 1.1.0")
     if "drivers" in capabilities and requested < Version("1.2.0"):
         raise SDKCompatibilityError("drivers requires SDK version >= 1.2.0")
+    if "web_search" in capabilities and requested < Version("1.3.0"):
+        raise SDKCompatibilityError("web_search requires SDK >= 1.3.0")
     secrets = declaration.get("secrets", [])
     if not isinstance(secrets, list) or not all(
         isinstance(name, str) and name for name in secrets

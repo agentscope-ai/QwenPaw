@@ -191,6 +191,7 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
             point.id: point for point in _BUILTIN_EXTENSION_POINTS
         }
         self.extensions: Dict[tuple[str, str, str], "_Contribution"] = {}
+        self._web_search_backends: Dict[str, Any] = {}
         self._transcription_backends: Dict[str, Any] = {}
         self._startup_hooks: List[HookRegistration] = []
         self._shutdown_hooks: List[HookRegistration] = []
@@ -480,6 +481,25 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
             for r in self._http_router_registrations
             if r.plugin_id != plugin_id
         ]
+
+    def register_web_search_backend(self, backend_id, adapter):
+        from ._web_search import check_id
+        from .errors import SDKError
+
+        check_id(backend_id)
+        if backend_id in self._web_search_backends:
+            raise SDKError("Duplicate search backend")
+        self._web_search_backends[backend_id] = adapter
+
+    def get_web_search_backend(self, backend_id):
+        return self._web_search_backends.get(backend_id)
+
+    def get_web_search_backends(self):
+        return self._web_search_backends.copy()
+
+    def drop_web_search_backend(self, backend_id, expected):
+        if self._web_search_backends.get(backend_id) is expected:
+            del self._web_search_backends[backend_id]
 
     def register_transcription_backend(self, backend_id: str, adapter) -> None:
         """Reserve a backend ID until its owning plugin releases it."""
@@ -1370,6 +1390,11 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
             if item.plugin_id == plugin_id
         ]
         leftovers.extend(
+            f"web_search:{key}"
+            for key, item in self._web_search_backends.items()
+            if item.plugin_id == plugin_id
+        )
+        leftovers.extend(
             f"cli:{name}"
             for owner, name in self.cli_contributions
             if owner == plugin_id
@@ -1546,6 +1571,10 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
                 exc_info=True,
             )
 
+        for key, item in self.get_web_search_backends().items():
+            if item.plugin_id == plugin_id:
+                item.closed = True
+                self.drop_web_search_backend(key, item)
         for key, item in tuple(self._transcription_backends.items()):
             if item.plugin_id == plugin_id:
                 item.closed = True
@@ -1613,6 +1642,8 @@ class PluginRegistry:  # pylint:disable=too-many-public-methods
         Returns:
             Plugin ID or None
         """
+        if tool_name == "web_search":
+            return None
         for plugin_id, manifest in self._plugin_manifests.items():
             meta = manifest.get("meta", {})
             # Check old format: meta.tool_name

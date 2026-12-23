@@ -2117,6 +2117,8 @@
     "webSearchApiKeyLabel": "Khóa API (tùy chọn)",
     "webSearchQuotaHintBefore": "Miễn phí 100 lần gọi/ngày. Đăng ký tại ",
     "webSearchQuotaHintAfter": " để nhận 1.000 lần/ngày.",
+    "webSearchFirecrawlKeyHintBefore": "Tùy chọn. Nếu chưa có khóa hoặc xác thực thất bại, Firecrawl sẽ thử tìm kiếm ẩn danh. Lấy khóa tại ",
+    "webSearchFirecrawlKeyHintAfter": ".",
     "webSearchTavilyKeyHintBefore": "Tùy chọn. Nếu chưa cấu hình hoặc xác thực thất bại, sẽ dùng tìm kiếm miễn phí. Lấy khóa tại ",
     "webSearchTavilyKeyHintAfter": ".",
     "active": "đang hoạt động",
@@ -2274,6 +2276,22 @@
       "runtime": "Thực thi và tự động hóa",
       "migration": "Di chuyển ứng dụng",
       "other": "Chưa phân loại"
+    },
+    "searchBuiltins": "Tích hợp",
+    "searchPlugin": "Plugin",
+    "searchLoadError": "Không thể tải cài đặt tìm kiếm.",
+    "searchInvalid": "Kiểm tra trường bắt buộc và giới hạn.",
+    "searchPartial": "Đã lưu. Kiểm tra lựa chọn.",
+    "searchUnconfirmed": "Chưa xác nhận được kết quả lưu. Đã tạm dừng thử lại. Mở lại cài đặt tìm kiếm để kiểm tra nhà cung cấp và cài đặt hiện tại.",
+    "searchChanged": "Plugin tìm kiếm đã thay đổi. Đã tạm dừng lưu. Hãy tải lại hoặc mở lại cài đặt tìm kiếm và kiểm tra trước khi chỉnh sửa.",
+    "searchReload": "Bỏ bản nháp và tải lại",
+    "searchConflict": "Chưa xác nhận được việc lưu. Nội dung bạn nhập vẫn còn trong biểu mẫu. Hãy kiểm tra và thử lại.",
+    "searchReset": "Đặt lại các trường đã đổi",
+    "searchStatus": {
+      "disabled": "Đã tắt. Bật lại plugin.",
+      "missing": "Cài lại từ nguồn ban đầu.",
+      "failed": "Không tải được plugin.",
+      "unavailable": "Không có trong phiên bản này."
     },
     "webSearchConfigLoadError": "Không tải được thông tin xác thực của nhà cung cấp này. Thử lại trước khi lưu."
   },

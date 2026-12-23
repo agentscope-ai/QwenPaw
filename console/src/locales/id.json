@@ -2264,6 +2264,8 @@
     "webSearchApiKeyLabel": "Kunci API (opsional)",
     "webSearchQuotaHintBefore": "Gratis 100 panggilan/hari. Daftar di ",
     "webSearchQuotaHintAfter": " untuk 1.000/hari.",
+    "webSearchFirecrawlKeyHintBefore": "Opsional. Jika kunci tidak tersedia atau autentikasi gagal, Firecrawl akan mencoba pencarian anonim. Dapatkan kunci di ",
+    "webSearchFirecrawlKeyHintAfter": ".",
     "webSearchTavilyKeyHintBefore": "Opsional. Jika belum dikonfigurasi atau autentikasi gagal, pencarian gratis akan digunakan. Dapatkan kunci di ",
     "webSearchTavilyKeyHintAfter": ".",
     "active": "aktif",
@@ -2421,6 +2423,22 @@
       "runtime": "Eksekusi dan otomatisasi",
       "migration": "Migrasi aplikasi",
       "other": "Belum dikategorikan"
+    },
+    "searchBuiltins": "Bawaan",
+    "searchPlugin": "Plugin",
+    "searchLoadError": "Gagal memuat pengaturan pencarian.",
+    "searchInvalid": "Periksa kolom wajib dan rentang.",
+    "searchPartial": "Pengaturan disimpan. Periksa pilihan.",
+    "searchUnconfirmed": "Status penyimpanan belum diketahui. Percobaan ulang dijeda. Buka kembali pengaturan pencarian untuk memeriksa penyedia aktif dan pengaturannya.",
+    "searchChanged": "Plugin pencarian berubah. Penyimpanan dijeda. Muat ulang atau buka kembali pengaturan pencarian dan periksa sebelum mengedit.",
+    "searchReload": "Buang draf dan muat ulang",
+    "searchConflict": "Penyimpanan belum terkonfirmasi. Perubahan masih ada di formulir. Periksa pengaturan dan coba lagi.",
+    "searchReset": "Atur ulang kolom yang berubah",
+    "searchStatus": {
+      "disabled": "Nonaktif. Aktifkan kembali plugin.",
+      "missing": "Instal ulang dari sumber asal.",
+      "failed": "Plugin gagal dimuat.",
+      "unavailable": "Tidak tersedia dalam versi ini."
     },
     "webSearchConfigLoadError": "Gagal memuat kredensial penyedia ini. Coba lagi sebelum menyimpan."
   },

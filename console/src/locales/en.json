@@ -4267,6 +4267,8 @@
     "webSearchApiKeyLabel": "API Key (optional)",
     "webSearchQuotaHintBefore": "Free: 100 calls/day. Register at ",
     "webSearchQuotaHintAfter": " for 1,000/day.",
+    "webSearchFirecrawlKeyHintBefore": "Optional. If the key is missing or authentication fails, Firecrawl tries an anonymous search. Get a key at ",
+    "webSearchFirecrawlKeyHintAfter": ".",
     "webSearchTavilyKeyHintBefore": "Optional. If unconfigured or authentication fails, free search will be used. Get a key at ",
     "webSearchTavilyKeyHintAfter": ".",
     "active": "active",
@@ -4422,6 +4424,22 @@
     "filterEnabled": "Enabled",
     "filterDisabled": "Disabled",
     "enabledCount": "{{enabled}} / {{total}} enabled",
+    "searchBuiltins": "Built-in",
+    "searchPlugin": "Plugin",
+    "searchLoadError": "Could not load search settings.",
+    "searchInvalid": "Check required fields and ranges.",
+    "searchPartial": "Settings saved. Check the active provider.",
+    "searchUnconfirmed": "Save status unknown. Retries are paused. Reload or reopen search settings to check the active provider and settings.",
+    "searchChanged": "The search plugin changed. Saving is paused. Reload or reopen search settings and review them before editing.",
+    "searchReload": "Discard draft and reload",
+    "searchConflict": "Save not confirmed. Your edits are still here. Check the settings and try again.",
+    "searchReset": "Reconfigure changed fields",
+    "searchStatus": {
+      "disabled": "Disabled. Enable to restore search.",
+      "missing": "Missing. Reinstall from the original source.",
+      "failed": "Plugin failed to load. Check plugin status.",
+      "unavailable": "This version no longer provides this backend."
+    },
     "webSearchConfigLoadError": "Failed to load this provider's credentials. Retry before saving."
   },
   "modelConfig": {

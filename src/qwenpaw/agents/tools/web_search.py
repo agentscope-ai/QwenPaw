@@ -3,9 +3,7 @@
 # pylint: disable=line-too-long
 """Web search and fetch tools.
 
-web_search delegates to a pluggable search provider (AnySearch by
-default, Tavily or Firecrawl when the per-agent Console config
-selects them).
+web_search delegates to the selected built-in or plugin provider.
 web_fetch uses direct HTTP GET + a stdlib HTML-to-Markdown converter.
 """
 
@@ -21,16 +19,21 @@ from agentscope.message import TextBlock
 from agentscope.tool import ToolChunk
 from agentscope.message import ToolResultState
 
+from ...plugins._web_search import InvalidSearchResult
+from ...plugins.errors import StaleContextError
 from ...runtime.tool_registry import tool_descriptor
+from ...utils.io_utils import run_sync_io
 from ._html_to_markdown import html_to_markdown
 from .websearch import format_search_results, get_search_provider
+from .websearch.credentials import InvalidSettings
+from .websearch.plugin import PluginSearchProvider
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_TIMEOUT = 30
 
 _SEARCH_FALLBACK_HINT = (
-    "This tool uses a free API with rate limits. "
+    "Search services may have rate limits. "
     "Try again later, or fall back to "
     "execute_shell_command with curl as a last resort."
 )
@@ -143,7 +146,7 @@ async def web_search(search_term: str) -> ToolChunk:
     - Current events or technology news.
     - Informational queries similar to what you might search on the web.
 
-    FALLBACK - This tool uses a free API with rate limits. If it returns an error due to network issues or quota limits, fall back to execute_shell_command with curl.
+    Availability and rate limits depend on the selected provider.
 
     Args:
         search_term: The search term to look up on the web. Be specific and include relevant keywords for better results. For technical queries, include version numbers or dates if relevant.
@@ -164,8 +167,9 @@ async def web_search(search_term: str) -> ToolChunk:
             ],
         )
 
+    provider = None
     try:
-        provider = get_search_provider()
+        provider = await run_sync_io(get_search_provider)
         results = await provider.search(
             query,
             max_results=5,
@@ -179,8 +183,26 @@ async def web_search(search_term: str) -> ToolChunk:
             content=[TextBlock(type="text", text=text)],
         )
     except Exception as exc:
-        logger.warning(f"web_search failed: {exc}")
-        text = f"web_search failed: {exc}\n\n" f"{_SEARCH_FALLBACK_HINT}"
+        if provider is None:
+            reason = (
+                "Search plugin unavailable"
+                if type(exc) is LookupError
+                else "Cannot read search configuration"
+            )
+        elif isinstance(exc, InvalidSettings):
+            reason = "Invalid search settings"
+        elif isinstance(provider, PluginSearchProvider):
+            reason = "Plugin search failed"
+            if isinstance(exc, InvalidSearchResult):
+                reason = "Invalid plugin search response"
+            elif isinstance(exc, TimeoutError):
+                reason = "Plugin search timed out"
+            elif isinstance(exc, StaleContextError):
+                reason = "Search plugin unavailable"
+        else:
+            reason = f"{exc}\n\n{_SEARCH_FALLBACK_HINT}"
+        text = f"web_search failed: {reason}"
+        logger.warning("web_search failed: %s", reason)
 
     return ToolChunk(
         is_last=True,

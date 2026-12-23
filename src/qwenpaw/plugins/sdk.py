@@ -24,6 +24,7 @@ from .modes import ModeSpec
 from .skills import SkillSpec
 from .markets import MarketSpec
 from .providers import ProviderSpec, ProviderHandle
+from .web_search import WebSearchSpec
 from .transcription import TranscriptionSpec
 from .memory import MemorySpec
 from .events import EventSubscription
@@ -589,6 +590,8 @@ class PluginContext:  # pylint: disable=protected-access
         jsonschema.Draft202012Validator.check_schema(spec.input_schema)
         if spec.timeout is not None and spec.timeout <= 0:
             raise SDKError("Tool timeout must be positive or None")
+        if spec.name == "web_search":
+            raise SDKError("Use register_web_search for search providers")
         if not spec.name.isidentifier() or spec.name in self._tools:
             raise SDKError(f"Invalid or duplicate tool name: {spec.name}")
         if spec.config_fields:
@@ -1517,6 +1520,11 @@ class PluginContext:  # pylint: disable=protected-access
 
     def register_provider(self, spec: ProviderSpec) -> ProviderHandle:
         from ._providers import register
+
+        return register(self, spec)
+
+    def register_web_search(self, spec: WebSearchSpec) -> Registration:
+        from ._web_search import register
 
         return register(self, spec)
 

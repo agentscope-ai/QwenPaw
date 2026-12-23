@@ -278,7 +278,7 @@ def test_existing_prompt_text_remains_compatible(tmp_path):
         "1.0",
     )
     assert report.ok, report.findings
-    assert report.rules_version == "1.2.0"
+    assert report.rules_version == "1.3.0"
 
 
 def test_private_context_remains_forbidden(tmp_path):
