@@ -61,12 +61,14 @@ def is_reranker_configured(config: RerankerConfig) -> bool:
         config.enabled
         and config.base_url.strip()
         and config.model_name.strip()
-        and config.api_key.strip()
+        and config.api_key.strip(),
     )
 
 
 def _reranker_payload(
-    config: RerankerConfig, query: str, documents: list[str],
+    config: RerankerConfig,
+    query: str,
+    documents: list[str],
 ) -> dict[str, Any]:
     return {
         "model": normalize_reranker_model_name(config.model_name),
@@ -85,17 +87,28 @@ def _reranker_headers(config: RerankerConfig) -> dict[str, str]:
 def _reranker_results(data: Any, n_docs: int) -> list[dict[str, Any]]:
     results = data.get("results") if isinstance(data, dict) else None
     if not isinstance(results, list) or not results:
-        raise ValueError("Reranker service returned an unexpected response format")
-    indices = [item.get("index") if isinstance(item, dict) else None for item in results]
-    if (
-        any(not isinstance(index, int) or isinstance(index, bool) for index in indices)
-        or sorted(indices) != list(range(n_docs))
-    ):
-        raise ValueError("Reranker service returned invalid document indices")
+        raise ValueError(
+            "Reranker service returned an unexpected response format",
+        )
+    indices: list[int] = []
     for item in results:
+        if not isinstance(item, dict):
+            raise ValueError(
+                "Reranker service returned invalid document indices",
+            )
+        index = item.get("index")
+        if not isinstance(index, int) or isinstance(index, bool):
+            raise ValueError(
+                "Reranker service returned invalid document indices",
+            )
+        indices.append(index)
         score = item.get("relevance_score")
         if isinstance(score, (int, float)) and not math.isfinite(score):
-            raise ValueError("Reranker service returned non-finite relevance scores")
+            raise ValueError(
+                "Reranker service returned non-finite relevance scores",
+            )
+    if sorted(indices) != list(range(n_docs)):
+        raise ValueError("Reranker service returned invalid document indices")
     return results
 
 
@@ -446,7 +459,13 @@ async def _validate_reranker_base_url(
         targets.append(
             _ResolvedTarget(
                 request_url=urlunsplit(
-                    (parsed.scheme, parsed.netloc, request_path, request_query, ""),
+                    (
+                        parsed.scheme,
+                        parsed.netloc,
+                        request_path,
+                        request_query,
+                        "",
+                    ),
                 ),
                 host_header=parsed.netloc,
                 sni_hostname=sni_hostname,
@@ -557,8 +576,11 @@ def _probe_transport(
             proxy = candidate
             break
     parsed = urlsplit(base_url.strip())
+    address = pinned_address or parsed.hostname
+    if not address:
+        raise ValueError("Reranker base URL must include a hostname")
     return _PinnedAsyncHTTPTransport(
-        address=pinned_address or parsed.hostname,
+        address=address,
         proxy=proxy,
     )
 

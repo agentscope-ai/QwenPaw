@@ -8,6 +8,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import httpcore
 import httpx
 import pytest
 

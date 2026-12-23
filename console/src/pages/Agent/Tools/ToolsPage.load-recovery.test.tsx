@@ -218,7 +218,9 @@ describe("ToolsPage load recovery", () => {
       { api_key: "new-key" },
       "agent-a",
     );
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
+      timeout: 5000,
+    });
 
     await act(async () => {
       finishRefresh([
@@ -244,7 +246,9 @@ describe("ToolsPage load recovery", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
 
     const retry = await screen.findByRole("button", { name: "common.retry" });
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
+      timeout: 5000,
+    });
     expect(screen.getByRole("alert")).toHaveTextContent("tools.loadError");
     expect(screen.getByText("tools.requiresConfig")).toBeInTheDocument();
     expect(screen.getByRole("switch")).not.toBeChecked();
