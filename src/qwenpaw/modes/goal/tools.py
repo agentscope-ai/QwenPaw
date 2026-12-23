@@ -12,7 +12,11 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
+from agentscope.message import TextBlock, ToolResultState
+from agentscope.tool import ToolChunk
+
 from ...app.agent_context import get_current_session_id
+from ...constant import GOAL_COMPLETED_METADATA_KEY
 from ...token_usage.counter import track_session_tokens
 
 if TYPE_CHECKING:
@@ -52,7 +56,7 @@ def make_get_goal(owner: "GoalMode") -> Any:
 def make_update_goal(owner: "GoalMode") -> Any:
     """Build the ``update_goal`` tool function."""
 
-    def update_goal(status: str) -> str:
+    def update_goal(status: str) -> str | ToolChunk:
         """Update the existing goal.
 
         Args:
@@ -80,9 +84,14 @@ def make_update_goal(owner: "GoalMode") -> Any:
                 "Goal marked complete by agent: %s",
                 session.goal[:80],
             )
-            return (
+            text = (
                 f"Goal marked as complete. "
                 f"Iterations used: {session.iteration}"
+            )
+            return ToolChunk(
+                content=[TextBlock(text=text)],
+                state=ToolResultState.SUCCESS,
+                metadata={GOAL_COMPLETED_METADATA_KEY: True},
             )
 
         # status == "blocked"

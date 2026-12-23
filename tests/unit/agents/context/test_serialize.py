@@ -8,6 +8,7 @@ from qwenpaw.agents.context.scroll.serialize import (
     HeadlineDeltaState,
     extract_headline,
     flush_headline_delta,
+    is_headline_only,
     strip_headline,
     strip_headline_delta,
 )
@@ -29,6 +30,37 @@ def test_extract_headline_accepts_plain_and_legacy_fences(
     expected: str,
 ) -> None:
     assert extract_headline(text) == expected
+
+
+@pytest.mark.parametrize(
+    f"text",
+    [
+        f"⟦ fixed </div> tag ⟧",
+        f"<!-- ⟦ handles <a href=x></a> ⟧ -->",
+        f"〚 Docs | A --> B flow 〛",
+        f"⟦ unfinished </item>",
+    ],
+)
+def test_headline_only_accepts_technical_text(text: str) -> None:
+    assert is_headline_only(text)
+    assert not strip_headline(text)
+
+
+@pytest.mark.parametrize(
+    f"text",
+    [
+        f" ",
+        f"⟦",
+        f"⟦  ⟧",
+        f"answer\n⟦ title ⟧",
+        f"⟦ title ⟧ answer",
+        f"⟦ one ⟧〚 two 〛",
+        f"⟦ one\ntwo ⟧",
+        f"⟦ one 〚 two",
+    ],
+)
+def test_headline_only_requires_one_nonempty_line(text: str) -> None:
+    assert not is_headline_only(text)
 
 
 def test_strip_headline_removes_plain_fence() -> None:
