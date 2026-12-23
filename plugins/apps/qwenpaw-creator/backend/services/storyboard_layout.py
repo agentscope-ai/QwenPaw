@@ -40,6 +40,11 @@ def _number(value: str) -> int:
         left, right = value.split("十", 1)
         if len(left) > 1 or len(right) > 1:
             return 0
+        if (left and left not in _DIGITS) or (right and right not in _DIGITS):
+            # Malformed numerals such as "十十"/"一十十" reach here because
+            # the regex admits repeated 十; treat them as undeclared (0)
+            # like other invalid forms instead of raising ValueError.
+            return 0
         return (int(_DIGITS.index(left)) if left else 1) * 10 + (
             _DIGITS.index(right) if right else 0
         )
