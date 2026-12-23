@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { navigate, useParams, useSearchParams } from "@/routing/navigation";
+import { navigateToLocator } from "@/routing/locators";
 import {
   useReviewFieldFocus,
   useReviewMediaFocus,
@@ -1761,6 +1762,34 @@ export function WorkbenchSurface({
         ?.status === "stale",
   );
 
+  // A stale script node gates manual storyboard/video regeneration in the
+  // work graph, yet its only sync entry lives in the blueprint script panel
+  // (the progress overview deliberately hides it at media stage). Field
+  // reports hit exactly this dead end: a stale hint with no button. Surface
+  // a jump to the panel that carries the 更新剧本 action.
+  const scriptNodeStale = useWorkGraphStore(
+    (s) =>
+      s.graph?.nodes.find((n) => n.id === `script:${timeline?.timeline_id}`)
+        ?.status === "stale",
+  );
+  const staleScriptSyncAction =
+    scriptNodeStale && timeline?.timeline_id ? (
+      <button
+        type="button"
+        data-stale-script-sync="blueprint"
+        className="shrink-0 cursor-pointer font-semibold text-[var(--color-accent)] underline-offset-2 hover:underline"
+        onClick={() =>
+          navigateToLocator(
+            projectId,
+            { page: "blueprint", timelineId: timeline.timeline_id },
+            { description: t("r2v.staleScriptSyncAction") },
+          )
+        }
+      >
+        {t("r2v.staleScriptSyncAction")}
+      </button>
+    ) : null;
+
   // Human-initiated regeneration is node-scoped: it re-renders only the clicked
   // stage from its current content, never rewrites prompts, and never cascades
   // to the downstream stage. The unattended agent never reaches this handler;
@@ -2028,8 +2057,9 @@ export function WorkbenchSurface({
                     </div>
                   )}
                   {viewedStoryboard?.stale && (
-                    <p className="text-[10px] text-[var(--color-warning)]">
-                      {t("r2v.storyboardStale")}
+                    <p className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--color-warning)]">
+                      <span>{t("r2v.storyboardStale")}</span>
+                      {staleScriptSyncAction}
                     </p>
                   )}
                   {viewedStoryboard &&
@@ -2256,8 +2286,9 @@ export function WorkbenchSurface({
                 </div>
               )}
             {viewedVideo?.stale && (
-              <p className="text-[10px] text-[var(--color-warning)]">
-                {t("r2v.videoStale")}
+              <p className="flex flex-wrap items-center gap-2 text-[10px] text-[var(--color-warning)]">
+                <span>{t("r2v.videoStale")}</span>
+                {staleScriptSyncAction}
               </p>
             )}
           </div>

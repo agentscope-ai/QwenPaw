@@ -21,7 +21,7 @@ import shutil
 import threading
 import time
 from typing import Any, Protocol
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from domain.refs import workspace_asset_ref
@@ -9849,10 +9849,14 @@ class FileCreatorAgentRuntime:
         if not gated_nodes:
             return
         labels: list[str] = []
+        link_lines: list[str] = []
         for node in gated_nodes:
             label = str(getattr(node, "label", "") or node.node_id).strip()
             if label and label not in labels:
                 labels.append(label)
+            link = self._prompt_sync_gate_link(project_id, node)
+            if link and link not in link_lines:
+                link_lines.append(link)
         identity = "|".join(
             sorted(
                 f"{node.node_id}@{getattr(node, 'dispatch_fingerprint', '')}"
@@ -9860,12 +9864,22 @@ class FileCreatorAgentRuntime:
             ),
         )
         digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
-        text = (
-            "制作已停在「提示词待同步」这一步，以下镜头不会自动继续："
-            f"{'、'.join(labels[:8])}。\n"
-            "请打开对应镜头的制作工作台（在蓝图/工作图中点该镜头的「去同步」），"
-            "在分镜或视频步骤顶部点「保留现有内容并继续」，同步完成后再继续生成。"
-        )
+        text = "制作已停在「提示词待同步」这一步，以下镜头不会自动继续：" f"{'、'.join(labels[:8])}。\n"
+        if link_lines:
+            text += (
+                "镜头直达链接（转告用户时必须原样保留 Markdown 链接，"
+                "前端会渲染成可点击跳转）：\n" + "\n".join(link_lines[:8]) + "\n"
+            )
+            text += (
+                "请点击上方镜头链接直达制作工作台（或在蓝图/工作图中点该镜头的"
+                "「去同步」），在分镜或视频步骤顶部点「保留现有内容并继续」，"
+                "同步完成后再继续生成。"
+            )
+        else:
+            text += (
+                "请打开对应镜头的制作工作台（在蓝图/工作图中点该镜头的「去同步」），"
+                "在分镜或视频步骤顶部点「保留现有内容并继续」，同步完成后再继续生成。"
+            )
         try:
             await self.notifications.notify(
                 project_id,
@@ -9882,6 +9896,33 @@ class FileCreatorAgentRuntime:
                 "prompt-sync deadlock notification failed: project=%s",
                 project_id,
             )
+
+    @staticmethod
+    def _prompt_sync_gate_link(project_id: str, node: Any) -> str:
+        """Markdown link to the workbench page where the gate is confirmed.
+
+        The Agent relays this notification as chat prose; AgentDock renders
+        ``#/`` hash links as in-app navigation instead of a new tab. Mirrors
+        the frontend ``pathForLocator`` shape for plan/element routes. Nodes
+        without a usable locator (or blueprint-level script gates) simply get
+        no link and fall back to the textual instructions.
+        """
+
+        locator = getattr(node, "locator", None) or {}
+        element_id = str(locator.get("elementId") or "")
+        if locator.get("page") != "plan" or not element_id:
+            return ""
+        timeline_id = str(
+            locator.get("timelineId")
+            or getattr(node, "timeline_id", "")
+            or "",
+        )
+        base = f"/project/{quote(project_id, safe='')}"
+        if timeline_id:
+            base += f"/t/{quote(timeline_id, safe='')}"
+        path = f"{base}/plan/element/{quote(element_id, safe='')}"
+        label = str(getattr(node, "label", "") or node.node_id).strip()
+        return f"- [{label}](#{path})"
 
     async def _queue_mainline_resume(
         self,

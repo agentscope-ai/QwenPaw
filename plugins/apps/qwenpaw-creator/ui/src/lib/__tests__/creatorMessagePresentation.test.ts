@@ -7,9 +7,11 @@ import {
   deduplicateReviewFeedbackMessages,
   isReviewFeedbackMessage,
   isUserAuthorityMessage,
+  publicAssistantText,
   shouldRenderConversationMessage,
   toolCallPresentations,
 } from "@/lib/creatorMessagePresentation";
+import { projectDocument } from "@/test/creatorFixtures";
 import { taskErrorMessage, taskProgressPercent } from "@/lib/taskPresentation";
 import i18n from "@/i18n";
 import {
@@ -412,5 +414,21 @@ describe("creatorToolLabel", () => {
     const fallback = creatorToolLabel("some_future_tool");
     expect(fallback).not.toBe(i18n.t("presentation.processing"));
     expect(fallback).not.toContain("处理中");
+  });
+});
+
+describe("publicAssistantText in-app link protection", () => {
+  it("keeps a Markdown workbench link intact instead of humanizing its id segments", () => {
+    // `edit-opening` is a real element id in the fixture project, so the
+    // humanizer would otherwise replace it inside the URL and break the link.
+    const link = "#/project/p1/t/timeline:main/plan/element/edit-opening";
+    const text = publicAssistantText(
+      `制作已停在提示词待同步。\n- [开场镜头](${link})`,
+      { streaming: false, project: projectDocument },
+    );
+    expect(text).toContain(`](${link})`);
+    // The visible label is still human-readable and the URL is not leaked as
+    // a bare token elsewhere.
+    expect(text).toContain("开场镜头");
   });
 });

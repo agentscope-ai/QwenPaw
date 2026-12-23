@@ -50,7 +50,7 @@ describe("stale script action routing", () => {
       text: async () => "# 序章正文\n已经生成的正式剧本。",
     });
     vi.stubGlobal("fetch", fetchMock);
-    render(
+    return render(
       <BlueprintScriptPanel
         project={project}
         projectId="p1"
@@ -87,6 +87,22 @@ describe("stale script action routing", () => {
       expect.objectContaining({
         content: expect.stringContaining("未找到确认按钮"),
       }),
+    );
+  });
+
+  it("explains the stale state with the sync notice banner", async () => {
+    // The 「已过期」 chip alone reads as an error; the notice spells out
+    // that creative inputs drifted and surfaces the backend stale_reason.
+    const project = scriptProject();
+    project.settings.production_stage = "media";
+    const { container } = renderPanel(project);
+    await screen.findByText("已经生成的正式剧本。");
+
+    const notice = container.querySelector("[data-script-sync-notice]");
+    expect(notice).not.toBeNull();
+    expect(notice).toHaveTextContent("创作依据已更新");
+    expect(notice).toHaveTextContent(
+      "更新原因：剧本创作依据已修改，需要重新起草",
     );
   });
 

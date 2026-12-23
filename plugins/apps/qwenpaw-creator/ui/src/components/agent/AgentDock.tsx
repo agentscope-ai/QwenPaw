@@ -45,7 +45,7 @@ import type {
   ProjectDocument,
   RefSearchItem,
 } from "@/contracts/creator";
-import { useParams } from "@/routing/navigation";
+import { navigate, useParams } from "@/routing/navigation";
 import logoGlyphOrange from "@/assets/design/logo-glyph-orange.png";
 import logoGlyphWhite from "@/assets/design/logo-mark-plain.png";
 import { useAgentDockUiStore } from "@/store/agentDockUiStore";
@@ -190,6 +190,26 @@ function mediaUrl(rawUrl: string, assetVersionRef?: string): string {
     : getGeneratedMediaUrl(rawUrl);
 }
 
+/**
+ * In-app routes the runtime embeds as Markdown links (e.g. the prompt-sync
+ * deadlock notice). Hash form works in every embedder; an absolute same-origin
+ * URL counts too because the host may serve the plugin without hash routing.
+ */
+export function internalRouteFromHref(href: string | undefined): string | null {
+  if (!href) return null;
+  if (href.startsWith("#/")) return href.slice(1);
+  if (!/^https?:\/\//iu.test(href)) return null;
+  try {
+    const url = new URL(href, window.location.href);
+    if (url.origin !== window.location.origin) return null;
+    return url.pathname.startsWith("/project/")
+      ? `${url.pathname}${url.search}`
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 const ASSISTANT_MARKDOWN_COMPONENTS: Components = {
   p: ({ children }) => (
     <p className="mb-2 whitespace-pre-wrap break-words last:mb-0">{children}</p>
@@ -221,16 +241,32 @@ const ASSISTANT_MARKDOWN_COMPONENTS: Components = {
       {children}
     </blockquote>
   ),
-  a: ({ children, href }) => (
-    <a
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-      className="text-[var(--color-accent)] underline decoration-[var(--color-accent)]/40 underline-offset-2 hover:decoration-[var(--color-accent)]"
-    >
-      {children}
-    </a>
-  ),
+  a: ({ children, href }) => {
+    const internalPath = internalRouteFromHref(href);
+    if (internalPath)
+      return (
+        <a
+          href={`#${internalPath}`}
+          onClick={(event) => {
+            event.preventDefault();
+            navigate(internalPath);
+          }}
+          className="text-[var(--color-accent)] underline decoration-[var(--color-accent)]/40 underline-offset-2 hover:decoration-[var(--color-accent)]"
+        >
+          {children}
+        </a>
+      );
+    return (
+      <a
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        className="text-[var(--color-accent)] underline decoration-[var(--color-accent)]/40 underline-offset-2 hover:decoration-[var(--color-accent)]"
+      >
+        {children}
+      </a>
+    );
+  },
   pre: ({ children }) => (
     <pre className="my-2 max-w-full overflow-x-auto rounded-md bg-[var(--color-bg-secondary)] p-2 text-[11px] leading-5 text-[var(--color-text-secondary)]">
       {children}

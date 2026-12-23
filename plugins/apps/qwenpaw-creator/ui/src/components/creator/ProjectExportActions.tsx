@@ -47,6 +47,9 @@ export default function ProjectExportActions({
   const [exportProgress, setExportProgress] =
     useState<ExportProgressState | null>(null);
   const exporting = exportProgress?.status === "running";
+  // The download menu stays open after each episode so several can be fetched
+  // without reopening it; only export and outside clicks dismiss it.
+  const [menuOpen, setMenuOpen] = useState(false);
 
   // Multi-episode projects expose each selected film by its timeline title.
   // Never infer that an individual episode represents the entire project.
@@ -132,6 +135,13 @@ export default function ProjectExportActions({
     <>
       <Dropdown
         trigger={["click"]}
+        open={menuOpen}
+        onOpenChange={(next, info) => {
+          // Keep the panel open when an episode is downloaded from the menu;
+          // export closes it explicitly and outside clicks report "trigger".
+          if (!next && info.source === "menu") return;
+          setMenuOpen(next);
+        }}
         menu={{
           items: [
             ...(films.length > 1
@@ -165,7 +175,10 @@ export default function ProjectExportActions({
                 : t("blueprint.exportProject"),
               icon: <FileOutput className="h-3.5 w-3.5" />,
               disabled: exporting,
-              onClick: () => void exportProject(),
+              onClick: () => {
+                setMenuOpen(false);
+                void exportProject();
+              },
             },
           ],
         }}
