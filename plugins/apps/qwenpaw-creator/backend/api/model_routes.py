@@ -646,8 +646,9 @@ def mutate_model_config(
     config_path = _config_paths()
     config_path.parent.mkdir(parents=True, exist_ok=True)
     with CrossProcessFileLock(config_path.parent / ".model-config.lock"):
+        raw_config = _load_json(config_path)
         persisted = _assemble_model_config(
-            _load_json(config_path),
+            raw_config,
             include_environment=False,
         )
         updated = mutator(persisted)
@@ -658,6 +659,11 @@ def mutate_model_config(
         updated_dict = updated.model_dump(
             exclude={"self_review": {"env_overrides", "operator_status"}},
         )
+        # Operator runtime limits are not part of the model-settings form.
+        # Preserve them under the same lock so a model or review-mode save
+        # cannot reset the media budget and concurrency to their defaults.
+        if isinstance(raw_config.get("agent_runtime"), dict):
+            updated_dict["agent_runtime"] = raw_config["agent_runtime"]
         _encrypt_secret_fields(updated_dict)
 
         atomic_replace_bytes(
@@ -975,6 +981,12 @@ async def _validate_section_connectivity(
     if (
         section in ("asr", "tts", "s2v", "image", "video")
         and item.get("reuse_llm_key")
+        and (
+            section != "video"
+            or model_config.video_reuse_llm_key_applies(
+                str(item.get("protocol", "") or ""),
+            )
+        )
         and not api_key
     ):
         api_key = config.get("llm", {}).get("api_key", "")
@@ -1134,8 +1146,14 @@ async def get_video_capabilities(
     from models.video_capabilities import video_model_capability_payload
 
     selected_model = model_name.strip() or model_config.get_video_model_name()
+    # A draft selection resolves through the same mapping the save path
+    # binds into ``_video_backend`` (a custom label falls back to wan
+    # there), so the panel reports the channel the runtime will use after
+    # saving this draft. Falling back to ``get_video_backend()`` for a
+    # custom label would instead read the previously saved channel and
+    # judge the new model against a transport the draft is replacing.
     selected_backend = (
-        model_config.video_backend_for_protocol(protocol)
+        _video_backend_for_protocol(protocol)
         if protocol.strip()
         else model_config.get_video_backend()
     )
@@ -1642,6 +1660,22 @@ def _token_plan_models_probe(
     return url, headers, {"_get_probe": True}
 
 
+def _gateway_models_probe(
+    body: ModelConnectionTestRequest,
+    headers: dict[str, str],
+) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """AgentScope proxy probe: ``GET {origin}/v1/models`` (zero cost).
+
+    The upload-policy probe used for Bailian answers ``401 InvalidApiKey``
+    for a proxy key, so it would report a working image/video configuration
+    as broken. The model list validates the credential without submitting a
+    billable task.
+    """
+    parsed = urlparse(body.base_url)
+    url = f"{parsed.scheme}://{parsed.netloc}/v1/models"
+    return url, headers, {"_get_probe": True}
+
+
 def _tts_probe_needs_websocket(body: ModelConnectionTestRequest) -> bool:
     """True when only a real synthesis can probe this TTS config.
 
@@ -1844,20 +1878,23 @@ async def _upload_asr_probe_sample(
 ) -> str:
     """Upload the silent sample; return the URL the ASR route will fetch.
 
-    Uses the same model-bound temporary OSS upload production uses, so a
+    Uses the provider-bound transport selected by production, so a
     probe that passes has exercised the upload half of the real chain too,
     and one that fails has failed for a reason production would also hit.
     """
-    from models.media_transport import upload_local_file_to_dashscope_temp
+
+    from models.media_transport import upload_reference_file_for_provider
 
     with tempfile.TemporaryDirectory(prefix="creator-asr-probe-") as raw:
         sample = Path(raw) / "creator-probe.wav"
         await asyncio.to_thread(sample.write_bytes, _silent_wav_bytes())
-        return await upload_local_file_to_dashscope_temp(
+        return await upload_reference_file_for_provider(
             sample,
             api_key=body.api_key,
             model_name=body.model_name,
             media_type="audio/wav",
+            base_url=body.base_url,
+            protocol=body.protocol,
         )
 
 
@@ -2573,7 +2610,7 @@ def _grade_qwen3_document(document: Mapping[str, Any]) -> tuple[bool, str]:
         # ``qwen-audio-*-asr-*`` answers through ``output.sentence`` rather
         # than ``choices``; either shape the reader walks is the working route.
         return True, ""
-    if "text" in document:
+    if isinstance(readable.get("text"), str) or "text" in document:
         return True, ""
     return False, ""
 
@@ -2865,6 +2902,11 @@ def _probe_payload(
             },
         )
     if body.type == "image":
+        if model_config.is_agentscope_gateway(
+            protocol=body.protocol,
+            base_url=body.base_url,
+        ):
+            return _gateway_models_probe(body, headers)
         if "token plan" in body.protocol.casefold():
             return _token_plan_models_probe(body, headers)
         if "dashscope" in body.protocol.casefold() or "百炼" in body.protocol:
@@ -2890,6 +2932,15 @@ def _probe_payload(
                 "VIDEO_MODEL_CAPABILITY_UNKNOWN: 精确模型 ID 与协议组合" + "未收录，已停止连接探测"
             )
             raise ValueError(unknown_capability_error)
+        if model_config.is_agentscope_gateway(
+            protocol=body.protocol,
+            base_url=body.base_url,
+        ):
+            # The Bailian fall-through below probes the temporary-upload
+            # policy API, which answers ``401 InvalidApiKey`` for a proxy
+            # key - every video connection test would fail against an
+            # endpoint that has nothing to do with video generation.
+            return _gateway_models_probe(body, headers)
         if video_backend == "veo":
             headers.pop("Authorization", None)
             headers["x-goog-api-key"] = body.api_key
@@ -2968,6 +3019,12 @@ async def test_model_connection(
     if (
         body.type in ("asr", "tts", "s2v", "image", "video")
         and getattr(item, "reuse_llm_key", False)
+        and (
+            body.type != "video"
+            or model_config.video_reuse_llm_key_applies(
+                str(body.protocol or item.protocol or ""),
+            )
+        )
         and not fallback_api_key
     ):
         fallback_api_key = loaded.llm.api_key

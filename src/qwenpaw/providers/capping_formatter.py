@@ -64,6 +64,11 @@ from .adapters.cache_policy import mark_stable_prefix
 # rationale.
 MAX_INLINE_MEDIA_BYTES = 2 * 1024 * 1024  # 2 MB
 
+# Longest side a request image may have before a local downscale is tried.
+# Kept beside the byte cap so both media limits have one home; the resolver
+# in ``media_limits`` can override either one per provider or model.
+MAX_IMAGE_SIDE = 8192
+
 # Cumulative inline media allowed in a *single* request.  The per-file cap
 # alone does not bound the request body: media counts ~0 tokens, so
 # token-based context eviction never fires, and a design-review session that
@@ -93,11 +98,16 @@ class _MediaOccurrence(NamedTuple):
     ``folded`` marks an occurrence the formatter replaced with an
     "already shown above" placeholder before the base formatter saw it:
     it occupies a slot in the wire order but sends no payload bytes.
+
+    ``group`` links the tiles cut from one image. The budget may only be
+    applied at a group boundary: dropping part of a group sends a page with
+    its top missing and no way for the model to tell.
     """
 
     key: tuple[str, str, str] | None
     size: int
     folded: bool
+    group: str | None = None
 
 
 @dataclass
@@ -147,6 +157,68 @@ SEEN_MEDIA_KEYS: ContextVar[set[str] | None] = ContextVar(
     "qwenpaw_formatter_seen_media_keys",
     default=None,
 )
+
+# Per-request tile groups: ``id(source)`` of each media block that belongs to
+# one image, mapped to the group marker written by the tiling pass. A source
+# object is stable across the formatting passes, so the key survives the
+# measure/enforce double format.
+_MEDIA_GROUPS: ContextVar[dict[int, str] | None] = ContextVar(
+    "qwenpaw_formatter_media_groups",
+    default=None,
+)
+
+# Marker the tiling pass writes on every tile cut from one image. It lives in
+# the block name, which the formatters do not put on the wire.
+TILE_GROUP_PREFIX = "qwenpaw-tile:"
+
+
+def _collect_tile_groups(msgs: list | None) -> dict[int, str]:
+    """Map ``id(source)`` to the tile group marker for one request."""
+    groups: dict[int, str] = {}
+    if not msgs:
+        return groups
+
+    def visit(blocks: Any) -> None:
+        if not isinstance(blocks, list):
+            return
+        for block in blocks:
+            name = (
+                block.get("name")
+                if isinstance(block, dict)
+                else getattr(block, "name", None)
+            )
+            source = (
+                block.get("source")
+                if isinstance(block, dict)
+                else getattr(block, "source", None)
+            )
+            if (
+                isinstance(name, str)
+                and name.startswith(TILE_GROUP_PREFIX)
+                and source is not None
+            ):
+                # The marker carries the tile index so the blocks stay
+                # distinguishable; the group is the part before it.
+                groups[id(source)] = name.rsplit(":", 1)[0]
+            output = (
+                block.get("output")
+                if isinstance(block, dict)
+                else getattr(block, "output", None)
+            )
+            if isinstance(output, list):
+                visit(output)
+
+    for msg in msgs:
+        content = getattr(msg, "content", None)
+        if isinstance(content, list):
+            visit(content)
+    return groups
+
+
+def _media_group_of(source: Any) -> str | None:
+    """The tile group *source* belongs to, if it is a tile."""
+    groups = _MEDIA_GROUPS.get()
+    return groups.get(id(source)) if groups else None
 
 
 def reset_seen_media_scope() -> None:
@@ -249,6 +321,7 @@ class CappingFormatterMixin:  # pylint: disable=too-few-public-methods
     """
 
     max_bytes: int = Field(default=MAX_INLINE_MEDIA_BYTES, ge=0)
+    max_image_side: int = Field(default=MAX_IMAGE_SIDE, ge=0)
     max_total_bytes: int = Field(
         default=MAX_TOTAL_INLINE_MEDIA_BYTES,
         ge=0,
@@ -309,6 +382,7 @@ class CappingFormatterMixin:  # pylint: disable=too-few-public-methods
     async def _format_under_media_budget(
         self,
         format_call: Callable[[], Awaitable[list]],
+        msgs: list | None = None,
     ) -> list:
         """Run one format() call under the per-request media budget.
 
@@ -319,38 +393,46 @@ class CappingFormatterMixin:  # pylint: disable=too-few-public-methods
         occurrences until the deduplicated payload of the surviving media
         fits the budget — formatting walks the conversation oldest-first,
         so this keeps the *newest* media.
+
+        ``msgs`` lets the pass learn which media blocks are tiles cut from
+        one image, so the budget can be applied to a whole group instead of
+        a single tile.
         """
         if self.max_bytes <= 0 or self.max_total_bytes <= 0:
             return await format_call()
 
-        token = self._begin_media_budget()
+        groups_token = _MEDIA_GROUPS.set(_collect_tile_groups(msgs))
         try:
-            result = await format_call()
-            budget = _request_media_budget.get()
-            occurrences: list[_MediaOccurrence] = []
-            if budget is not None and budget.occurrences is not None:
-                occurrences = list(budget.occurrences)
-        finally:
-            self._end_media_budget(token)
+            token = self._begin_media_budget()
+            try:
+                result = await format_call()
+                budget = _request_media_budget.get()
+                occurrences: list[_MediaOccurrence] = []
+                if budget is not None and budget.occurrences is not None:
+                    occurrences = list(budget.occurrences)
+            finally:
+                self._end_media_budget(token)
 
-        dropped_before = self._plan_dropped_prefix(occurrences)
-        if dropped_before <= 0:
-            return result
+            dropped_before = self._plan_dropped_prefix(occurrences)
+            if dropped_before <= 0:
+                return result
 
-        token = _request_media_budget.set(
-            _MediaBudget(
-                remaining=self.max_total_bytes,
-                dropped_before=dropped_before,
-            ),
-        )
-        try:
-            # The measuring pass already consumed the request's media
-            # dedup scope; clear it so the enforcing pass formats the same
-            # media the measuring pass measured.
-            reset_seen_media_scope()
-            return await format_call()
+            token = _request_media_budget.set(
+                _MediaBudget(
+                    remaining=self.max_total_bytes,
+                    dropped_before=dropped_before,
+                ),
+            )
+            try:
+                # The measuring pass already consumed the request's media
+                # dedup scope; clear it so the enforcing pass formats the same
+                # media the measuring pass measured.
+                reset_seen_media_scope()
+                return await format_call()
+            finally:
+                self._end_media_budget(token)
         finally:
-            self._end_media_budget(token)
+            _MEDIA_GROUPS.reset(groups_token)
 
     def _payload_keeping_suffix(
         self,
@@ -441,10 +523,22 @@ class CappingFormatterMixin:  # pylint: disable=too-few-public-methods
                 pending_folds.pop(key)
             if occurrences[index].folded:
                 pending_folds.setdefault(key, []).append(index)
+        # A cut may only fall between groups. Tiles cut from one image are
+        # useless in part — dropping the first one sends a page whose top is
+        # missing and nothing tells the model that. Only two occurrences that
+        # carry the same non-empty group have to stay together; everything
+        # else remains an ordinary boundary.
+        boundaries = {0, count}
+        for index in range(1, count):
+            left = occurrences[index - 1].group
+            right = occurrences[index].group
+            if left is None or right is None or left != right:
+                boundaries.add(index)
+
         payload = 0
         for cut in range(count + 1):
             payload += deltas[cut]
-            if payload <= self.max_total_bytes:
+            if cut in boundaries and payload <= self.max_total_bytes:
                 return cut
         return count
 
@@ -542,6 +636,7 @@ class CappingFormatterMixin:  # pylint: disable=too-few-public-methods
                     key=media_dedup_key(source),
                     size=size,
                     folded=False,
+                    group=_media_group_of(source),
                 ),
             )
             return None
@@ -587,6 +682,7 @@ class CappingFormatterMixin:  # pylint: disable=too-few-public-methods
                     key=(key if key is not None else media_dedup_key(source)),
                     size=size,
                     folded=True,
+                    group=_media_group_of(source),
                 ),
             )
         else:
@@ -702,8 +798,10 @@ class _CappingOpenAIFormatter(OpenAIChatFormatter, CappingFormatterMixin):
     async def format(self, *args: Any, **kwargs: Any) -> list:
         """Scope the media budget, then mark a stable prefix if opted in."""
         parent = super()
+        msgs = args[0] if args else kwargs.get("msgs")
         result = await self._format_under_media_budget(
             lambda: parent.format(*args, **kwargs),
+            msgs=msgs,
         )
         if self.enable_prompt_cache_breakpoint:
             return mark_stable_prefix(result, responses=False)
@@ -781,6 +879,7 @@ class _CappingAnthropicFormatter(
         parent = super()
         return await self._format_under_media_budget(
             lambda: parent.format(msgs),
+            msgs=msgs,
         )
 
     def _format_source(
@@ -811,6 +910,7 @@ class _CappingGeminiFormatter(GeminiChatFormatter, CappingFormatterMixin):
         parent = super()
         return await self._format_under_media_budget(
             lambda: parent.format(msgs),
+            msgs=msgs,
         )
 
     def _placeholder(self, kind: str, size: int) -> dict[str, Any]:
@@ -856,6 +956,7 @@ class _CappingDashScopeFormatter(
         parent = super()
         return await self._format_under_media_budget(
             lambda: parent.format(msgs),
+            msgs=msgs,
         )
 
     def _format_video_source(
@@ -923,8 +1024,10 @@ class _CappingOpenAIResponseFormatter(
     async def format(self, *args: Any, **kwargs: Any) -> list:
         """Scope the media budget, then apply Responses breakpoints."""
         parent = super()
+        msgs = args[0] if args else kwargs.get("msgs")
         result = await self._format_under_media_budget(
             lambda: parent.format(*args, **kwargs),
+            msgs=msgs,
         )
         if self.enable_prompt_cache_breakpoint:
             return mark_stable_prefix(result, responses=True)

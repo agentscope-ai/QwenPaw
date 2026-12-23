@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { IAgentScopeRuntimeWebUISession } from "@agentscope-ai/chat";
 import type { ChatStatus } from "../api/types/chat";
@@ -16,6 +16,7 @@ import {
   useSessionListStore,
 } from "../stores/sessionListStore";
 import { useAppMessage } from "../hooks/useAppMessage";
+import { useSessionSwitchStore } from "../stores/sessionSwitchStore";
 
 export { ContextMenu, useContextMenu, type ContextMenuItem, getChannelLabel };
 
@@ -108,8 +109,8 @@ export function useSessionListData(
   const { message } = useAppMessage();
   const { currentSessionId, onSessionClick } = opts;
   const loading = useSessionListStore((state) => state.loading);
-  const [switchingSessionId, setSwitchingSessionId] = useState<string | null>(
-    null,
+  const switchingSessionId = useSessionSwitchStore(
+    (state) => state.intent?.targetId ?? null,
   );
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -158,27 +159,15 @@ export function useSessionListData(
 
   const handleSessionClick = useCallback(
     (sessionId: string) => {
-      if (sessionId === currentSessionId) return;
-      setSwitchingSessionId(sessionId);
+      if (
+        sessionId === currentSessionId &&
+        !useSessionSwitchStore.getState().intent
+      )
+        return;
       onSessionClick(sessionId);
     },
     [currentSessionId, onSessionClick],
   );
-
-  // Clear switchingSessionId once the URL / currentSessionId has settled
-  useEffect(() => {
-    setSwitchingSessionId(null);
-  }, [currentSessionId]);
-
-  // Also clear switchingSessionId when the switch completes (or fails).
-  // This is needed for SidebarSessionList, which may communicate
-  // via DOM events and may not see currentSessionId change on errors.
-  useEffect(() => {
-    const onDone = () => setSwitchingSessionId(null);
-    window.addEventListener("qwenpaw:sidebar-switch-done", onDone);
-    return () =>
-      window.removeEventListener("qwenpaw:sidebar-switch-done", onDone);
-  }, []);
 
   const handleDelete = useCallback(
     async (sessionId: string) => {
@@ -189,7 +178,17 @@ export function useSessionListData(
       const originalCurrentChatId = sessionApi.getSessionIdentity(
         originalCurrentSessionId,
       ).chatId;
-      if (backendId) await chatApi.deleteChat(backendId);
+      if (backendId) {
+        try {
+          await chatApi.deleteChat(backendId);
+        } catch (error) {
+          console.error("Failed to delete conversation", error);
+          message.error(
+            t("sessions.deleteFailed", "Delete failed. Please retry."),
+          );
+          return;
+        }
+      }
 
       // Per-session cleanup is safe regardless of the active agent: it is
       // keyed to the deleted conversation only.
@@ -238,7 +237,7 @@ export function useSessionListData(
       setSessions(freshList);
       syncSessionsGlobal(freshList);
     },
-    [sessions, setSessions],
+    [message, sessions, setSessions, t],
   );
 
   const handleEditStart = useCallback(

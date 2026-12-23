@@ -54,6 +54,7 @@ import type {
   ModelConfigData,
   ModelConfigItem,
 } from "@/contracts/creator";
+import i18n from "@/i18n";
 import ModelSetupGuide from "@/components/onboarding/ModelSetupGuide";
 import SkillsConfigPane from "@/components/creator/SkillsConfigPane";
 
@@ -121,6 +122,7 @@ export const IMAGE_PROTOCOLS = [
 // official APIs, and the protocol choice is what selects the channel.
 export const VIDEO_PROTOCOLS = [
   "DashScope（百炼）",
+  "AgentScope（网关）",
   "Volcano Engine（火山引擎）",
   "Google Gemini（Veo）",
   "MiniMax（海螺）",
@@ -143,6 +145,7 @@ export const KEY_OPTIONAL_VIDEO_PROTOCOLS = new Set([
 export const PROTOCOL_LABEL_KEYS: Record<string, string> = {
   "Anthropic Claude": "modelConfig.protocols.anthropicClaude",
   "DashScope（百炼）": "modelConfig.protocols.dashscope",
+  "AgentScope（网关）": "modelConfig.protocols.agentscopeGateway",
   "Aliyun Token Plan": "modelConfig.protocols.aliyunTokenPlan",
   "Aliyun Coding Plan": "modelConfig.protocols.aliyunCodingPlan",
   DeepSeek: "modelConfig.protocols.deepseek",
@@ -202,7 +205,20 @@ const LLM_PROTOCOL_FALLBACK_BASE_URLS: Record<string, string> = {
 // roster is the plan's published text-generation list. The field stays an
 // AutoComplete, so anything unlisted can still be typed.
 const LLM_PROTOCOL_FALLBACK_MODELS: Record<string, string[]> = {
+  // The host only lists models the operator configured; a fresh DashScope
+  // entry often carries a single model (e.g. qwen3.8-flash). Merge the
+  // documented text roster so qwen4-max stays selectable and default.
+  "DashScope（百炼）": [
+    "qwen4-max",
+    "qwen3.8-max",
+    "qwen3.8-flash",
+    "qwen3.7-max",
+    "qwen3.7-plus",
+    "qwen3.6-plus",
+    "qwen3.6-flash",
+  ],
   "Aliyun Token Plan": [
+    "qwen4-max",
     "qwen3.8-max",
     "qwen3.8-flash",
     "qwen3.7-max",
@@ -227,6 +243,18 @@ const LLM_PROTOCOL_FALLBACK_MODELS: Record<string, string[]> = {
 
 // Presets seed a default endpoint when the user picks a protocol/model;
 // the URL always stays editable for self-hosted or proxied deployments.
+// Text sections default to the flagship Qwen model whenever the protocol
+// speaks DashScope's API family (the AgentScope gateway does), so a fresh
+// LLM/VLM card starts from qwen4-max instead of an empty field.
+const TEXT_DEFAULT_MODEL = "qwen4-max";
+
+function textDefaultModel(protocol: string): string {
+  const lowered = (protocol || "").toLowerCase();
+  if (lowered.includes("dashscope") || lowered.includes("agentscope")) {
+    return TEXT_DEFAULT_MODEL;
+  }
+  return "";
+}
 interface ProtocolPreset {
   base_url: string;
   models: string[];
@@ -451,9 +479,12 @@ const VIDEO_PRESETS: Record<string, ProtocolPreset> = {
     // video-synthesis endpoint (kling v3: t2v/i2v/refer≤7; vidu:
     // reference-to-video only, 1-7 images).
     models: [
-      "wan2.7",
+      // 视频模型默认选 HappyWan（首个即默认），其余模型随后。
+      "happywan",
+      "happywan-prime",
       "wan3.0-video",
       "wan3.0-video-prime",
+      "wan2.7",
       "happyhorse-1.1",
       "kling/kling-v3-omni-video-generation",
       "kling/kling-v3-video-generation",
@@ -464,6 +495,21 @@ const VIDEO_PRESETS: Record<string, ProtocolPreset> = {
       "vidu/viduq3-drama_reference2video",
       "vidu/viduq2-pro_reference2video",
       "vidu/viduq2_reference2video",
+    ],
+  },
+  "AgentScope（网关）": {
+    // AgentScope model-proxy gateway: model IDs keep the DashScope wire
+    // format, but the key has no Bailian temp-upload identity, so local
+    // media must ride the gateway's POST {origin}/v1/media/uploads channel
+    // (provider-aware transport) instead of getPolicy + oss://.
+    base_url: "https://{GatewayOrigin}/v1",
+    models: [
+      "happywan",
+      "happywan-prime",
+      "wan3.0-video",
+      "wan3.0-video-prime",
+      "wan2.7",
+      "happyhorse-1.1",
     ],
   },
   "Volcano Engine（火山引擎）": {
@@ -751,11 +797,69 @@ const PANE_OF_TYPE: Record<TabType, SettingsPane> = {
   s2v: "media",
 };
 
+function videoCanReuseLlmKey(protocol: string): boolean {
+  return /dashscope|百炼|token plan/i.test(protocol);
+}
+
+/**
+ * Whether the text-model credential is valid for a video selection.
+ *
+ * The backend answers this as a capability so the panel cannot disagree
+ * with the runtime about which secret it is about to send where - the
+ * protocol regex alone read a custom Bailian endpoint as "no reuse" while
+ * the runtime resolved it to wan. The regex only serves a card that has no
+ * capability payload yet (an empty model name, or an older backend).
+ */
+function videoReuseSupported(
+  protocol: string,
+  supported: boolean | undefined,
+): boolean {
+  return supported ?? videoCanReuseLlmKey(protocol);
+}
+
+function connectionInputs(config: ModelConfigData, type: ModelType): string {
+  const item = config[type] as ModelConfigItem;
+  const itemInputs = [
+    item.protocol,
+    item.base_url,
+    item.model_name,
+    item.api_key,
+  ];
+
+  switch (type) {
+    case "vlm":
+      return config.vlm.use_llm
+        ? connectionInputs(config, "llm")
+        : JSON.stringify(itemInputs);
+    case "embedding":
+      return JSON.stringify([
+        itemInputs,
+        config.embedding.reuse_vlm_key
+          ? [connectionInputs(config, "vlm"), connectionInputs(config, "llm")]
+          : null,
+      ]);
+    case "image":
+    case "video":
+    case "asr":
+    case "tts":
+    case "s2v":
+      return JSON.stringify([
+        itemInputs,
+        type === "asr" ? config.asr.provider : null,
+        type === "tts" ? config.tts.voice : null,
+        config[type].reuse_llm_key ? connectionInputs(config, "llm") : null,
+      ]);
+    default:
+      return JSON.stringify(itemInputs);
+  }
+}
+
 const VIDEO_MODE_LABEL_KEYS: Record<string, string> = {
   r2v: "modelConfig.videoModeR2v",
   t2v: "modelConfig.videoModeT2v",
   i2v: "modelConfig.videoModeI2v",
   video_edit: "modelConfig.videoModeEdit",
+  video_extend: "modelConfig.videoModeExtend",
 };
 
 function isWan3VideoModel(modelName: string): boolean {
@@ -1127,6 +1231,8 @@ export default function ModelConfigModal({ open, onClose }: Props) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({
     llm: true,
   });
+  const latestConfig = useRef(config);
+  latestConfig.current = config;
   const [testing, setTesting] = useState<Record<string, boolean>>({});
   const [tested, setTested] = useState<Record<string, boolean>>({});
   const [testingLlmMultimodal, setTestingLlmMultimodal] = useState(false);
@@ -1153,7 +1259,6 @@ export default function ModelConfigModal({ open, onClose }: Props) {
   );
 
   useEffect(() => {
-    getHostProviders().then(setHostProviders);
     getTtsCapabilities()
       .then(setTtsCapabilities)
       .catch(() => setTtsCapabilities(null));
@@ -1243,9 +1348,14 @@ export default function ModelConfigModal({ open, onClose }: Props) {
       // values and reset below.
       const [data, providers] = await Promise.all([
         getModelConfig(),
-        getHostProviders(),
+        getHostProviders().catch(() => {
+          message.error(i18n.t("modelConfig.hostProvidersUnavailable"));
+          return null;
+        }),
       ]);
-      const knownHostProtocols = new Set(providers.map((p) => p.name));
+      if (providers !== null) setHostProviders(providers);
+      const knownHostProtocols =
+        providers && new Set(providers.map((p) => p.name));
       const receivedGrounding = data.grounding as Partial<GroundingConfig>;
       const validationSource =
         receivedGrounding.validation_source ??
@@ -1282,6 +1392,7 @@ export default function ModelConfigModal({ open, onClose }: Props) {
         },
       };
       if (
+        knownHostProtocols &&
         !VLM_PROTOCOLS.includes(merged.vlm.protocol) &&
         !knownHostProtocols.has(merged.vlm.protocol)
       )
@@ -1298,6 +1409,9 @@ export default function ModelConfigModal({ open, onClose }: Props) {
         merged.image.protocol = IMAGE_PROTOCOLS[0];
       if (!VIDEO_PROTOCOLS.includes(merged.video.protocol))
         merged.video.protocol = VIDEO_PROTOCOLS[0];
+      // The saved reuse flag is kept verbatim: the card always renders the
+      // switch, and the key field plus the connectivity test derive whether
+      // the reuse can take effect for the selected protocol.
       // A never-configured section arrives with empty base_url/model, and a
       // frozen preset URL cannot be typed in. Sections with a single
       // protocol (TTS/S2V) would therefore be unsavable, because switching
@@ -1338,9 +1452,11 @@ export default function ModelConfigModal({ open, onClose }: Props) {
       setConfig(merged);
       setTested(initialTested);
       snapshotRef.current = JSON.parse(JSON.stringify(merged));
+      return providers !== null;
     } catch {
       setConfig(DEFAULT_CONFIG);
       snapshotRef.current = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
+      return false;
     }
   }, []);
 
@@ -1352,12 +1468,27 @@ export default function ModelConfigModal({ open, onClose }: Props) {
     }
   }, [open, loadConfig]);
 
+  // The skills pane keeps its own list state and reports its refresh up, so
+  // that "reload config" can re-pull that list too while the pane is open.
+  const skillsRefreshRef = useRef<(() => Promise<void>) | null>(null);
+
+  const handleSkillsRefreshReady = useCallback(
+    (refresh: (() => Promise<void>) | null) => {
+      skillsRefreshRef.current = refresh;
+    },
+    [],
+  );
+
   const handleReload = useCallback(async () => {
     if (reloading) return;
     setReloading(true);
     try {
-      await loadConfig();
-      message.success(t("modelConfig.configReloaded"));
+      const configReloaded = await loadConfig();
+      // Null unless the skills pane is mounted. That refresh surfaces its own
+      // failure inside the pane, so a skill-list problem cannot pass itself
+      // off as a config reload error.
+      await skillsRefreshRef.current?.();
+      if (configReloaded) message.success(t("modelConfig.configReloaded"));
     } catch (err) {
       message.error(
         (err as Error).message || t("modelConfig.reloadConfigError"),
@@ -1365,7 +1496,7 @@ export default function ModelConfigModal({ open, onClose }: Props) {
     } finally {
       setReloading(false);
     }
-  }, [loadConfig, reloading]);
+  }, [loadConfig, reloading, t]);
 
   const updateItem = useCallback(
     (type: ModelType, field: string, value: unknown) => {
@@ -1406,7 +1537,22 @@ export default function ModelConfigModal({ open, onClose }: Props) {
         return updated;
       });
       if (field !== "enabled") {
-        setTested((prev) => ({ ...prev, [type]: false }));
+        setTested((prev) => {
+          const result = { ...prev, [type]: false };
+          if (type === "llm") {
+            for (const section of [
+              "image",
+              "video",
+              "tts",
+              "asr",
+              "s2v",
+            ] as const) {
+              if (config[section].reuse_llm_key) result[section] = false;
+            }
+            if (config.embedding.reuse_vlm_key) result.embedding = false;
+          }
+          return result;
+        });
         if (type === "llm" || type === "vlm") {
           setTested((prev) => ({
             ...prev,
@@ -1419,8 +1565,36 @@ export default function ModelConfigModal({ open, onClose }: Props) {
         }
       }
     },
-    [config.grounding.search_reuse_llm, ttsModels],
+    [config, ttsModels],
   );
+
+  // A reuse that takes effect must own the credential: the locked field,
+  // the connection test and the saved payload all ride the LLM key. The
+  // checkbox callback clears the stored key when checked, but a protocol
+  // switch or a delayed capability answer can turn reuse on without that
+  // event. Restore the same invariant here so a leftover independent key
+  // (plain or masked) cannot survive into the save and outrank the LLM key
+  // at runtime - get_video_api_key prefers an explicit video key.
+  useEffect(() => {
+    if (!open) return;
+    if (
+      config.video.reuse_llm_key &&
+      config.video.api_key !== "" &&
+      videoReuseSupported(
+        config.video.protocol,
+        videoCapabilities?.reuseLlmKeySupported,
+      )
+    ) {
+      updateItem("video", "api_key", "");
+    }
+  }, [
+    open,
+    config.video.reuse_llm_key,
+    config.video.api_key,
+    config.video.protocol,
+    videoCapabilities,
+    updateItem,
+  ]);
 
   const updateGrounding = useCallback(
     (field: keyof GroundingConfig, value: unknown) => {
@@ -1745,6 +1919,7 @@ export default function ModelConfigModal({ open, onClose }: Props) {
 
   const handleTest = useCallback(
     async (type: ModelType): Promise<boolean> => {
+      const inputs = connectionInputs(config, type);
       let item = config[type] as ModelConfigItem;
       if (type === "vlm" && config.vlm.use_llm) {
         item = config.llm;
@@ -1758,7 +1933,12 @@ export default function ModelConfigModal({ open, onClose }: Props) {
           (type === "tts" && config.tts.reuse_llm_key) ||
           (type === "s2v" && config.s2v.reuse_llm_key) ||
           (type === "image" && config.image.reuse_llm_key) ||
-          (type === "video" && config.video.reuse_llm_key)
+          (type === "video" &&
+            config.video.reuse_llm_key &&
+            videoReuseSupported(
+              item.protocol,
+              videoCapabilities?.reuseLlmKeySupported,
+            ))
         ? hasUsableApiKey(config.llm)
         : type === "embedding" && config.embedding.reuse_vlm_key
         ? hasUsableApiKey(config.vlm.use_llm ? config.llm : config.vlm) ||
@@ -1778,7 +1958,12 @@ export default function ModelConfigModal({ open, onClose }: Props) {
           (type === "tts" && config.tts.reuse_llm_key) ||
           (type === "s2v" && config.s2v.reuse_llm_key) ||
           (type === "image" && config.image.reuse_llm_key) ||
-          (type === "video" && config.video.reuse_llm_key)
+          (type === "video" &&
+            config.video.reuse_llm_key &&
+            videoReuseSupported(
+              item.protocol,
+              videoCapabilities?.reuseLlmKeySupported,
+            ))
         ) {
           // ASR/TTS/S2V/Image/Video can reuse the LLM API key (same
           // DashScope credential).
@@ -1808,6 +1993,8 @@ export default function ModelConfigModal({ open, onClose }: Props) {
           voice: type === "tts" ? config.tts.voice : undefined,
           require_api_key: !isFree,
         });
+        if (inputs !== connectionInputs(latestConfig.current, type))
+          return false;
         if (data.ok) {
           if (data.capability_verified === false) {
             // The backend only managed a free read-only call for this
@@ -1819,8 +2006,10 @@ export default function ModelConfigModal({ open, onClose }: Props) {
           } else {
             message.success(t("modelConfig.connectionTestSuccess"));
           }
+          // Testing only probes connectivity now; enabling is the toggle's
+          // job (see handleEnableToggle), so a passing test no longer
+          // switches the card on behind the user's back.
           setTested((prev) => ({ ...prev, [type]: true }));
-          updateItem(type, "enabled", true);
           return true;
         } else {
           message.warning(data.error || t("modelConfig.connectionTestFailed"));
@@ -1837,12 +2026,14 @@ export default function ModelConfigModal({ open, onClose }: Props) {
         setTesting((prev) => ({ ...prev, [type]: false }));
       }
     },
-    [config, updateItem],
+    [config, videoCapabilities],
   );
 
   // Enabling a model runs the connectivity probe first and only switches
   // the card on after a passing test, so an enabled card is never left in
   // the red "untested" state; a failed or incomplete probe keeps it off.
+  // Testing and enabling are deliberately decoupled: the standalone
+  // “测试连通性” button only probes and must not flip enabled.
   const handleEnableToggle = useCallback(
     async (type: ModelType, checked: boolean): Promise<void> => {
       if (type === "vlm") {
@@ -1854,12 +2045,16 @@ export default function ModelConfigModal({ open, onClose }: Props) {
         setTested((prev) => ({ ...prev, [type]: false }));
         return;
       }
-      // handleTest itself validates the fields (warning toast when
-      // incomplete) and only enables the card after a passing probe, so no
-      // pre-check is needed here.
-      await handleTest(type);
+      // handleTest validates the fields (warning toast when incomplete) and
+      // returns whether the probe passed, but no longer enables the card
+      // itself, so switch it on here only after a passing probe.
+      const inputs = connectionInputs(config, type);
+      const ok = await handleTest(type);
+      if (ok && inputs === connectionInputs(latestConfig.current, type)) {
+        updateItem(type, "enabled", true);
+      }
     },
-    [handleTest, handleVlmToggle, updateItem],
+    [config, handleTest, handleVlmToggle, updateItem],
   );
 
   const handleGroundingTest = useCallback(async (): Promise<boolean> => {
@@ -1952,6 +2147,33 @@ export default function ModelConfigModal({ open, onClose }: Props) {
       }
 
       const dirtySections: TabType[] = [];
+      const unresolvedPlaceholder = (
+        [
+          "llm",
+          "vlm",
+          "grounding",
+          "asr",
+          "tts",
+          "s2v",
+          "embedding",
+          "image",
+          "video",
+        ] as TabType[]
+      ).filter((section) => {
+        const baseUrl = (config[section] as { base_url?: string } | undefined)
+          ?.base_url;
+        return typeof baseUrl === "string" && /\{[A-Za-z0-9_]+\}/.test(baseUrl);
+      });
+      if (unresolvedPlaceholder.length > 0) {
+        // Presets like the HappyWan workspace domain ship a literal
+        // {WorkspaceId}; saving it unresolved only fails later at DNS lookup.
+        message.warning(
+          t("modelConfig.unresolvedBaseUrlPlaceholder", {
+            sections: unresolvedPlaceholder.join(", "),
+          }),
+        );
+        return;
+      }
       for (const section of [
         "llm",
         "vlm",
@@ -1969,12 +2191,17 @@ export default function ModelConfigModal({ open, onClose }: Props) {
       }
 
       for (const section of dirtySections) {
-        if (section !== "grounding" && !tested[section]) {
+        if (
+          section !== "grounding" &&
+          (section === "llm" || config[section].enabled) &&
+          !tested[section]
+        ) {
           const ok = await handleTest(section);
           if (!ok) return;
         }
       }
 
+      if (latestConfig.current !== config) return;
       if (dirtySections.length > 0) {
         // Save everything in one POST: sequential per-section PATCHes each
         // re-validate the full grounding config, so interdependent edits
@@ -2100,19 +2327,32 @@ export default function ModelConfigModal({ open, onClose }: Props) {
       const providerId = mergedProviderMap[protocol];
       if (!providerId) return [];
       const provider = hostProviders.find((p) => p.id === providerId);
-      const options = provider
-        ? [
-            ...provider.models.map((m) => ({
-              value: m.id,
-              label: m.is_free ? `${m.id} (免费)` : m.id,
-            })),
-            ...provider.extra_models.map((m) => ({ value: m.id, label: m.id })),
-          ]
-        : [];
+      // The documented roster defines the display order (qwen4-max first for
+      // DashScope); host-registered models that are not in it are appended
+      // as extras instead of leading the list.
+      const options = (LLM_PROTOCOL_FALLBACK_MODELS[protocol] ?? []).map(
+        (model) => ({ value: model, label: model }),
+      );
+      const seen = new Set(options.map((option) => option.value));
+      if (provider) {
+        for (const model of provider.models) {
+          if (seen.has(model.id)) continue;
+          seen.add(model.id);
+          options.push({
+            value: model.id,
+            label: model.is_free ? `${model.id} (免费)` : model.id,
+          });
+        }
+        for (const model of provider.extra_models) {
+          if (seen.has(model.id)) continue;
+          seen.add(model.id);
+          options.push({ value: model.id, label: model.id });
+        }
+      }
       if (providerId === "opencode") {
-        const seen = new Set(options.map((o) => o.value));
         for (const m of OPENCODE_MODELS) {
           if (seen.has(m.id)) continue;
+          seen.add(m.id);
           options.push({
             value: m.id,
             label: m.free ? `${m.id} (免费)` : m.id,
@@ -2126,11 +2366,7 @@ export default function ModelConfigModal({ open, onClose }: Props) {
             true,
         );
       }
-      if (options.length) return options;
-      return (LLM_PROTOCOL_FALLBACK_MODELS[protocol] ?? []).map((m) => ({
-        value: m,
-        label: m,
-      }));
+      return options;
     }
     if (type === "tts") {
       // Label each speech model with what it can do, so the choice between
@@ -2144,6 +2380,8 @@ export default function ModelConfigModal({ open, onClose }: Props) {
 
   const handleProtocolChange = async (type: ModelType, protocol: string) => {
     updateItem(type, "protocol", protocol);
+    // No silent reuse reset here: the switch is visible for every protocol,
+    // so flipping it back is always one click away.
     const preset = getPresetForType(type, protocol);
     if (preset) {
       if (preset.base_url_options?.length) {
@@ -2163,6 +2401,10 @@ export default function ModelConfigModal({ open, onClose }: Props) {
     // sync the API key from the host.
     if ((type === "llm" || type === "vlm") && protocol !== "自定义") {
       const currentItem = config[type] as ModelConfigItem;
+      if (!currentItem.model_name) {
+        const fallback = textDefaultModel(protocol);
+        if (fallback) updateItem(type, "model_name", fallback);
+      }
       if (
         !currentItem.api_key ||
         currentItem.api_key === "__CREATOR_SECRET__"
@@ -2243,7 +2485,17 @@ export default function ModelConfigModal({ open, onClose }: Props) {
         ? config.embedding.reuse_vlm_key
         : null;
     const reuseSourceLabel = type === "embedding" ? "VLM" : "LLM";
-    const reusingKey = reuseFlag === true;
+    // A persisted flag can name a reuse the current transport ignores:
+    // get_video_api_key only borrows the text credential on the DashScope
+    // (wan) channel. Derive the locked state from what actually applies, so
+    // the key field never disables while the switch is out of reach.
+    const reusingKey =
+      reuseFlag === true &&
+      (type !== "video" ||
+        videoReuseSupported(
+          item.protocol,
+          videoCapabilities?.reuseLlmKeySupported,
+        ));
 
     return (
       <>
@@ -2359,29 +2611,58 @@ export default function ModelConfigModal({ open, onClose }: Props) {
             )}
           </div>
         </div>
-        {(type === "image" || type === "video") &&
-          (item.protocol.toLowerCase().includes("dashscope") ||
-            item.protocol.includes("百炼") ||
-            item.protocol.toLowerCase().includes("token plan")) && (
-            <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
-              <Checkbox
-                checked={
-                  type === "image"
-                    ? config.image.reuse_llm_key
-                    : config.video.reuse_llm_key
+        {(type === "image" || type === "video") && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 18,
+              flexWrap: "wrap",
+            }}
+          >
+            <Checkbox
+              checked={
+                type === "image"
+                  ? config.image.reuse_llm_key
+                  : config.video.reuse_llm_key
+              }
+              onChange={(e) => {
+                const checked = e.target.checked;
+                updateItem(type, "reuse_llm_key", checked);
+                // Clearing the stored key is only safe when the reuse will
+                // actually take effect; otherwise the section is left with no
+                // credential at all and no way to type one back.
+                if (
+                  checked &&
+                  (type !== "video" ||
+                    videoReuseSupported(
+                      item.protocol,
+                      videoCapabilities?.reuseLlmKeySupported,
+                    ))
+                ) {
+                  updateItem(type, "api_key", "");
                 }
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  updateItem(type, "reuse_llm_key", checked);
-                  if (checked) {
-                    updateItem(type, "api_key", "");
-                  }
-                }}
-              >
-                {t("modelConfig.reuseLlmApiKey")}
-              </Checkbox>
-            </div>
-          )}
+              }}
+            >
+              {t("modelConfig.reuseLlmApiKey")}
+            </Checkbox>
+            {type === "video" &&
+              config.video.reuse_llm_key &&
+              !videoReuseSupported(
+                item.protocol,
+                videoCapabilities?.reuseLlmKeySupported,
+              ) && (
+                <span
+                  style={{
+                    fontSize: 11,
+                    color: "var(--color-text-tertiary)",
+                  }}
+                >
+                  {t("modelConfig.videoReuseNotApplied")}
+                </span>
+              )}
+          </div>
+        )}
         {type === "asr" && (
           <>
             <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
@@ -3836,7 +4117,9 @@ export default function ModelConfigModal({ open, onClose }: Props) {
             gap: 12,
           }}
         >
-          {activePane === "skills" && <SkillsConfigPane />}
+          {activePane === "skills" && (
+            <SkillsConfigPane onRefreshReady={handleSkillsRefreshReady} />
+          )}
           {(activePane === "lang" ||
             activePane === "perception" ||
             activePane === "media") &&

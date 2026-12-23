@@ -143,6 +143,42 @@ beforeEach(async () => {
 });
 
 describe("quote selection with the installed SDK renderer and sender", () => {
+  it("hides while dragging and quotes the final selection after mouse release", async () => {
+    render(<Chat />);
+    const first = (await screen.findByText("answer")).closest("p")!;
+    const second = screen.getByText("Second paragraph.").closest("p")!;
+    const button = () =>
+      screen.queryByRole("button", { name: "Quote to follow-up" });
+    await select(first);
+    expect(button()).toBeInTheDocument();
+    fireEvent.mouseDown(first, { button: 0 });
+    expect(button()).toBeNull();
+    await select(first);
+    await select(second);
+    expect(button()).toBeNull();
+    fireEvent.mouseUp(window, { button: 0 });
+    expect(button()).toBeInTheDocument();
+    fireEvent.mouseDown(button()!, { button: 0 });
+    fireEvent.mouseUp(button()!, { button: 0 });
+    fireEvent.click(button()!);
+    expect(screen.getByRole("textbox")).toHaveValue("> Second paragraph.\n\n");
+  });
+
+  it("recovers after losing focus during a drag and keeps keyboard selection working", async () => {
+    render(<Chat />);
+    const paragraph = (await screen.findByText("answer")).closest("p")!;
+    fireEvent.mouseDown(paragraph, { button: 0 });
+    await select(paragraph);
+    fireEvent.blur(window);
+    expect(
+      screen.queryByRole("button", { name: "Quote to follow-up" }),
+    ).toBeNull();
+    await select(paragraph);
+    expect(
+      screen.getByRole("button", { name: "Quote to follow-up" }),
+    ).toBeInTheDocument();
+  });
+
   it("keeps inserted quotes in their conversation draft across chat and agent switches", async () => {
     const view = render(<Chat />);
     await select((await screen.findByText("answer")).closest("p")!);

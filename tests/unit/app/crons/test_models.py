@@ -83,6 +83,69 @@ def test_schedule_once_requires_run_at():
         ScheduleSpec(type="once")
 
 
+def test_schedule_once_repeat_until_compares_mixed_timezones():
+    spec = ScheduleSpec.model_validate(
+        {
+            "type": "once",
+            "timezone": "America/New_York",
+            "run_at": "2026-01-10T09:00:00",
+            "repeat_every_days": 1,
+            "repeat_end_type": "until",
+            "repeat_until": "2026-01-10T14:01:00Z",
+        },
+    )
+
+    assert spec.run_at is not None
+    assert spec.run_at.tzinfo is None
+    assert spec.repeat_until is not None
+    assert spec.repeat_until.utcoffset().total_seconds() == 0
+    assert spec.model_dump(mode="json")["run_at"] == "2026-01-10T09:00:00"
+    assert spec.model_dump(mode="json")["repeat_until"] == (
+        "2026-01-10T14:01:00Z"
+    )
+
+
+def test_schedule_once_repeat_until_compares_reverse_mixed_timezones():
+    spec = ScheduleSpec.model_validate(
+        {
+            "type": "once",
+            "timezone": "America/New_York",
+            "run_at": "2026-01-10T14:00:00Z",
+            "repeat_every_days": 1,
+            "repeat_end_type": "until",
+            "repeat_until": "2026-01-10T09:01:00",
+        },
+    )
+
+    assert spec.run_at is not None
+    assert spec.run_at.utcoffset().total_seconds() == 0
+    assert spec.repeat_until is not None
+    assert spec.repeat_until.tzinfo is None
+
+
+@pytest.mark.parametrize(
+    "repeat_until",
+    ["2026-01-10T14:00:00Z", "2026-01-10T13:59:00Z"],
+)
+def test_schedule_once_repeat_until_rejects_non_later_mixed_deadline(
+    repeat_until,
+):
+    with pytest.raises(
+        ValidationError,
+        match="repeat_until must be later than run_at",
+    ):
+        ScheduleSpec.model_validate(
+            {
+                "type": "once",
+                "timezone": "America/New_York",
+                "run_at": "2026-01-10T09:00:00",
+                "repeat_every_days": 1,
+                "repeat_end_type": "until",
+                "repeat_until": repeat_until,
+            },
+        )
+
+
 # ---------------------------------------------------------------------------
 # CronJobSpec validation
 # ---------------------------------------------------------------------------

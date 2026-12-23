@@ -2,13 +2,18 @@
 """Channel handshake adapter over the public plugin process component."""
 
 from __future__ import annotations
+
 from collections.abc import Mapping
 from copy import deepcopy
-from ...channel_protocol.artifacts import code_root_digest
 from dataclasses import dataclass, field, replace
+import logging
 import os
 from pathlib import Path
 from typing import Any
+
+from ..base_path import get_runtime_base_path
+from ...channel_protocol.artifacts import code_root_digest
+from ...shutdown import CHANNEL_SHUTDOWN_SECONDS
 from ...plugins.execution.bootstrap import validate_private_environment
 from ...plugins.execution.process import (  # pylint: disable=unused-import
     PluginProcess,
@@ -28,7 +33,6 @@ from ...channel_protocol.shared import (
     SharedChannelDescriptor,
     validate_shared_hello,
     validate_channel_contract,
-    _read_requirements,
 )
 
 
@@ -51,7 +55,7 @@ class LaunchSpec:
     dependency_paths: tuple[Path, ...] = ()
     enabled: bool = True
     startup_timeout: float = 5.0
-    shutdown_timeout: float = 2.0
+    shutdown_timeout: float = CHANNEL_SHUTDOWN_SECONDS
     runtime_identity: Mapping[str, Any] | None = None
     restart_limit: int = 0
     restart_backoff: float = 0.1
@@ -59,6 +63,10 @@ class LaunchSpec:
     workspace_id: str | None = None
     private_env: Mapping[str, str] = field(default_factory=dict, repr=False)
     send_timeout: float = DEFAULT_SEND_TIMEOUT
+    sdk_storage_root: Path | None = None
+    sdk_media_root: Path | None = None
+    sdk_workspace_id: str | None = None
+    verify_source_digest: bool = True
 
     def __post_init__(self):
         validate_send_timeout(self.send_timeout)
@@ -86,6 +94,10 @@ class ChannelProcess(PluginProcess):
     connecting_state = "connecting"
     component_states = {"connecting", "connected", "disconnected", "failed"}
     failed_reason = "PLATFORM_START_FAILED"
+
+    def _stop_rpc_budget(self, budget: float) -> float:
+        """Allow serial driver cleanup and reserve time to reap the tree."""
+        return budget - min(2.0, budget / 3)
 
     def _launch_environment(self) -> dict[str, str]:
         """Project this runtime's resolved paths into channel workers only."""
@@ -163,7 +175,12 @@ class ChannelProcess(PluginProcess):
             raise self.error_type("MANAGEMENT_INVALID_REQUEST")
         self._management_called = False
         return await self._start(
-            replace(spec, config={}, enabled=True),
+            replace(
+                spec,
+                config={},
+                enabled=True,
+                verify_source_digest=True,
+            ),
             mode="manage",
         )
 
@@ -263,18 +280,24 @@ class ChannelProcess(PluginProcess):
         if not path.resolve().is_relative_to(Path(spec.code_root).resolve()):
             raise ChannelProcessError("DESCRIPTOR_OUTSIDE_CODE_ROOT")
         descriptor = SharedChannelDescriptor.load(spec.descriptor_path)
-        requirements_path = path.parent / descriptor.requirements_file
         root = Path(spec.code_root).resolve()
-        if not requirements_path.resolve().is_relative_to(root):
-            raise self.error_type("DEPENDENCY_PATH_INVALID")
-        requirements = _read_requirements(requirements_path)
-        if (
-            descriptor.to_mapping() != spec.descriptor.to_mapping()
-            or descriptor.channel_key != spec.channel_key
-            or requirements != spec.requirements
-            or code_root_digest(root) != spec.source_revision
-        ):
-            raise self.error_type("SOURCE_REVISION_MISMATCH")
+        requirements = descriptor.read_requirements(root, path)
+        if spec.verify_source_digest:
+            if (
+                descriptor.to_mapping() != spec.descriptor.to_mapping()
+                or descriptor.channel_key != spec.channel_key
+                or requirements != spec.requirements
+                or code_root_digest(root) != spec.source_revision
+            ):
+                raise self.error_type("SOURCE_REVISION_MISMATCH")
+        else:
+            if (
+                descriptor.to_mapping() != spec.descriptor.to_mapping()
+                or descriptor.channel_key != spec.channel_key
+            ):
+                raise self.error_type("DESCRIPTOR_CHANGED")
+            if requirements != spec.requirements:
+                raise self.error_type("REQUIREMENTS_CHANGED")
         return replace(
             spec,
             support_root=Path(spec.support_root).resolve(),
@@ -312,16 +335,29 @@ class ChannelProcess(PluginProcess):
             str(path) for path in spec.dependency_paths
         ]
         descriptor = spec.descriptor
-        packet["requirements_path"] = str(
-            (Path(spec.descriptor_path).parent / descriptor.requirements_file),
-        )
+        if descriptor.requirements_file is not None:
+            packet["requirements_path"] = str(
+                Path(spec.descriptor_path).parent
+                / descriptor.requirements_file,
+            )
         packet["config"] = dict(spec.config)
         packet["private_env"] = spec.private_env
-        if self._mode == "manage":
-            packet.update(
-                plugin_id=spec.plugin_id,
-                workspace_id=spec.workspace_id,
-            )
+        packet["verify_source_digest"] = bool(spec.verify_source_digest)
+        packet["expected_descriptor"] = spec.descriptor.to_mapping()
+        packet["expected_requirements"] = list(spec.requirements)
+        packet.update(
+            plugin_id=spec.plugin_id,
+            workspace_id=spec.workspace_id,
+            sdk_workspace_id=spec.sdk_workspace_id,
+            sdk_base_path=get_runtime_base_path(),
+        )
+        for name in ("sdk_storage_root", "sdk_media_root"):
+            value = getattr(spec, name)
+            packet[name] = str(value) if value is not None else None
+        if self._mode in {"run", "manage"}:
+            packet["channel_log_level"] = logging.getLogger(
+                "qwenpaw",
+            ).getEffectiveLevel()
         return self._encode_packet(packet)
 
     def _worker_path(self, spec):

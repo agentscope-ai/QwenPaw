@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Form } from "antd";
 import type { FormInstance } from "antd";
 import { describe, expect, it, vi } from "vitest";
+import type { ToolGuardRule } from "@/api/modules/security";
 
 vi.mock("@agentscope-ai/design", async () =>
   vi.importActual<typeof import("antd")>("antd"),
@@ -13,6 +14,44 @@ vi.mock("react-i18next", () => ({
 }));
 
 import { RuleModal } from "./RuleModal";
+
+const customRule: ToolGuardRule = {
+  id: "custom-rule",
+  tools: [],
+  params: [],
+  category: "command_injection",
+  severity: "HIGH",
+  patterns: ["example"],
+  exclude_patterns: [],
+  description: "",
+  remediation: "",
+};
+
+describe("RuleModal submit actions", () => {
+  it.each([
+    { mode: "add", rule: null, label: "confirmation.addSecurityRule" },
+    { mode: "edit", rule: customRule, label: "confirmation.saveSecurityRule" },
+  ])("names the $mode action on the submit button", ({ rule, label }) => {
+    const onOk = vi.fn();
+    function Harness() {
+      const [form] = Form.useForm();
+      return (
+        <RuleModal
+          open
+          editingRule={rule}
+          existingRuleIds={[]}
+          onOk={onOk}
+          onCancel={vi.fn()}
+          form={form}
+        />
+      );
+    }
+
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    expect(onOk).toHaveBeenCalledOnce();
+  });
+});
 
 describe("RuleModal Ant Select integration", () => {
   it("keeps selectors full-width and links mouse choices to the form", async () => {

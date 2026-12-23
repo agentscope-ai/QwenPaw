@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import uuid
 
 from qwenpaw.channel_protocol.models import InboundEvent
@@ -17,6 +18,8 @@ from qwenpaw.channel_protocol.shared_response_driver import (
 )
 from qwenpaw.channel_protocol.targets import decode_reply_target
 from .platform import MattermostDeliveryError, MattermostPlatform
+
+logger = logging.getLogger(__name__)
 
 
 class MattermostDriver(SharedResponseDriver):
@@ -80,13 +83,18 @@ class MattermostDriver(SharedResponseDriver):
     async def _open(self, params, request):
         self._identity(params)
         self._require_connected()
-        target, root = self._target(
-            params["to_handle"],
-            params.get("meta") or {},
-        )
-        if not target:
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
-        handle = "mattermost:reply:" + uuid.uuid4().hex
+        with self.target_resolution():
+            target, root = self._target(
+                params[f"to_handle"],
+                params.get(f"meta") or {},
+            )
+            if not target:
+                logger.warning(f"Mattermost outbound channel is missing")
+                raise MattermostDeliveryError(
+                    f"OUTBOUND_TARGET_UNKNOWN",
+                    side_effect_possible=False,
+                )
+        handle = f"mattermost:reply:{uuid.uuid4().hex}"
         await self._persist_route(
             handle,
             {"mm_channel_id": target, "root_id": root},

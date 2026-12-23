@@ -453,6 +453,7 @@ class FeishuConfig(BaseChannelConfig):
 
     streaming_enabled: bool = False
     share_session_in_group: bool = False
+    ignore_mention_all: bool = False
     # Auto-collapse the reasoning panel once a stream finishes. The panel is
     # always collapsible by hand; this only controls the automatic collapse.
     auto_collapse_thinking: bool = False
@@ -753,6 +754,8 @@ class ChannelConfig(BaseModel):
 class LastApiConfig(BaseModel):
     host: Optional[str] = None
     port: Optional[int] = None
+    # None denotes older records; an empty string is an observed root mount.
+    base_path: Optional[str] = None
 
 
 class ActiveHoursConfig(BaseModel):
@@ -1079,6 +1082,17 @@ class ReMeLightMemoryConfig(BaseModel):
         default_factory=RerankerConfig,
     )
 
+    memory_model: ModelSlotConfig | None = Field(
+        default=None,
+        description=(
+            "Optional model slot for memory-writing LLM jobs (auto-memory, "
+            "auto-dream, Daily Paper, Auto Fin). Accepts an object with "
+            "provider_id/model, or a bare model-name string that inherits "
+            "the main model's provider. Object form is canonical. When "
+            "unset, the agent's main model is used."
+        ),
+    )
+
     needs_reindex: bool = Field(
         default=False,
         description=(
@@ -1099,6 +1113,14 @@ class ReMeLightMemoryConfig(BaseModel):
         default=True,
         description="Whether to expose the memory_search tool to the agent",
     )
+
+    @field_validator("memory_model", mode="before")
+    @classmethod
+    def parse_memory_model_slot(cls, value: Any) -> Any:
+        """Accept object slots or bare model-name strings."""
+        if isinstance(value, str):
+            return ModelSlotConfig(model=value.strip())
+        return value
 
     @field_validator("dream_cron", "daily_paper_cron", "auto_fin_cron")
     @classmethod
@@ -1256,9 +1278,9 @@ class ScrollContextConfig(BaseModel):
     """Scroll (retrieval-driven) context manager configuration.
 
     Only consulted when ``LightContextConfig.strategy == "scroll"``. The
-    durable history uses ``db_filename`` (relative to the workspace unless
-    absolute). Evicted turns fold into an in-context eviction index,
-    recallable from the sandboxed ``recall_history_python`` REPL.
+    durable recall projection lives in each conversation database. Evicted
+    turns fold into an in-context eviction index, recallable from the
+    sandboxed ``recall_history_python`` REPL.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -1266,7 +1288,7 @@ class ScrollContextConfig(BaseModel):
     db_filename: str = Field(
         default="history.db",
         description=(
-            f"SQLite history path, absolute or relative to the workspace."
+            "Legacy history SQLite path used only as a migration source."
         ),
     )
 
@@ -1333,11 +1355,11 @@ class ScrollContextConfig(BaseModel):
         default=False,
         description=(
             "Also archive evicted turns to legacy ``dialog/{date}.jsonl`` "
-            "files. Off by default: under scroll the durable ``history.db`` "
-            "is already the full record, so dialog files are a redundant "
-            "opt-in for external consumers (analytics, backup). When on, "
-            "dialog is written on every eviction AND on /clear, /new, "
-            "/compact; when off, scroll never writes dialog anywhere."
+            "files. Off by default: the conversation database is already "
+            "the full record, so dialog files are a redundant opt-in for "
+            "external consumers. When on, dialog is written on every "
+            "eviction AND on /clear, /new, /compact; when off, scroll never "
+            "writes dialog anywhere."
         ),
     )
 
@@ -1385,8 +1407,8 @@ class LightContextConfig(BaseModel):
         default="scroll",
         description=(
             "Context management strategy. 'native' = AgentScope compression; "
-            "'scroll' = retrieval-driven history.db + eviction index with a "
-            "sandboxed recall_history_python recall REPL (the default)."
+            "'scroll' = retrieval-driven per-conversation recall projection "
+            "plus an eviction index and sandboxed recall REPL (the default)."
         ),
     )
 
@@ -2488,6 +2510,7 @@ class AgentProfileConfig(BaseModel):
     """
 
     _source_digest: bytes | None = PrivateAttr(default=None)
+    _active_model_source: str | None = PrivateAttr(default=None)
 
     def source_digest(self) -> bytes | None:
         """Return the content version captured when this model was loaded."""
@@ -2496,6 +2519,14 @@ class AgentProfileConfig(BaseModel):
     def record_source_digest(self, digest: bytes) -> None:
         """Record the content version represented by this model."""
         self._source_digest = digest
+
+    def active_model_source(self) -> str | None:
+        """Return the runtime selection source for ``active_model``."""
+        return self._active_model_source
+
+    def record_active_model_source(self, source: str | None) -> None:
+        """Record whether ``active_model`` came from session/request scope."""
+        self._active_model_source = source
 
     @property
     def uses_scroll_history(self) -> bool:
@@ -3493,6 +3524,7 @@ class Config(BaseModel):
         description="Plugin configurations. Key is plugin_id, "
         "value is plugin-specific config dict.",
     )
+    local_model_plugin_migrated: bool = False
     skill_paths: List[str] = Field(
         default_factory=list,
         description="Additional read-only skill pool roots, scanned after "
@@ -4061,7 +4093,11 @@ def save_agent_config(  # pylint: disable=too-many-branches,too-many-statements
                 )
 
                 invalidate_agent_migration(workspace_dir)
-            write_json_atomic(agent_config_path, payload)
+            write_json_atomic(
+                agent_config_path,
+                payload,
+                retry_windows_replace=True,
+            )
             candidate.record_source_digest(saved_digest)
             agent_config.record_source_digest(saved_digest)
             try:

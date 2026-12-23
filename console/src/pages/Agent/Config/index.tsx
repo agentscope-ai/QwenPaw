@@ -283,6 +283,7 @@ function AgentConfigPage() {
       children: (
         <div className={styles.tabContent}>
           <ToolExecutionLevelCard
+            agentId={selectedAgent || "default"}
             value={approvalLevel}
             onChange={(value) => {
               setApprovalLevel(value);
@@ -311,6 +312,7 @@ function AgentConfigPage() {
     memoryBackend,
     memoryBackends,
     approvalLevel,
+    selectedAgent,
     setApprovalLevel,
   ]);
 

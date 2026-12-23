@@ -12,6 +12,7 @@ from collections.abc import Sequence
 
 import click
 
+from qwenpaw.shutdown import HTTP_DRAIN_SECONDS
 from qwenpaw.tauri.backend_guard import BackendInstance
 from qwenpaw.tauri.env import (
     DESKTOP_APP_ENV,
@@ -288,8 +289,9 @@ def _run_backend_server(
     from qwenpaw.browser.control_link.chrome.protocol import (
         NM_MAX_INBOUND_BYTES,
     )
-    from qwenpaw.config.utils import write_last_api
+    from qwenpaw.app.api_server import ApiServer
     from qwenpaw.constant import LOG_LEVEL_ENV, WORKING_DIR
+    from qwenpaw.envs.store import force_desktop_base_path_root
     from qwenpaw.utils.logging import (
         SuppressPathAccessLogFilter,
         setup_logger,
@@ -326,6 +328,7 @@ def _run_backend_server(
     port_file = str(WORKING_DIR / "desktop_port")
     port, reused_socket = get_stable_port(port_file, host)
 
+    force_desktop_base_path_root()
     # Import the app instance (instead of the import string) so the desktop
     # shutdown endpoint can reach the uvicorn server via app.state.
     from qwenpaw.app._app import app as fastapi_app
@@ -341,7 +344,7 @@ def _run_backend_server(
         # Bound graceful shutdown so long-lived SSE connections (e.g.
         # /console/push-messages) cannot stall the lifespan shutdown that
         # flushes memory/index on exit.
-        timeout_graceful_shutdown=5,
+        timeout_graceful_shutdown=HTTP_DRAIN_SECONDS,
         # Chrome Native Messaging inbound limit; this applies server-wide.
         ws_max_size=NM_MAX_INBOUND_BYTES,
     )
@@ -357,8 +360,7 @@ def _run_backend_server(
 
         set_server_port(port, app=fastapi_app)
         write_port_file(port_file, port)
-        write_last_api(host, port)
-        server = uvicorn.Server(config)
+        server = ApiServer(config)
         # Exposed so /api/runtime/shutdown can trigger a graceful exit.
         fastapi_app.state.uvicorn_server = server
         fastapi_app.state.runtime_instance = instance

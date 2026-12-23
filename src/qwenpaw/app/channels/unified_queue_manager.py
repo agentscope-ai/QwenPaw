@@ -213,11 +213,24 @@ class UnifiedQueueManager:
                         # asyncio.Queue.put cannot suspend when space exists.
                         await queue.put(payload)
                         state.last_activity = time.time()
+                        logger.debug(
+                            f"Channel queue accepted: channel={channel_id} "
+                            f"priority={priority_level} qsize={queue.qsize()}",
+                        )
                         return EnqueueResult(True)
                     queue.changed.clear()
                     await queue.changed.wait()
         except TimeoutError:
-            return rejected() or EnqueueResult(
+            rejection = rejected()
+            if rejection is not None:
+                return rejection
+            depth = state.queue.qsize() if state is not None else 0
+            logger.warning(
+                f"Channel queue admission timed out: channel={channel_id} "
+                f"priority={priority_level} timeout={timeout:g}s "
+                f"qsize={depth}",
+            )
+            return EnqueueResult(
                 False,
                 "QUEUE_CAPACITY_TIMEOUT",
                 True,
@@ -276,7 +289,6 @@ class UnifiedQueueManager:
 
             logger.info(
                 f"Created queue: channel={channel_id} "
-                f"session={session_id[:30]} "
                 f"priority={priority_level}",
             )
 
@@ -304,7 +316,6 @@ class UnifiedQueueManager:
 
         logger.info(
             f"Consumer started: channel={channel_id} "
-            f"session={session_id[:30]} "
             f"priority={priority_level}",
         )
 
@@ -320,16 +331,14 @@ class UnifiedQueueManager:
             logger.debug(
                 f"Consumer cancelled: "
                 f"channel={channel_id} "
-                f"session={session_id[:30]} "
                 f"priority={priority_level}",
             )
             raise
-        except Exception:
-            logger.exception(
+        except Exception as exc:
+            logger.error(
                 f"Consumer failed: "
                 f"channel={channel_id} "
-                f"session={session_id[:30]} "
-                f"priority={priority_level}",
+                f"priority={priority_level} ({type(exc).__name__})",
             )
         finally:
             # Remove from queues dict when consumer exits
@@ -347,7 +356,6 @@ class UnifiedQueueManager:
 
             logger.info(
                 f"Consumer stopped: channel={channel_id} "
-                f"session={session_id[:30]} "
                 f"priority={priority_level}",
             )
 
@@ -401,11 +409,84 @@ class UnifiedQueueManager:
         if cleared_count > 0:
             logger.info(
                 f"Cleared {cleared_count} messages from queue: "
-                f"channel={channel_id} session={session_id[:30]} "
+                f"channel={channel_id} "
                 f"priority={priority_level}",
             )
 
         return cleared_count
+
+    def has_pending_for_channel(self, channel_id: str) -> bool:
+        """Return True if any queue for ``channel_id`` has unfinished work."""
+        return any(
+            state.queue.unfinished > 0
+            for key, state in self._queues.items()
+            if key[0] == channel_id
+        )
+
+    @staticmethod
+    def _drain_pending_queue_items(queue: asyncio.Queue) -> int:
+        """Remove and settle all un-dequeued items currently in *queue*."""
+        cleared = 0
+        while not queue.empty():
+            try:
+                queue.get_nowait()
+                queue.task_done()
+                cleared += 1
+            except asyncio.QueueEmpty:
+                break
+        return cleared
+
+    async def cancel_channel(
+        self,
+        channel_id: str,
+        *,
+        grace_timeout: float = 3.0,
+    ) -> tuple[int, bool]:
+        """Clear queued items and cancel consumers for one channel.
+
+        Returns ``(interrupted_count, all_settled)``. When a consumer exits
+        after cancellation, any residual ``unfinished`` count is settled and
+        the dead queue entry is evicted so subsequent admissions for the same
+        ``(channel_id, session_id)`` do not receive ``QUEUE_UNAVAILABLE``.
+        """
+        interrupted = 0
+        matched: list[tuple[QueueKey, QueueState]] = []
+        async with self._lock:
+            for key, state in list(self._queues.items()):
+                if key[0] != channel_id:
+                    continue
+                matched.append((key, state))
+                interrupted += self._drain_pending_queue_items(state.queue)
+                interrupted += state.queue.unfinished
+                state.queue.changed.set()
+
+        consumer_tasks = [state.consumer_task for _, state in matched]
+        for task in consumer_tasks:
+            if not task.done() and not task.cancelling():
+                task.cancel()
+
+        pending: set[asyncio.Task[None]] = set()
+        if consumer_tasks:
+            _, pending = await asyncio.wait(
+                consumer_tasks,
+                timeout=max(0.0, grace_timeout),
+                return_when=asyncio.ALL_COMPLETED,
+            )
+
+        all_settled = not pending
+        async with self._lock:
+            for key, state in matched:
+                if not state.consumer_task.done():
+                    all_settled = False
+                    continue
+                self._drain_pending_queue_items(state.queue)
+                while state.queue.unfinished > 0:
+                    state.queue.task_done()
+                if self._queues.get(key) is state:
+                    self._queues.pop(key, None)
+                state.queue.changed.set()
+
+        return interrupted, all_settled
 
     async def drain(
         self,
@@ -549,11 +630,10 @@ class UnifiedQueueManager:
                         except asyncio.CancelledError:
                             pass
 
-                        channel_id, session_id, priority_level = key
+                        channel_id, _, priority_level = key
                         logger.info(
                             f"Cleaned up idle queue: "
                             f"channel={channel_id} "
-                            f"session={session_id[:30]} "
                             f"priority={priority_level} "
                             f"processed={cleanup_state.processed_count}",
                         )

@@ -56,12 +56,15 @@ _RECALL_EXCL_PLACEHOLDERS = ", ".join("?" for _ in _RECALL_TOOL_NAMES)
 # working on the task."). They are not real requests: the active-turn floor
 # must anchor on the request that STARTED the turn, or the floor jumps to the
 # stub and the real request becomes searchable mid-turn again (echo loop).
+# Background-task completion notices are injected the same way: the model
+# must act on them, but they are not the user's request.
 # Values must match SYNTHETIC_USER_MESSAGE_TAGS in qwenpaw.constant (this
 # module stays stdlib-only for the sandboxed REPL, so no import).
 _SYNTHETIC_USER_TAGS = (
     "loop_continuation",
     "auto_continue",
     "rubric_evaluation",
+    "task_notification",
 )
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -331,12 +334,22 @@ def _authorize(  # noqa: ANN001  # pylint: disable=unused-argument
     * ``INSERT``/``UPDATE``/``DELETE`` on ``hist`` — defense-in-depth over the
       read-only file handle (and these transitively block DDL on ``hist``).
 
+    * Immutable event/content tables are not model-facing Recall data.
+
     Everything else (scratch reads/writes, ``SELECT`` and read pragmas such as
     ``data_version`` on ``hist``, functions, transactions) is allowed.
     """
     if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH):
         return sqlite3.SQLITE_DENY
     if db_name == "hist" and action in _HIST_WRITE_ACTIONS:
+        return sqlite3.SQLITE_DENY
+    if (
+        db_name == "hist"
+        and action == sqlite3.SQLITE_READ
+        and arg1 in {"content_objects", "event_log"}
+    ):
+        # Immutable facts can contain quarantined originals. Recall reads
+        # the safe projection, never the conflict archive behind it.
         return sqlite3.SQLITE_DENY
     return sqlite3.SQLITE_OK
 

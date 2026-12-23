@@ -107,10 +107,28 @@ export interface ChatSubmitInput {
   sessionId: string;
 }
 
+/** @since 1.2.0 A model identity without provider credentials. */
+export interface ModelSelection {
+  readonly provider_id: string;
+  readonly model_id: string;
+}
+
+/** @since 1.2.0 Host-issued draft snapshot; pass the original object to replace. */
+export interface ComposerSnapshot {
+  readonly agentId: string;
+  readonly sessionId: string | null;
+  readonly chatId: string | null;
+  readonly text: string;
+  readonly revision: number;
+}
+
 /**
  * Theme roles a plugin may override: `styles/tokens.css` roles without the
  * `--app-` prefix. The set is closed on purpose — the remaining `--app-*`
  * roles stay host implementation details.
+ *
+ * The first six shipped with the original slice. The semantic colour roles
+ * below them require `sdk.version >= 1.2.0` and the `themeTokens` capability.
  */
 export type ThemeTokenKey =
   | "bg"
@@ -118,7 +136,39 @@ export type ThemeTokenKey =
   | "surface-raised"
   | "border"
   | "text"
-  | "text-secondary";
+  | "text-secondary"
+  // Semantic colour surface — requires sdk.version >= 1.2.0.
+  | "surface-subtle"
+  | "surface-sunken"
+  | "shell-bg"
+  | "text-tertiary"
+  | "text-quaternary"
+  | "border-subtle"
+  | "border-strong"
+  | "accent"
+  | "accent-hover"
+  | "accent-active"
+  | "accent-soft"
+  | "accent-soft-hover"
+  | "accent-faint"
+  | "accent-ring"
+  | "accent-border"
+  | "accent-text"
+  | "success"
+  | "success-bg"
+  | "success-border"
+  | "success-text"
+  | "warning"
+  | "warning-bg"
+  | "warning-border"
+  | "warning-text"
+  | "error"
+  | "error-bg"
+  | "error-border"
+  | "error-text"
+  | "info-bg"
+  | "info-border"
+  | "info-text";
 
 /** Both schemes are required, so a theme can never leave one unreadable. */
 export interface ThemeTokenValue {
@@ -131,6 +181,13 @@ export type ThemeTokenOverrides = Partial<
 >;
 
 export interface QwenPawChatNamespace {
+  /** @since 1.2.0 No active composer yields null; stale replacement returns false. */
+  composer: {
+    read(): ComposerSnapshot | null;
+    replace(snapshot: ComposerSnapshot, text: string): boolean;
+    /** Current draft's QwenPaw provider model. External engines and stale selections can return null. */
+    model(): Promise<ModelSelection | null>;
+  };
   /** Last registration for a language wins; disposing it restores the previous one. */
   codeBlock(
     pluginId: string,
@@ -315,6 +372,8 @@ export interface QwenPawHostNamespace {
 
   // ── Imperative getters (safe outside React render) ────────────────────────
   getSelectedAgentId(): string;
+  /** @since 1.2.0 Validate availability and perform the normal host selection. */
+  selectAgent(agentId: string): Promise<void>;
   getCurrentSessionId(): string | null;
   openExternalLink(url: string): void;
 
@@ -339,7 +398,7 @@ export interface QwenPawMemoryBackendsNamespace {
   register(pluginId: string, extension: MemoryBackendExtension): Disposable;
 }
 
-/** Harness frontend settings contributions, available since SDK 1.1.0. */
+/** @since 1.1.0 Harness frontend settings contributions. */
 export interface HarnessSettingsProps {
   backendId: string;
   value: Record<string, unknown>;
@@ -347,11 +406,13 @@ export interface HarnessSettingsProps {
   open: boolean;
 }
 
+/** @since 1.1.0 */
 export interface HarnessFrontendExtension {
   backendId: string;
   SettingsComponent?: React.ComponentType<HarnessSettingsProps>;
 }
 
+/** @since 1.1.0 */
 export interface QwenPawHarnessesNamespace {
   register(pluginId: string, extension: HarnessFrontendExtension): Disposable;
 }
@@ -368,11 +429,123 @@ export interface PluginRouteDeclaration {
   priority?: number;
 }
 
+export type MenuLocation =
+  | "primary.agentScoped"
+  | "primary.settings"
+  | "userMenu";
+export interface MenuItem {
+  id: string;
+  location?: MenuLocation;
+  parentId?: string;
+  before?: string;
+  after?: string;
+  order?: number;
+  label: string | (() => React.ReactNode);
+  icon?: React.ComponentType<any> | React.ReactNode;
+  route?: string;
+  href?: string;
+  visible?: () => boolean;
+  isGroup?: boolean;
+  divider?: boolean;
+}
+export type RouteDomain =
+  | "chat"
+  | "tasks"
+  | "workspace"
+  | "extensions"
+  | "settings";
+export type RouteScope = "global" | "agent" | "session" | "workspace";
+export type RouteLayout = "standard" | "workbench" | "immersive";
+export type RouteNavigation = "rail" | "context" | "settings" | "search-only";
+
+export interface RouteMeta {
+  domain: RouteDomain;
+  title: Localized<string>;
+  description?: Localized<string>;
+  scope: RouteScope;
+  layout: RouteLayout;
+  navigation: RouteNavigation;
+}
+
+export interface Route {
+  id: string;
+  path: string;
+  caseSensitive?: boolean;
+  component: React.ComponentType<any>;
+  meta?: RouteMeta;
+}
+
+export type RouteWrapper = (
+  Inner: React.ComponentType<any>,
+) => React.ComponentType<any>;
+
+export type SlotName = string;
+export type SlotKind = "fill" | "replace";
+export interface SlotOpts {
+  id?: string;
+  order?: number;
+  visible?: () => boolean;
+  before?: string;
+  after?: string;
+}
+
+export type SlotRenderer = (
+  defaultContent?: React.ReactNode,
+) => React.ReactNode;
+export interface SlotInfo {
+  name: SlotName;
+  kind: SlotKind;
+  source: string;
+  id?: string;
+  order?: number;
+}
+/** @since 1.2.0 */
+export interface QwenPawMenuNamespace {
+  add(pluginId: string, item: MenuItem | MenuItem[]): Disposable;
+  replace(pluginId: string, targetId: string, item: MenuItem): Disposable;
+  remove(targetId: string): void;
+  snapshot(location?: MenuLocation): MenuItem[];
+}
+/** @since 1.2.0 */
+export interface QwenPawRouteNamespace {
+  add(pluginId: string, route: Route | Route[]): Disposable;
+  replace(
+    pluginId: string,
+    targetId: string,
+    component: React.ComponentType<any>,
+  ): Disposable;
+  wrap(pluginId: string, targetId: string, wrapper: RouteWrapper): Disposable;
+  remove(targetId: string): void;
+}
+/** @since 1.2.0 */
+export interface QwenPawSlotNamespace {
+  fill(
+    pluginId: string,
+    name: SlotName,
+    render: SlotRenderer,
+    opts?: SlotOpts,
+  ): Disposable;
+  replace(
+    pluginId: string,
+    name: SlotName,
+    render: SlotRenderer,
+    opts?: SlotOpts,
+  ): Disposable;
+  snapshot(): SlotInfo[];
+}
+
 export interface QwenPawWindowNamespace {
+  /** @since 1.2.0 */
+  menu: QwenPawMenuNamespace;
+  /** @since 1.2.0 */
+  route: QwenPawRouteNamespace;
+  /** @since 1.2.0 */
+  slot: QwenPawSlotNamespace;
   host: QwenPawHostNamespace;
   chat: QwenPawChatNamespace;
   audit: QwenPawAuditNamespace;
   memoryBackends: QwenPawMemoryBackendsNamespace;
+  /** @since 1.1.0 */
   harnesses: QwenPawHarnessesNamespace;
   modules: Record<string, Record<string, unknown>>;
   paw?: {
@@ -384,3 +557,11 @@ export interface QwenPawWindowNamespace {
     renderers: Record<string, React.FC<Record<string, unknown>>>,
   ): void;
 }
+
+/** @since 1.2.0 Menu registration in the host registry. */
+export type PluginMenuItem = MenuItem;
+
+/** @since 1.2.0 Page components receive no required host-private props. */
+export type PluginRoute = Omit<Route, "component"> & {
+  component: React.ComponentType;
+};

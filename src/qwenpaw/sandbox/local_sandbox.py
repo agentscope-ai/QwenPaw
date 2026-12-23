@@ -16,7 +16,7 @@ import signal
 import sys
 import time
 from abc import ABC, abstractmethod
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from ..utils.shell_resources import communicate_shell_process
 
@@ -222,7 +222,10 @@ class NoneSandbox(LocalSandbox):
                 # text; subprocess_shell supplies its /c wrapper directly.
                 spawn = asyncio.create_subprocess_shell
                 args = (cmd,)
-                options = {"executable": shell}
+                # ``**options`` unpacks against every parameter of the
+                # selected overload; a str value type cannot satisfy them all
+                # on the Windows stubs, so the value type has to be Any.
+                options: dict[str, Any] = {"executable": shell}
             else:
                 spawn = asyncio.create_subprocess_exec
                 args = tuple(_shell_argv(shell, cmd))

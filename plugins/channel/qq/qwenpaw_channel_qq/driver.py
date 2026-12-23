@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import hashlib
+import logging
 import re
 import uuid
 
@@ -26,6 +27,8 @@ from .formatting import (
     _route_meta_from_handle,
     resolve_session_id,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class QQDriver(SharedResponseDriver):
@@ -102,19 +105,28 @@ class QQDriver(SharedResponseDriver):
         else:
             route["message_type"] = route["message_type"] or "c2c"
             route["sender_id"] = route["sender_id"] or user
-        _resolve_send_path(
-            route["message_type"],
-            route["sender_id"],
-            route["channel_id"],
-            route["group_openid"],
-            route["guild_id"],
-        )
+        try:
+            _resolve_send_path(
+                route["message_type"],
+                route["sender_id"],
+                route["channel_id"],
+                route["group_openid"],
+                route["guild_id"],
+            )
+        except ValueError as exc:
+            raise QQDeliveryError(
+                f"OUTBOUND_TARGET_UNKNOWN",
+                side_effect_possible=False,
+            ) from exc
         if any(
             value == "unknown"
             for key, value in route.items()
             if key in {"sender_id", "group_openid", "channel_id", "guild_id"}
         ):
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
+            raise QQDeliveryError(
+                f"OUTBOUND_TARGET_UNKNOWN",
+                side_effect_possible=False,
+            )
         route.update(
             session_id=str(
                 meta.get("session_id")
@@ -141,11 +153,15 @@ class QQDriver(SharedResponseDriver):
     async def _open(self, params, request):
         self._identity(params)
         self._require_connected()
-        handle = "qq:reply:" + uuid.uuid4().hex
-        route = self._target(params["to_handle"], params.get("meta") or {})
-        route["response_handle"] = handle
+        handle = f"qq:reply:{uuid.uuid4().hex}"
+        with self.target_resolution():
+            route = self._target(
+                params[f"to_handle"],
+                params.get(f"meta") or {},
+            )
+        route[f"response_handle"] = handle
         await self._persist_route(handle, route)
-        return {"response_handle": handle}
+        return {f"response_handle": handle}
 
     async def _message(self, value):
         self._require_connected()
@@ -306,6 +322,7 @@ class QQDriver(SharedResponseDriver):
                 if exc.side_effect_possible:
                     raise
                 raise QQDeliveryError(f"STREAM_OPEN_REJECTED") from exc
+            logger.debug(f"QQ stream opened type={stream_type}")
             resource.update(created)
             if not final:
                 resource["sequence"] = str(sequence)
@@ -352,6 +369,8 @@ class QQDriver(SharedResponseDriver):
                     resource,
                 )
             raise
+        if final:
+            logger.debug(f"QQ stream ended type={stream_type} index={index}")
         # Only an acknowledged slice advances these, so a lost ``stream.end``
         # is archived as unknown evidence instead of a confirmed close.
         resource.update(
@@ -385,19 +404,29 @@ class QQDriver(SharedResponseDriver):
     async def _perform_stream_cleanup(self, ref, resource, sequence):
         # The host sequence is not the QQ slice index; the closing slice must
         # continue the native index, not the response-level sequence.
-        await self._require_connected().update_stream(
-            {},
-            resource,
-            resource.get("text") or "...",
-            index=int(resource.get("index", "0")) + 1,
-            markdown=_as_bool(
-                resource.get(
-                    "markdown",
-                    self._config.get("markdown_enabled", True),
+        try:
+            platform = self._require_connected()
+            index = int(resource.get(f"index", f"0")) + 1
+            await platform.update_stream(
+                {},
+                resource,
+                resource.get(f"text") or f"...",
+                index=index,
+                markdown=_as_bool(
+                    resource.get(
+                        f"markdown",
+                        self._config.get(f"markdown_enabled", True),
+                    ),
                 ),
-            ),
-            final=True,
-        )
+                final=True,
+            )
+        except QQDeliveryError as exc:
+            logger.warning(
+                f"QQ stream cleanup not confirmed reason={exc.reason_code} "
+                f"side_effect_possible={exc.side_effect_possible}",
+            )
+            raise
+        logger.debug(f"QQ stream closed by cleanup index={index}")
 
     async def _perform_send(self, params):
         platform = self._require_connected()

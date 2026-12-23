@@ -1,12 +1,20 @@
 # -*- coding: utf-8 -*-
 """QQ native gateway, routing, media and heartbeat with local wire peers."""
+
 import asyncio
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
+import socket
 import sys
 import threading
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import httpx
 import pytest
 import pytest_asyncio
+import websocket
 from websockets.sync.server import serve
 from qwenpaw.agents.context.scroll.serialize import strip_headline
 from qwenpaw.app.channels.isolated_proxy import (
@@ -27,6 +35,441 @@ async def eventually(predicate):
     async with asyncio.timeout(3):
         while not predicate():
             await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize(
+    f"status, body, codes, ip_rejected",
+    [
+        (
+            401,
+            {
+                f"code": 11298,
+                f"err_code": 40023002,
+                f"trace_id": f"a" * 32,
+            },
+            (f"code=11298", f"err_code=40023002", f"trace_id={f'a' * 32}"),
+            True,
+        ),
+        (200, {f"err_code": 40023002}, (f"err_code=40023002",), True),
+        (
+            403,
+            {f"message": f"接口访问源IP不在白名单"},
+            (),
+            True,
+        ),
+        (403, {f"code": 11251}, (f"code=11251",), False),
+        (502, None, (), False),
+    ],
+)
+def test_gateway_lookup_reports_platform_rejection(
+    status,
+    body,
+    codes,
+    ip_rejected,
+    caplog,
+    monkeypatch,
+):
+    monkeypatch.setenv(f"QQ_API_BASE", f"https://qq.test")
+    monkeypatch.setenv(f"QQ_TOKEN_URL", f"https://qq.test/getAppAccessToken")
+    platform = module(f"qq", f"platform").QQPlatform(
+        {
+            f"app_id": f"local-app",
+            f"client_secret": f"local-secret",
+            f"max_reconnect_attempts": 1,
+        },
+        None,
+        None,
+    )
+
+    def handle(request):
+        if request.url.path.endswith(f"/getAppAccessToken"):
+            return httpx.Response(200, json={f"access_token": f"local-token"})
+        assert request.url.path == f"/gateway"
+        if body is None:
+            return httpx.Response(status, text=f"invalid gateway content")
+        return httpx.Response(status, json={**body, f"secret": f"local-token"})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        platform._sync_http = client
+        state = platform._state
+        assert not platform._ws_connect_once(state, SimpleNamespace())
+        assert state.reconnect_attempts == 1
+
+    assert f"HTTP {status}" in caplog.text
+    assert (f"源 IP 不在 QQ 开放平台白名单" in caplog.text) == ip_rejected
+    for code in codes:
+        assert code in caplog.text
+    for sensitive in (
+        f"local-token",
+        f"local-secret",
+        f"invalid gateway content",
+    ):
+        assert sensitive not in caplog.text
+
+
+@pytest.fixture
+def local_qq_gateway(monkeypatch):
+    states = []
+    platform = module(f"qq", f"platform").QQPlatform(
+        {
+            f"app_id": f"local-app",
+            f"client_secret": f"local-secret",
+            f"max_reconnect_attempts": -1,
+        },
+        None,
+        states.append,
+    )
+
+    def handle(request):
+        if request.url.path.endswith(f"/getAppAccessToken"):
+            return httpx.Response(200, json={f"access_token": f"local-token"})
+        assert request.url.path == f"/gateway"
+        return httpx.Response(200, json={f"url": f"ws://qq.test"})
+
+    monkeypatch.setattr(platform, f"_bridge", lambda *_args: None)
+    monkeypatch.setattr(
+        platform._stop_event,
+        f"wait",
+        lambda _delay: platform._stop_event.is_set(),
+    )
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        platform._sync_http = client
+        yield platform, states
+
+
+def gateway_websocket(*frames):
+    ws = Mock(spec=websocket.WebSocket)
+    ws.sock = object()
+    ws.connected = True
+    ws.recv.side_effect = [
+        *(json.dumps(frame) for frame in frames),
+        websocket.WebSocketConnectionClosedException(),
+    ]
+
+    def release():
+        ws.sock = None
+        ws.connected = False
+
+    ws.close.side_effect = ws.shutdown.side_effect = release
+    return ws
+
+
+@pytest.mark.parametrize(f"failure", [f"socket", f"heartbeat"])
+def test_cleanup_error_does_not_interrupt_reconnect(
+    local_qq_gateway,
+    monkeypatch,
+    caplog,
+    failure,
+):
+    platform, states = local_qq_gateway
+    first = gateway_websocket(
+        {f"op": 0, f"t": f"READY", f"s": 1, f"d": {f"session_id": f"local"}},
+    )
+    second = gateway_websocket({f"op": 0, f"t": f"RESUMED", f"s": 2})
+    connect = Mock(side_effect=[first, second])
+    monkeypatch.setattr(websocket, f"create_connection", connect)
+
+    if failure == f"socket":
+        first.close.side_effect = OSError(f"close handshake failed")
+    else:
+        controller = module(f"qq", f"platform")._HeartbeatController
+        join = controller.join
+
+        def join_first_fails(heartbeat):
+            join(heartbeat)
+            if heartbeat._ws is first:
+                raise RuntimeError(f"QQ_HEARTBEAT_STOP_INCOMPLETE")
+
+        monkeypatch.setattr(controller, f"join", join_first_fails)
+
+    assert platform._ws_connect_once(platform._state, websocket)
+    assert first.sock is None
+    assert platform._ws is None
+    assert platform._state.reconnect_attempts == 1
+    assert platform._ws_connect_once(platform._state, websocket)
+
+    assert connect.call_count == 2
+    assert states == [f"connected", f"disconnected"] * 2
+    assert platform._close_errors == []
+    assert not platform._heartbeats
+    assert f"continuing reconnect" in caplog.text
+
+
+def test_failed_state_publish_error_is_logged(monkeypatch, caplog):
+    """Failure-state delivery errors must not disappear into except: pass."""
+    platform = module(f"qq", f"platform").QQPlatform(
+        {
+            f"app_id": f"local-app",
+            f"client_secret": f"local-secret",
+        },
+        None,
+        lambda *_args: None,
+    )
+    platform._loop = object()
+    monkeypatch.setattr(
+        platform,
+        f"_ws_connect_once",
+        lambda *_args: False,
+    )
+
+    def failed_publish(*_args):
+        raise RuntimeError(f"state publication failed")
+
+    monkeypatch.setattr(platform, f"_bridge", failed_publish)
+    platform._run_ws_forever()
+    assert f"failed to publish platform failure state" in caplog.text
+
+
+async def test_stop_reports_close_failure(local_qq_gateway, monkeypatch):
+    platform, _ = local_qq_gateway
+    ws = gateway_websocket()
+    ws.close.side_effect = OSError(f"close handshake failed")
+    monkeypatch.setattr(websocket, f"create_connection", Mock(return_value=ws))
+
+    def recv():
+        platform._stop_event.set()
+        raise websocket.WebSocketConnectionClosedException()
+
+    ws.recv.side_effect = recv
+    assert not platform._ws_connect_once(platform._state, websocket)
+    with pytest.raises(RuntimeError, match=f"QQ_NATIVE_CLOSE_FAILED"):
+        await platform.stop()
+    assert ws.sock is None
+    assert platform._ws is None
+
+
+@pytest.mark.parametrize(f"can_release", [True, False])
+async def test_stop_retries_retained_socket_off_loop(
+    local_qq_gateway,
+    monkeypatch,
+    can_release,
+):
+    platform, _ = local_qq_gateway
+    ws = gateway_websocket()
+    ws.close.side_effect = OSError(f"close handshake failed")
+    ws.shutdown.side_effect = OSError(f"socket shutdown failed")
+    monkeypatch.setattr(websocket, f"create_connection", Mock(return_value=ws))
+
+    assert platform._ws_connect_once(platform._state, websocket)
+    assert platform._ws is ws
+    assert not platform._close_errors
+    platform._sync_http.close()
+    loop_thread = threading.current_thread()
+    shutdown_threads = []
+
+    def retry_shutdown():
+        shutdown_threads.append(threading.current_thread())
+        if not can_release:
+            raise OSError(f"socket shutdown still failing")
+        ws.sock = None
+
+    ws.shutdown.side_effect = retry_shutdown
+    if can_release:
+        await platform.stop()
+        assert ws.sock is None
+        assert platform._ws is None
+    else:
+        with pytest.raises(RuntimeError, match=f"QQ_NATIVE_CLOSE_FAILED"):
+            await platform.stop()
+        assert ws.sock is not None
+        assert platform._ws is ws
+    ws.close.assert_called_once()
+    assert ws.shutdown.call_count == 2
+    assert len(shutdown_threads) == 1
+    assert shutdown_threads[0] is not loop_thread
+
+
+async def test_stop_finishes_cleanup_when_heartbeat_join_fails():
+    platform = module(f"qq", f"platform").QQPlatform({}, None, None)
+    error = RuntimeError(f"QQ_HEARTBEAT_STOP_INCOMPLETE")
+    join = Mock(side_effect=[error, None, None])
+    platform._heartbeats.update((Mock(join=join), Mock(join=join)))
+
+    async with httpx.AsyncClient() as client:
+        platform._http = client
+        with pytest.raises(
+            RuntimeError,
+            match=f"QQ_HEARTBEAT_STOP_INCOMPLETE",
+        ):
+            await platform.stop()
+        assert join.call_count == 2
+        assert client.is_closed
+        assert len(platform._heartbeats) == 1
+        assert not platform._close_errors
+
+        await platform.stop()
+        assert join.call_count == 3
+        assert not platform._heartbeats
+
+
+async def test_stop_retries_heartbeat_after_gateway_join_timeout(
+    local_qq_gateway,
+    monkeypatch,
+):
+    platform, _ = local_qq_gateway
+    ws = gateway_websocket()
+    monkeypatch.setattr(
+        websocket,
+        f"create_connection",
+        Mock(return_value=ws),
+    )
+
+    def recv():
+        platform._stop_event.set()
+        raise websocket.WebSocketConnectionClosedException()
+
+    ws.recv.side_effect = recv
+    error = RuntimeError(f"QQ_HEARTBEAT_STOP_INCOMPLETE")
+    join = Mock(side_effect=[error, error, None])
+    controller = module(f"qq", f"platform")._HeartbeatController
+    monkeypatch.setattr(controller, f"join", join)
+
+    assert not platform._ws_connect_once(platform._state, websocket)
+    platform._sync_http.close()  # _run_ws_forever normally closes this client.
+    with pytest.raises(RuntimeError, match=f"QQ_HEARTBEAT_STOP_INCOMPLETE"):
+        await platform.stop()
+    assert join.call_count == 2
+    assert len(platform._heartbeats) == 1
+
+    await platform.stop()
+    assert join.call_count == 3
+    assert not platform._heartbeats
+    assert not platform._close_errors
+
+
+@pytest.mark.parametrize(f"socket_released", [True, False])
+def test_stop_during_retained_socket_cleanup_skips_reconnect(
+    local_qq_gateway,
+    monkeypatch,
+    caplog,
+    socket_released,
+):
+    platform, _ = local_qq_gateway
+    ws = gateway_websocket()
+    platform._ws = ws
+    release = ws.shutdown.side_effect
+
+    def shutdown():
+        platform._stop_event.set()
+        if not socket_released:
+            raise OSError(f"socket shutdown failed")
+        release()
+
+    ws.shutdown.side_effect = shutdown
+    connect = Mock(return_value=gateway_websocket())
+    monkeypatch.setattr(websocket, f"create_connection", connect)
+
+    assert not platform._ws_connect_once(platform._state, websocket)
+    assert platform._state.reconnect_attempts == 0
+    assert f"retrying cleanup" not in caplog.text
+    connect.assert_not_called()
+
+
+def test_stop_during_dial_failure_skips_backoff(
+    local_qq_gateway,
+    monkeypatch,
+    caplog,
+):
+    platform, _ = local_qq_gateway
+    platform.config[f"max_reconnect_attempts"] = 1
+
+    def connect(*_args, **_kwargs):
+        platform._stop_event.set()
+        raise OSError(f"gateway connection failed")
+
+    monkeypatch.setattr(websocket, f"create_connection", connect)
+
+    assert not platform._ws_connect_once(platform._state, websocket)
+    assert platform._state.reconnect_attempts == 0
+    assert f"max reconnect attempts reached" not in caplog.text
+
+
+def test_reconnect_retries_unreleased_socket(local_qq_gateway, monkeypatch):
+    platform, _ = local_qq_gateway
+    first = gateway_websocket()
+    first.close.side_effect = OSError(f"close handshake failed")
+    release = first.shutdown.side_effect
+
+    def shutdown():
+        if first.shutdown.call_count <= 2:
+            raise OSError(f"socket shutdown failed")
+        release()
+
+    first.shutdown.side_effect = shutdown
+    second = gateway_websocket()
+    connect = Mock(side_effect=[first, second])
+    monkeypatch.setattr(websocket, f"create_connection", connect)
+
+    assert platform._ws_connect_once(platform._state, websocket)
+    assert platform._ws_connect_once(platform._state, websocket)
+    assert platform._ws is first
+    assert connect.call_count == 1
+    assert platform._ws_connect_once(platform._state, websocket)
+    assert connect.call_count == 2
+    assert first.sock is None
+    assert platform._ws is None
+
+
+def test_peer_close_releases_native_socket(local_qq_gateway, monkeypatch):
+    platform, _ = local_qq_gateway
+    local, peer = socket.socketpair()
+    with local, peer:
+        ws = websocket.WebSocket()
+        ws.sock = local
+        ws.connected = True
+        frame = websocket.ABNF(
+            fin=1,
+            opcode=websocket.ABNF.OPCODE_CLOSE,
+            mask_value=0,
+            data=b"\x03\xe8",  # Normal closure.
+        )
+        peer.sendall(frame.format())
+        monkeypatch.setattr(
+            websocket,
+            f"create_connection",
+            Mock(return_value=ws),
+        )
+
+        assert platform._ws_connect_once(platform._state, websocket)
+        assert local.fileno() == -1
+        assert platform._ws is None
+
+
+def test_socket_setup_failure_releases_socket(local_qq_gateway, monkeypatch):
+    platform, _ = local_qq_gateway
+    ws = gateway_websocket()
+    ws.settimeout.side_effect = OSError(f"setting socket timeout failed")
+    monkeypatch.setattr(websocket, f"create_connection", Mock(return_value=ws))
+
+    assert platform._ws_connect_once(platform._state, websocket)
+    assert ws.sock is None
+    assert platform._ws is None
+    ws.recv.assert_not_called()
+
+
+def test_reconnect_reaps_only_exited_heartbeat_controllers():
+    """Repeated disconnects must not accumulate exited heartbeat owners."""
+    platform = module(f"qq", f"platform").QQPlatform({}, None, None)
+
+    class Timer:
+        def __init__(self, alive):
+            self.alive = alive
+
+        def is_alive(self):
+            return self.alive
+
+    def controller(alive):
+        hb = platform_module._HeartbeatController(None, None, None)
+        hb._timers = {Timer(alive)}
+        return hb
+
+    platform_module = module(f"qq", f"platform")
+    live = controller(True)
+    platform._heartbeats.add(live)
+    for _ in range(3):
+        platform._heartbeats.add(controller(False))
+        platform._reap_heartbeats()
+        assert platform._heartbeats == {live}
 
 
 class Gateway:
@@ -262,7 +705,8 @@ async def test_native_text_targets(native_driver, target, path):
     }
 
 
-async def test_image_upload_then_native_media_reply(native_driver):
+async def test_image_upload_then_native_media_reply(native_driver, caplog):
+    caplog.set_level(logging.DEBUG, logger=f"qwenpaw_channel_qq.media")
     _, peer, identity, server = native_driver
     handle = await open_route(peer, identity)
     result = await send(
@@ -283,6 +727,9 @@ async def test_image_upload_then_native_media_reply(native_driver):
     assert message["path"] == "/v2/users/user-A/messages"
     assert message["body"]["msg_type"] == 7
     assert message["body"]["media"] == {"file_info": "native-file-info"}
+    assert f"QQ image send acknowledged: destination=c2c" in caplog.text
+    assert f"native-file-info" not in caplog.text
+    assert f"https://cdn.example/p.png" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -339,7 +786,9 @@ async def test_native_events_map_sender_and_conversation(
     coordinates,
     session,
     conversation,
+    caplog,
 ):
+    caplog.set_level(logging.INFO)
     driver, peer, _, server = native_driver
     server.push(
         {
@@ -380,6 +829,8 @@ async def test_native_events_map_sender_and_conversation(
         == session
     )
     assert actual["content_parts"] == [{"type": "text", "text": "hello"}]
+    assert f"QQ gateway event {event}" in caplog.text
+    assert f"incoming-A" not in caplog.text
 
 
 @pytest.mark.parametrize(f"require_mention", [False, True])
@@ -620,11 +1071,14 @@ async def test_self_mention_only_keeps_attachments(native_driver):
 
 async def test_heartbeat_and_stop_close_native_resources(
     native_driver,
+    caplog,
 ):
+    caplog.set_level(logging.DEBUG, logger=f"qwenpaw_channel_qq.platform")
     driver, _, _, server = native_driver
     platform = driver._platform
     await eventually(lambda: any(frame["op"] == 1 for frame in server.frames))
     assert next(frame for frame in server.frames if frame["op"] == 1)["d"] == 1
+    await eventually(lambda: f"QQ heartbeat acknowledged" in caplog.text)
     identify = next(frame for frame in server.frames if frame["op"] == 2)
     assert identify["d"] == {
         "token": "QQBot native-token",
@@ -673,8 +1127,13 @@ async def send_stream(
     return await peer.methods["channel.send"](params, None)
 
 
-async def test_stream_slices_extend_the_delivered_prefix(native_driver):
+async def test_stream_slices_extend_the_delivered_prefix(
+    native_driver,
+    caplog,
+):
     driver, peer, identity, server = native_driver
+    driver_logger = type(driver).__module__
+    caplog.set_level(logging.DEBUG, logger=driver_logger)
     driver._config["streaming_enabled"] = True
     server.reject_prefix_rewrites = True
     handle = await open_route(
@@ -697,6 +1156,7 @@ async def test_stream_slices_extend_the_delivered_prefix(native_driver):
     # the placeholder must never reach the wire: the stream opens with real
     # text instead.
     assert server.api_rows() == []
+    assert not any(record.name == driver_logger for record in caplog.records)
     first = await send_stream(
         peer,
         identity,
@@ -730,6 +1190,14 @@ async def test_stream_slices_extend_the_delivered_prefix(native_driver):
         accumulated_text="first more now",
     )
     assert end["state"] == "acknowledged"
+    assert [
+        (record.levelno, record.message)
+        for record in caplog.records
+        if record.name == driver_logger
+    ] == [
+        (logging.DEBUG, f"QQ stream opened type=message"),
+        (logging.DEBUG, f"QQ stream ended type=message index=2"),
+    ]
 
     rows = server.api_rows()
     assert [row["path"] for row in rows] == [
@@ -773,10 +1241,13 @@ async def test_stream_slices_extend_the_delivered_prefix(native_driver):
 async def test_host_falls_back_only_when_qq_rejects_opening(
     native_driver,
     monkeypatch,
+    caplog,
     first_operation,
     status,
 ):
     driver, peer, identity, server = native_driver
+    proxy_logger = IsolatedChannelProxy.__module__
+    caplog.set_level(logging.INFO, logger=proxy_logger)
     driver._config["streaming_enabled"] = True
     code_root = ROOT / "plugins" / "channel" / "qq"
     descriptor_path = code_root / "channel.json"
@@ -835,6 +1306,22 @@ async def test_host_falls_back_only_when_qq_rejects_opening(
         ]
         assert rows()[-1]["body"]["markdown"] == {"content": "full answer"}
         assert meta["_isolated_streams"] == {}
+    fallback_logs = [
+        (record.levelno, record.message)
+        for record in caplog.records
+        if record.name == proxy_logger
+        and f"using non-streaming reply path" in record.message
+    ]
+    if status == 500:
+        assert fallback_logs == []
+    else:
+        assert fallback_logs == [
+            (
+                logging.INFO,
+                f"qq stream open rejected at stream.{first_operation}; "
+                f"using non-streaming reply path",
+            ),
+        ]
 
 
 @pytest.mark.parametrize(
@@ -1023,9 +1510,24 @@ async def test_stream_type_is_preserved_and_validated(native_driver):
     ]
 
 
-@pytest.mark.parametrize("outcome", ["completed", "failed", "cancelled"])
-async def test_cleanup_closes_unfinished_stream(native_driver, outcome):
+@pytest.mark.parametrize(
+    (f"outcome", f"cleanup_status"),
+    [
+        (f"completed", 200),
+        (f"failed", 200),
+        (f"cancelled", 200),
+        (f"completed", 500),
+    ],
+)
+async def test_cleanup_closes_unfinished_stream(
+    native_driver,
+    caplog,
+    outcome,
+    cleanup_status,
+):
     driver, peer, identity, server = native_driver
+    driver_logger = type(driver).__module__
+    caplog.set_level(logging.DEBUG, logger=driver_logger)
     driver._config["streaming_enabled"] = True
     handle = await open_route(
         peer,
@@ -1069,7 +1571,30 @@ async def test_cleanup_closes_unfinished_stream(native_driver, outcome):
     finish = ResponseFinishParams.from_mapping(
         {**identity, "response_handle": handle, "outcome": outcome},
     )
+    caplog.clear()
+    if cleanup_status == 500:
+        server.reject_next_stream = cleanup_status
     await peer.methods["channel.response.finish"](finish, None)
+    cleanup_logs = [
+        (record.levelno, record.message)
+        for record in caplog.records
+        if record.name == driver_logger
+    ]
+    if cleanup_status == 500:
+        assert cleanup_logs == [
+            (
+                logging.WARNING,
+                f"QQ stream cleanup not confirmed "
+                f"reason=PLATFORM_RESULT_UNKNOWN side_effect_possible=True",
+            ),
+        ]
+    else:
+        assert cleanup_logs == [
+            (
+                logging.DEBUG,
+                f"QQ stream closed by cleanup index={closing_index}",
+            ),
+        ]
     rows = server.api_rows()
     assert [row["body"]["index"] for row in rows] == list(
         range(closing_index + 1),

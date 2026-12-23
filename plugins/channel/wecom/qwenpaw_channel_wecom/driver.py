@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 import hashlib
 import json
+import logging
 import uuid
 
 from qwenpaw.channel_protocol.models import InboundEvent
@@ -26,6 +27,8 @@ from qwenpaw.channel_protocol.targets import decode_reply_target
 
 from .errors import WeComDeliveryError
 from .inbound import parse_chatid_from_handle, resolve_session_id
+
+logger = logging.getLogger(__name__)
 
 
 class WeComDriver(SharedResponseDriver):
@@ -114,6 +117,7 @@ class WeComDriver(SharedResponseDriver):
             meta.get("wecom_chatid") or parse_chatid_from_handle(session),
         )
         if not chatid or chatid == "unknown":
+            logger.warning(f"WeCom outbound destination unavailable")
             raise WeComDeliveryError("OUTBOUND_TARGET_UNKNOWN")
         chat_type = str(
             meta.get("wecom_chat_type")
@@ -141,11 +145,15 @@ class WeComDriver(SharedResponseDriver):
     async def _open(self, params, request):
         self._identity(params)
         self._require_connected()
-        handle = "wecom:reply:" + uuid.uuid4().hex
-        route = self._target(params["to_handle"], params.get("meta") or {})
-        route["response_handle"] = handle
+        handle = f"wecom:reply:{uuid.uuid4().hex}"
+        with self.target_resolution():
+            route = self._target(
+                params[f"to_handle"],
+                params.get(f"meta") or {},
+            )
+        route[f"response_handle"] = handle
         await self._persist_route(handle, route)
-        return {"response_handle": handle}
+        return {f"response_handle": handle}
 
     async def _message(self, value):
         generation = self._connection_generation

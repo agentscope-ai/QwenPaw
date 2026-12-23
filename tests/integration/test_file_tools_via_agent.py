@@ -15,12 +15,16 @@ API endpoints:
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from http.server import HTTPServer
 from pathlib import Path
 
 import pytest
+
+from qwenpaw.constant import TRUNCATION_NOTICE_MARKER
+
 from helpers import (
     MOCK_LLM_PROVIDER_ID,
     MockLLMHandler,
@@ -88,6 +92,28 @@ def _run_tool(app_server, *, user_id: str, prompt: str) -> dict:
     )
 
 
+def _load_task_result(app_server, final: dict) -> dict:
+    """Return the full task result, downloading it when spilled."""
+    result = final["result"]
+    if "output" in result:
+        return result
+
+    artifact_names = {
+        item.get("name")
+        for item in final.get("artifacts") or []
+        if isinstance(item, dict)
+    }
+    assert "result.json" in artifact_names, final
+
+    download = app_server.api_request(
+        "GET",
+        f"/api/console/chat/task/{final['task_id']}/artifacts/result.json",
+        timeout=default_http_timeout(15.0),
+    )
+    assert download.status_code == 200, app_server.logs_tail()[-2000:]
+    return download.json()
+
+
 @pytest.mark.integration
 @pytest.mark.p0
 def test_write_then_read_file_tools(
@@ -140,6 +166,56 @@ def test_write_then_read_file_tools(
             prompt="read the file",
         )
         assert final_read.get("status") == "finished", final_read
+    finally:
+        srv.force_tool_call = False
+        unregister_mock_provider(app_server, provider_id)
+
+
+@pytest.mark.integration
+@pytest.mark.p1
+def test_agent_read_file_truncates_large_tool_output(app_server, mock_llm):
+    """Return a bounded preview with recovery instructions in a real turn."""
+    srv, mock_url = mock_llm
+    path = _workspace_dir(app_server) / "large-tool-result.txt"
+    head = "Start of fixed tool output"
+    tail = "End of fixed tool output"
+    lines = [head, *["fixed row"] * 12000, tail]
+    path.write_text(
+        "\n".join(lines),
+        encoding="utf-8",
+    )
+
+    srv.force_tool_call = True
+    srv.tool_call_name = "read_file"
+    srv.tool_call_arguments = json.dumps({"file_path": path.name})
+    unregister_mock_provider(app_server, MOCK_LLM_PROVIDER_ID)
+    provider_id = register_mock_provider(app_server, mock_url)
+    try:
+        final = _run_tool(
+            app_server,
+            user_id="integ-tools-read-large",
+            prompt="Read the large workspace file",
+        )
+        result = _load_task_result(app_server, final)
+        assert result["status"] == "completed", result.get("error")
+        output = next(
+            block["data"]["output"]
+            for message in result["output"]
+            if message["type"] == "plugin_call_output"
+            for block in message["content"]
+            if block["data"]["name"] == "read_file"
+        )
+        assert head in output
+        assert TRUNCATION_NOTICE_MARKER in output
+        assert tail not in output
+        continuation = re.search(
+            r'file_path="([^"]+)" start_line=(\d+) to read more',
+            output,
+        )
+        assert continuation is not None
+        assert Path(continuation.group(1)) == path
+        start_line = int(continuation.group(2))
+        assert 1 < start_line <= len(lines)
     finally:
         srv.force_tool_call = False
         unregister_mock_provider(app_server, provider_id)

@@ -10,6 +10,7 @@ FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS console-builder
 WORKDIR /app
 COPY console /app/console
 COPY src/qwenpaw/plugins/frontend /app/src/qwenpaw/plugins/frontend
+COPY plugins/bundle/computer-use/frontend/src/locale.ts /app/plugins/bundle/computer-use/frontend/src/locale.ts
 RUN cd /app/console && npm ci --include=dev && NODE_OPTIONS=--max-old-space-size=6144 npm run build
 
 # Alias for uv binary so COPY --from can reference a build-arg image.
@@ -50,6 +51,8 @@ ENV QWENPAW_ENABLED_CHANNELS=${QWENPAW_ENABLED_CHANNELS}
 
 ARG DEBIAN_FRONTEND=noninteractive
 
+# ffmpeg/ffprobe serve Creator's cutting, probing and replica pipeline;
+# libgeos-dev backs geopandas/GEOS for GIS inputs (same list as the plugin image).
 RUN apt-get update && apt-get install -y --fix-missing \
     ca-certificates \
     curl  \
@@ -67,6 +70,8 @@ RUN apt-get update && apt-get install -y --fix-missing \
     dbus-x11 \
     fonts-wqy-zenhei \
     fonts-wqy-microhei \
+    ffmpeg \
+    libgeos-dev \
   && update-ca-certificates \
   && rm -rf /var/lib/apt/lists/* \
   && apt-get clean
@@ -101,6 +106,9 @@ ENV PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 # Indicate running in container (used e.g. for Chromium --no-sandbox).
 ENV QWENPAW_RUNNING_IN_CONTAINER=1
+# Python packages live in the container layer. A replacement image needs
+# its own dependency check when it takes over an existing plugin data volume.
+ENV QWENPAW_LOCAL_MODEL_UPGRADE_MARKER=/app/.local-model-upgrade-checked
 
 WORKDIR ${WORKSPACE_DIR}
 
@@ -121,6 +129,8 @@ COPY scripts/pack ./scripts/pack
 COPY plugins/channel ./plugins/channel
 COPY src ./src
 COPY plugins/hub ./plugins/hub
+COPY plugins/protocol/mcp ./plugins/protocol/mcp
+COPY plugins/provider ./plugins/provider
 COPY plugins/transcription ./plugins/transcription
 COPY packages/qwenpawmail-mcp/src/qwenpawmail_mcp ./packages/qwenpawmail-mcp/src/qwenpawmail_mcp
 COPY website/public/docs/ ./src/qwenpaw/docs/

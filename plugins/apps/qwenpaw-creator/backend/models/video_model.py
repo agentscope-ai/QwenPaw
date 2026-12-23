@@ -22,7 +22,7 @@ from models.media_transport import (
     downscale_image_to_budget,
     read_reference_media,
     reference_media_data_url,
-    upload_local_file_to_dashscope_temp,
+    upload_reference_file_for_provider,
 )
 from models.video_capabilities import (
     HAPPYHORSE_MAX_DURATION_SECONDS,
@@ -31,6 +31,11 @@ from models.video_capabilities import (
     HAPPYHORSE_RATIOS,
     HAPPYHORSE_RESOLUTIONS,
     HAPPYHORSE_VIDEO_EDIT_MAX_REFERENCE_IMAGES,
+    HAPPYWAN_MAX_DURATION_SECONDS,
+    HAPPYWAN_MAX_REFERENCE_AUDIOS,
+    HAPPYWAN_MIN_DURATION_SECONDS,
+    HAPPYWAN_RATIOS,
+    HAPPYWAN_RESOLUTIONS,
     KLING_FEATURE_VIDEO_MAX_DURATION_SECONDS,
     KLING_MAX_DURATION_SECONDS,
     KLING_MAX_PROMPT_CHARS,
@@ -48,7 +53,8 @@ from models.video_capabilities import (
     REFERENCE_VOICE_PER_MEDIA,
     REFERENCE_VOICE_STANDALONE,
     effective_video_model_name,
-    is_wan3_video_model,
+    is_happywan_model,
+    uses_wan3_contract,
     seedance_video_generation,
     validate_video_mode,
     video_backend_key,
@@ -244,15 +250,18 @@ async def _resolve_reference_media_url(
                 if url.startswith("/generated/")
                 else local_path_from_file_url(url)
             )
-            resolved_url = await upload_local_file_to_dashscope_temp(
+            resolved_url = await upload_reference_file_for_provider(
                 media_path,
                 api_key=model_config.get_video_api_key(),
                 model_name=model_name,
                 media_type=media_type,
+                base_url=model_config.get_video_base_url(),
+                protocol=model_config.get_video_protocol(),
             )
             logger.info(
-                f"Uploaded reference media to DashScope temp storage | backend={backend}, "
-                f"filename={filename}, url={resolved_url[:100]}",
+                "Prepared reference media | backend=%s, filename=%s",
+                backend,
+                filename,
             )
             return resolved_url, kind
 
@@ -456,35 +465,48 @@ def _validate_wan3_parameters(
     ratio: str,
     duration: int,
     model_name: str,
+    family: str = "wan3",
 ) -> str:
-    """Validate Wan3.0's shared All-in-One generation parameters.
+    """Validate the shared All-in-One generation parameters.
 
-    The Creator timeline supplies a concrete positive duration, while the
-    low-level wrapper also accepts the upstream smart-duration sentinel ``-1``
-    for callers outside that fixed-timeline workflow.
+    Wan3.0 and HappyWan speak the same payload but document different
+    ceilings: Wan3.0 is 2–30s without 21:9, HappyWan is 2–45s with 21:9.
     """
 
+    label = "HappyWan" if family == "happywan" else "Wan3.0"
+    ratios = HAPPYWAN_RATIOS if family == "happywan" else WAN_30_RATIOS
+    resolutions = (
+        HAPPYWAN_RESOLUTIONS if family == "happywan" else WAN_30_RESOLUTIONS
+    )
+    min_seconds = (
+        HAPPYWAN_MIN_DURATION_SECONDS
+        if family == "happywan"
+        else WAN_30_MIN_DURATION_SECONDS
+    )
+    max_seconds = (
+        HAPPYWAN_MAX_DURATION_SECONDS
+        if family == "happywan"
+        else WAN_30_MAX_DURATION_SECONDS
+    )
     normalized_resolution = (resolution or "1080P").upper()
-    if normalized_resolution not in WAN_30_RESOLUTIONS:
+    if normalized_resolution not in resolutions:
         raise ModelError(
-            f"Wan3.0 resolution must be one of "
-            f"{sorted(WAN_30_RESOLUTIONS)}, got {resolution!r}",
+            f"{label} resolution must be one of "
+            f"{sorted(resolutions)}, got {resolution!r}",
             model_name=model_name,
         )
     normalized_ratio = ratio or "adaptive"
-    if normalized_ratio not in WAN_30_RATIOS:
+    if normalized_ratio not in ratios:
         raise ModelError(
-            f"Wan3.0 ratio must be one of {sorted(WAN_30_RATIOS)}, "
+            f"{label} ratio must be one of {sorted(ratios)}, "
             f"got {ratio!r}",
             model_name=model_name,
         )
-    if duration != -1 and not (
-        WAN_30_MIN_DURATION_SECONDS <= duration <= WAN_30_MAX_DURATION_SECONDS
-    ):
+    if duration != -1 and not (min_seconds <= duration <= max_seconds):
         raise ModelError(
-            f"Wan3.0 duration must be -1 (smart duration) or an integer "
-            f"between {WAN_30_MIN_DURATION_SECONDS} and "
-            f"{WAN_30_MAX_DURATION_SECONDS} seconds, got {duration}",
+            f"{label} duration must be -1 (smart duration) or an integer "
+            f"between {min_seconds} and {max_seconds} seconds, "
+            f"got {duration}",
             model_name=model_name,
         )
     return normalized_resolution
@@ -692,8 +714,10 @@ async def submit_video_task(
     generate_audio: bool = True,
     mode: str = "r2v",
     first_frame_url: Optional[str] = None,
+    last_frame_url: Optional[str] = None,
     video_url: Optional[str] = None,
     reference_voice_urls: Optional[list[str]] = None,
+    reference_bgm_url: Optional[str] = None,
     preserve_reference_slots: bool = False,
 ) -> str:
     """Submit a video generation task and return its task_id.
@@ -782,7 +806,8 @@ async def submit_video_task(
         else [voice_by_reference.get(item, "") for item in unique_references]
     )
     uses_happyhorse = not uses_seedance and backend_key == "happyhorse"
-    uses_wan3 = backend_key == "wan" and is_wan3_video_model(model_name)
+    uses_wan3 = backend_key == "wan" and uses_wan3_contract(model_name)
+    uses_happywan = backend_key == "wan" and is_happywan_model(model_name)
 
     # Mode-specific input contract, checked before any provider-bound
     # upload so violations fail fast without wasting reference transport.
@@ -892,6 +917,9 @@ async def submit_video_task(
             ratio=ratio,
             duration=duration,
             model_name=effective_model,
+            family=(
+                "happywan" if is_happywan_model(effective_model) else "wan3"
+            ),
         )
 
     if normalized_mode == "i2v":
@@ -905,6 +933,25 @@ async def submit_video_task(
                 model_name=effective_model,
             )
         media.append({"type": "first_frame", "url": resolved_first_frame})
+        if last_frame_url:
+            # Native target end frame on the i2v media contract. The
+            # resolver only passes it when the model's capability says
+            # the provider documents this parameter; here it is mapped
+            # verbatim, never approximated by a reference image.
+            (
+                resolved_last_frame,
+                last_kind,
+            ) = await _resolve_reference_media_url(
+                last_frame_url,
+                upload_backend,
+            )
+            if last_kind != "image":
+                raise ModelError(
+                    "i2v last frame must be an image: "
+                    f"{last_frame_url[:120]}",
+                    model_name=effective_model,
+                )
+            media.append({"type": "last_frame", "url": resolved_last_frame})
     elif normalized_mode == "video_edit":
         resolved_video, video_kind = await _resolve_reference_media_url(
             video_url,
@@ -933,6 +980,31 @@ async def submit_video_task(
                     model_name=effective_model,
                 )
             media.append({"type": "reference_image", "url": resolved_url})
+    elif normalized_mode == "video_extend":
+        # First-class continuation: the predecessor's published video is
+        # the ONLY media entry, sent as reference_video with extend
+        # intent carried by the prompt. No reference stack, so there is
+        # no image/video ordinal mapping to maintain.
+        if len(unique_references) != 1:
+            raise ModelError(
+                "video_extend expects exactly one predecessor video "
+                f"reference, got {len(unique_references)}",
+                model_name=effective_model,
+                retryable=False,
+            )
+        resolved_references = await _resolve_reference_media_urls(
+            unique_references,
+            upload_backend,
+        )
+        resolved_url, media_kind = resolved_references[0]
+        if media_kind != "video":
+            raise ModelError(
+                "video_extend material must be a video: "
+                f"{unique_references[0][:120]}",
+                model_name=effective_model,
+                retryable=False,
+            )
+        media.append({"type": "reference_video", "url": resolved_url})
     elif normalized_mode == "r2v":
         voice_support = video_reference_voice_support(
             effective_model,
@@ -1009,10 +1081,20 @@ async def submit_video_task(
                     retryable=False,
                 )
             for voice_url in standalone_voices:
-                if is_wan3_video_model(effective_model):
+                if uses_wan3_contract(effective_model):
+                    happywan_voices = is_happywan_model(effective_model)
                     async with wan_voice_excerpt(
                         voice_url,
                         voice_count=len(standalone_voices),
+                        # Wan3: 5 slots / 15s total audio. HappyWan: 10 slots /
+                        # 45s total; keep rounding headroom so the sum check
+                        # never trips on container overhead.
+                        max_voices=(
+                            HAPPYWAN_MAX_REFERENCE_AUDIOS
+                            if happywan_voices
+                            else 5
+                        ),
+                        total_seconds=(44.5 if happywan_voices else 14.5),
                     ) as excerpt:
                         (
                             resolved_voice,
@@ -1040,7 +1122,7 @@ async def submit_video_task(
                 media.append(
                     {"type": "reference_audio", "url": resolved_voice},
                 )
-            if is_wan3_video_model(effective_model):
+            if uses_wan3_contract(effective_model):
                 # Standalone audio loses the per-image attachment used by
                 # Wan2.7. Restore its meaning using the actual wire order.
                 mappings = []
@@ -1062,6 +1144,42 @@ async def submit_video_task(
                     + "；".join(mappings)
                     + "。音频只提供对应角色的声音身份；台词与演唱内容遵循本段"
                     "剧本，不复述试听样本，不让其他角色使用该声音。"
+                )
+        bgm_url = (reference_bgm_url or "").strip()
+        if bgm_url:
+            # Shared project BGM ships as the LAST reference_audio entry so
+            # its 音频N ordinal is voice count + 1; the planning layer only
+            # sends it for models whose standalone audio-reference slots
+            # still have room (voices + 1 within the documented budget).
+            if not uses_wan3_contract(effective_model):
+                logger.info(
+                    "BGM reference skipped: model %s has no wan3 "
+                    "reference_audio contract",
+                    effective_model,
+                )
+            else:
+                resolved_bgm, bgm_kind = await _resolve_reference_media_url(
+                    bgm_url,
+                    upload_backend,
+                )
+                if bgm_kind != "audio":
+                    raise ModelError(
+                        "bgm reference must be an audio file: "
+                        f"{bgm_url[:120]}",
+                        model_name=effective_model,
+                        retryable=False,
+                    )
+                media.append(
+                    {"type": "reference_audio", "url": resolved_bgm},
+                )
+                audio_count = sum(
+                    1
+                    for item in media
+                    if item.get("type") == "reference_audio"
+                )
+                prompt += (
+                    f"\n音频{audio_count} 为本片段背景音乐参考：生成配乐"
+                    "与其风格、调性和节奏保持一致并全段连续，不另起新配乐。"
                 )
 
     url = ""
@@ -1241,8 +1359,14 @@ async def submit_video_task(
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
             "X-DashScope-Async": "enable",
-            "X-DashScope-OssResourceResolve": "enable",
         }
+        if not model_config.is_agentscope_gateway(
+            protocol=model_config.get_video_protocol(),
+            base_url=model_config.get_video_base_url(),
+        ):
+            # References are public HTTPS URLs on the proxy transport, so the
+            # oss:// resolve header has nothing to resolve there.
+            submit_headers["X-DashScope-OssResourceResolve"] = "enable"
         default_resolution = resolution.upper() if resolution else "720P"
         active_resolution = (
             happyhorse_resolution or wan3_resolution or default_resolution
@@ -1256,7 +1380,10 @@ async def submit_video_task(
             }
             if uses_wan3:
                 parameters["audio"] = bool(generate_audio)
-                parameters["prompt_extend"] = True
+                parameters["prompt_extend"] = not uses_happywan
+                if uses_happywan:
+                    # HappyWan documents reference_task_type; t2v is auto.
+                    parameters["reference_task_type"] = "auto"
             elif not uses_happyhorse:
                 parameters["prompt_extend"] = False
             body = {
@@ -1275,7 +1402,9 @@ async def submit_video_task(
             if uses_wan3:
                 parameters["ratio"] = ratio
                 parameters["audio"] = bool(generate_audio)
-                parameters["prompt_extend"] = True
+                parameters["prompt_extend"] = not uses_happywan
+                if uses_happywan:
+                    parameters["reference_task_type"] = "auto"
             elif not uses_happyhorse:
                 parameters["prompt_extend"] = False
             body = {
@@ -1284,18 +1413,48 @@ async def submit_video_task(
                 "parameters": parameters,
             }
         elif normalized_mode == "video_edit":
-            # Duration/ratio follow the input video; audio_setting maps
-            # generateAudio onto "auto" (regenerate) vs "origin" (keep).
-            parameters = {
-                "resolution": active_resolution,
-                "watermark": watermark,
-                "audio_setting": "auto" if generate_audio else "origin",
-            }
-            body = {
-                "model": effective_model,
-                "input": {"prompt": prompt, "media": media},
-                "parameters": parameters,
-            }
+            if uses_wan3:
+                # Wan3.0 All-in-One edit: reference_video + reference_image,
+                # adaptive ratio and smart duration; audio is regenerated
+                # (wan3 has no audio_setting=origin, keep-original is done by
+                # the replica orchestrator via ffmpeg remux).
+                wan3_media = []
+                for item in media:
+                    kind = item.get("type")
+                    if kind == "video":
+                        kind = "reference_video"
+                    elif kind in ("image", "reference_image"):
+                        kind = "reference_image"
+                    wan3_media.append({"type": kind, "url": item["url"]})
+                parameters = {
+                    "resolution": wan3_resolution or active_resolution,
+                    "ratio": "adaptive",
+                    "duration": -1,
+                    "audio": bool(generate_audio),
+                    "prompt_extend": False,
+                    "watermark": watermark,
+                }
+                if uses_happywan:
+                    # HappyWan edit requires the explicit task type.
+                    parameters["reference_task_type"] = "edit"
+                body = {
+                    "model": effective_model,
+                    "input": {"prompt": prompt, "media": wan3_media},
+                    "parameters": parameters,
+                }
+            else:
+                # Duration/ratio follow the input video; audio_setting maps
+                # generateAudio onto "auto" (regenerate) vs "origin" (keep).
+                parameters = {
+                    "resolution": active_resolution,
+                    "watermark": watermark,
+                    "audio_setting": "auto" if generate_audio else "origin",
+                }
+                body = {
+                    "model": effective_model,
+                    "input": {"prompt": prompt, "media": media},
+                    "parameters": parameters,
+                }
         else:
             parameters = {
                 "resolution": default_resolution,
@@ -1312,7 +1471,14 @@ async def submit_video_task(
             elif uses_wan3:
                 parameters["resolution"] = wan3_resolution
                 parameters["audio"] = bool(generate_audio)
-                parameters["prompt_extend"] = True
+                parameters["prompt_extend"] = not uses_happywan
+                if uses_happywan:
+                    if normalized_mode == "video_extend":
+                        # Extension: reference_video only, adaptive ratio.
+                        parameters["reference_task_type"] = "extend"
+                        parameters["ratio"] = "adaptive"
+                    else:
+                        parameters["reference_task_type"] = "reference"
             body = {
                 "model": effective_model,
                 "input": {
@@ -1414,6 +1580,20 @@ async def submit_video_task(
                 "模型族（可先用零成本健康检查确认模型名可用），或改用其他 mode",
                 model_name=effective_model,
             )
+        if e.response.status_code == 413:
+            # The gateway rejected the request body itself, not the task.
+            # Resending the identical oversized payload cannot succeed, and
+            # the usual cause is inlined Base64 references that are too large
+            # or too numerous. Name the real reason instead of leaking a bare
+            # "413: " with an empty upstream body, which tells the user
+            # nothing about whether a retry can help.
+            raise ModelError(
+                "视频任务提交被网关拒绝：请求体超过大小限制（HTTP 413）。"
+                "常见原因是内联参考图过大或多张叠加；请压缩或减少参考图后"
+                "重试，原样重试无效。",
+                model_name=model_name,
+                retryable=False,
+            )
         # Keep a long enough response body: error codes such as content
         # moderation appear after ~200 characters, and truncating too short
         # prevents callers from recognising the error type (end-to-end Run
@@ -1425,10 +1605,48 @@ async def submit_video_task(
     except ModelError:
         raise
     except Exception as e:
-        logger.error(f"Video task submission failed: {e}")
+        # str(e) is empty for several transport-level failures (e.g. a
+        # connection reset wrapped with no message), which used to surface as
+        # a bare "Video task submission failed:" with nothing after the colon.
+        # Fall back to repr and always name the exception type.
+        detail = str(e).strip() or repr(e)
+        logger.error(
+            f"Video task submission failed ({type(e).__name__}): {detail}",
+        )
+        # Classify a transport failure by how far the request got, never by
+        # what the body contained. An oversized body is only ever reported by
+        # the explicit HTTP 413 branch above or the pre-submit downscale
+        # refusal, both measured against the provider's known byte ceiling; a
+        # drop is never proof of oversize, because a small inlined reference
+        # hits transient drops too. Blaming the body there would mislead the
+        # user into compressing references and mishandle the retry.
+        #
+        # A failure after the body went out -- the server closed or garbled
+        # the response (RemoteProtocolError "peer closed connection without
+        # sending complete message body", ReadError) -- leaves the outcome
+        # unknown: the provider bills on acceptance, so the task may already
+        # be running and paid for. Report that honestly and keep it
+        # non-retryable, or a blind auto-resend could mint a second task; the
+        # caller must confirm nothing was created before retrying by hand.
+        # Anything that fired before the request was fully sent (ConnectError,
+        # WriteError, ...) never reached the provider, so it cannot have been
+        # accepted and stays a transient, retryable blip.
+        response_phase_drop = isinstance(
+            e,
+            (httpx.RemoteProtocolError, httpx.ReadError),
+        )
+        if response_phase_drop:
+            suffix = (
+                " 请求体已发出但响应中断，任务可能已被服务端接收甚至计费；"
+                "为避免重复扣费不会自动重发，请先在提供方任务列表确认没有"
+                "生成重复任务，再决定是否手动重试。"
+            )
+        else:
+            suffix = ""
         raise ModelError(
-            f"Video task submission failed: {str(e)}",
+            f"Video task submission failed ({type(e).__name__}): {detail}.{suffix}",
             model_name=model_name,
+            retryable=not response_phase_drop,
         )
 
 
