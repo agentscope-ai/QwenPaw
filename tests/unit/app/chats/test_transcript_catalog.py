@@ -192,8 +192,10 @@ def test_catalog_initialization_failure_closes_connection(
             connection.close()
 
 
+@pytest.mark.parametrize("legacy", [False, True])
 def test_catalog_recovers_pristine_database_after_interrupted_registration(
     tmp_path: Path,
+    legacy: bool,
 ) -> None:
     storage_id = "11111111-1111-4111-8111-111111111111"
     chat = ChatSpec(
@@ -210,6 +212,10 @@ def test_catalog_recovers_pristine_database_after_interrupted_registration(
     )
     database = tmp_path / "transcripts" / f"{storage_id}.db"
     TranscriptStore(database, storage_id=storage_id).close()
+    if legacy:
+        TranscriptCatalog(tmp_path).close()
+        row = dict(id=storage_id, session_id="interrupted", user_id="user-1")
+        (tmp_path / "chats.json").write_text(json.dumps({"chats": [row]}))
 
     catalog = TranscriptCatalog(tmp_path)
     catalog.recover_startup_state()
@@ -276,6 +282,38 @@ def test_catalog_rejects_unregistered_database_with_another_identity(
         )
     finally:
         preserved.close()
+
+
+@pytest.mark.parametrize("chat_id", ["same", "different", None])
+def test_restart_with_missing_legacy_database(tmp_path, chat_id):
+    missing = dict(session_id="missing", user_id="user-1", channel="console")
+    healthy = dict(missing, session_id="healthy")
+    with closing(TranscriptCatalog(tmp_path)) as store:
+        _start(store, "missing")
+        _finish(store, "missing")
+        _start(store, "healthy")
+        _upsert(store, "healthy")
+        _finish(store, "healthy")
+        storage = store.storage_id_for(**missing)
+        path = store._store_path(storage)
+    path.rename(tmp_path / "saved.db")
+    chat = missing.copy()
+    if chat_id:
+        chat["id"] = storage if chat_id == "same" else chat_id
+    index = tmp_path / "chats.json"
+    index.write_text(json.dumps({"chats": [chat, healthy]}), encoding="utf-8")
+
+    expected_id = chat.get("id")
+    for _ in range(2):
+        with closing(TranscriptCatalog(tmp_path)) as store:
+            assert store.storage_id_for(**missing) == storage
+            assert not path.exists()
+            page = store.get_page(**healthy)
+            assert [m.id for m in page.messages] == ["message-healthy"]
+        saved = json.loads(index.read_bytes())["chats"][0]
+        assert saved["storage_id"] == storage
+        expected_id = expected_id or saved["id"]
+        assert saved["id"] == expected_id
 
 
 def test_routes_sessions_to_storage_id_databases(tmp_path: Path) -> None:
@@ -781,6 +819,7 @@ def test_query_catalog_does_not_recover_active_staged_delete(
     (
         ("deleted", False),
         ("retained", True),
+        ("legacy", True),
         ("missing", True),
         ("invalid", True),
     ),
@@ -814,6 +853,9 @@ def test_restart_recovers_interrupted_staged_delete(
             ),
             encoding="utf-8",
         )
+    elif catalog_state == "legacy":
+        row = dict(id=storage_id, session_id="session-a", user_id="user-1")
+        chats_path.write_text(json.dumps({"chats": [row]}))
     elif catalog_state == "deleted":
         chats_path.write_text(
             json.dumps({"version": 1, "chats": []}),

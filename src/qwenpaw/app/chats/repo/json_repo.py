@@ -14,7 +14,13 @@ from pathlib import Path
 
 from .base import BaseChatRepository
 from ..models import ChatsFile, session_storage_identity
-from ....utils.io_utils import read_json, run_sync_io, write_json_atomic
+from ...channels.schema import DEFAULT_CHANNEL
+from ....utils.io_utils import (
+    get_sync_path_lock,
+    read_json,
+    run_sync_io,
+    write_json_atomic,
+)
 from ....utils.sqlite_uri import sqlite_uri
 
 logger = logging.getLogger(__name__)
@@ -48,6 +54,11 @@ class JsonChatRepository(BaseChatRepository):
 
     def _load_sync(self, *, verify_bindings: bool = False) -> ChatsFile:
         """Load and validate chat specs as one worker-thread operation."""
+        # Independent readers can also repair and publish the index.
+        with get_sync_path_lock(self._path):
+            return self._load_locked(verify_bindings)
+
+    def _load_locked(self, verify_bindings: bool) -> ChatsFile:
         if not self._path.exists():
             return ChatsFile(version=1, chats=[])
         raw = read_json(self._path)
@@ -86,11 +97,7 @@ class JsonChatRepository(BaseChatRepository):
                 )
                 shutil.copy2(self._path, backup)
                 logger.warning("Recovered chat identities; backup: %s", backup)
-            write_json_atomic(
-                self._path,
-                result.model_dump(mode="json"),
-                sort_keys=True,
-            )
+            self._save_sync(result)
         return result
 
     def _recover_catalog_bindings(self, chats: list) -> bool:
@@ -118,11 +125,18 @@ class JsonChatRepository(BaseChatRepository):
             identity = session_storage_identity(
                 chat.get("session_id", ""),
                 chat.get("user_id", ""),
-                chat.get("channel", ""),
+                chat.get("channel", DEFAULT_CHANNEL),
             )
             storage_id = bindings.get(identity)
             current = chat.get("storage_id")
             if not storage_id or current == storage_id:
+                continue
+            # ChatSpec defaults already reproduce this legacy binding.
+            if (
+                "channel" not in chat
+                and not current
+                and chat.get("id") == storage_id
+            ):
                 continue
             directory = self._path.parent / "transcripts"
             if current and (directory / (current + ".db")).exists():
@@ -130,6 +144,18 @@ class JsonChatRepository(BaseChatRepository):
                     "conflicting chat databases; recovery refused",
                 )
             path = directory / (storage_id + ".db")
+            try:
+                path.stat()
+            except FileNotFoundError:
+                # Only fill absent bindings for genuinely missing files.
+                # A staged deletion still owns its original database.
+                staged = path.with_name(f".deleting-{path.name}")
+                if not current and staged not in directory.glob(
+                    ".deleting-*.db",
+                ):
+                    chat["storage_id"] = storage_id
+                    changed = True
+                    continue
             with closing(
                 sqlite3.connect(
                     sqlite_uri(path.resolve(), "ro"),
@@ -175,11 +201,12 @@ class JsonChatRepository(BaseChatRepository):
 
     def _save_sync(self, chats_file: ChatsFile) -> None:
         """Serialize and atomically save chat specs in one worker thread."""
-        write_json_atomic(
-            self._path,
-            chats_file.model_dump(mode="json"),
-            sort_keys=True,
-        )
+        with get_sync_path_lock(self._path):
+            write_json_atomic(
+                self._path,
+                chats_file.model_dump(mode="json"),
+                sort_keys=True,
+            )
 
     async def save(self, chats_file: ChatsFile) -> None:
         """Atomically save chat specs without blocking the event loop.
