@@ -687,6 +687,67 @@ def test_zhipu_flash_catalog_by_region():
     )
 
 
+def test_free_model_billing_references():
+    """Free cards cite the regional price table for their deployment."""
+    cases = {
+        f"zhipu-cn": (
+            f"https://docs.bigmodel.cn/cn/guide/start/pricing",
+            (f"glm-4.7-flash",),
+        ),
+        f"zhipu-intl": (
+            f"https://docs.z.ai/guides/overview/pricing",
+            (f"glm-4.7-flash",),
+        ),
+        f"siliconflow-cn": (
+            f"https://siliconflow.cn/pricing",
+            (
+                f"deepseek-ai/DeepSeek-OCR",
+                f"Qwen/Qwen3-8B",
+                f"Qwen/Qwen3.5-4B",
+                f"Qwen/Qwen2.5-7B-Instruct",
+                f"PaddlePaddle/PaddleOCR-VL-1.5",
+            ),
+        ),
+    }
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        tuple(cases),
+    )
+    for key, (url, ids) in cases.items():
+        models = {m.id: m for m in catalog.providers[key].models}
+        for model_id in ids:
+            model = models[model_id]
+            assert model.billing == f"free"
+            origin = model.capability_provenance[f"billing"]
+            assert origin[f"source"] == f"documentation"
+            assert origin[f"reference"] == url
+
+
+def test_agent_plan_audio_references():
+    """The plan table lists audio input only for Mini among these models."""
+    key = f"volcengine-cn-agentplan"
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        (key,),
+    )
+    models = {m.id: m for m in catalog.providers[key].models}
+    for model_id in (
+        f"doubao-seed-evolving",
+        f"doubao-seed-2.0-mini",
+        f"deepseek-v4-flash",
+        f"deepseek-v4-pro",
+        f"glm-5.3",
+    ):
+        model = models[model_id]
+        assert model.supports_audio is (model_id == f"doubao-seed-2.0-mini")
+        origin = model.capability_provenance[f"supports_audio"]
+        assert origin[f"source"] == f"documentation"
+        assert origin[f"reference"] == (
+            f"https://docs.volcengine.com/docs/ark/"
+            f"agent-plan-personal-plan-overview?lang=zh"
+        )
+
+
 def test_documented_default_model_fields():
     """The model card's spec table also backs each declared field."""
     context = f"max_input_length"
@@ -707,7 +768,7 @@ def test_documented_default_model_fields():
                 f"gpt-5.4-nano",
                 f"gpt-5.2",
             ),
-            (context, f"input_token_limit", output),
+            (context, f"input_token_limit", output, f"supports_image"),
         ),
         f"volcengine-cn-agentplan": (
             (
@@ -740,6 +801,8 @@ def test_documented_default_model_fields():
         for model_id in ids:
             origins = models[model_id].capability_provenance
             expected = fields
+            if key == f"azure-openai" and model_id.startswith(f"gpt-5."):
+                expected = (*fields, f"supports_tool_calling")
             if key == f"volcengine-cn-agentplan" and model_id != f"minimax-m4":
                 expected = (context, *fields)
             for field in expected:

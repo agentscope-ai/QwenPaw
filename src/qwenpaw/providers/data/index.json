@@ -9062,7 +9062,7 @@
     },
     "azure-openai": {
       "path": "providers/azure-openai.json",
-      "sha256": "896e38b590c9ce38cfe0fe1e792f735c0d842404c759997fdbe34d51a7a8dbbf",
+      "sha256": "5e1cccddb7da6550e498bd914d6e1dfb31c28118bb073fd45e0f293f5054531f",
       "api_urls": [],
       "templates": [],
       "defaults": {
@@ -9136,6 +9136,11 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
               }
             },
             "input_token_limit": 922000,
@@ -9188,6 +9193,11 @@
                 "updated_at": "2026-12-23"
               },
               "max_output_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "supports_image": {
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-23"
@@ -9246,6 +9256,11 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
               }
             },
             "input_token_limit": 922000,
@@ -9295,6 +9310,17 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23",
+                "note": "Azure Chat Completions supports function tools when reasoning_effort is omitted or set to none. Explicit low, medium, high, or xhigh requires the Responses API. See https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning"
               }
             },
             "input_token_limit": 922000,
@@ -9341,6 +9367,16 @@
                 "updated_at": "2026-12-23"
               },
               "max_output_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-23"
@@ -9393,6 +9429,16 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
               }
             },
             "input_token_limit": 272000,
@@ -9442,6 +9488,16 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
               }
             },
             "input_token_limit": 272000,
@@ -9488,6 +9544,16 @@
                 "updated_at": "2026-12-23"
               },
               "max_output_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-23"
@@ -11532,7 +11598,7 @@
     },
     "zhipu-cn": {
       "path": "providers/zhipu-cn.json",
-      "sha256": "a7bde367bb7fde9645d6acc4d282397a74fe1f15106557244100aa3e052a9231",
+      "sha256": "969a3ce4d4e648723d4a70becc12455c11cde5c93947e41b54d3f7effb8a336c",
       "api_urls": [
         "https://open.bigmodel.cn/api/paas/v4"
       ],
@@ -11766,8 +11832,8 @@
             "capability_provenance": {
               "billing": {
                 "source": "documentation",
-                "reference": "https://docs.bigmodel.cn/",
-                "updated_at": "2026-12-21",
+                "reference": "https://docs.bigmodel.cn/cn/guide/start/pricing",
+                "updated_at": "2026-12-23",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
             },
@@ -12131,7 +12197,7 @@
     },
     "zhipu-intl": {
       "path": "providers/zhipu-intl.json",
-      "sha256": "7003d1ec44b0315496def78d51534bbf6faa51c56605f130f243042459127b1e",
+      "sha256": "5cec7fbbac6364a98e92ce6c9519d191b49f1c202550dda1e8a2bd89cb4f9c1a",
       "api_urls": [
         "https://api.z.ai/api/paas/v4"
       ],
@@ -12345,8 +12411,8 @@
             "capability_provenance": {
               "billing": {
                 "source": "documentation",
-                "reference": "https://docs.z.ai/",
-                "updated_at": "2026-12-21",
+                "reference": "https://docs.z.ai/guides/overview/pricing",
+                "updated_at": "2026-12-23",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
               }
             },
@@ -12702,7 +12768,7 @@
     },
     "siliconflow-cn": {
       "path": "providers/siliconflow-cn.json",
-      "sha256": "164b81281f596f4aac6e0e3678176455b291a2742590e50a3e8906d5c20fc6f5",
+      "sha256": "a1395d3c2b53e7899e38ad12c8af0b30759e0f91bc258bb0c8332c2aeeaa3f4e",
       "api_urls": [
         "https://api.siliconflow.cn/v1"
       ],
@@ -14521,7 +14587,7 @@
     },
     "volcengine-cn-agentplan": {
       "path": "providers/volcengine-cn-agentplan.json",
-      "sha256": "89719ae22732e35584885cf008a8d158c70d209a520c5a4a1f5a25f50c3cdae6",
+      "sha256": "b6a48f21731afa7cd9ba8562f950a0ffa4c695db8c9c46c9e18bd5627a9c30a8",
       "api_urls": [
         "https://ark.cn-beijing.volces.com/api/plan/v3"
       ],
@@ -14657,6 +14723,11 @@
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
               }
             },
             "supports_tool_calling": true,
@@ -14821,6 +14892,11 @@
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
               }
             },
             "supports_tool_calling": true,
@@ -15050,6 +15126,11 @@
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
               }
             },
             "supports_tool_calling": true,
@@ -15084,6 +15165,11 @@
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
               }
             },
             "supports_tool_calling": true,
@@ -15249,6 +15335,11 @@
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
               }
             },
             "supports_tool_calling": true,

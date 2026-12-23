@@ -81,8 +81,8 @@
       "capability_provenance": {
         "billing": {
           "source": "documentation",
-          "reference": "https://docs.siliconflow.cn/",
-          "updated_at": "2026-12-21",
+          "reference": "https://siliconflow.cn/pricing",
+          "updated_at": "2026-12-23",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
         }
       }
@@ -324,8 +324,8 @@
       "capability_provenance": {
         "billing": {
           "source": "documentation",
-          "reference": "https://docs.siliconflow.cn/",
-          "updated_at": "2026-12-21",
+          "reference": "https://siliconflow.cn/pricing",
+          "updated_at": "2026-12-23",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
         }
       }
@@ -378,8 +378,8 @@
       "capability_provenance": {
         "billing": {
           "source": "documentation",
-          "reference": "https://docs.siliconflow.cn/",
-          "updated_at": "2026-12-21",
+          "reference": "https://siliconflow.cn/pricing",
+          "updated_at": "2026-12-23",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
         }
       }
@@ -621,8 +621,8 @@
       "capability_provenance": {
         "billing": {
           "source": "documentation",
-          "reference": "https://docs.siliconflow.cn/",
-          "updated_at": "2026-12-21",
+          "reference": "https://siliconflow.cn/pricing",
+          "updated_at": "2026-12-23",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
         }
       }
@@ -864,8 +864,8 @@
       "capability_provenance": {
         "billing": {
           "source": "documentation",
-          "reference": "https://docs.siliconflow.cn/",
-          "updated_at": "2026-12-21",
+          "reference": "https://siliconflow.cn/pricing",
+          "updated_at": "2026-12-23",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
         }
       }
