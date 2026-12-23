@@ -157,11 +157,6 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-22"
-        },
-        "supports_tool_calling": {
-          "source": "documentation",
-          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-          "updated_at": "2026-12-22"
         }
       }
     },
@@ -224,11 +219,6 @@
           "updated_at": "2026-12-22"
         },
         "supports_audio": {
-          "source": "documentation",
-          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-          "updated_at": "2026-12-22"
-        },
-        "supports_tool_calling": {
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-22"
@@ -297,11 +287,6 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-22"
-        },
-        "supports_tool_calling": {
-          "source": "documentation",
-          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-          "updated_at": "2026-12-22"
         }
       }
     },
@@ -364,11 +349,6 @@
           "updated_at": "2026-12-22"
         },
         "supports_audio": {
-          "source": "documentation",
-          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-          "updated_at": "2026-12-22"
-        },
-        "supports_tool_calling": {
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-22"
@@ -437,11 +417,6 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-22"
-        },
-        "supports_tool_calling": {
-          "source": "documentation",
-          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-          "updated_at": "2026-12-22"
         }
       }
     },
@@ -504,11 +479,6 @@
           "updated_at": "2026-12-22"
         },
         "supports_audio": {
-          "source": "documentation",
-          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-          "updated_at": "2026-12-22"
-        },
-        "supports_tool_calling": {
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-22"
@@ -577,11 +547,6 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-22"
-        },
-        "supports_tool_calling": {
-          "source": "documentation",
-          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-          "updated_at": "2026-12-22"
         }
       }
     },
@@ -641,11 +606,6 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-22"
-        },
-        "supports_tool_calling": {
-          "source": "documentation",
-          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-          "updated_at": "2026-12-22"
         }
       }
     },
@@ -702,11 +662,6 @@
           "updated_at": "2026-12-22"
         },
         "supports_audio": {
-          "source": "documentation",
-          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-          "updated_at": "2026-12-22"
-        },
-        "supports_tool_calling": {
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-22"
@@ -775,11 +730,6 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-22"
-        },
-        "supports_tool_calling": {
-          "source": "documentation",
-          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-          "updated_at": "2026-12-22"
         }
       }
     },
@@ -827,11 +777,6 @@
           "updated_at": "2026-12-22"
         },
         "supports_audio": {
-          "source": "documentation",
-          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-          "updated_at": "2026-12-22"
-        },
-        "supports_tool_calling": {
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-22"
@@ -891,11 +836,6 @@
           "updated_at": "2026-12-22"
         },
         "supports_audio": {
-          "source": "documentation",
-          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-          "updated_at": "2026-12-22"
-        },
-        "supports_tool_calling": {
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-22"
@@ -964,11 +904,6 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-22"
-        },
-        "supports_tool_calling": {
-          "source": "documentation",
-          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-          "updated_at": "2026-12-22"
         }
       }
     },
@@ -1031,11 +966,6 @@
           "updated_at": "2026-12-22"
         },
         "supports_audio": {
-          "source": "documentation",
-          "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-          "updated_at": "2026-12-22"
-        },
-        "supports_tool_calling": {
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-22"

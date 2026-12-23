@@ -176,7 +176,7 @@
     },
     "dashscope": {
       "path": "providers/dashscope.json",
-      "sha256": "b49160b4789c1874bfca9ebcdd03ffbe96f49271ab056e898de1b0151c193065",
+      "sha256": "dd8766bbceda93fbdc377e1affc5147f8a69a0e211f456df7e151cc51220a140",
       "api_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
       ],
@@ -1088,6 +1088,7 @@
             "thinking_param_style": "effort",
             "reasoning_effort_options": [
               "low",
+              "medium",
               "high",
               "max"
             ],
@@ -1100,6 +1101,7 @@
               "kind": "effort",
               "efforts": [
                 "low",
+                "medium",
                 "high",
                 "max"
               ],
@@ -1133,9 +1135,9 @@
               },
               "thinking_control": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking",
-                "updated_at": "2026-12-21",
-                "note": "Aliyun DashScope deployment of kimi-k3.1-pro uses hybrid thinking (enabled by default) and supports disabling via enable_thinking=false."
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-dashscope",
+                "updated_at": "2026-12-23",
+                "note": "DashScope kimi-k3.1-pro accepts low, medium, high and max (default). Set enable_thinking=false to disable thinking."
               },
               "supports_image": {
                 "source": "documentation",
@@ -9060,7 +9062,7 @@
     },
     "azure-openai": {
       "path": "providers/azure-openai.json",
-      "sha256": "69145644a869e221583fca4f5dd76951e88650e52dbec7a686fe79a36fe838a0",
+      "sha256": "896e38b590c9ce38cfe0fe1e792f735c0d842404c759997fdbe34d51a7a8dbbf",
       "api_urls": [],
       "templates": [],
       "defaults": {
@@ -9119,6 +9121,21 @@
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning",
                 "updated_at": "2026-12-21",
                 "note": "Azure OpenAI provider uses Chat Completions; GPT-6 function tool calling requires the Responses API."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
               }
             },
             "input_token_limit": 922000,
@@ -9159,6 +9176,21 @@
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning",
                 "updated_at": "2026-12-21",
                 "note": "Azure OpenAI provider uses Chat Completions; GPT-6 function tool calling requires the Responses API."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
               }
             },
             "input_token_limit": 922000,
@@ -9199,6 +9231,21 @@
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning",
                 "updated_at": "2026-12-21",
                 "note": "Azure OpenAI provider uses Chat Completions; gpt-6-luna defaults to reasoning_effort=medium where tool calling fails and only allows non-reasoning tool calling when reasoning_effort=none is explicitly set. Kept false by default; use Responses API for reasoning with tools."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
               }
             },
             "input_token_limit": 922000,
@@ -9233,6 +9280,21 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-21"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
               }
             },
             "input_token_limit": 922000,
@@ -9267,6 +9329,21 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-21"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
               }
             },
             "input_token_limit": 922000,
@@ -9301,6 +9378,21 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-21"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
               }
             },
             "input_token_limit": 272000,
@@ -9335,6 +9427,21 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-21"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
               }
             },
             "input_token_limit": 272000,
@@ -9369,6 +9476,21 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-21"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-23"
               }
             },
             "input_token_limit": 272000,
@@ -10515,7 +10637,7 @@
     },
     "kimi-codingplan": {
       "path": "providers/kimi-codingplan.json",
-      "sha256": "3c12c8a00592717ab20eacbe36b5273bc2e6b6b85668407a848d5ac0270531ea",
+      "sha256": "63bd384005a0220b072a557514c763437183439248b54da5b2764bd042736cb6",
       "api_urls": [
         "https://api.kimi.com/coding/v1"
       ],
@@ -10648,6 +10770,21 @@
                 "source": "documentation",
                 "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
                 "updated_at": "2026-12-23"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-23"
               }
             },
             "supports_audio": false,
@@ -10693,6 +10830,21 @@
                 "updated_at": "2026-12-21",
                 "status": "unknown",
                 "note": "Kimi Coding Plan docs do not declare a separate max output length."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-23"
               }
             }
           }
@@ -11979,7 +12131,7 @@
     },
     "zhipu-intl": {
       "path": "providers/zhipu-intl.json",
-      "sha256": "1f77a612889f7ff6679ed2d580ffad9e7921f05410fd355160dc9bae61a3e99f",
+      "sha256": "7003d1ec44b0315496def78d51534bbf6faa51c56605f130f243042459127b1e",
       "api_urls": [
         "https://api.z.ai/api/paas/v4"
       ],
@@ -13384,7 +13536,7 @@
     },
     "volcengine-cn-codingplan": {
       "path": "providers/volcengine-cn-codingplan.json",
-      "sha256": "18622c75d5f6ad8e1ebc9b56fed6c5e220e7ddcaa3a02144172270332c29d679",
+      "sha256": "671892a365f38b899d0df631cb342f8150c6aed65c1c14e2721b8aa3d5bc6281",
       "api_urls": [
         "https://ark.cn-beijing.volces.com/api/coding/v3"
       ],
@@ -13548,11 +13700,6 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
-              },
-              "supports_tool_calling": {
-                "source": "documentation",
-                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-                "updated_at": "2026-12-22"
               }
             }
           },
@@ -13615,11 +13762,6 @@
                 "updated_at": "2026-12-22"
               },
               "supports_audio": {
-                "source": "documentation",
-                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-                "updated_at": "2026-12-22"
-              },
-              "supports_tool_calling": {
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
@@ -13688,11 +13830,6 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
-              },
-              "supports_tool_calling": {
-                "source": "documentation",
-                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-                "updated_at": "2026-12-22"
               }
             }
           },
@@ -13755,11 +13892,6 @@
                 "updated_at": "2026-12-22"
               },
               "supports_audio": {
-                "source": "documentation",
-                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-                "updated_at": "2026-12-22"
-              },
-              "supports_tool_calling": {
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
@@ -13828,11 +13960,6 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
-              },
-              "supports_tool_calling": {
-                "source": "documentation",
-                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-                "updated_at": "2026-12-22"
               }
             }
           },
@@ -13895,11 +14022,6 @@
                 "updated_at": "2026-12-22"
               },
               "supports_audio": {
-                "source": "documentation",
-                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-                "updated_at": "2026-12-22"
-              },
-              "supports_tool_calling": {
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
@@ -13968,11 +14090,6 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
-              },
-              "supports_tool_calling": {
-                "source": "documentation",
-                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-                "updated_at": "2026-12-22"
               }
             }
           },
@@ -14032,11 +14149,6 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
-              },
-              "supports_tool_calling": {
-                "source": "documentation",
-                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-                "updated_at": "2026-12-22"
               }
             }
           },
@@ -14093,11 +14205,6 @@
                 "updated_at": "2026-12-22"
               },
               "supports_audio": {
-                "source": "documentation",
-                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-                "updated_at": "2026-12-22"
-              },
-              "supports_tool_calling": {
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
@@ -14166,11 +14273,6 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
-              },
-              "supports_tool_calling": {
-                "source": "documentation",
-                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-                "updated_at": "2026-12-22"
               }
             }
           },
@@ -14218,11 +14320,6 @@
                 "updated_at": "2026-12-22"
               },
               "supports_audio": {
-                "source": "documentation",
-                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-                "updated_at": "2026-12-22"
-              },
-              "supports_tool_calling": {
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
@@ -14282,11 +14379,6 @@
                 "updated_at": "2026-12-22"
               },
               "supports_audio": {
-                "source": "documentation",
-                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-                "updated_at": "2026-12-22"
-              },
-              "supports_tool_calling": {
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
@@ -14355,11 +14447,6 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
-              },
-              "supports_tool_calling": {
-                "source": "documentation",
-                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-                "updated_at": "2026-12-22"
               }
             }
           },
@@ -14425,11 +14512,6 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
-              },
-              "supports_tool_calling": {
-                "source": "documentation",
-                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
-                "updated_at": "2026-12-22"
               }
             }
           }
@@ -14439,7 +14521,7 @@
     },
     "volcengine-cn-agentplan": {
       "path": "providers/volcengine-cn-agentplan.json",
-      "sha256": "d17d8453652034edac2c9ff0ff79d43c606e2f45c4ab608faa8f5b4e177f2ecb",
+      "sha256": "89719ae22732e35584885cf008a8d158c70d209a520c5a4a1f5a25f50c3cdae6",
       "api_urls": [
         "https://ark.cn-beijing.volces.com/api/plan/v3"
       ],
@@ -14619,6 +14701,31 @@
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
               }
             }
           },
@@ -14659,6 +14766,31 @@
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
               }
             }
           },
@@ -14733,6 +14865,31 @@
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
               }
             }
           },
@@ -14773,6 +14930,31 @@
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
               }
             }
           },
@@ -14813,6 +14995,31 @@
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
               }
             }
           },
@@ -14921,6 +15128,31 @@
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
               }
             }
           },
@@ -14961,6 +15193,31 @@
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
               }
             },
             "ranking_id": "z-ai/glm-5.3-flash"
@@ -15036,6 +15293,31 @@
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
               }
             }
           },
@@ -15076,6 +15358,31 @@
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
               }
             }
           },
@@ -15117,6 +15424,26 @@
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-21",
                 "note": "Volcengine plan docs declare context window and max output without an independent input token limit."
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-23"
               }
             }
           }
@@ -15126,7 +15453,7 @@
     },
     "mimo-tokenplan": {
       "path": "providers/mimo-tokenplan.json",
-      "sha256": "fe53140449c08c07c7635478e86108ecc632aad83dd4085d9b5ea9a1edaa4a37",
+      "sha256": "8918480a966fa604b42bbe5bb307eadd84df5e0085b2c08669d621b7f6b59a30",
       "api_urls": [
         "https://token-plan-cn.xiaomimimo.com/v1"
       ],
@@ -15208,6 +15535,26 @@
                 "source": "documentation",
                 "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
                 "updated_at": "2026-12-21"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+                "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+                "updated_at": "2026-12-23"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+                "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+                "updated_at": "2026-12-23"
               }
             },
             "released_at": "2026-09-22"
@@ -15218,7 +15565,7 @@
     },
     "mimo": {
       "path": "providers/mimo.json",
-      "sha256": "3d3f3c177cca485b1033a29daf0e183843927ef9a5014a850d1e1b6344382bcf",
+      "sha256": "e06fa635186d24c655181f3dfe4857754353d4929da37a81be77be1b437f36bb",
       "api_urls": [
         "https://api.xiaomimimo.com/v1"
       ],
@@ -15304,6 +15651,26 @@
                 "source": "documentation",
                 "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
                 "updated_at": "2026-12-21"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+                "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+                "updated_at": "2026-12-23"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+                "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+                "updated_at": "2026-12-23"
               }
             },
             "released_at": "2026-09-22"

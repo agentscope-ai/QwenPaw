@@ -13,6 +13,7 @@ from qwenpaw.providers.model_resolution import resolve_model_info
 from qwenpaw.providers.openai_provider import OpenAIProvider
 from qwenpaw.providers.provider import ModelInfo
 from qwenpaw.providers.provider_manager import ProviderManager
+from qwenpaw.providers.thinking import ThinkingPreference, resolve_thinking
 
 
 @pytest.fixture
@@ -645,6 +646,27 @@ def test_dashscope_direct_provider_references():
             assert origin[f"reference"] == url
 
 
+def test_dashscope_kimi_medium_effort():
+    """DashScope's own deployment accepts medium without adaptation."""
+    provider = ProviderManager().get_provider(f"dashscope")
+    model = provider.resolve_model_info(f"kimi-k3.1-pro")
+    efforts = [f"low", f"medium", f"high", f"max"]
+    assert model.reasoning_effort_options == efforts
+    assert model.thinking_control.efforts == efforts
+    request = ThinkingPreference(level=f"medium")
+    assert resolve_thinking(request, model.thinking_control) == (request, None)
+    matches = model_metadata.model_metadata(
+        provider.id,
+        provider.base_url,
+        model.id,
+    )
+    origin = matches[0].model.capability_provenance[f"thinking_control"]
+    assert origin[f"source"] == f"documentation"
+    assert origin[f"reference"] == (
+        f"https://help.aliyun.com/zh/model-studio/qwen-api-via-dashscope"
+    )
+
+
 def test_zhipu_flash_catalog_by_region():
     """Only the international catalog still lists GLM-4.5-Flash."""
     catalog = model_catalog._read_document(
@@ -652,10 +674,79 @@ def test_zhipu_flash_catalog_by_region():
         (f"zhipu-cn", f"zhipu-intl"),
     )
     cn = {m.id for m in catalog.providers[f"zhipu-cn"].models}
-    intl = {m.id for m in catalog.providers[f"zhipu-intl"].models}
+    intl = {m.id: m for m in catalog.providers[f"zhipu-intl"].models}
     assert f"glm-4.5-flash" not in cn
     assert f"glm-4.7-flash" in cn
-    assert f"glm-4.5-flash" in intl
+    flash = intl[f"glm-4.5-flash"]
+    assert flash.max_input_length == 131_072
+    assert flash.is_free is True
+    billing = flash.capability_provenance[f"billing"]
+    assert billing[f"source"] == f"documentation"
+    assert billing[f"reference"] == (
+        f"https://docs.z.ai/guides/overview/pricing"
+    )
+
+
+def test_documented_default_model_fields():
+    """The model card's spec table also backs each declared field."""
+    context = f"max_input_length"
+    output = f"max_output_length"
+    vision = (f"supports_image", f"supports_video")
+    modalities = (*vision, f"supports_audio")
+    mimo = (f"mimo-v2.6-pro-ultraspeed",)
+    mimo_fields = (*modalities, f"supports_tool_calling")
+    cases = {
+        f"azure-openai": (
+            (
+                f"gpt-6.2-sol",
+                f"gpt-6-astra",
+                f"gpt-6-luna",
+                f"gpt-5.6-sol",
+                f"gpt-5.4",
+                f"gpt-5.4-mini",
+                f"gpt-5.4-nano",
+                f"gpt-5.2",
+            ),
+            (context, f"input_token_limit", output),
+        ),
+        f"volcengine-cn-agentplan": (
+            (
+                f"doubao-seed-2.1-pro",
+                f"doubao-seed-2.1-lite",
+                f"deepseek-v4.1-flash",
+                f"deepseek-v4.1-flash-1214",
+                f"deepseek-v4.1-flash-economy",
+                f"glm-5.4",
+                f"glm-5.3-flash",
+                f"kimi-k3.1-pro",
+                f"kimi-k2.8-preview",
+                f"minimax-m4",
+            ),
+            (output, *modalities),
+        ),
+        f"kimi-codingplan": (
+            (f"kimi-for-coding", f"kimi-for-coding-highspeed"),
+            (context, *vision),
+        ),
+        f"mimo": (mimo, mimo_fields),
+        f"mimo-tokenplan": (mimo, mimo_fields),
+    }
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        tuple(cases),
+    )
+    for key, (ids, fields) in cases.items():
+        models = {m.id: m for m in catalog.providers[key].models}
+        for model_id in ids:
+            origins = models[model_id].capability_provenance
+            expected = fields
+            if key == f"volcengine-cn-agentplan" and model_id != f"minimax-m4":
+                expected = (context, *fields)
+            for field in expected:
+                assert origins[field][f"source"] == f"documentation"
+                assert origins[field][f"reference"] == (
+                    origins[f"model_card"][f"reference"]
+                )
 
 
 def test_minimax_output_limit_references():
@@ -748,7 +839,7 @@ def test_remote_update_preserves_documented_capabilities_consistency(
     tmp_path,
     monkeypatch,
 ):
-    """Capabilities stay identical before and after conflicting refresh."""
+    """Conflicting refreshes preserve documented capabilities."""
     cache_path = tmp_path / f"consistency_cache.json"
     monkeypatch.setattr(model_catalog, f"METADATA_CACHE_PATH", cache_path)
 
@@ -815,6 +906,7 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         (f"zhipu-intl", f"glm-5v-turbo"),
         (f"zhipu-cn", f"glm-4.6v-flash"),
         (f"zhipu-intl", f"glm-4.6v-flash"),
+        (f"zhipu-intl", f"glm-4.5-flash"),
     )
 
     def collect_snapshots() -> dict[tuple[str, str], tuple]:
@@ -883,6 +975,7 @@ def test_remote_update_preserves_documented_capabilities_consistency(
     for key in (f"zhipu-cn", f"zhipu-intl"):
         assert before[(key, f"glm-5v-turbo")][5] is True
     assert before[(f"zhipu-cn", f"glm-5-turbo")][6:] == (False, True)
+    assert before[(f"zhipu-intl", f"glm-4.5-flash")][2] == 131_072
 
     corrupt_row = {
         f"tool_call": False,
@@ -1077,6 +1170,7 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         },
         f"zai": {
             f"models": {
+                f"glm-4.5-flash": {f"limit": {f"context": 131_072}},
                 f"glm-4.6v-flash": corrupt_row,
                 f"glm-5v-turbo": glm_5v,
             },
@@ -1090,4 +1184,10 @@ def test_remote_update_preserves_documented_capabilities_consistency(
     model_catalog.update_model_metadata()
 
     after = collect_snapshots()
-    assert after == before
+    # The Coding Plan table covers limits and modalities only.
+    expected = before.copy()
+    for model_id in (f"glm-5.3", f"glm-5.4"):
+        key = (f"volcengine-cn-codingplan", model_id)
+        assert before[key][-1] is True
+        expected[key] = (*before[key][:-1], False)
+    assert after == expected

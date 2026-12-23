@@ -839,6 +839,7 @@
       "thinking_param_style": "effort",
       "reasoning_effort_options": [
         "low",
+        "medium",
         "high",
         "max"
       ],
@@ -851,6 +852,7 @@
         "kind": "effort",
         "efforts": [
           "low",
+          "medium",
           "high",
           "max"
         ],
@@ -884,9 +886,9 @@
         },
         "thinking_control": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking",
-          "updated_at": "2026-12-21",
-          "note": "Aliyun DashScope deployment of kimi-k3.1-pro uses hybrid thinking (enabled by default) and supports disabling via enable_thinking=false."
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-dashscope",
+          "updated_at": "2026-12-23",
+          "note": "DashScope kimi-k3.1-pro accepts low, medium, high and max (default). Set enable_thinking=false to disable thinking."
         },
         "supports_image": {
           "source": "documentation",
