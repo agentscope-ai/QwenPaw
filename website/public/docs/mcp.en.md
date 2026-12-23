@@ -48,6 +48,8 @@ node --version  # Check version
 
 ![MCP Clients list with the Create Client button in the upper right](https://img.alicdn.com/imgextra/i4/O1CN01NeffbT6Yg2D3FPfU_!!6000000007368-2-tps-1600-1000.png)
 
+When a local stdio server times out on the first connection at workspace startup, QwenPaw retries it in the background. After five unsuccessful retries, check the server and reload its configuration.
+
 ---
 
 ### Configuration Formats
