@@ -128,6 +128,8 @@
     "signOut": "Sign out of Platform",
     "localIdentity": "Local account",
     "addToPhone": "Add to phone",
+    "reopenHosted": "Reopen this QwenPaw from Platform to get a phone sign-in QR code.",
+    "recheck": "Recheck Platform session",
     "notSignedIn": "Not signed in",
     "connection": "Local node",
     "online": "Online",

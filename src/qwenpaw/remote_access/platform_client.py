@@ -48,6 +48,13 @@ class EnrollmentToken:
 
 
 @dataclass(frozen=True, slots=True)
+class ExistingNode:
+    """An existing binding without a usable local credential."""
+
+    node_id: str
+
+
+@dataclass(frozen=True, slots=True)
 class RegisteredNode:
     """Long-lived key-bound identity returned after node registration."""
 
@@ -98,8 +105,8 @@ class PlatformRelayClient:
         name: str,
         enrollment: EnrollmentToken,
         key_pair: RelayKeyPair,
-    ) -> RegisteredNode:
-        """Consume an enrollment token and create the persistent Node."""
+    ) -> RegisteredNode | ExistingNode:
+        """Consume an enrollment token and identify new or existing nodes."""
         path = "/api/v1/qwenpaw-relay/nodes"
         target = f"{self.base_url}{path}"
         proof = key_pair.create_proof(
@@ -127,8 +134,16 @@ class PlatformRelayClient:
                 "Platform did not return the registered Node",
                 status_code=502,
             )
+        node_id = str(uuid.UUID(_required_string(node, "id")))
+        if (
+            payload.get("node_credential") is None
+            and payload.get("dpop_nonce") is None
+            and node.get("qwenpaw_id") == qwenpaw_id
+            and node.get("public_key_thumbprint") == key_pair.thumbprint()
+        ):
+            return ExistingNode(node_id)
         return RegisteredNode(
-            node_id=str(uuid.UUID(_required_string(node, "id"))),
+            node_id=node_id,
             credential=_required_string(payload, "node_credential"),
             dpop_nonce=_required_string(payload, "dpop_nonce"),
             credential_generation=_required_int(
