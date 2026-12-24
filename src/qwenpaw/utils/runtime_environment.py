@@ -3,6 +3,7 @@
 
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -83,6 +84,22 @@ def system_environment() -> dict[str, str]:
     return environment
 
 
+def _pip_upgrade_hint(command: list[str], version: str) -> str:
+    """Use the same interpreter and isolation mode as the version probe."""
+    python = command[0]
+    if sys.platform == "win32":
+        executable = "& '" + python.replace("'", "''") + "'"
+        shell = " in PowerShell"
+    else:
+        executable = shlex.quote(python)
+        shell = ""
+    isolated = " -I" if "-I" in command[1:] else ""
+    return (
+        f"Update QwenPaw Desktop or run this command{shell}.\n"
+        f'{executable}{isolated} -m pip install --upgrade "pip>={version}"'
+    )
+
+
 def _require_installer_version(
     command: list[str],
     name: str,
@@ -110,10 +127,7 @@ def _require_installer_version(
     if not match or tuple(map(int, match[1].split("."))) < minimum:
         version = ".".join(map(str, minimum))
         if name == "pip":
-            hint = (
-                f'Run "{command[0]}" -m pip install --upgrade '
-                f'"pip>={version}", or update QwenPaw Desktop.'
-            )
+            hint = _pip_upgrade_hint(command, version)
         else:
             hint = f"Upgrade {name} or update QwenPaw Desktop."
         raise RuntimeError(

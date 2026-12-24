@@ -475,11 +475,18 @@ cd ..
 # Sao chép đầu ra build console vào thư mục gói
 mkdir -p src/qwenpaw/console
 cp -R console/dist/. src/qwenpaw/console/
+```
 
-# Nâng cấp pip (bắt buộc để cài đặt phụ thuộc cho plugin)
+Trong môi trường ảo mới tạo bằng `uv venv`, hãy dùng uv để cài đặt cùng lúc QwenPaw và phiên bản pip cần thiết để cài các phụ thuộc của plugin.
+
+```bash
+uv pip install "pip>=26.2.2" -e .
+```
+
+Nếu môi trường Python đã có pip, bạn có thể dùng các lệnh sau thay thế.
+
+```bash
 python -m pip install --upgrade "pip>=26.2.2"
-
-# Cài đặt gói Python
 python -m pip install -e .
 ```
 

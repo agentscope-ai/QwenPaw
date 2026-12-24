@@ -476,11 +476,18 @@ cd ..
 # コンソールのビルド出力をパッケージディレクトリにコピー
 mkdir -p src/qwenpaw/console
 cp -R console/dist/. src/qwenpaw/console/
+```
 
-# プラグインの依存関係のインストールに必要な pip をアップグレード
+`uv venv` で作成したばかりの仮想環境では、uv を使って QwenPaw とプラグインの依存関係のインストールに必要な pip をまとめてインストールします。
+
+```bash
+uv pip install "pip>=26.2.2" -e .
+```
+
+Python 環境にすでに pip がある場合は、代わりに次のコマンドを実行できます。
+
+```bash
 python -m pip install --upgrade "pip>=26.2.2"
-
-# Python パッケージのインストール
 python -m pip install -e .
 ```
 
