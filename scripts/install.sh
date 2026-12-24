@@ -30,20 +30,32 @@ QWENPAW_BIN="$QWENPAW_HOME/bin"
 PYTHON_VERSION="3.12"
 QWENPAW_REPO="https://github.com/agentscope-ai/QwenPaw.git"
 
-# Prefer official PyPI when a short HEAD probe succeeds. Aliyun is fallback only.
+# GET a single project page, not the entire Simple index. Each source gets
+# at most 8 seconds (up to 2 probes); override retries inherited from .curlrc.
+probe_pypi_index() {
+    curl -fsL --retry 0 --connect-timeout 3 --max-time 8 \
+        --output /dev/null "${1}pip/" 2>/dev/null
+}
+
 choose_pypi_mirror() {
-    # --connect-timeout does not bound the transfer. HEAD plus --max-time keeps
-    # a stalled index from hanging the installer or downloading the whole list.
     local official="https://pypi.org/simple/"
     local aliyun="https://mirrors.aliyun.com/pypi/simple/"
     info "Checking official PyPI connectivity..." >&2
-    if curl -fsSI --connect-timeout 3 --max-time 8 "$official" > /dev/null 2>&1; then
+    if probe_pypi_index "$official"; then
         info "Using official PyPI source ($official)" >&2
         echo "$official"
-    else
-        warn "Official PyPI check failed or timed out; falling back to Aliyun mirror ($aliyun)" >&2
-        echo "$aliyun"
+        return 0
     fi
+
+    warn "Official PyPI check failed or timed out; checking Aliyun mirror ($aliyun)" >&2
+    if probe_pypi_index "$aliyun"; then
+        info "Using Aliyun mirror ($aliyun)" >&2
+        echo "$aliyun"
+        return 0
+    fi
+
+    error "Neither PyPI nor the Aliyun mirror is reachable; check your network and retry. No environment was changed."
+    return 1
 }
 
 # New: Automatically clear old virtual environments and skip interactive prompts

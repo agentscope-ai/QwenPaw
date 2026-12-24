@@ -1,19 +1,23 @@
 # -*- coding: utf-8 -*-
-"""PyPI mirror selection in scripts/install.sh must not hang silently."""
+"""Exercise the installer's index checks without contacting PyPI or running uv."""
 
 from __future__ import annotations
 
 import os
 import shutil
 import subprocess
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Thread
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-INSTALL_SH = REPO_ROOT / "scripts" / "install.sh"
+INSTALL_SH = Path(__file__).resolve().parents[3] / "scripts" / "install.sh"
 OFFICIAL_PYPI = "https://pypi.org/simple/"
 ALIYUN_PYPI = "https://mirrors.aliyun.com/pypi/simple/"
+OFFICIAL_GET = ("GET", "/official/simple/pip/")
+MIRROR_GET = ("GET", "/mirror/simple/pip/")
+STOP_AT_VENV = 42
 
 pytestmark = pytest.mark.skipif(
     os.name == "nt" or shutil.which("bash") is None,
@@ -26,144 +30,198 @@ def _write_executable(path: Path, content: str) -> None:
     path.chmod(0o755)
 
 
-def _extract_bash_function(source: str, name: str) -> str:
-    """Return one bash function, skipping ${...} while matching braces."""
-    marker = f"{name}()"
-    start = source.index(marker)
-    opening = source.index("{", start)
-    depth = 0
-    index = opening
-    while index < len(source):
-        if source.startswith("${", index):
-            index = source.index("}", index + 2) + 1
-            continue
-        char = source[index]
-        if char == "{":
-            depth += 1
-        elif char == "}":
-            depth -= 1
-            if depth == 0:
-                return source[start : index + 1]
-        index += 1
-    raise AssertionError(f"unclosed bash function: {name}")
+def _calls(tmp_path: Path, name: str) -> list[str]:
+    log = tmp_path / f"{name}.log"
+    return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
 
-def _curl_stub() -> str:
-    return """#!/usr/bin/env bash
-printf '%s\n' "$*" >> "$CURL_LOG"
-exit "$CURL_EXIT"
-"""
-
-
-def _run_chooser(
+def _run_installer(
     tmp_path: Path,
     *,
-    curl_exit: int,
+    official: int = 200,
+    mirror: int = 503,
+    timeout_official: bool = False,
     trace: bool = False,
-) -> subprocess.CompletedProcess[str]:
-    source = INSTALL_SH.read_text(encoding="utf-8")
-    lines = [
-        "BOLD='' GREEN='' YELLOW='' RED='' RESET=''",
-        "set -euo pipefail",
-        _extract_bash_function(source, "info"),
-        _extract_bash_function(source, "warn"),
-        _extract_bash_function(source, "choose_pypi_mirror"),
+) -> tuple[subprocess.CompletedProcess[str], list[tuple[str, str]]]:
+    real_curl = shutil.which("curl") or ""
+    if not real_curl:
+        pytest.skip("requires curl to exercise HTTP and .curlrc behavior")
+    requests: list[tuple[str, str]] = []
+
+    class Index(BaseHTTPRequestHandler):
+        def reply(self, status: int) -> None:
+            requests.append((self.command, self.path))
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_HEAD(self) -> None:
+            self.reply(405)  # A proxy that only permits GET.
+
+        def do_GET(self) -> None:
+            statuses = {OFFICIAL_GET[1]: official, MIRROR_GET[1]: mirror}
+            self.reply(statuses.get(self.path, 404))
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    # Keep curl's method, options and config handling; redirect only its URL.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_executable(
+        bin_dir / "curl",
+        r"""#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$*" >> "$HOME/curl.log"
+args=()
+mapped=0
+for arg in "$@"; do
+    case "$arg" in
+        https://pypi.org/*)
+            [[ "$TIMEOUT_OFFICIAL" != 1 ]] || exit 28
+            arg="$LOCAL_URL/official/${arg#https://pypi.org/}"; mapped=1 ;;
+        https://mirrors.aliyun.com/pypi/*)
+            arg="$LOCAL_URL/mirror/${arg#https://mirrors.aliyun.com/pypi/}"; mapped=1 ;;
+        *://*) exit 99 ;;
+    esac
+    args+=("$arg")
+done
+[[ "$mapped" == 1 ]] || exit 99
+exec "$REAL_CURL" "${args[@]}"
+""",
+    )
+    _write_executable(
+        bin_dir / "uv",
+        r"""#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$HOME/uv.log"
+case "$1" in
+    --version) echo 'uv 0.13.4' ;;
+    venv) exit 42 ;;  # Stop at the boundary; never run a real installer.
+    *) exit 99 ;;
+esac
+""",
+    )
+    with HTTPServer(("127.0.0.1", 0), Index) as server:
+        thread = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        try:
+            result = subprocess.run(
+                ["bash", *(["-x"] if trace else []), str(INSTALL_SH)],
+                env={
+                    "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                    "HOME": str(tmp_path),
+                    "QWENPAW_HOME": str(tmp_path / ".qwenpaw"),
+                    "REAL_CURL": real_curl,
+                    "LOCAL_URL": f"http://127.0.0.1:{server.server_port}",
+                    "TIMEOUT_OFFICIAL": "1" if timeout_official else "0",
+                },
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=6,
+                check=False,
+            )
+        finally:
+            server.shutdown()
+            thread.join()
+    return result, requests
+
+
+def _assert_seed_index(tmp_path: Path, source: str) -> None:
+    calls = [
+        s.split() for s in _calls(tmp_path, "uv") if s.startswith("venv ")
     ]
-    if trace:
-        lines.append("set -x")
-    lines.append("choose_pypi_mirror")
-    driver = "\n".join(lines)
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    _write_executable(bin_dir / "curl", _curl_stub())
-    env = os.environ.copy()
-    env.pop("PYPI_MIRROR", None)
-    env.update(
-        {
-            "PATH": f"{bin_dir}{os.pathsep}{env['PATH']}",
-            "CURL_LOG": str(tmp_path / "curl.log"),
-            "CURL_EXIT": str(curl_exit),
-        },
+    assert len(calls) == 1
+    assert "--seed" in calls[0]
+    assert calls[0][calls[0].index("--index-url") + 1] == source
+
+
+def test_official_get_works_when_head_is_rejected(tmp_path: Path) -> None:
+    result, requests = _run_installer(tmp_path)
+    assert requests == [OFFICIAL_GET]
+    assert result.returncode == STOP_AT_VENV, result.stdout
+    _assert_seed_index(tmp_path, OFFICIAL_PYPI)
+
+
+@pytest.mark.parametrize(
+    "timeout_official",
+    [False, True],
+    ids=["503", "timeout"],
+)
+def test_unavailable_official_requires_working_mirror(
+    tmp_path: Path,
+    timeout_official: bool,
+) -> None:
+    result, requests = _run_installer(
+        tmp_path,
+        official=503,
+        mirror=200,
+        timeout_official=timeout_official,
     )
-    return subprocess.run(
-        ["bash", "-c", driver],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=5,
-        check=False,
+    assert requests == (
+        [MIRROR_GET] if timeout_official else [OFFICIAL_GET, MIRROR_GET]
     )
+    assert result.returncode == STOP_AT_VENV, result.stdout
+    _assert_seed_index(tmp_path, ALIYUN_PYPI)
 
 
-def _curl_command(tmp_path: Path) -> str:
-    return (tmp_path / "curl.log").read_text(encoding="utf-8").strip()
+def test_both_unavailable_preserves_existing_environment(
+    tmp_path: Path,
+) -> None:
+    sentinel = tmp_path / ".qwenpaw" / "venv" / "keep"
+    sentinel.parent.mkdir(parents=True)
+    sentinel.write_text("previous environment", encoding="utf-8")
+    result, requests = _run_installer(tmp_path, official=503, mirror=503)
+    assert result.returncode == 1, result.stdout
+    assert "No environment was changed" in result.stdout
+    assert requests == [OFFICIAL_GET, MIRROR_GET]
+    assert not _calls(tmp_path, "uv")
+    assert sentinel.read_text(encoding="utf-8") == "previous environment"
 
 
-def _uses_head(command: str) -> bool:
-    tokens = command.split()
-    if "--head" in tokens or "-I" in tokens:
-        return True
-    return any(
-        token.startswith("-") and not token.startswith("--") and "I" in token
-        for token in tokens
+def test_curlrc_cannot_extend_the_per_index_timeout(tmp_path: Path) -> None:
+    (tmp_path / ".curlrc").write_text("retry = 1\n", encoding="utf-8")
+    _, requests = _run_installer(tmp_path, official=503, mirror=503)
+    assert requests == [
+        OFFICIAL_GET,
+        MIRROR_GET,
+    ]  # No second try on either 503.
+    calls = _calls(tmp_path, "curl")
+    assert len(calls) == 2
+    for call in calls:
+        args = call.split()
+        for option, value in (
+            ("--max-time", "8"),
+            ("--connect-timeout", "3"),
+            ("--retry", "0"),
+        ):
+            assert args[args.index(option) + 1] == value
+
+
+def test_startup_and_connectivity_message_precede_first_probe(
+    tmp_path: Path,
+) -> None:
+    result, _ = _run_installer(tmp_path, trace=True)
+    assert result.returncode == STOP_AT_VENV, result.stdout
+    output = result.stdout
+    assert output.index("Installing QwenPaw into") < output.index(
+        "Checking official PyPI",
     )
+    assert output.index("Checking official PyPI") < output.index("+ curl ")
 
 
-def test_curl_probe_uses_head_and_max_time(tmp_path: Path) -> None:
-    result = _run_chooser(tmp_path, curl_exit=0)
-    assert result.returncode == 0, result.stderr
-    tokens = _curl_command(tmp_path).split()
-    assert "--connect-timeout" in tokens
-    assert "--max-time" in tokens
-    assert tokens[tokens.index("--connect-timeout") + 1] == "3"
-    assert tokens[tokens.index("--max-time") + 1] == "8"
-    assert _uses_head(" ".join(tokens))
-    assert OFFICIAL_PYPI in tokens
-
-
-def test_connectivity_message_prints_before_probe(tmp_path: Path) -> None:
-    result = _run_chooser(tmp_path, curl_exit=0, trace=True)
-    assert result.returncode == 0, result.stderr
-    curl_at = result.stderr.index("+ curl ")
-    assert "Checking" in result.stderr[:curl_at]
-
-
-def test_reachable_official_pypi_is_selected(tmp_path: Path) -> None:
-    result = _run_chooser(tmp_path, curl_exit=0)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == OFFICIAL_PYPI
-    assert "Using official PyPI" in result.stderr
-    assert OFFICIAL_PYPI in result.stderr
-
-
-def test_probe_timeout_falls_back_to_aliyun(tmp_path: Path) -> None:
-    result = _run_chooser(tmp_path, curl_exit=28)
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == ALIYUN_PYPI
-    lowered = result.stderr.lower()
-    assert ALIYUN_PYPI in result.stderr
-    assert "timed out" in lowered or "timeout" in lowered
-    assert "falling back" in lowered or "fallback" in lowered
-
-
-def test_help_does_not_contact_pypi(tmp_path: Path) -> None:
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    _write_executable(bin_dir / "curl", _curl_stub())
-    log_path = tmp_path / "curl.log"
-    env = os.environ.copy()
-    env.pop("PYPI_MIRROR", None)
-    env.update(
-        {
-            "PATH": f"{bin_dir}{os.pathsep}{env['PATH']}",
-            "CURL_LOG": str(log_path),
-            "CURL_EXIT": "28",
-            "HOME": str(tmp_path / "home"),
-        },
-    )
+def test_help_does_not_probe_or_run_uv(tmp_path: Path) -> None:
+    for name in ("curl", "uv"):
+        _write_executable(
+            tmp_path / name,
+            f'#!/bin/sh\necho called >> "$HOME/{name}.log"\nexit 99\n',
+        )
     result = subprocess.run(
         ["bash", str(INSTALL_SH), "--help"],
-        env=env,
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+        },
         capture_output=True,
         text=True,
         timeout=5,
@@ -171,12 +229,5 @@ def test_help_does_not_contact_pypi(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stderr
     assert "Usage:" in result.stdout
-    assert not log_path.exists()
-
-
-def test_probe_is_after_help_and_startup_message() -> None:
-    source = INSTALL_SH.read_text(encoding="utf-8")
-    call = source.index("$(choose_pypi_mirror)")
-    assert source.count("$(choose_pypi_mirror)") == 1
-    assert source.index("-h|--help)") < call
-    assert source.index("Installing QwenPaw into") < call
+    assert not _calls(tmp_path, "curl")
+    assert not _calls(tmp_path, "uv")
