@@ -54,13 +54,13 @@ class RuntimeProvisioner(ABC):
             runtime_host="127.0.0.1",
         )
 
-    def managed_endpoint_allowed(self, host: str) -> bool:
-        """Return whether Hub may connect to this managed runtime host.
+    def managed_endpoint_allowed(self, record: RuntimeRecord) -> bool:
+        """Validate the managed runtime endpoint before forwarding requests.
 
-        The default boundary is loopback. Container backends may also
-        allow the single address they use to reach a published port.
+        The default boundary is loopback. Container backends may validate
+        an exact deployment-specific route against the runtime's identity.
         """
-        return is_loopback_host(host.strip().strip("[]"))
+        return is_loopback_host(record.host.strip().strip("[]"))
 
     @staticmethod
     def verify_model_connection(

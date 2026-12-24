@@ -264,8 +264,12 @@ def test_managed_runtime_rejects_non_loopback_host(tmp_path: Path) -> None:
 class _ContainerEndpointProvisioner(_FakeProvisioner):
     """Allow the one non-loopback host a containerized Hub can reach."""
 
-    def managed_endpoint_allowed(self, host: str) -> bool:
-        return host in {"127.0.0.1", "localhost", "host.docker.internal"}
+    def managed_endpoint_allowed(self, record: RuntimeRecord) -> bool:
+        return record.host in {
+            "127.0.0.1",
+            "localhost",
+            "host.docker.internal",
+        }
 
 
 def test_start_accepts_container_runtime_endpoint(tmp_path: Path) -> None:
@@ -305,11 +309,11 @@ class _GatewayDockerProvisioner(_FakeProvisioner):
         super().__init__(name="docker")
         self.refresh_host = refresh_host
 
-    def managed_endpoint_allowed(self, host: str) -> bool:
-        return host.strip().strip("[]") in {
+    def managed_endpoint_allowed(self, record: RuntimeRecord) -> bool:
+        return record.host.strip().strip("[]") in {
             "127.0.0.1",
             "localhost",
-            "172.19.0.1",
+            "host.docker.internal",
         }
 
     def start(
@@ -347,8 +351,10 @@ def test_docker_lifecycle_refreshes_stale_dial_host(
     tmp_path: Path,
     operation: str,
 ) -> None:
-    """A previous bridge gateway must not wedge Docker start."""
-    provisioner = _GatewayDockerProvisioner(refresh_host="172.19.0.1")
+    """An obsolete saved endpoint must not wedge Docker start."""
+    provisioner = _GatewayDockerProvisioner(
+        refresh_host="host.docker.internal",
+    )
     service = _docker_gateway_service(tmp_path, provisioner)
     created = service.create(_spec("runtime-a"))
     service.registry.save(
@@ -358,10 +364,10 @@ def test_docker_lifecycle_refreshes_stale_dial_host(
     started = getattr(service, operation)(created.runtime_id)
 
     assert started.state is RuntimeState.RUNNING
-    assert started.host == "172.19.0.1"
+    assert started.host == "host.docker.internal"
     assert started.port == 8088
     assert provisioner.start_calls == 1
-    assert service.get(created.runtime_id).host == "172.19.0.1"
+    assert service.get(created.runtime_id).host == "host.docker.internal"
 
 
 def test_docker_start_stops_when_refresh_keeps_disallowed_host(

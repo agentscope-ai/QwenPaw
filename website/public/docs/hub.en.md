@@ -8,7 +8,7 @@ If you only use QwenPaw on your own computer, keep using the desktop App. Deploy
 
 > Hub 2.2.0 is an early release intended only for internal teams whose members trust one another. Even with HTTPS and remote access configured, do not operate the current version as a public multi-tenant service for unknown users.
 
-![Hub sign-in page and Terms dialog](https://img.alicdn.com/imgextra/i2/O1CN01hhIGAbMm89B6lBsc_!!6000000006867-2-tps-3330-1772.png)
+![Hub sign-in page and Terms dialog](https://img.alicdn.com/imgextra/i1/O1CN01ekXDHk6VliD3FPfU_!!6000000004647-2-tps-1600-1000.png)
 
 ## When to use Hub
 
@@ -107,7 +107,7 @@ Changing the backend, image, or limits does not interrupt a running runtime. Res
 
 The current Docker limits are one administrator-defined policy applied to all containers. Hub does not yet support different quotas per user, resource-usage accounting, multi-node capacity scheduling, or autoscaling. Local also does not provide the same resource controls as containers.
 
-![Local/Docker backend selector in System Settings](https://img.alicdn.com/imgextra/i3/O1CN01IJbgQoGjpaL6lBso_!!6000000000707-2-tps-3330-1784.png)
+![Local/Docker backend selector in System Settings](https://img.alicdn.com/imgextra/i1/O1CN01EVgTK8l0AZJ3FPfU_!!6000000006132-2-tps-1600-1000.png)
 
 ## Give a trusted team remote access
 
@@ -176,9 +176,13 @@ Administrators can see each user's runtime and perform these actions:
 | Docker rebuild | Recreates the container with the current image policy    |
 | Delete         | Removes the runtime record but preserves data on disk    |
 
-Users can restart a failed or normally stopped runtime from their personal page. After an administrator disables startup, only an administrator can restore it.
+Select your account in the lower-left corner of the Console, then open **Account → Personal runtime → Restart runtime**.
 
-![Personal runtime status and restart action](https://img.alicdn.com/imgextra/i2/O1CN01q71ewupZntB6lRUM_!!6000000000685-2-tps-3332-1770.png)
+![Restart runtime in the Personal runtime section of a Hub member’s Account dialog](https://img.alicdn.com/imgextra/i2/O1CN01toRFWdvzfvK3FPfU_!!6000000002454-2-tps-1600-1000.png)
+
+If the runtime has failed or was stopped normally and the Console cannot open, the startup status page also offers a restart. If an administrator disabled startup, there is no retry button; contact the administrator.
+
+![Startup status page showing Restart runtime after an administrator stopped the process](https://img.alicdn.com/imgextra/i4/O1CN01SEY0x4Q0fNF3FPfU_!!6000000006044-2-tps-1600-1000.png)
 
 ## Where Hub stores data
 
@@ -234,7 +238,7 @@ Enter the complete `Repository:Tag` shown by `docker image ls` and set the pull 
 
 ### Sign-in succeeds, but the personal QwenPaw does not open
 
-Open **Runtimes** and inspect the user's state and latest error. Confirm that the selected Local or Docker backend is available, then try restarting the runtime.
+As an administrator, open **Runtimes** in the admin panel and inspect the user's state and latest error. Confirm that the selected Local or Docker backend is available, then try restarting the runtime.
 
 ### The page opens, but chat does not keep streaming
 
@@ -264,7 +268,7 @@ API keys can only be written or replaced; even administrator APIs never return t
 
 Hub supplies organization models without a separate managed-model toggle. Catalog and grant changes take effect on the next access without restarting runtimes. Each runtime receives a dedicated model endpoint and a runtime-specific credential. The endpoint exposes only the catalog and inference, not the management UI or administrator APIs. These model routes are not exposed on the control-plane port, and ordinary Hub login tokens cannot authenticate to the model endpoint.
 
-The model listener never binds to all interfaces. Local runtimes use `127.0.0.1`. Docker Desktop and macOS/Windows container VMs use `host.docker.internal` to reach the host's loopback listener. Native Linux Docker Engine adds a listener on the default Docker bridge's detected private IPv4 gateway, and containers use that exact address. Hub prepares the interfaces required by available runtime backends at startup and persists one shared port. If discovery or binding fails, Hub reports an error instead of falling back to `0.0.0.0`. Runtime startup verifies authenticated connectivity from inside the runtime. After changing Docker networking, restart Hub; configure host networking to allow the container-to-bridge connection without exposing the port externally. Colima deployments must ensure that container DNS resolves `host.docker.internal` through Colima's internal resolver. When the Hub process itself runs in a container, Docker Desktop and macOS/Windows engines keep the runtime published on `127.0.0.1` and reach it through `host.docker.internal`. On any other engine, a container that shares the engine network namespace also uses `127.0.0.1`. A container on its own bridge publishes `8088/tcp` only on that container's private IPv4 default gateway and dials that same address for readiness and the personal-runtime proxy. That address is not the runtime network's bridge gateway, which cannot open a port published only on loopback. A Hub running directly on the host still publishes and dials `127.0.0.1`. Those runtime HTTP calls do not follow `HTTP_PROXY`.
+The model listener never binds to all interfaces. Local runtimes use `127.0.0.1`. Docker Desktop and macOS/Windows container VMs use `host.docker.internal` to reach the host's loopback listener. Native Linux Docker Engine adds a listener on the default Docker bridge's detected private IPv4 gateway, and containers use that exact address. Hub prepares the interfaces required by available runtime backends at startup and persists one shared port. If discovery or binding fails, Hub reports an error instead of falling back to `0.0.0.0`. Runtime startup verifies authenticated connectivity from inside the runtime. After changing Docker networking, restart Hub; configure host networking to allow the container-to-bridge connection without exposing the port externally. Colima deployments must ensure that container DNS resolves `host.docker.internal` through Colima's internal resolver. When Hub itself runs in a Docker Desktop container with a local Docker Unix socket, the runtime API is still published only at host `127.0.0.1`. Hub uses the exact `host.docker.internal` alias only for its own authenticated runtime; it checks the runtime's actual container identity and loopback port binding. Anonymous and invalid-token requests must be rejected before the correct token can establish readiness. HTTP and WebSocket runtime requests do not follow proxy environment variables or redirects. On native Docker, a containerized Hub must have a verified host network mode (otherwise Docker runtime preflight fails rather than publishing on a bridge gateway); running Hub directly on the engine host retains the existing loopback route. Restart existing runtimes when moving Hub between the host and a container, so old endpoints are not reused. The runtime-to-Hub model listener must also be reachable for images supporting the Hub model-status check. This route fix does not change model listener bindings or expose their port: `host.docker.internal` represents the Docker host, not the Hub container's own loopback. If the reverse route is unavailable, use a supported host deployment rather than widening bindings or bypassing the model check.
 
 An existing runtime without a model credential can continue using personal providers and ordinary runtime APIs. Restart it through Hub to provision organization-model access. Upgrade runtime programs or container images through the normal deployment process; Hub does not retrofit credentials into a running process.
 

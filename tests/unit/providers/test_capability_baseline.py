@@ -14,6 +14,7 @@ from qwenpaw.providers.capability_baseline import (
     ExpectedCapabilityRegistry,
     compare_probe_result,
 )
+from qwenpaw.providers.provider_manager import ProviderManager
 
 # ---------------------------------------------------------------------------
 # ExpectedCapabilityRegistry
@@ -89,6 +90,85 @@ def test_registry_get_all_for_provider_filters() -> None:
 # ---------------------------------------------------------------------------
 # compare_probe_result
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    f"provider_id",
+    [f"aliyun-tokenplan", f"aliyun-tokenplan-intl"],
+)
+def test_token_plan_kimi_media_matches_catalog(provider_id, tmp_path):
+    """Use the exact Team model, not a provider-wide fallback."""
+    registry = ExpectedCapabilityRegistry(
+        ota_path=tmp_path / f"ota.json",
+        local_path=tmp_path / f"local.json",
+    )
+    model_id = f"kimi-k3.1-pro"
+    expected = registry.get_expected(provider_id, model_id)
+    assert expected is not None
+    provider = ProviderManager().get_provider(provider_id)
+    model = provider.resolve_model_info(model_id)
+    assert model.supports_image is True
+    assert model.supports_video is False
+    assert expected.expected_image is True
+    assert expected.expected_video is False
+    origin = model.capability_provenance[f"supports_video"]
+    assert expected.doc_url == origin[f"reference"]
+    assert not compare_probe_result(
+        expected,
+        actual_image=model.supports_image,
+        actual_video=model.supports_video,
+    )
+
+
+@pytest.mark.parametrize(f"provider_id", [f"zhipu-cn", f"zhipu-intl"])
+def test_zhipu_coding_plan_baseline_only_lists_supported_models(
+    provider_id,
+    tmp_path,
+):
+    """Keep chat API capabilities separate from the subscription."""
+    registry = ExpectedCapabilityRegistry(
+        ota_path=tmp_path / f"ota.json",
+        local_path=tmp_path / f"local.json",
+    )
+    expected = registry.get_all_for_provider(f"{provider_id}-codingplan")
+    assert {cap.model_id for cap in expected} == {
+        f"glm-5.4",
+        f"glm-5.3",
+        f"glm-5.3-flash",
+    }
+    direct = registry.get_expected(provider_id, f"glm-5v-turbo")
+    assert direct is not None
+    assert direct.expected_image is True
+    assert direct.expected_video is True
+
+
+def test_packaged_media_references(tmp_path):
+    """Media baselines cite model specifications for each channel."""
+    registry = ExpectedCapabilityRegistry(
+        ota_path=tmp_path / f"ota.json",
+        local_path=tmp_path / f"local.json",
+    )
+    references = {
+        (f"kimi-codingplan", f"k3.1-pro"): (
+            f"https://www.kimi.com/code/docs/en/kimi-code/models.html"
+        ),
+        (f"minimax", f"MiniMax-M3"): (
+            f"https://platform.minimax.io/docs/guides/text-models-matrix"
+        ),
+        (f"deepseek", f"deepseek-flash"): (
+            f"https://api-docs.deepseek.com/quick_start/pricing/"
+        ),
+        (f"gemini", f"gemma-4-31b-it"): (
+            f"https://gemma.ai/models/gemma-4/model-card/"
+        ),
+        (f"gemini", f"gemma-4-26b-a4b-it"): (
+            f"https://gemma.ai/models/gemma-4/model-card/"
+        ),
+    }
+    for (provider_id, model_id), url in references.items():
+        expected = registry.get_expected(provider_id, model_id)
+        assert expected is not None
+        assert expected.doc_url == url
 
 
 def test_compare_no_discrepancy() -> None:
@@ -341,3 +421,90 @@ def test_registry_reload_replaces_snapshot_atomically(tmp_path: Path) -> None:
     capability = registry.get_expected("provider", "model")
     assert capability is not None
     assert capability.expected_image is True
+
+
+# ---------------------------------------------------------------------------
+# Provider image-size limits
+# ---------------------------------------------------------------------------
+
+
+def test_max_image_side_reads_exact_and_provider_default() -> None:
+    reg = ExpectedCapabilityRegistry()
+    assert reg.get_max_image_side("anthropic", "claude-opus-4-8") == 2576
+    assert reg.get_max_image_side("anthropic", "claude-3-5-sonnet") == 1568
+    assert reg.get_max_image_side("anthropic") == 1568
+    assert reg.get_max_image_side("openai", "gpt-5") == 2048
+    assert reg.get_max_image_side("gemini", "gemini-3-pro") == 3072
+
+
+def test_max_image_side_matches_dated_snapshot_names() -> None:
+    reg = ExpectedCapabilityRegistry()
+    assert (
+        reg.get_max_image_side(
+            "anthropic",
+            "claude-opus-4-7-20251101",
+        )
+        == 2576
+    )
+    # A longer family name is a different model, not a snapshot suffix.
+    assert reg.get_max_image_side("anthropic", "claude-opus-4-70") == 1568
+
+
+def test_max_image_side_unknown_provider_is_none() -> None:
+    reg = ExpectedCapabilityRegistry()
+    assert reg.get_max_image_side("no_such_provider", "model") is None
+    assert reg.get_max_image_side("") is None
+
+
+def test_reload_default_registry_replaces_request_time_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refreshed catalog must be visible to formatter construction.
+
+    ``model_factory`` reads the module-level registry, while the manager
+    reloads its own instance. Reloading only the latter left new formatters
+    on the previous ``max_image_side``.
+    """
+    created = []
+
+    class FakeRegistry:
+        def __init__(self) -> None:
+            created.append(self)
+
+        def get_max_image_side(
+            self,
+            provider_id: str,
+            model_id: str | None = None,
+        ) -> int:
+            _ = provider_id, model_id
+            return 1024 if len(created) == 1 else 2048
+
+    monkeypatch.setattr(
+        capability_baseline,
+        "ExpectedCapabilityRegistry",
+        FakeRegistry,
+    )
+    monkeypatch.setattr(capability_baseline, "_default_registry", None)
+
+    assert capability_baseline.get_provider_max_image_side("openai") == 1024
+    capability_baseline.reload_default_capability_registry()
+    assert capability_baseline.get_provider_max_image_side("openai") == 2048
+
+
+def test_capability_catalog_accepts_older_schema(tmp_path: Path) -> None:
+    packaged = tmp_path / "packaged.json"
+    ota = tmp_path / "ota.json"
+    local = tmp_path / "local.json"
+    _write_capability_catalog(
+        packaged,
+        [
+            {
+                "provider_id": "provider",
+                "model_id": "model",
+                "expected_image": True,
+                "expected_video": False,
+            },
+        ],
+    )
+    reg = ExpectedCapabilityRegistry(packaged, ota, local)
+    assert reg.get_expected("provider", "model") is not None

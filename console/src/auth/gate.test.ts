@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { authApi } from "../api/modules/auth";
+import { accessMode, hostedOrigin } from "../features/platform-access/mode";
 import { resolveAuthGate, resolveBackendMode } from "./gate";
 
 vi.mock("../api/modules/auth", () => ({
@@ -26,6 +27,27 @@ describe("authentication gate", () => {
 
     getStatus.mockResolvedValueOnce({ enabled: false, has_users: false });
     await expect(resolveBackendMode()).resolves.toBe("standard");
+  });
+
+  it("uses the runtime deployment even on a custom domain", async () => {
+    getStatus.mockResolvedValueOnce({
+      enabled: false,
+      has_users: false,
+      deployment_type: "cloud",
+      platform_origin: "https://accounts.example.org",
+    });
+    await resolveBackendMode();
+    expect(accessMode).toBe("hosted");
+    expect(hostedOrigin).toBe("https://accounts.example.org");
+
+    getStatus.mockResolvedValueOnce({
+      enabled: true,
+      has_users: true,
+      mode: "hub",
+    });
+    await resolveBackendMode();
+    expect(accessMode).toBe("local");
+    expect(hostedOrigin).toBeNull();
   });
 
   it("fails closed when backend mode cannot be detected", async () => {

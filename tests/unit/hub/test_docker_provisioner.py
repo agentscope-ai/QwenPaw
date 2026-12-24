@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Tests for the Docker Hub runtime backend."""
 
-import ipaddress
 import socket
 import threading
 import time
@@ -20,11 +19,20 @@ import pytest
 from qwenpaw.hub.docker_images import DockerImagePullStore
 from qwenpaw.hub import docker_provisioner as docker_module
 from qwenpaw.hub.docker_provisioner import DockerRuntimeProvisioner
-from qwenpaw.hub.models import RuntimeState
+from qwenpaw.hub.models import RuntimeRecord, RuntimeState
 from qwenpaw.hub.provisioner import RuntimeProvisioner
 from tests.unit.hub.factories import runtime_record
 
 _record = partial(runtime_record, provisioner="docker", port=0)
+
+
+@pytest.fixture(autouse=True)
+def _host_by_default(monkeypatch):
+    monkeypatch.setattr(
+        docker_module,
+        "is_running_in_container",
+        lambda: False,
+    )
 
 
 class _FakeImage:
@@ -73,6 +81,20 @@ class _FakeContainers:
     def __init__(self) -> None:
         self.run_kwargs: dict[str, object] = {}
         self.container = _FakeContainer()
+        self.hub_container = SimpleNamespace(
+            id="abcdef123456" + "0" * 52,
+            attrs={
+                "Config": {"Hostname": "abcdef123456"},
+                "HostConfig": {"NetworkMode": "bridge"},
+            },
+        )
+
+    def get(self, container_id: str):
+        if container_id == self.container.id:
+            return self.container
+        if container_id == "abcdef123456":
+            return self.hub_container
+        raise docker_module._DockerNotFound("not found")
 
     def run(self, image: str, **kwargs: object) -> _FakeContainer:
         self.run_kwargs = {"image": image, **kwargs}
@@ -85,6 +107,7 @@ class _FakeContainers:
         current = self.container.attrs
         self.container.attrs = {
             **current,
+            "Config": {"Labels": kwargs.get("labels")},
             "NetworkSettings": {
                 "Ports": {
                     "8088/tcp": [
@@ -113,7 +136,7 @@ class _FakeClient:
     def __init__(self) -> None:
         self.containers = _FakeContainers()
         self.images = _FakeImages()
-        self.api = SimpleNamespace()
+        self.api = SimpleNamespace(base_url="http+docker://localhost")
         network = SimpleNamespace(
             id="isolated-network",
             attrs={
@@ -269,43 +292,18 @@ def _record_readiness_urls(
                 None,
             )
         seen.append(request.full_url)
+        if request.get_header("X-qwenpaw-runtime-token") != "runtime-token":
+            raise urllib.error.HTTPError(
+                request.full_url,
+                401,
+                "Unauthorized",
+                Message(),
+                None,
+            )
         return _Response()
 
     monkeypatch.setattr(docker_module, "_open_readiness", urlopen)
     return seen
-
-
-def _route_table(gateway: str | None) -> str:
-    """Build a /proc/net/route table with one optional default gateway."""
-    header = (
-        "Iface Destination Gateway Flags RefCnt Use Metric "
-        "Mask MTU Window IRTT\n"
-    )
-    if gateway is None:
-        return header
-    packed = ipaddress.IPv4Address(gateway).packed[::-1].hex()
-    return header + (f"eth0 00000000 {packed} 0003 0 0 0 00000000 0 0 0\n")
-
-
-def _install_container_net(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    *,
-    shares_netns: bool,
-    container_gateway: str | None,
-) -> None:
-    """Point route and netns reads at a fixture instead of this host."""
-    sys_net = tmp_path / "sys-class-net"
-    sys_net.mkdir()
-    interface = "docker0" if shares_netns else "eth0"
-    (sys_net / interface).mkdir()
-    route = tmp_path / "route"
-    route.write_text(
-        _route_table(container_gateway),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(docker_module, "_SYS_CLASS_NET", sys_net)
-    monkeypatch.setattr(docker_module, "_PROC_NET_ROUTE", route)
 
 
 def _start_for_endpoint(
@@ -317,8 +315,7 @@ def _start_for_endpoint(
     operating_system: str,
     gateway: str | None,
     shares_netns: bool = False,
-    container_gateway: str | None = None,
-) -> tuple[str, list[str], DockerRuntimeProvisioner]:
+) -> tuple[RuntimeRecord, list[str], DockerRuntimeProvisioner]:
     """Launch one runtime and return its stored host and probe URLs."""
     monkeypatch.setattr(
         docker_module,
@@ -331,21 +328,24 @@ def _start_for_endpoint(
         "sys",
         SimpleNamespace(platform=platform),
     )
-    _install_container_net(
-        tmp_path,
-        monkeypatch,
-        shares_netns=shares_netns,
-        container_gateway=container_gateway,
+    monkeypatch.setattr(
+        docker_module.socket,
+        "gethostname",
+        lambda: "abcdef123456",
     )
     seen = _record_readiness_urls(monkeypatch)
     client = _EndpointClient(operating_system, gateway)
+    if shares_netns:
+        client.containers.hub_container.attrs["HostConfig"][
+            "NetworkMode"
+        ] = "host"
     provisioner = DockerRuntimeProvisioner(tmp_path, client=client)
     _configure(provisioner)
     running = provisioner.start(
         _record(tmp_path),
         {"QWENPAW_RUNTIME_INTERNAL_TOKEN": "runtime-token"},
     )
-    return running.host, seen, provisioner
+    return running, seen, provisioner
 
 
 @pytest.mark.parametrize(
@@ -363,176 +363,142 @@ def test_host_deployment_probes_published_loopback(
     operating_system: str,
     gateway: str | None,
 ) -> None:
-    host, urls, provisioner = _start_for_endpoint(
+    running, urls, provisioner = _start_for_endpoint(
         tmp_path,
         monkeypatch,
         in_container=False,
         platform=platform,
         operating_system=operating_system,
         gateway=gateway,
-        container_gateway="172.18.0.1",
     )
 
-    assert host == "127.0.0.1"
-    assert urls == [
-        "http://127.0.0.1:32123/api/version",
-        "http://127.0.0.1:32123/api/version",
-    ]
-    # pylint: disable-next=protected-access
+    assert running.host == "127.0.0.1"
+    assert urls == ["http://127.0.0.1:32123/api/version"] * 2
     ports = provisioner._client.containers.run_kwargs["ports"]
     assert ports == {"8088/tcp": ("127.0.0.1", None)}
-    assert provisioner.managed_endpoint_allowed("127.0.0.1")
-    assert not provisioner.managed_endpoint_allowed(
-        "host.docker.internal",
-    )
-    assert not provisioner.managed_endpoint_allowed("192.0.2.10")
-    assert not provisioner.managed_endpoint_allowed("172.18.0.1")
+    assert provisioner.managed_endpoint_allowed(running)
+    for other in ("host.docker.internal", "192.0.2.10", "172.18.0.1"):
+        assert not provisioner.managed_endpoint_allowed(
+            replace(running, host=other),
+        )
     if gateway is not None:
-        assert not provisioner.managed_endpoint_allowed(gateway)
+        assert not provisioner.managed_endpoint_allowed(
+            replace(running, host=gateway),
+        )
 
 
 @pytest.mark.parametrize(
-    (
-        "platform",
-        "operating_system",
-        "model_gateway",
-        "shares_netns",
-        "container_gateway",
-        "dial_host",
-        "publish_host",
-    ),
+    ("operating_system", "shares_netns", "dial_host"),
     [
-        (
-            "linux",
-            "Docker Desktop",
-            "172.17.0.1",
-            False,
-            "172.18.0.1",
-            "host.docker.internal",
-            "127.0.0.1",
-        ),
-        (
-            "darwin",
-            "Docker Desktop",
-            None,
-            False,
-            None,
-            "host.docker.internal",
-            "127.0.0.1",
-        ),
-        (
-            "linux",
-            "Ubuntu",
-            "172.17.0.1",
-            True,
-            "192.168.1.1",
-            "127.0.0.1",
-            "127.0.0.1",
-        ),
-        (
-            "linux",
-            "Ubuntu",
-            "172.17.0.1",
-            False,
-            "172.18.0.1",
-            "172.18.0.1",
-            "172.18.0.1",
-        ),
-        (
-            "linux",
-            "Ubuntu",
-            "192.168.40.1",
-            False,
-            "10.1.2.1",
-            "10.1.2.1",
-            "10.1.2.1",
-        ),
+        ("Docker Desktop", False, "host.docker.internal"),
+        ("Ubuntu", True, "127.0.0.1"),
     ],
 )
 def test_container_deployment_probes_reachable_publish(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    platform: str,
-    operating_system: str,
-    model_gateway: str | None,
-    shares_netns: bool,
-    container_gateway: str | None,
-    dial_host: str,
-    publish_host: str,
-) -> None:
-    resolved, urls, provisioner = _start_for_endpoint(
+    tmp_path,
+    monkeypatch,
+    operating_system,
+    shares_netns,
+    dial_host,
+):
+    running, urls, provisioner = _start_for_endpoint(
         tmp_path,
         monkeypatch,
         in_container=True,
-        platform=platform,
+        platform="linux",
         operating_system=operating_system,
-        gateway=model_gateway,
+        gateway="172.17.0.1",
         shares_netns=shares_netns,
-        container_gateway=container_gateway,
     )
-
-    assert resolved == dial_host
-    assert urls == [
-        f"http://{dial_host}:32123/api/version",
-        f"http://{dial_host}:32123/api/version",
-    ]
-    # pylint: disable-next=protected-access
-    ports = provisioner._client.containers.run_kwargs["ports"]
-    assert ports == {"8088/tcp": (publish_host, None)}
-    assert provisioner.managed_endpoint_allowed(dial_host)
-    assert provisioner.managed_endpoint_allowed("127.0.0.1")
-    assert not provisioner.managed_endpoint_allowed("192.0.2.10")
-    assert not provisioner.managed_endpoint_allowed("10.0.0.8")
-    if dial_host != "host.docker.internal":
+    assert running.host == dial_host
+    assert urls == [f"http://{dial_host}:32123/api/version"] * (
+        3 if dial_host == "host.docker.internal" else 2
+    )
+    assert provisioner._client.containers.run_kwargs["ports"] == {
+        "8088/tcp": ("127.0.0.1", None),
+    }
+    assert provisioner.managed_endpoint_allowed(running)
+    for other in ("192.0.2.10", "10.0.0.8", "172.18.0.1"):
         assert not provisioner.managed_endpoint_allowed(
-            "host.docker.internal",
+            replace(running, host=other),
         )
-    if model_gateway and model_gateway != dial_host:
-        assert not provisioner.managed_endpoint_allowed(model_gateway)
-    if container_gateway and container_gateway != dial_host:
-        assert not provisioner.managed_endpoint_allowed(container_gateway)
+    if dial_host == "host.docker.internal":
+        assert not provisioner.managed_endpoint_allowed(
+            replace(running, host="127.0.0.1"),
+        )
+        assert not provisioner.managed_endpoint_allowed(
+            replace(running, port=32124),
+        )
+        assert not provisioner.managed_endpoint_allowed(
+            replace(running, owner_user_id="other"),
+        )
+        assert not provisioner.managed_endpoint_allowed(
+            replace(running, runtime_id="other"),
+        )
+        metadata = {
+            **running.metadata,
+            "docker": {
+                **running.metadata["docker"],
+                "boundary_mode": "loopback_only",
+            },
+        }
+        assert not provisioner.managed_endpoint_allowed(
+            replace(running, metadata=metadata),
+        )
+        container = provisioner._client.containers.container
+        provisioner._client.containers.list = lambda **_kwargs: [container]
+        stale_loopback = provisioner.status(replace(running, host="127.0.0.1"))
+        assert stale_loopback.state is RuntimeState.FAILED
+        assert stale_loopback.metadata == running.metadata
+        labels = container.attrs["Config"]["Labels"]
+        saved_owner = labels["io.qwenpaw.hub.owner-id"]
+        labels["io.qwenpaw.hub.owner-id"] = "other-owner"
+        assert not provisioner.managed_endpoint_allowed(running)
+        labels["io.qwenpaw.hub.owner-id"] = saved_owner
+        original = container.id
+        container.id = "replaced-container"
+        provisioner._client.containers.list = lambda **_kwargs: [container]
+        stale = provisioner.status(running)
+        assert stale.state is RuntimeState.FAILED
+        assert stale.metadata["docker"]["container_id"] == original
+        assert not provisioner.managed_endpoint_allowed(running)
+    else:
+        assert not provisioner.managed_endpoint_allowed(
+            replace(running, host="host.docker.internal"),
+        )
 
 
-@pytest.mark.parametrize(
-    "gateway",
-    [None, "8.8.8.8", "169.254.1.1"],
-)
 def test_bridge_container_does_not_publish_an_unreachable_port(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    gateway: str | None,
-) -> None:
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(docker_module, "is_running_in_container", lambda: True)
     monkeypatch.setattr(
-        docker_module,
-        "is_running_in_container",
-        lambda: True,
-        raising=False,
-    )
-    monkeypatch.setattr(
-        docker_module,
-        "sys",
-        SimpleNamespace(platform="linux"),
-    )
-    _install_container_net(
-        tmp_path,
-        monkeypatch,
-        shares_netns=False,
-        container_gateway=gateway,
+        docker_module.socket,
+        "gethostname",
+        lambda: "abcdef123456",
     )
     client = _EndpointClient("Ubuntu", "172.17.0.1")
     provisioner = DockerRuntimeProvisioner(tmp_path, client=client)
     _configure(provisioner)
-
-    with pytest.raises(
-        RuntimeError,
-        match="private IPv4 default gateway",
-    ):
+    availability = provisioner.preflight(tmp_path)
+    assert not availability.available
+    assert "separate native Docker network namespace" in availability.reason
+    with pytest.raises(RuntimeError, match="network namespace"):
         provisioner.start(
             _record(tmp_path),
             {"QWENPAW_RUNTIME_INTERNAL_TOKEN": "runtime-token"},
         )
-
     assert client.containers.run_kwargs == {}
+
+
+def test_desktop_remote_engine_is_not_local_alias(tmp_path, monkeypatch):
+    monkeypatch.setattr(docker_module, "is_running_in_container", lambda: True)
+    client = _EndpointClient("Docker Desktop", None)
+    client.api.base_url = "http://engine.example.test:2375"
+    provisioner = DockerRuntimeProvisioner(tmp_path, client=client)
+    assert not provisioner.preflight(tmp_path).available
+    assert not client.containers.run_kwargs
 
 
 def _configure(provisioner: DockerRuntimeProvisioner) -> None:
@@ -766,18 +732,15 @@ def test_readiness_accepts_loopback_only_legacy_image(
     assert result == "loopback_only"
 
 
-def test_readiness_rejects_anonymous_success_on_gateway_publish(
+def test_readiness_rejects_anonymous_success_on_non_loopback_dial(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An open API on a gateway publish must not become ready."""
+    """An open API on a non-loopback dial must not become ready."""
     provisioner = DockerRuntimeProvisioner(
         tmp_path,
         start_timeout=0.1,
         client=_FakeClient(),
-    )
-    provisioner._publish_host = (  # pylint: disable=protected-access
-        "172.18.0.1"
     )
     calls: list[str | urllib.request.Request] = []
 
@@ -811,18 +774,15 @@ def test_readiness_rejects_anonymous_success_on_gateway_publish(
     assert all(isinstance(call, str) for call in calls)
 
 
-def test_readiness_accepts_token_boundary_on_gateway_publish(
+def test_readiness_accepts_token_boundary_on_desktop_alias(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A gateway publish is allowed once anonymous access is rejected."""
+    """The Desktop alias requires both anonymous and wrong-token rejection."""
     provisioner = DockerRuntimeProvisioner(
         tmp_path,
         start_timeout=0.1,
         client=_FakeClient(),
-    )
-    provisioner._publish_host = (  # pylint: disable=protected-access
-        "172.18.0.1"
     )
     calls: list[str | urllib.request.Request] = []
 
@@ -841,9 +801,12 @@ def test_readiness_accepts_token_boundary_on_gateway_publish(
     ) -> _Response:
         del timeout
         calls.append(request)
-        if isinstance(request, str):
+        if (
+            isinstance(request, str)
+            or request.get_header("X-qwenpaw-runtime-token") != "runtime-token"
+        ):
             raise urllib.error.HTTPError(
-                request,
+                request if isinstance(request, str) else request.full_url,
                 401,
                 "Unauthorized",
                 Message(),
@@ -852,7 +815,7 @@ def test_readiness_accepts_token_boundary_on_gateway_publish(
         return _Response()
 
     monkeypatch.setattr(docker_module, "_open_readiness", urlopen)
-    record = replace(_record(tmp_path), host="172.18.0.1", port=8088)
+    record = replace(_record(tmp_path), host="host.docker.internal", port=8088)
 
     result = provisioner._wait_until_ready(  # pylint: disable=protected-access
         record,
@@ -860,7 +823,8 @@ def test_readiness_accepts_token_boundary_on_gateway_publish(
     )
 
     assert result == "token"
-    token_request = calls[1]
+    assert len(calls) == 3
+    token_request = calls[2]
     assert isinstance(token_request, urllib.request.Request)
     assert token_request.get_header("X-qwenpaw-runtime-token") == (
         "runtime-token"
@@ -877,7 +841,6 @@ def test_readiness_accepts_legacy_image_when_publish_is_loopback(
         start_timeout=0.1,
         client=_FakeClient(),
     )
-    provisioner._publish_host = "127.0.0.1"  # pylint: disable=protected-access
 
     class _Response:
         status = 200
@@ -895,7 +858,7 @@ def test_readiness_accepts_legacy_image_when_publish_is_loopback(
     )
     record = replace(
         _record(tmp_path),
-        host="host.docker.internal",
+        host="127.0.0.1",
         port=8088,
     )
 
@@ -977,31 +940,18 @@ def test_published_port_rejects_non_loopback_binding() -> None:
         )
 
 
-def test_published_port_accepts_only_the_requested_gateway() -> None:
+def test_published_port_rejects_gateway_binding() -> None:
     container = _FakeContainer()
     container.attrs = {
         **container.attrs,
         "NetworkSettings": {
             "Ports": {
-                "8088/tcp": [
-                    {"HostIp": "172.18.0.1", "HostPort": "32123"},
-                ],
+                "8088/tcp": [{"HostIp": "172.18.0.1", "HostPort": "32123"}],
             },
         },
     }
-
-    # pylint: disable-next=protected-access
-    published = DockerRuntimeProvisioner._published_port(
-        container,
-        "172.18.0.1",
-    )
-    assert published == 32123
-    with pytest.raises(RuntimeError, match="outside 172.19.0.1"):
-        # pylint: disable-next=protected-access
-        DockerRuntimeProvisioner._published_port(
-            container,
-            "172.19.0.1",
-        )
+    with pytest.raises(RuntimeError, match="outside loopback"):
+        DockerRuntimeProvisioner._published_port(container)
 
 
 def test_pull_store_deduplicates_image_from_another_source(
@@ -1096,3 +1046,171 @@ def test_model_probe_allows_legacy_images_but_rejects_auth_errors(
             _record(tmp_path),
             credentials,
         )
+
+
+@pytest.mark.parametrize(
+    "extra_binding",
+    [
+        {"HostIp": "0.0.0.0", "HostPort": "32123"},
+        {"HostIp": "172.18.0.1", "HostPort": "32123"},
+        {"HostIp": "::1", "HostPort": "43210"},
+        {"HostIp": "127.0.0.1", "HostPort": True},
+        {"HostIp": "127.0.0.1", "HostPort": "0"},
+        {"HostIp": "127.0.0.1", "HostPort": "65536"},
+    ],
+)
+def test_published_port_rejects_unsafe_additional_bindings(extra_binding):
+    container = _FakeContainer()
+    container.attrs = {
+        **container.attrs,
+        "NetworkSettings": {
+            "Ports": {
+                "8088/tcp": [
+                    {"HostIp": "127.0.0.1", "HostPort": "32123"},
+                    extra_binding,
+                ],
+            },
+        },
+    }
+    with pytest.raises(RuntimeError):
+        DockerRuntimeProvisioner._published_port(container)
+
+
+def test_desktop_alias_requires_token_even_on_loopback_publish(
+    tmp_path,
+    monkeypatch,
+):
+    provisioner = DockerRuntimeProvisioner(
+        tmp_path,
+        client=_FakeClient(),
+        start_timeout=0.1,
+    )
+
+    class Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            del args
+
+    monkeypatch.setattr(
+        docker_module,
+        "_open_readiness",
+        lambda *_args, **_kw: Response(),
+    )
+    record = replace(
+        _record(tmp_path),
+        host="host.docker.internal",
+        port=32123,
+    )
+    with pytest.raises(RuntimeError, match="token"):
+        provisioner._wait_until_ready(record, "runtime-token")
+
+
+def test_native_container_gateway_cannot_make_port_publish_safe(
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.setattr(docker_module, "is_running_in_container", lambda: True)
+    monkeypatch.setattr(
+        docker_module,
+        "sys",
+        SimpleNamespace(platform="linux"),
+    )
+    monkeypatch.setattr(
+        docker_module.socket,
+        "gethostname",
+        lambda: "custom-hostname",
+    )
+    client = _EndpointClient("Ubuntu", "172.17.0.1")
+    provisioner = DockerRuntimeProvisioner(tmp_path, client=client)
+    _configure(provisioner)
+    assert not provisioner.preflight(tmp_path).available
+    with pytest.raises(RuntimeError, match="network"):
+        provisioner.start(
+            _record(tmp_path),
+            {"QWENPAW_RUNTIME_INTERNAL_TOKEN": "runtime-token"},
+        )
+    assert not client.containers.run_kwargs
+
+
+def test_open_readiness_does_not_forward_token_on_redirect():
+    redirected = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/probe":
+                self.send_response(302)
+                self.send_header("Location", "/different")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            redirected.append(self.headers.get("X-QwenPaw-Runtime-Token"))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_):
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/probe",
+            headers={"X-QwenPaw-Runtime-Token": "controlled-token"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            docker_module._open_readiness(request, timeout=2)
+        assert caught.value.code == 302
+        assert redirected == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_desktop_alias_does_not_accept_arbitrary_runtime_tokens(
+    tmp_path,
+    monkeypatch,
+):
+    provisioner = DockerRuntimeProvisioner(
+        tmp_path,
+        client=_FakeClient(),
+        start_timeout=0.1,
+    )
+    sent = []
+
+    class Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    def respond(request, **_kwargs):
+        if isinstance(request, str):
+            raise urllib.error.HTTPError(
+                request,
+                401,
+                "Unauthorized",
+                Message(),
+                None,
+            )
+        sent.append(request.get_header("X-qwenpaw-runtime-token"))
+        return Response()
+
+    monkeypatch.setattr(docker_module, "_open_readiness", respond)
+    record = replace(
+        _record(tmp_path),
+        host="host.docker.internal",
+        port=32123,
+    )
+    with pytest.raises(RuntimeError, match="invalid token"):
+        provisioner._wait_until_ready(record, "runtime-token")
+    assert len(sent) == 1
+    assert "runtime-token" not in sent

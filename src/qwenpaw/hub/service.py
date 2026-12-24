@@ -224,7 +224,7 @@ class RuntimeService:
         provisioner = self.provisioners.get(record.provisioner)
         if provisioner is None:
             return is_loopback_host(record.host)
-        return provisioner.managed_endpoint_allowed(record.host)
+        return provisioner.managed_endpoint_allowed(record)
 
     def _start_locked(self, runtime_id: str) -> RuntimeRecord:
         """Start a runtime while the lifecycle lock is held."""
@@ -232,12 +232,14 @@ class RuntimeService:
         if record.state is RuntimeState.RUNNING:
             return record
         # Docker start publishes a fresh socket and overwrites host.
-        # A saved gateway from an earlier network must not block that
+        # A saved endpoint from an earlier deployment must not block that
         # refresh. The host returned by start is checked below.
         if record.provisioner != "docker" and not (
             self._managed_endpoint_allowed(record)
         ):
-            raise ValueError("Managed runtime host must be loopback-only.")
+            raise ValueError(
+                "Managed runtime host must be loopback-only or a verified Docker runtime endpoint.",
+            )
         self.require_provisioner_available(record.provisioner)
         failure_metadata = record.metadata
         previous_workspace = runtime_workspace(record)
@@ -290,7 +292,7 @@ class RuntimeService:
                         exc_info=True,
                     )
                 raise ValueError(
-                    "Managed runtime host must be loopback-only.",
+                    "Managed runtime host must be loopback-only or a verified Docker runtime endpoint.",
                 )
         except Exception as exc:
             self.registry.save(

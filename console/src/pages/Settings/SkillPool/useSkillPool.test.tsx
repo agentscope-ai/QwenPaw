@@ -24,6 +24,9 @@ const hoisted = vi.hoisted(() => {
     uploadSkillPoolZip: vi.fn(),
     importPoolSkillFromHub: vi.fn(),
     downloadSkillPoolSkill: vi.fn(),
+    startSkillPoolDownload: vi.fn(),
+    getSkillPoolDownload: vi.fn(),
+    cancelSkillPoolDownload: vi.fn(),
     updatePoolSkillAutomation: vi.fn(),
     updatePoolBuiltin: vi.fn(),
     importSelectedPoolBuiltins: vi.fn(),
@@ -37,6 +40,7 @@ const hoisted = vi.hoisted(() => {
   const parseErrorDetailMock = vi.fn();
   const handleScanErrorMock = vi.fn().mockReturnValue(false);
   const checkScanWarningsMock = vi.fn().mockResolvedValue(undefined);
+  const showScanErrorModalMock = vi.fn();
   const stableT = (k: string) => k;
   const formMock = {
     resetFields: vi.fn(),
@@ -51,6 +55,7 @@ const hoisted = vi.hoisted(() => {
     parseErrorDetailMock,
     handleScanErrorMock,
     checkScanWarningsMock,
+    showScanErrorModalMock,
     stableT,
     formMock,
   };
@@ -105,7 +110,7 @@ vi.mock("../../../utils/scanError", () => ({
   __esModule: true,
   handleScanError: hoisted.handleScanErrorMock,
   checkScanWarnings: hoisted.checkScanWarningsMock,
-  showScanErrorModal: vi.fn(),
+  showScanErrorModal: hoisted.showScanErrorModalMock,
 }));
 
 vi.mock("../../../utils/agentDisplayName", () => ({
@@ -270,6 +275,9 @@ describe("useSkillPool — install/upload refreshes list", () => {
       await result.current.handleDelete(poolSkill({ name: "delete-me" }));
     });
 
+    expect(hoisted.modalConfirmMock).toHaveBeenCalledWith(
+      expect.objectContaining({ cancelText: "common.cancel" }),
+    );
     expect(apiMocks.deleteSkillPoolSkill).toHaveBeenCalledWith("delete-me");
     expect(invalidateSkillCacheMock).toHaveBeenCalledWith({ pool: true });
     expect(messageMock.success).toHaveBeenCalled();
@@ -1030,9 +1038,7 @@ describe("useSkillPool — getBuiltinImportStatusLabel", () => {
 });
 
 // ---------------------------------------------------------------------------
-// handleAutomationQuickAction (replaces handleToggleAutoUpdate after upstream #7232:
-// builtin skills toggle auto_update + auto_sync together; others toggle auto_sync only;
-// when a builtin skill has mixed auto_update/auto_sync, defer to openEdit)
+// Independent automation actions from the card menu.
 // ---------------------------------------------------------------------------
 describe("useSkillPool — handleAutomationQuickAction", () => {
   beforeEach(() => {
@@ -1051,7 +1057,12 @@ describe("useSkillPool — handleAutomationQuickAction", () => {
     hoisted.checkScanWarningsMock.mockResolvedValue(undefined);
   });
 
-  it("enables automation for builtin skill and shows success", async () => {
+  it.each([
+    ["auto_sync", false],
+    ["auto_sync", true],
+    ["auto_update", false],
+    ["auto_update", true],
+  ] as const)("toggles only %s from %s", async (setting, enabled) => {
     apiMocks.updatePoolSkillAutomation.mockResolvedValue({});
 
     const { result } = await renderAndLoad();
@@ -1061,48 +1072,30 @@ describe("useSkillPool — handleAutomationQuickAction", () => {
         poolSkill({
           name: "auto-skill",
           source: "builtin",
-          auto_sync: false,
-          auto_update: false,
+          auto_sync: enabled,
+          auto_update: enabled,
         }),
+        setting,
       );
     });
 
     expect(apiMocks.updatePoolSkillAutomation).toHaveBeenCalledWith(
       "auto-skill",
-      { auto_update: true, auto_sync: { enabled: true } },
+      setting === "auto_update"
+        ? { auto_update: !enabled }
+        : { auto_sync: { enabled: !enabled } },
     );
     expect(messageMock.success).toHaveBeenCalledWith(
-      "skillPool.automationEnabled",
+      `${
+        setting === "auto_update"
+          ? "skillPool.builtinAutoUpdate"
+          : "skillPool.autoSync"
+      }: ${enabled ? "common.disabled" : "common.enabled"}`,
     );
     expect(invalidateSkillCacheMock).toHaveBeenCalledWith({
       pool: true,
       workspaces: true,
     });
-  });
-
-  it("disables automation for builtin skill and shows success", async () => {
-    apiMocks.updatePoolSkillAutomation.mockResolvedValue({});
-
-    const { result } = await renderAndLoad();
-
-    await act(async () => {
-      await result.current.handleAutomationQuickAction(
-        poolSkill({
-          name: "auto-skill",
-          source: "builtin",
-          auto_sync: true,
-          auto_update: true,
-        }),
-      );
-    });
-
-    expect(apiMocks.updatePoolSkillAutomation).toHaveBeenCalledWith(
-      "auto-skill",
-      { auto_update: false, auto_sync: { enabled: false } },
-    );
-    expect(messageMock.success).toHaveBeenCalledWith(
-      "skillPool.automationDisabled",
-    );
   });
 
   it("toggles auto_sync only for non-builtin skill", async () => {
@@ -1113,6 +1106,7 @@ describe("useSkillPool — handleAutomationQuickAction", () => {
     await act(async () => {
       await result.current.handleAutomationQuickAction(
         poolSkill({ name: "custom-skill", source: "local", auto_sync: false }),
+        "auto_sync",
       );
     });
 
@@ -1121,7 +1115,7 @@ describe("useSkillPool — handleAutomationQuickAction", () => {
       { auto_sync: { enabled: true } },
     );
     expect(messageMock.success).toHaveBeenCalledWith(
-      "skillPool.autoSyncEnabled",
+      "skillPool.autoSync: common.enabled",
     );
   });
 
@@ -1140,6 +1134,7 @@ describe("useSkillPool — handleAutomationQuickAction", () => {
           auto_sync: false,
           auto_update: false,
         }),
+        "auto_update",
       );
     });
 
@@ -1149,30 +1144,64 @@ describe("useSkillPool — handleAutomationQuickAction", () => {
     expect(messageMock.success).not.toHaveBeenCalled();
   });
 
-  it("opens edit drawer instead of toggling for builtin skill with mixed state", async () => {
-    apiMocks.getPoolSkill.mockResolvedValue({
-      name: "mixed-skill",
-      content: "",
-      config: {},
-      tags: [],
-    });
+  it.each(["auto_sync", "auto_update"] as const)(
+    "toggles %s directly for a builtin skill with mixed state",
+    async (setting) => {
+      apiMocks.updatePoolSkillAutomation.mockResolvedValue({});
 
+      const { result } = await renderAndLoad();
+
+      await act(async () => {
+        await result.current.handleAutomationQuickAction(
+          poolSkill({
+            name: "mixed-skill",
+            source: "builtin",
+            auto_sync: true,
+            auto_update: false,
+          }),
+          setting,
+        );
+      });
+
+      expect(apiMocks.updatePoolSkillAutomation).toHaveBeenCalledWith(
+        "mixed-skill",
+        setting === "auto_update"
+          ? { auto_update: true }
+          : { auto_sync: { enabled: false } },
+      );
+      expect(apiMocks.getPoolSkill).not.toHaveBeenCalled();
+      expect(result.current.mode).toBeNull();
+    },
+  );
+
+  it("clears the pending state after a failed update", async () => {
+    let rejectUpdate!: (reason: Error) => void;
+    apiMocks.updatePoolSkillAutomation.mockReturnValue(
+      new Promise((_resolve, reject) => {
+        rejectUpdate = reject;
+      }),
+    );
     const { result } = await renderAndLoad();
+    let pending!: Promise<void>;
 
-    await act(async () => {
-      await result.current.handleAutomationQuickAction(
-        poolSkill({
-          name: "mixed-skill",
-          source: "builtin",
-          auto_sync: true,
-          auto_update: false,
-        }),
+    act(() => {
+      pending = result.current.handleAutomationQuickAction(
+        poolSkill({ name: "pending-skill" }),
+        "auto_sync",
       );
     });
 
-    expect(apiMocks.updatePoolSkillAutomation).not.toHaveBeenCalled();
-    expect(apiMocks.getPoolSkill).toHaveBeenCalledWith("mixed-skill");
-    expect(result.current.mode).toBe("edit");
+    expect(result.current.automationPendingSkills.has("pending-skill")).toBe(
+      true,
+    );
+
+    await act(async () => {
+      rejectUpdate(new Error("Update failed"));
+      await pending;
+    });
+
+    expect(result.current.automationPendingSkills.size).toBe(0);
+    expect(messageMock.error).toHaveBeenCalledWith("Update failed");
   });
 
   it("shows error when API fails", async () => {
@@ -1190,6 +1219,7 @@ describe("useSkillPool — handleAutomationQuickAction", () => {
           auto_sync: false,
           auto_update: false,
         }),
+        "auto_sync",
       );
     });
 
@@ -1209,6 +1239,7 @@ describe("useSkillPool — handleAutomationQuickAction", () => {
           auto_sync: false,
           auto_update: false,
         }),
+        "auto_sync",
       );
     });
 
@@ -1475,9 +1506,32 @@ describe("useSkillPool — handleImportBuiltins", () => {
 // ---------------------------------------------------------------------------
 // handleBroadcast
 // ---------------------------------------------------------------------------
+const completedDownloadJob = (skillName = "skill-a") => ({
+  job_id: `job-${skillName}`,
+  state: "completed",
+  error: null,
+});
+
+// The real download is a job now: start returns the job, the console polls it
+// only while it is still running.
+const wireCompletedDownloads = () => {
+  apiMocks.startSkillPoolDownload.mockImplementation(
+    (payload: { skill_name: string }) =>
+      completedDownloadJob(payload.skill_name),
+  );
+  apiMocks.getSkillPoolDownload.mockImplementation(() =>
+    completedDownloadJob(),
+  );
+};
+
 describe("useSkillPool — handleBroadcast", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    wireCompletedDownloads();
+    // vi.clearAllMocks() keeps implementations, so give the preview a clean
+    // default: a rejection mocked by a neighbouring test would otherwise leak
+    // in and silently skip the job these tests assert on.
+    apiMocks.downloadSkillPoolSkill.mockResolvedValue(undefined);
     apiMocks.listSkillPoolSkills.mockResolvedValue([]);
     apiMocks.listSkillWorkspaces.mockResolvedValue([]);
     apiMocks.getPoolBuiltinNotice.mockResolvedValue({
@@ -1501,8 +1555,14 @@ describe("useSkillPool — handleBroadcast", () => {
       await result.current.handleBroadcast(["skill-a"], ["ws-1", "ws-2"]);
     });
 
-    // Preview call + actual call
+    // The preview stays on the blocking endpoint; the real download is a job
+    // the console can follow and cancel.
     expect(apiMocks.downloadSkillPoolSkill).toHaveBeenCalled();
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledWith({
+      skill_name: "skill-a",
+      targets: [{ workspace_id: "ws-1" }, { workspace_id: "ws-2" }],
+    });
+    expect(messageMock.error).not.toHaveBeenCalled();
     expect(messageMock.success).toHaveBeenCalled();
     expect(invalidateSkillCacheMock).toHaveBeenCalledWith({
       pool: true,
@@ -1512,9 +1572,9 @@ describe("useSkillPool — handleBroadcast", () => {
 
   it("handles broadcast with conflicts and user confirms", async () => {
     // First call (preview) throws with conflicts
-    apiMocks.downloadSkillPoolSkill
-      .mockRejectedValueOnce({ conflicts: true })
-      .mockResolvedValueOnce(undefined); // overwrite call
+    apiMocks.downloadSkillPoolSkill.mockRejectedValueOnce({
+      conflicts: true,
+    });
 
     parseErrorDetailMock.mockReturnValue({
       conflicts: [
@@ -1568,13 +1628,14 @@ describe("useSkillPool — handleBroadcast", () => {
 
     // Should not have called download again for actual broadcast
     expect(apiMocks.downloadSkillPoolSkill).toHaveBeenCalledTimes(1);
+    expect(apiMocks.startSkillPoolDownload).not.toHaveBeenCalled();
     expect(messageMock.success).not.toHaveBeenCalled();
   });
 
   it("handles builtin_upgrade conflicts", async () => {
-    apiMocks.downloadSkillPoolSkill
-      .mockRejectedValueOnce({ conflicts: true })
-      .mockResolvedValueOnce(undefined);
+    apiMocks.downloadSkillPoolSkill.mockRejectedValueOnce({
+      conflicts: true,
+    });
 
     parseErrorDetailMock.mockReturnValue({
       conflicts: [
@@ -1604,9 +1665,9 @@ describe("useSkillPool — handleBroadcast", () => {
   });
 
   it("handles language_switch conflicts", async () => {
-    apiMocks.downloadSkillPoolSkill
-      .mockRejectedValueOnce({ conflicts: true })
-      .mockResolvedValueOnce(undefined);
+    apiMocks.downloadSkillPoolSkill.mockRejectedValueOnce({
+      conflicts: true,
+    });
 
     parseErrorDetailMock.mockReturnValue({
       conflicts: [
@@ -1674,6 +1735,167 @@ describe("useSkillPool — handleBroadcast", () => {
     });
 
     expect(messageMock.error).not.toHaveBeenCalled();
+  });
+
+  it("stops the job when the user cancels the download", async () => {
+    apiMocks.startSkillPoolDownload.mockResolvedValue({
+      job_id: "job-skill-a",
+      state: "running",
+      error: null,
+    });
+    apiMocks.cancelSkillPoolDownload.mockResolvedValue({
+      job_id: "job-skill-a",
+      state: "cancelling",
+      error: null,
+    });
+    apiMocks.getSkillPoolDownload.mockResolvedValue({
+      job_id: "job-skill-a",
+      state: "cancelled",
+      error: null,
+    });
+
+    const { result } = await renderAndLoad();
+
+    let broadcast: Promise<void> | undefined;
+    await act(async () => {
+      broadcast = result.current.handleBroadcast(["skill-a"], ["ws-1"]);
+    });
+    // React flushes state only when the act scope exits, so assert the running
+    // state out here -- inside act it would always read null.
+    await waitFor(() => expect(result.current.downloadState).toBe("running"));
+    result.current.cancelDownload();
+    await act(async () => {
+      await broadcast;
+    });
+
+    expect(apiMocks.cancelSkillPoolDownload).toHaveBeenCalledWith(
+      "job-skill-a",
+    );
+    expect(messageMock.warning).toHaveBeenCalledWith("skills.importCancelled");
+    expect(messageMock.success).not.toHaveBeenCalled();
+    expect(invalidateSkillCacheMock).toHaveBeenCalledWith({
+      pool: true,
+      workspaces: true,
+    });
+    expect(result.current.downloadState).toBeNull();
+  });
+
+  it("stops the batch when cancel lands after a job finished", async () => {
+    let finishFirst: (job: unknown) => void = () => {};
+    apiMocks.startSkillPoolDownload
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishFirst = resolve;
+          }),
+      )
+      .mockImplementation((payload: { skill_name: string }) =>
+        completedDownloadJob(payload.skill_name),
+      );
+
+    const { result } = await renderAndLoad();
+
+    let broadcast: Promise<void> = Promise.resolve();
+    act(() => {
+      broadcast = result.current.handleBroadcast(
+        ["skill-a", "skill-b"],
+        ["ws-1"],
+      );
+    });
+    await waitFor(() =>
+      expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(1),
+    );
+
+    // Finish skill-a, then cancel in the same tick: there is no live handle
+    // for skill-b yet, so only the batch flag can stop it.
+    finishFirst(completedDownloadJob("skill-a"));
+    result.current.cancelDownload();
+
+    await act(async () => {
+      await broadcast;
+    });
+
+    expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(1);
+    expect(messageMock.warning).toHaveBeenCalledWith("skills.importCancelled");
+    expect(messageMock.success).not.toHaveBeenCalled();
+  });
+
+  it("keeps a finished final job successful when cancel lands too late", async () => {
+    let finish: (job: unknown) => void = () => {};
+    apiMocks.startSkillPoolDownload.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+
+    const { result } = await renderAndLoad();
+
+    let broadcast: Promise<void> = Promise.resolve();
+    act(() => {
+      broadcast = result.current.handleBroadcast(["skill-a"], ["ws-1"]);
+    });
+    await waitFor(() =>
+      expect(apiMocks.startSkillPoolDownload).toHaveBeenCalledTimes(1),
+    );
+
+    // The only job finishes and the user cancels in the same tick: every
+    // target the batch promised is installed, so this is a success, not a
+    // cancellation. Checking the flag after the last job would report the
+    // opposite and skip the success warnings.
+    finish(completedDownloadJob("skill-a"));
+    result.current.cancelDownload();
+
+    await act(async () => {
+      await broadcast;
+    });
+
+    expect(messageMock.success).toHaveBeenCalled();
+    expect(messageMock.warning).not.toHaveBeenCalled();
+  });
+
+  it("shows the scanner findings when a job is rejected by the scan", async () => {
+    apiMocks.startSkillPoolDownload.mockResolvedValue({
+      job_id: "job-skill-a",
+      state: "failed",
+      error: "security scan failed",
+      result: {
+        type: "security_scan_failed",
+        skill_name: "skill-a",
+        max_severity: "high",
+        findings: [{ title: "blocked", file_path: "SKILL.md" }],
+      },
+    });
+
+    const { result } = await renderAndLoad();
+
+    await act(async () => {
+      await result.current.handleBroadcast(["skill-a"], ["ws-1"]);
+    });
+
+    expect(hoisted.showScanErrorModalMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "security_scan_failed" }),
+      hoisted.stableT,
+    );
+    expect(messageMock.error).not.toHaveBeenCalledWith("security scan failed");
+  });
+
+  it("shows the job error when a download job fails", async () => {
+    apiMocks.startSkillPoolDownload.mockResolvedValue({
+      job_id: "job-skill-a",
+      state: "failed",
+      error: "Disk full",
+    });
+
+    const { result } = await renderAndLoad();
+
+    await act(async () => {
+      await result.current.handleBroadcast(["skill-a"], ["ws-1"]);
+    });
+
+    expect(messageMock.error).toHaveBeenCalledWith("Disk full");
+    expect(messageMock.success).not.toHaveBeenCalled();
+    expect(result.current.downloadState).toBeNull();
   });
 });
 
@@ -2340,6 +2562,110 @@ describe("useSkillPool — computed properties", () => {
 
     // Cleanup
     localStorage.removeItem("qwenpaw.skill-pool.builtin-notice.ack");
+  });
+
+  it("keeps the outdated reminder after filtering and viewing builtin updates", async () => {
+    apiMocks.listPoolBuiltinSources.mockResolvedValue([]);
+    const notice = {
+      has_updates: true,
+      fingerprint: "fp-outdated",
+      total_changes: 1,
+      updated: [{ name: "browser", status: "outdated" }],
+    };
+    const { result } = await renderAndLoad({
+      skills: [{ name: "browser", source: "builtin", sync_status: "outdated" }],
+      notice,
+    });
+
+    expect(result.current.hasBuiltinVersionUpdates).toBe(true);
+
+    act(() => result.current.setSearchQuery("no matching skills"));
+
+    expect(result.current.sortedSkills).toEqual([]);
+    expect(result.current.hasBuiltinVersionUpdates).toBe(true);
+
+    await act(async () => {
+      await result.current.openImportBuiltin();
+    });
+
+    expect(result.current.hasUnseenBuiltinNotice).toBe(false);
+    expect(result.current.hasBuiltinVersionUpdates).toBe(true);
+
+    act(() => result.current.closeImportBuiltin());
+
+    expect(result.current.hasBuiltinVersionUpdates).toBe(true);
+    localStorage.removeItem("qwenpaw.skill-pool.builtin-notice.ack");
+  });
+
+  it("clears the version reminder even when old removed skills remain", async () => {
+    const { result } = await renderAndLoad({
+      skills: [{ name: "browser", source: "builtin", sync_status: "outdated" }],
+      notice: {
+        has_updates: true,
+        fingerprint: "before-update",
+        total_changes: 1,
+        updated: [{ name: "browser", status: "outdated" }],
+      },
+    });
+
+    expect(result.current.hasBuiltinVersionUpdates).toBe(true);
+
+    apiMocks.refreshSkillPool.mockResolvedValue([
+      poolSkill({ name: "browser", source: "builtin", sync_status: "synced" }),
+      poolSkill({ name: "legacy", source: "builtin", sync_status: "removed" }),
+    ]);
+    apiMocks.getPoolBuiltinNotice.mockResolvedValue({
+      has_updates: true,
+      fingerprint: "removed-source",
+      total_changes: 1,
+      updated: [],
+      removed: [{ name: "legacy" }],
+    });
+    await act(async () => {
+      await result.current.handleRefresh();
+    });
+
+    expect(result.current.hasBuiltinVersionUpdates).toBe(false);
+    expect(result.current.hasUnseenBuiltinNotice).toBe(true);
+  });
+
+  it.each(["missing", "conflict", "current"])(
+    "does not flag %s builtin notices as version updates",
+    async (status) => {
+      const { result } = await renderAndLoad({
+        notice: {
+          has_updates: true,
+          fingerprint: `notice-${status}`,
+          total_changes: 1,
+          added: [{ name: "browser", status }],
+          updated: [{ name: "other", status }],
+        },
+      });
+
+      expect(result.current.hasBuiltinVersionUpdates).toBe(false);
+      expect(result.current.hasUnseenBuiltinNotice).toBe(true);
+    },
+  );
+
+  it("recognizes a newer source version even without an old notice baseline", async () => {
+    const { result } = await renderAndLoad({
+      notice: {
+        has_updates: true,
+        fingerprint: "new-baseline",
+        total_changes: 1,
+        added: [{ name: "browser", status: "outdated" }],
+      },
+    });
+
+    expect(result.current.hasBuiltinVersionUpdates).toBe(true);
+  });
+
+  it("ignores stale pool status when no newer builtin version is available", async () => {
+    const { result } = await renderAndLoad({
+      skills: [{ name: "legacy", source: "builtin", sync_status: "outdated" }],
+    });
+
+    expect(result.current.hasBuiltinVersionUpdates).toBe(false);
   });
 
   it("workspaces are loaded and available", async () => {

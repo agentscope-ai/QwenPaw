@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the website (Vite). Run from repo root: bash scripts/website_build.sh
+# Build the website (Next.js static export). Run from repo root: bash scripts/website_build.sh
 set -e
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,4 +24,4 @@ else
   npm run build
 fi
 
-echo "[website_build] Done. Output: $WEBSITE_DIR/dist/"
+echo "[website_build] Done. Output: $WEBSITE_DIR/out/"

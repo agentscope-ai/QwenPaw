@@ -11,6 +11,8 @@ export interface AuthStatusResponse {
   enabled: boolean;
   has_users: boolean;
   mode?: "hub";
+  deployment_type?: "cloud" | "local";
+  platform_origin?: string | null;
   bootstrap_required?: boolean;
   registration_enabled?: boolean;
   registration_mode?: "open" | "invite" | "closed";

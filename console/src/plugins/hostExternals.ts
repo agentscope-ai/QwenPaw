@@ -13,10 +13,13 @@ import {
  */
 
 import React from "react";
+import type { harnessNamespace } from "./harnesses";
+import i18n from "../i18n";
 import ReactDOM from "react-dom";
-import * as antd from "antd";
-import * as antdIcons from "@ant-design/icons";
-import { getApiUrl, getApiToken } from "../api/config";
+import type * as antd from "antd";
+import type * as antdIcons from "@ant-design/icons";
+import { getHostUiDependencies } from "./hostUiDependencies";
+import { getApiUrl, getApiToken, getApiBaseUrl } from "../api/config";
 import {
   buildAuditNamespace,
   buildMenuNamespace,
@@ -28,7 +31,9 @@ import {
   type QwenPawSlotNamespace,
 } from "./registry/sdk";
 import { menuRegistry, routeRegistry } from "./registry/store";
+import { combineDisposables, type Disposable } from "./registry/types";
 import type {
+  Localized,
   HostAgentInfo,
   HostSessionInfo,
   HostThemeMode,
@@ -40,8 +45,10 @@ import {
   memoryBackendNamespace,
   type MemoryBackendNamespace,
 } from "./memoryBackends";
-
-declare const VITE_API_BASE_URL: string;
+import {
+  settingsSearchNamespace,
+  type SettingsSearchNamespace,
+} from "./settingsSearch";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Public types
@@ -73,12 +80,19 @@ export interface PluginRouteDeclaration {
   /** Full URL path, e.g. "/plugin/my-plugin/dashboard". */
   path: string;
   component: React.ComponentType;
-  /** Sidebar display label. */
-  label: string;
+  /** Sidebar label, resolved in the current Console language. */
+  label: Localized<string>;
+  /** Optional page/browser title; older declarations retain the path fallback. */
+  title?: Localized<string>;
   /** Emoji or short icon text. */
   icon?: string;
   /** Lower number = appears earlier in sidebar. Defaults to 0. */
   priority?: number;
+}
+
+export interface PluginRouteEntry {
+  route: PluginRouteDeclaration;
+  registrationId: symbol;
 }
 
 /** Internal per-plugin registration record. */
@@ -87,7 +101,7 @@ export interface PluginRegistration {
   /** When true, this plugin's tool renderers are treated as fallback defaults.
    *  External (non-builtin) renderers for the same tool name take priority. */
   isBuiltin: boolean;
-  routes: PluginRouteDeclaration[];
+  routes: PluginRouteEntry[];
   toolRenderers: Record<string, React.FC<any>>;
 }
 
@@ -101,10 +115,32 @@ class PluginSystem {
 
   // ── Write API ───────────────────────────────────────────────────────────
 
-  addRoutes(pluginId: string, routes: PluginRouteDeclaration[]): void {
+  addRoutes(pluginId: string, routes: PluginRouteDeclaration[]): Disposable {
     const rec = this._record(pluginId);
-    rec.routes.push(...routes);
+    const added: PluginRouteEntry[] = routes.map((route) => ({
+      route,
+      registrationId: Symbol("legacy-route"),
+    }));
+    rec.routes.push(...added);
     this._notify();
+    let disposed = false;
+    return {
+      dispose: () => {
+        if (disposed) return;
+        disposed = true;
+        let changed = false;
+        for (const entry of added) {
+          const index = rec.routes.findIndex(
+            (candidate) => candidate.registrationId === entry.registrationId,
+          );
+          if (index >= 0) {
+            rec.routes.splice(index, 1);
+            changed = true;
+          }
+        }
+        if (changed) this._notify();
+      },
+    };
   }
 
   addToolRenderers(
@@ -140,7 +176,9 @@ class PluginSystem {
   /** Flat list of all page routes across all plugins, sorted by priority. */
   getRoutes(): PluginRouteDeclaration[] {
     const out: PluginRouteDeclaration[] = [];
-    for (const rec of this.records.values()) out.push(...rec.routes);
+    for (const rec of this.records.values()) {
+      out.push(...rec.routes.map((entry) => entry.route));
+    }
     return out.sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
   }
 
@@ -188,7 +226,10 @@ export interface WindowNamespace {
    */
   modules: Record<string, Record<string, unknown>>;
   /** Register page routes for a plugin. Translates to menu.add + route.add. */
-  registerRoutes?: (pluginId: string, routes: PluginRouteDeclaration[]) => void;
+  registerRoutes?: (
+    pluginId: string,
+    routes: PluginRouteDeclaration[],
+  ) => Disposable;
   /** Register tool-call renderers for a plugin. */
   registerToolRender?: (
     pluginId: string,
@@ -208,6 +249,10 @@ export interface WindowNamespace {
   paw?: PawSdkFactory;
   /** Memory backend configuration UI contributed by memory plugins. */
   memoryBackends?: MemoryBackendNamespace;
+  /** Backend-owned settings, attached by installHostSdk(). */
+  harnesses?: typeof harnessNamespace;
+  /** Searchable settings metadata contributed by plugins. */
+  settingsSearch?: SettingsSearchNamespace;
 }
 
 declare global {
@@ -244,9 +289,6 @@ function ensurePluginsGroup(): void {
 }
 
 export function installHostExternals(): void {
-  const apiBaseUrl =
-    typeof VITE_API_BASE_URL !== "undefined" ? VITE_API_BASE_URL : "";
-
   if (!window.QwenPaw) {
     (window as any).QwenPaw = {} as WindowNamespace;
   }
@@ -255,9 +297,15 @@ export function installHostExternals(): void {
     window.QwenPaw.host = {
       React,
       ReactDOM,
-      antd,
-      antdIcons,
-      apiBaseUrl,
+      get antd() {
+        return getHostUiDependencies().antd;
+      },
+      get antdIcons() {
+        return getHostUiDependencies().antdIcons;
+      },
+      get apiBaseUrl() {
+        return getApiBaseUrl();
+      },
       getApiUrl,
       getApiToken,
       prepareBrowserSession,
@@ -274,6 +322,9 @@ export function installHostExternals(): void {
   if (!window.QwenPaw.memoryBackends) {
     window.QwenPaw.memoryBackends = memoryBackendNamespace;
   }
+  if (!window.QwenPaw.settingsSearch) {
+    window.QwenPaw.settingsSearch = settingsSearchNamespace;
+  }
 
   // ── Back-compat shim ───────────────────────────────────────────────────
   // Legacy registerRoutes(pluginId, routes[]) fans out to:
@@ -286,40 +337,74 @@ export function installHostExternals(): void {
   // through the App Center, which renders them inline via routeRegistry.
   if (!window.QwenPaw.registerRoutes) {
     window.QwenPaw.registerRoutes = (pluginId, routes) => {
-      for (const r of routes) {
-        const id = `legacy:${pluginId}:${r.path.replace(/^\//, "")}`;
-        routeRegistry.add(pluginId, {
-          id,
-          path: r.path,
-          component: r.component,
-        });
+      const disposables: Disposable[] = [];
+      try {
+        for (const r of routes) {
+          if (!r || typeof r.path !== "string") {
+            throw new TypeError("registerRoutes requires a route.path string");
+          }
+          const id = `legacy:${pluginId}:${r.path.replace(/^\//, "")}`;
+          disposables.push(
+            routeRegistry.add(pluginId, {
+              id,
+              path: r.path,
+              component: r.component,
+              meta:
+                r.title === undefined
+                  ? undefined
+                  : {
+                      domain: "extensions",
+                      title: r.title,
+                      scope: "global",
+                      layout: "standard",
+                      navigation: "settings",
+                    },
+            }),
+          );
 
-        // PawApp pages are surfaced only in the App Center — never as a
-        // standalone sidebar menu item.
-        if (/^\/apps\//.test(r.path)) continue;
+          // PawApp pages are surfaced only in the App Center — never as a
+          // standalone sidebar menu item.
+          if (/^\/apps\//.test(r.path)) continue;
 
-        ensurePluginsGroup();
-        menuRegistry.add(pluginId, {
-          id,
-          location: "primary.settings",
-          parentId: "plugins-group",
-          label: r.label,
-          // Emoji string in original API → wrap to match prior Sidebar font-size styling.
-          icon: React.createElement(
-            "span",
-            { style: { fontSize: 16 } },
-            r.icon,
-          ),
-          route: id,
-          order: r.priority ?? 0,
-        });
+          ensurePluginsGroup();
+          const label = r.label;
+          disposables.push(
+            menuRegistry.add(pluginId, {
+              id,
+              location: "primary.settings",
+              parentId: "plugins-group",
+              label:
+                typeof label === "function"
+                  ? () => label(i18n.resolvedLanguage ?? i18n.language ?? "en")
+                  : label,
+              // Emoji string in original API → wrap to match prior Sidebar font-size styling.
+              icon: React.createElement(
+                "span",
+                { style: { fontSize: 16 } },
+                r.icon,
+              ),
+              route: id,
+              order: r.priority ?? 0,
+            }),
+          );
+        }
+        // Keep the legacy pluginSystem in sync so usePlugins().pluginRoutes still works
+        // for any consumer that has not migrated yet (e.g. the chat-extension branch).
+        disposables.push(pluginSystem.addRoutes(pluginId, routes));
+        console.info(
+          `[plugin:${pluginId}] registerRoutes → ${routes.length} route(s) (translated to menu+route)`,
+        );
+        return combineDisposables(...disposables);
+      } catch (error) {
+        for (const disposable of disposables.reverse()) {
+          try {
+            disposable.dispose();
+          } catch {
+            // Keep the original registration error.
+          }
+        }
+        throw error;
       }
-      // Keep the legacy pluginSystem in sync so usePlugins().pluginRoutes still works
-      // for any consumer that has not migrated yet (e.g. the chat-extension branch).
-      pluginSystem.addRoutes(pluginId, routes);
-      console.info(
-        `[plugin:${pluginId}] registerRoutes → ${routes.length} route(s) (translated to menu+route)`,
-      );
     };
   }
 

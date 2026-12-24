@@ -20,6 +20,7 @@ from qwenpaw.schemas import (
     TextContent,
     VideoContent,
 )
+from qwenpaw.utils.markdown_cjk import normalize_cjk_emphasis
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,15 @@ _OutgoingPart = Union[
     FileContent,
     RefusalContent,
 ]
+
+
+@dataclass(frozen=True)
+class SemanticContentPart:
+    """A rendered part and its neutral completed-message provenance."""
+
+    part: _OutgoingPart
+    role: str
+    mime_type: str = ""
 
 
 @dataclass
@@ -162,6 +172,27 @@ class MessageRenderer:
 
     def message_to_parts(self, message: Any) -> List[_OutgoingPart]:
         """Convert Message to list of sendable parts (runtime Content)."""
+        return [
+            item.part
+            for item in self._message_to_presented_parts(
+                message,
+                semantic=False,
+            )
+        ]
+
+    def message_to_semantic_parts(
+        self,
+        message: Any,
+    ) -> List[SemanticContentPart]:
+        """Preserve semantic roles without adding a platform's native layout."""
+        return self._message_to_presented_parts(message, semantic=True)
+
+    def _message_to_presented_parts(
+        self,
+        message: Any,
+        *,
+        semantic: bool,
+    ) -> List[SemanticContentPart]:
         from qwenpaw.agents.context.scroll.serialize import strip_headline
         from qwenpaw.schemas import MessageType
 
@@ -174,6 +205,13 @@ class MessageRenderer:
             and msg_type == MessageType.REASONING
         ):
             return []
+
+        if semantic and msg_type == MessageType.REASONING:
+            return [
+                SemanticContentPart(TextContent(text=text), "reasoning")
+                for item in content
+                if (text := strip_headline(getattr(item, "text", None)))
+            ]
 
         logger.debug(
             "renderer message_to_parts: msg_type=%s content_len=%s",
@@ -203,66 +241,6 @@ class MessageRenderer:
                 out.append(TextContent(text=text))
             return out
 
-        def _blocks_to_parts(blocks: list) -> List[_OutgoingPart]:
-            result: List[_OutgoingPart] = []
-            for b in blocks:
-                if hasattr(b, "model_dump"):
-                    b = b.model_dump()
-                if not isinstance(b, dict):
-                    continue
-                btype = b.get("type")
-                if btype == "data":
-                    src = b.get("source") or {}
-                    mt = (
-                        src.get("media_type", "")
-                        if isinstance(src, dict)
-                        else ""
-                    )
-                    for prefix in ("image", "audio", "video"):
-                        if mt.startswith(f"{prefix}/"):
-                            btype = prefix
-                            break
-                    else:
-                        btype = "file"
-                if btype == "text" and b.get("text"):
-                    result.append(TextContent(text=b["text"]))
-                    continue
-                if btype in ("image", "audio", "video", "file"):
-                    src = b.get("source") or {}
-                    stype = src.get("type")
-                    url = None
-                    if stype == "url" and src.get("url"):
-                        url = src["url"]
-                    elif stype == "base64" and src.get("data"):
-                        mt = (
-                            src.get("media_type") or "application/octet-stream"
-                        )
-                        url = f"data:{mt};base64,{src['data']}"
-                    if url:
-                        if btype == "image":
-                            result.append(ImageContent(image_url=url))
-                        elif btype == "video":
-                            result.append(VideoContent(video_url=url))
-                        elif btype == "audio":
-                            result.append(
-                                AudioContent(
-                                    data=url,
-                                    format=b.get("media_type"),
-                                ),
-                            )
-                        else:
-                            result.append(
-                                FileContent(
-                                    file_url=url,
-                                    filename=b.get("filename")
-                                    or b.get("name"),
-                                ),
-                            )
-                if btype == "thinking" and b.get("thinking"):
-                    if s.display_config.show_thinking:
-                        result.append(TextContent(text=b["thinking"]))
-            return result
-
         def _parts_for_tool_output(content_list: list) -> List[_OutgoingPart]:
             out: List[_OutgoingPart] = []
             for c in content_list:
@@ -278,7 +256,13 @@ class MessageRenderer:
                     pass
 
                 if isinstance(output, list):
-                    block_parts = _blocks_to_parts(output)
+                    block_parts = [
+                        item.part
+                        for item in blocks_to_semantic_parts(
+                            output,
+                            s.display_config,
+                        )
+                    ]
                     media_types = (
                         ContentType.IMAGE,
                         ContentType.AUDIO,
@@ -380,7 +364,7 @@ class MessageRenderer:
             parts = _parts_for_tool_call(content)
             if not parts and s.display_config.show_tool_calls:
                 parts = [TextContent(text=f"[{msg_type}]")]
-            return parts
+            return [SemanticContentPart(part, "rendered") for part in parts]
 
         if msg_type in (
             MessageType.FUNCTION_CALL_OUTPUT,
@@ -390,9 +374,13 @@ class MessageRenderer:
             parts = _parts_for_tool_output(content)
             if not parts and s.display_config.show_tool_results:
                 parts = [TextContent(text=f"[{msg_type}]")]
-            return parts
+            return [SemanticContentPart(part, "rendered") for part in parts]
 
-        result: List[_OutgoingPart] = []
+        result: List[SemanticContentPart] = []
+
+        def append(part: _OutgoingPart, role: str = "message") -> None:
+            result.append(SemanticContentPart(part, role))
+
         suppressed_tool_data = False
         for c in content:
             ctype = getattr(c, "type", None)
@@ -401,20 +389,25 @@ class MessageRenderer:
                 # context and the durable index. No-op when absent.
                 text = strip_headline(c.text)
                 if text:
-                    result.append(TextContent(text=text))
+                    if s.supports_markdown:
+                        # Repair CJK emphasis boundaries (e.g. ``**中文。**后``)
+                        # so channels that render Markdown do not leak the raw
+                        # ``**`` markers.
+                        text = normalize_cjk_emphasis(text)
+                    append(TextContent(text=text))
             elif ctype == ContentType.REFUSAL and getattr(c, "refusal", None):
-                result.append(RefusalContent(refusal=c.refusal))
+                append(RefusalContent(refusal=c.refusal), "refusal")
             elif ctype == ContentType.IMAGE and getattr(c, "image_url", None):
-                result.append(ImageContent(image_url=c.image_url))
+                append(ImageContent(image_url=c.image_url))
             elif ctype == ContentType.VIDEO and getattr(c, "video_url", None):
-                result.append(VideoContent(video_url=c.video_url))
+                append(VideoContent(video_url=c.video_url))
             elif ctype == ContentType.AUDIO:
                 data = getattr(c, "data", None)
                 fmt = getattr(c, "format", None)
                 if data:
-                    result.append(AudioContent(data=data, format=fmt))
+                    append(AudioContent(data=data, format=fmt))
             elif ctype == ContentType.FILE:
-                result.append(
+                append(
                     FileContent(
                         file_url=getattr(c, "file_url", None),
                         file_id=getattr(c, "file_id", None),
@@ -425,6 +418,21 @@ class MessageRenderer:
             elif ctype == ContentType.DATA and getattr(c, "data", None):
                 data = c.data
                 if isinstance(data, dict):
+                    if semantic and s.display_config.show_thinking:
+                        blocks = data.get("blocks", [])
+                        for block in (
+                            blocks if isinstance(blocks, list) else []
+                        ):
+                            if (
+                                isinstance(block, dict)
+                                and block.get("type") == "thinking"
+                                and (
+                                    text := strip_headline(
+                                        block.get("thinking", ""),
+                                    )
+                                )
+                            ):
+                                append(TextContent(text=text), "reasoning")
                     name = data.get("name")
                     output = data.get("output")
                     args = data.get("arguments")
@@ -453,14 +461,15 @@ class MessageRenderer:
                                 preview_limit,
                             )
                         )
-                        result.append(
+                        append(
                             TextContent(
                                 text=_fmt_tool_output_label(name, s)
                                 + _fmt_code_block(preview, s),
                             ),
+                            "rendered",
                         )
         if not result and msg_type and not suppressed_tool_data:
-            result = [TextContent(text=f"[Message type: {msg_type}]")]
+            append(TextContent(text=f"[Message type: {msg_type}]"), "rendered")
         return result
 
     def parts_to_text(
@@ -495,3 +504,71 @@ class MessageRenderer:
             elif t == ContentType.AUDIO and getattr(p, "data", None):
                 body += "\n[Audio]"
         return body.strip()
+
+
+def blocks_to_semantic_parts(
+    blocks: list,
+    display: ChannelDisplayConfig,
+) -> List[SemanticContentPart]:
+    result: List[SemanticContentPart] = []
+
+    def append(
+        part: _OutgoingPart,
+        role: str = "message",
+        mime_type: str = "",
+    ) -> None:
+        result.append(SemanticContentPart(part, role, mime_type))
+
+    for b in blocks:
+        if hasattr(b, "model_dump"):
+            b = b.model_dump()
+        if not isinstance(b, dict):
+            continue
+        btype = b.get("type")
+        if btype == "data":
+            src = b.get("source") or {}
+            mt = src.get("media_type", "") if isinstance(src, dict) else ""
+            for prefix in ("image", "audio", "video"):
+                if mt.startswith(f"{prefix}/"):
+                    btype = prefix
+                    break
+            else:
+                btype = "file"
+        if btype == "text" and b.get("text"):
+            append(TextContent(text=b["text"]))
+            continue
+        if btype in ("image", "audio", "video", "file"):
+            src = b.get("source") or {}
+            stype = src.get("type")
+            mime_type = src.get("media_type") or b.get("media_type") or ""
+            url = None
+            if stype == "url" and src.get("url"):
+                url = src["url"]
+            elif stype == "base64" and src.get("data"):
+                mt = src.get("media_type") or "application/octet-stream"
+                url = f"data:{mt};base64,{src['data']}"
+            if url:
+                if btype == "image":
+                    append(ImageContent(image_url=url), mime_type=mime_type)
+                elif btype == "video":
+                    append(VideoContent(video_url=url), mime_type=mime_type)
+                elif btype == "audio":
+                    append(
+                        AudioContent(
+                            data=url,
+                            format=b.get("media_type"),
+                        ),
+                        mime_type=mime_type,
+                    )
+                else:
+                    append(
+                        FileContent(
+                            file_url=url,
+                            filename=b.get("filename") or b.get("name"),
+                        ),
+                        mime_type=mime_type,
+                    )
+        if btype == "thinking" and b.get("thinking"):
+            if display.show_thinking:
+                append(TextContent(text=b["thinking"]), "reasoning")
+    return result

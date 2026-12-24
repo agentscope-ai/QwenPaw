@@ -9,8 +9,8 @@ body {
 
 /* Restore a keyboard-only focus indicator removed by the design reset. */
 a[href]:focus-visible {
-  outline: 2px solid var(--app-focus-ring);
-  outline-offset: 2px;
+  outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+  outline-offset: var(--app-focus-ring-offset);
 }
 
 .qwenpaw-layout {
@@ -952,7 +952,7 @@ html.dark-mode
 
 /* Chat bubble list max-width override */
 .qwenpaw-chat-anywhere-message-list .qwenpaw-bubble-list {
-  max-width: 960px !important;
+  max-width: var(--chat-history-max-width, 960px) !important;
 }
 
 /* Chat page background in dark mode */

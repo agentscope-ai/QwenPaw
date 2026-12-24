@@ -54,7 +54,7 @@ class ErrorNormalizeHook(LifecycleHook):
             dump_path = write_query_error_dump(
                 ctx.request,
                 exc,
-                {"agent": ctx.agent},
+                model_name=model_name,
             )
             if dump_path:
                 error_text += f" [dump: {dump_path}]"
@@ -87,8 +87,8 @@ class CancelCleanupHook(LifecycleHook):
         if not isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)):
             return HookResult()
 
-        # Surface WHY the session was cancelled (user stop / tool timeout
-        # cascade / agent decision / shutdown). The reason travels in
+        # Surface WHY the session was cancelled (user stop / task timeout /
+        # tool timeout cascade / agent decision / shutdown). The reason travels in
         # ``CancelledError.args`` via ``Task.cancel(reason)``; without it
         # operators cannot tell framework reclaim from user intent (GH-8252).
         from ...tool_calls import cancellation_reason

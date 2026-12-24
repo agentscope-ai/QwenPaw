@@ -96,8 +96,10 @@ export function ModelPickerPopover({
         placement={layout.above ? "topLeft" : "bottomLeft"}
         transitionName="qwenpaw-picker-fade"
         autoAdjustOverflow
-        overlayClassName={styles.pickerOverlay}
+        classNames={{ root: styles.pickerOverlay }}
         destroyOnHidden
+        // Let ModelChoice unmount its selector even on an immediate reopen.
+        fresh
         content={panel}
       >
         <span

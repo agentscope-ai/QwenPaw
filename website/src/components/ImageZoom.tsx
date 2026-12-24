@@ -10,7 +10,14 @@ interface ImageZoomProps {
 
 export function ImageZoom({ src, alt, className }: ImageZoomProps) {
   const [isZoomed, setIsZoomed] = useState(false);
+  // Portal target (`document.body`) only exists on the client; gate the portal
+  // behind a mounted flag so static export can prerender without `document`.
+  const [mounted, setMounted] = useState(false);
   const isTitleBanner = className?.includes("docs-title-banner");
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   useEffect(() => {
     if (!isZoomed) return;
@@ -53,32 +60,33 @@ export function ImageZoom({ src, alt, className }: ImageZoomProps) {
         }}
       />
 
-      {createPortal(
-        <AnimatePresence>
-          {isZoomed && (
-            <motion.div
-              className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.2 }}
-              onClick={() => setIsZoomed(false)}
-            >
-              <motion.img
-                src={src}
-                alt={alt}
-                className="max-h-[90vh] max-w-[90vw] cursor-zoom-out rounded-lg object-contain shadow-2xl"
-                initial={{ scale: 0.9, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                exit={{ scale: 0.9, opacity: 0 }}
+      {mounted &&
+        createPortal(
+          <AnimatePresence>
+            {isZoomed && (
+              <motion.div
+                className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
                 transition={{ duration: 0.2 }}
-                onClick={(e) => e.stopPropagation()}
-              />
-            </motion.div>
-          )}
-        </AnimatePresence>,
-        document.body,
-      )}
+                onClick={() => setIsZoomed(false)}
+              >
+                <motion.img
+                  src={src}
+                  alt={alt}
+                  className="max-h-[90vh] max-w-[90vw] cursor-zoom-out rounded-lg object-contain shadow-2xl"
+                  initial={{ scale: 0.9, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  exit={{ scale: 0.9, opacity: 0 }}
+                  transition={{ duration: 0.2 }}
+                  onClick={(e) => e.stopPropagation()}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>,
+          document.body,
+        )}
     </>
   );
 }

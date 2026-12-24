@@ -8,7 +8,7 @@ QwenPaw Hub 用于在一台服务器上为团队提供 QwenPaw。团队成员通
 
 > Hub 2.2.0 是一个早期版本，目前只面向成员彼此信任的内部团队。即使配置了 HTTPS 和公网访问，也不应将当前版本作为面向陌生用户的公网多租户服务。
 
-![Hub 登录页与用户条款弹窗](https://img.alicdn.com/imgextra/i2/O1CN01hhIGAbMm89B6lBsc_!!6000000006867-2-tps-3330-1772.png)
+![Hub 登录页与用户条款弹窗](https://img.alicdn.com/imgextra/i4/O1CN01jStYJVsKWLL3FPfU_!!6000000006530-2-tps-1600-1000.png)
 
 ## Hub 适合什么场景
 
@@ -107,7 +107,7 @@ Docker 模式要求 Hub 能访问运行 Linux 容器的 Docker Engine。Windows 
 
 当前 Docker 资源限制是由管理员为所有容器统一设置的上限。Hub 尚未支持按用户配置不同配额、资源用量统计、多机容量调度或弹性扩缩容；Local 也没有与容器相同的资源限制能力。
 
-![系统设置中的 Local/Docker 后端选择](https://img.alicdn.com/imgextra/i3/O1CN01IJbgQoGjpaL6lBso_!!6000000000707-2-tps-3330-1784.png)
+![系统设置中的 Local/Docker 后端选择](https://img.alicdn.com/imgextra/i2/O1CN01KqJADV78L2J3FPfU_!!6000000005825-2-tps-1600-1000.png)
 
 ## 让可信团队远程访问 Hub
 
@@ -176,9 +176,13 @@ qwenpaw hub \
 | Docker 重建 | 使用当前镜像策略重新创建容器         |
 | 删除        | 删除运行环境记录，但保留磁盘数据     |
 
-运行环境失败或被普通停止后，用户可以在个人页面自行重启。管理员执行“禁止启动”后，只能由管理员恢复。
+普通用户点击控制台左下角的账户按钮，打开 **账户管理 → 个人运行环境 → 重启运行环境**。
 
-![普通用户的个人运行环境状态与重启入口](https://img.alicdn.com/imgextra/i2/O1CN01q71ewupZntB6lRUM_!!6000000000685-2-tps-3332-1770.png)
+![普通用户在「账户管理」窗口中的个人运行环境重启按钮](https://img.alicdn.com/imgextra/i3/O1CN01DIr9amtantJ3FPfU_!!6000000003933-2-tps-1600-1000.png)
+
+如果控制台因运行环境失败或被普通停止而打不开，启动状态页也提供重启入口；管理员已禁止启动时，用户看不到重试按钮，需要联系管理员。
+
+![管理员停止进程后，用户在启动状态页看到「重启运行环境」按钮](https://img.alicdn.com/imgextra/i3/O1CN01WAXVTeu0jTK3FPfU_!!6000000004347-2-tps-1600-1000.png)
 
 ## 数据保存在哪里
 
@@ -234,7 +238,7 @@ runtimes/
 
 ### 登录成功，但个人 QwenPaw 无法打开
 
-在「运行环境」中查看该用户的状态和最近错误。确认所选的 Local 或 Docker 环境可用，并尝试重启。
+管理员可在管理面板的「运行环境」中查看该用户的状态和最近错误。确认所选的 Local 或 Docker 环境可用，并尝试重启。
 
 ### 页面能打开，但聊天无法持续输出
 
@@ -264,7 +268,7 @@ Key 只能写入或替换，管理接口也不回显原值。更新连接或模�
 
 Hub 默认统一提供模型，不设托管开关。模型目录及授权在下次访问时生效，无需为策略变更重启实例。Hub 为实例自动提供独立的模型接口，并在启动时从实例内验证鉴权与连通性。该接口只接受实例专属凭证，只开放模型目录与推理，不提供管理页面或管理员 API；控制端口不开放这些模型接口，普通 Hub 登录凭证也不能用于模型接口。供应商 API Key 始终保存在 Hub。
 
-模型监听器不绑定所有网卡：Local 使用 `127.0.0.1`；Docker Desktop 及 macOS／Windows 容器虚拟机通过 `host.docker.internal` 转发至宿主机回环监听；原生 Linux Docker Engine 额外监听默认 Docker bridge 探测到的私有 IPv4 网关，容器直接访问该地址。Hub 启动时为可用的运行后端准备对应接口，共享一个自动分配并持久化的端口。地址探测或绑定失败时直接报错，不回退到 `0.0.0.0`。更改 Docker 网络后需重启 Hub；宿主机网络需允许容器访问 bridge 上的模型端口，但不要对外开放。Colima 部署需确保容器通过 Colima 内部 DNS 解析 `host.docker.internal`。当 Hub 进程自身跑在容器内时，Docker Desktop 以及 macOS／Windows 引擎仍把运行时发布在 `127.0.0.1`，容器通过 `host.docker.internal` 访问。其他引擎上，与引擎共享网络命名空间的容器同样使用 `127.0.0.1`。位于独立 bridge 上的 Hub 只把 `8088/tcp` 发布到该容器的私有 IPv4 默认网关，就绪探测和个人运行时代理也拨这个地址。该地址不是运行时网络的 bridge 网关，后者打不开只发布在回环上的端口。Hub 直接跑在宿主机上时，仍通过 `127.0.0.1` 发布并访问运行时端口。这些发往运行时的 HTTP 请求不走 `HTTP_PROXY`。
+模型监听器不绑定所有网卡：Local 使用 `127.0.0.1`；Docker Desktop 及 macOS／Windows 容器虚拟机通过 `host.docker.internal` 转发至宿主机回环监听；原生 Linux Docker Engine 额外监听默认 Docker bridge 探测到的私有 IPv4 网关，容器直接访问该地址。Hub 启动时为可用的运行后端准备对应接口，共享一个自动分配并持久化的端口。地址探测或绑定失败时直接报错，不回退到 `0.0.0.0`。更改 Docker 网络后需重启 Hub；宿主机网络需允许容器访问 bridge 上的模型端口，但不要对外开放。Colima 部署需确保容器通过 Colima 内部 DNS 解析 `host.docker.internal`。当 Hub 本身运行在 Docker Desktop 容器内并挂载本地 Docker Unix socket 时，运行时 API 仍只发布在宿主机的 `127.0.0.1`。Hub 仅为自己管理且身份、回环绑定端口均已核验的运行时使用精确的 `host.docker.internal` 别名。探测必须先确认匿名与无效令牌均被拒绝，再用正确令牌验证就绪；运行时 HTTP 与 WebSocket 请求不跟随环境代理或重定向。原生 Docker 下若无法以 Docker 元数据确认容器采用 host network mode，Docker 运行时预检会明确失败，不在 bridge 网关上开放端口。直接在 Engine 宿主机运行 Hub 时保留原有回环路径。Hub 在宿主机和容器之间迁移后请重启已有运行时，不复用旧端点。支持 Hub 模型状态检查的镜像还需要运行时反向访问 Hub 的模型监听器；此修复不改变模型监听器绑定方式或对外开放端口：`host.docker.internal` 指向 Docker 宿主机，而不是 Hub 容器自己的回环。如果反向路由不可达，请使用支持的宿主机部署，勿扩大绑定范围或绕过模型连接检查。
 
 升级前已运行且没有模型凭证的实例，仍可使用个人供应商和普通实例 API。通过 Hub 重启该实例后，会重新配置组织模型访问；不会向已运行的进程热补凭证。升级运行程序或容器镜像仍按正常部署流程进行。
 

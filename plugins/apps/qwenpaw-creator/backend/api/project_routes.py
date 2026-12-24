@@ -26,12 +26,14 @@ from fastapi import (
     Request,
 )
 from fastapi.responses import StreamingResponse
+from pydantic import Field
 from pydantic import ValidationError as PydanticValidationError
 from starlette.routing import Match
 from starlette.types import Scope
 from starlette.datastructures import UploadFile
 
 from domain.errors import (
+    CasConflictError,
     ConflictError,
     NotFoundError,
     StorageIntegrityError,
@@ -42,26 +44,38 @@ from models.config import (
     EXECUTION_AUTHORIZATION_REQUIRED,
     get_execution_authorization_mode,
 )
+from schemas.common import StrictModel
 from schemas.projects import (
     ExecutionPreauthorizationPolicy,
     ProjectCreateRequest,
     ProjectCreateResponse,
     ProductionStageRequest,
+    SubtitleAnimationPolicy,
+    SubtitleStylePolicy,
 )
 from services.file_agent_runtime import (
     interrupt_creator_agent_runtime,
     notify_creator_agent_runtime,
 )
-from services.project_files.facade import CreatorFileServices
 from services.project_files import archive as project_archive
 from services.project_files.archive import (
     extract_archive as _extract_archive_sanitized,
 )
+from services.project_files.edit_impact import apply_frontend_edit_impacts
+from services.project_files.facade import CreatorFileServices
+from services.project_files.json_pointer import (
+    JsonCasConflict,
+    escape_pointer_token,
+)
 from services.project_files.assets import AssetFileStore
 from services.project_files.models import (
     ExecutionPreauthorization,
+    OverlayCreation,
     Project,
     ProjectSettings,
+    SubtitleAnimation,
+    SubtitleStyle,
+    is_subtitle_overlay,
 )
 from services.project_files.store import (
     InvalidProjectId,
@@ -153,6 +167,8 @@ def _copy_request_hash(source_project_id: str) -> str:
 
 
 def _settings(request: ProjectCreateRequest) -> ProjectSettings:
+    from services.media_files.motion_blueprints import SUBTITLE_TEMPLATE_PACKS
+
     preauthorization = (
         ExecutionPreauthorization.model_validate(
             request.execution_preauthorization.model_dump(mode="python"),
@@ -169,12 +185,30 @@ def _settings(request: ProjectCreateRequest) -> ProjectSettings:
         and get_execution_authorization_mode()
         == EXECUTION_AUTHORIZATION_REQUIRED
     )
+    # Reject an unknown pack on the way in, the same way the style route does.
+    # Persisting one would store a setting that every renderer, prompt and the
+    # UI reads back as "smart recommend" — a fourth state nobody can see.
+    wanted_template = (request.subtitle_template or "").strip()
+    if wanted_template and wanted_template not in SUBTITLE_TEMPLATE_PACKS:
+        raise ValidationError(f"未知的字幕风格包：{wanted_template}")
     return ProjectSettings(
         production_stage=request.production_stage
         or ("script" if script_first else "media"),
         aspect_ratio=request.aspect_ratio,
         resolution=request.resolution,
         content_type=request.content_type,
+        subtitle_policy=request.subtitle_policy or "off",
+        subtitle_template=wanted_template or None,
+        subtitle_style=(
+            SubtitleStyle(**request.subtitle_style.model_dump())
+            if request.subtitle_style is not None
+            else None
+        ),
+        subtitle_animation=(
+            SubtitleAnimation(**request.subtitle_animation.model_dump())
+            if request.subtitle_animation is not None
+            else None
+        ),
         execution_preauthorization=preauthorization,
     )
 
@@ -189,6 +223,14 @@ def _header(project: Project) -> dict[str, Any]:
         "aspectRatio": project.settings.aspect_ratio,
         "resolution": project.settings.resolution,
         "contentType": project.settings.content_type,
+        "subtitleTemplate": project.settings.subtitle_template,
+        "subtitleStyle": (
+            SubtitleStylePolicy.model_validate(
+                project.settings.subtitle_style.model_dump(mode="python"),
+            ).model_dump(by_alias=True, mode="json")
+            if project.settings.subtitle_style is not None
+            else None
+        ),
         **(
             {
                 "executionPreauthorization": (
@@ -348,6 +390,7 @@ async def list_projects(
                     "coverVersionId": item.cover_version_id,
                     "coverVersionSource": item.cover_version_source,
                     "finalVideoVersionId": item.final_video_version_id,
+                    "replicaTemplateId": item.replica_template_id,
                     "status": session_status,
                 },
             )
@@ -389,6 +432,7 @@ async def create_project(
         scenario=request.scenario,
         settings=_settings(request),
     )
+    replica_tpl = None
     if request.template_id:
         from services.media_files.video_templates import (
             apply_video_template_to_project,
@@ -398,18 +442,26 @@ async def create_project(
         template = get_video_template(request.template_id)
         if template is None:
             from services.media_files.user_templates import (
-                load_user_template,
+                resolve_template,
             )
             from services.media_files.video_templates import (
                 VideoTemplate,
                 VideoTemplateDesignFloor,
             )
 
-            user_tpl = load_user_template(request.template_id)
+            user_tpl = resolve_template(request.template_id)
             if user_tpl is None:
                 raise ValidationError(
                     f"未知的视频模板: {request.template_id}",
                 )
+            replica_tpl = user_tpl if user_tpl.replica is not None else None
+            if (
+                replica_tpl is not None
+                and not (
+                    request.initial_goal or request.description or ""
+                ).strip()
+            ):
+                raise ValidationError("选择复刻模板时必须填写目标描述（prompt）")
             template = VideoTemplate(
                 template_id=user_tpl.template_id,
                 name=user_tpl.name,
@@ -427,6 +479,7 @@ async def create_project(
                 energy=user_tpl.energy,
                 density=user_tpl.density,
                 decoration=user_tpl.decoration,
+                pacing=user_tpl.pacing,
                 design_floor=VideoTemplateDesignFloor(
                     opening=user_tpl.design_floor_opening,
                     transitions=user_tpl.design_floor_transitions,
@@ -439,6 +492,22 @@ async def create_project(
                 icon_emoji=user_tpl.icon_emoji,
             )
         project = apply_video_template_to_project(project, template)
+        project.settings.video_template_id = template.template_id
+        if replica_tpl is not None:
+            project.settings.replica_template_id = replica_tpl.template_id
+        logger.info(
+            "project create template | project=%s | requested=%s | "
+            "video_template=%s | replica_template=%s",
+            project_id,
+            request.template_id,
+            template.template_id,
+            replica_tpl.template_id if replica_tpl is not None else "-",
+        )
+    else:
+        logger.info(
+            "project create template | project=%s | requested=none",
+            project_id,
+        )
     initial_response = ProjectCreateResponse(
         projectId=project_id,
         creatorSessionId=session_id,
@@ -447,7 +516,13 @@ async def create_project(
         header=_header(project),
     )
 
+    # Replays return the durable receipt from the same code path; only a real
+    # creation may start the replica pipeline (an Idempotency-Key retry used
+    # to launch a second run on the existing project).
+    creation: list[bool] = []
+
     def operation() -> ProjectCreateResponse:
+        nonlocal creation
         # The global name lock only covers the uniqueness check.  The create
         # itself stages privately and publishes via an atomic rename that
         # refuses an existing Project id, so holding a global boundary across
@@ -515,6 +590,7 @@ async def create_project(
         if len(holder) != 1:
             raise StorageIntegrityError("Project Runtime 未随 Project 原子创建")
         services.poller.note_commit(snapshot)
+        creation.append(True)
         # Return the response from the durable creation receipt as well.  This
         # makes the first call and every later replay byte-for-byte stable even
         # if project.json is subsequently edited.
@@ -532,7 +608,39 @@ async def create_project(
         raise
     except (ProjectIntegrityError, ProjectStoreError, RuntimeFileError) as exc:
         raise StorageIntegrityError(str(exc)) from exc
-    notify_creator_agent_runtime(project_id)
+    if replica_tpl is None:
+        notify_creator_agent_runtime(project_id)
+    elif creation:
+        from services.media_files.video_replica import (
+            begin_replica_pending,
+            end_replica_pending,
+            run_replica,
+            spawn_replica_task,
+        )
+
+        replica_prompt = (
+            request.initial_goal or request.description or ""
+        ).strip()
+
+        async def _replica_background() -> None:
+            try:
+                await run_replica(
+                    services,
+                    replica_tpl,
+                    prompt=replica_prompt,
+                    project_id=project_id,
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "replica background failed | project=%s | %s",
+                    project_id,
+                    exc,
+                )
+            finally:
+                end_replica_pending(project_id)
+
+        if begin_replica_pending(project_id):
+            spawn_replica_task(project_id, _replica_background())
     response.status_code = status.HTTP_201_CREATED
     return result
 
@@ -558,6 +666,579 @@ async def set_production_stage(
     )
     notify_creator_agent_runtime(project_id)
     return {"ok": True, "generation": result.snapshot.generation}
+
+
+class PersonSelectionItem(StrictModel):
+    person_id: str = Field(alias="personId")
+    subject_index: int = Field(default=0, alias="subjectIndex", ge=0)
+
+
+class PersonsSelectRequest(StrictModel):
+    selections: list[PersonSelectionItem] = Field(default_factory=list)
+
+
+class BackgroundSelectRequest(StrictModel):
+    version_id: str | None = Field(default=None, alias="versionId")
+
+
+class ReplicaRunRequest(StrictModel):
+    prompt: str = ""
+    resume: bool = False
+    # Optional source video: version id / logical id / latest_replica /
+    # latest_upload. Empty keeps the oldest-upload default.
+    source: str = ""
+
+
+@router.post("/{project_id}/replica-run")
+async def run_project_replica(
+    project_id: str,
+    request: ReplicaRunRequest,
+    services: CreatorFileServices = Depends(project_file_services),
+):
+    """Template-free replica: recipe synthesized from uploads/selections."""
+    from services.media_files.video_replica import start_adhoc_replica
+
+    return await start_adhoc_replica(
+        services,
+        project_id,
+        request.prompt,
+        request.resume,
+        interrupt_agent=True,
+        source_ref=request.source,
+    )
+
+
+@router.post("/{project_id}/persons/analyze")
+async def analyze_project_persons(
+    project_id: str,
+    services: CreatorFileServices = Depends(project_file_services),
+):
+    from services.media_files.person_extract import analyze_persons
+
+    # 是否提取由 Agent 调度（系统提示：自配对 prompt 时不调 persons_analyze）；
+    # 路由不做正则拦截，避免与管线内的 LLM 判定机制不一致。
+    persons = await analyze_persons(services, project_id)
+    return {"persons": persons}
+
+
+@router.post("/{project_id}/persons/select")
+async def select_project_persons(
+    project_id: str,
+    request: PersonsSelectRequest,
+    services: CreatorFileServices = Depends(project_file_services),
+):
+    snapshot = await asyncio.to_thread(services.projects.read, project_id)
+    known = {p.version_id for p in snapshot.project.settings.persons}
+    # 用户上传的参考图也可以作为“被替换方”的身份锚点：管线里定向人物图
+    # 接受任意图片字节，这里放开校验让面板能把上传图选进被替换列表。
+    known |= {
+        version.version_id
+        for version in snapshot.project.assets.source_versions_by_id.values()
+        if version.media_kind == "image"
+        and not version.logical_asset_id.startswith("person-")
+    }
+    for item in request.selections:
+        if item.person_id not in known:
+            raise ValidationError("选择的人物或参考图不在项目素材中，请先上传或提取人物。")
+    candidate = snapshot.project.model_dump(mode="json")
+    candidate["settings"]["replica_targets"] = [
+        {
+            "person_version_id": item.person_id,
+            "subject_index": item.subject_index,
+        }
+        for item in request.selections
+    ]
+    result = await services.commit_candidate(
+        base=snapshot,
+        candidate=candidate,
+        origin="frontend_edit",
+        review_policy="auto_fix",
+    )
+    return {"ok": True, "generation": result.snapshot.generation}
+
+
+@router.post("/{project_id}/background/select")
+async def select_project_background(
+    project_id: str,
+    request: BackgroundSelectRequest,
+    services: CreatorFileServices = Depends(project_file_services),
+):
+    snapshot = await asyncio.to_thread(services.projects.read, project_id)
+    if request.version_id is not None:
+        version = snapshot.project.assets.source_versions_by_id.get(
+            request.version_id,
+        )
+        if version is None or version.media_kind != "image":
+            raise ValidationError("背景必须是一张已入库的图片资产。")
+    candidate = snapshot.project.model_dump(mode="json")
+    candidate["settings"]["replica_background"] = request.version_id
+    if request.version_id is not None:
+        # Remember scene images: the background picker only ever offers
+        # images that were explicitly used as a background, never subjects.
+        scenes = candidate["settings"].setdefault(
+            "replica_scene_versions",
+            [],
+        )
+        if request.version_id not in scenes:
+            scenes.append(request.version_id)
+    result = await services.commit_candidate(
+        base=snapshot,
+        candidate=candidate,
+        origin="frontend_edit",
+        review_policy="auto_fix",
+    )
+    return {"ok": True, "generation": result.snapshot.generation}
+
+
+@router.get("/{project_id}/replica/background-candidates")
+async def replica_background_candidates(
+    project_id: str,
+    services: CreatorFileServices = Depends(project_file_services),
+):
+    """Images usable as a replica background.
+
+    Understanding already knows what each image is: a ``scene``-kind entity
+    with no ``character`` subject means the image can serve as a scene;
+    character references never enter the background picker. Explicit scene
+    history (``replica_scene_versions``) and the confirmed background are
+    always included, and images without understanding are simply skipped.
+    """
+    import json as _json
+
+    from services.source_analysis.entity_kind import normalize_entity_kind
+
+    snapshot = await asyncio.to_thread(services.projects.read, project_id)
+    project = snapshot.project
+    settings = project.settings
+    files = project.assets.files_by_id
+    latest: dict[str, Any] = {}
+    for record in project.assets.intelligence_versions_by_id.values():
+        current = latest.get(record.source_asset_version_id)
+        if current is None or record.created_at >= current.created_at:
+            latest[record.source_asset_version_id] = record
+    store = AssetFileStore(services.projects.project_root(project_id))
+    approved: list[str] = []
+    for version in project.assets.source_versions_by_id.values():
+        if version.media_kind != "image":
+            continue
+        if version.logical_asset_id.startswith("person-"):
+            continue
+        record = latest.get(version.version_id)
+        scene_like = False
+        if record is not None:
+            indexed = files.get(record.file_id)
+            if indexed is not None:
+                try:
+                    raw = _json.loads(
+                        store.read_verified(indexed).decode("utf-8"),
+                    )
+                    kinds = {
+                        normalize_entity_kind(
+                            str(entity.get("kind") or ""),
+                            str(entity.get("label") or ""),
+                            str(entity.get("description") or ""),
+                        )
+                        for entity in raw.get("entities") or ()
+                        if isinstance(entity, dict)
+                    }
+                    scene_like = "scene" in kinds and "character" not in kinds
+                except Exception:  # noqa: BLE001
+                    scene_like = False
+        if (
+            scene_like
+            or version.version_id in settings.replica_scene_versions
+            or version.version_id == settings.replica_background
+        ):
+            approved.append(version.version_id)
+    return {"versionIds": approved}
+
+
+class SubtitleToggleRequest(StrictModel):
+    enabled: bool
+
+
+@router.patch("/{project_id}/subtitles/toggle")
+async def toggle_subtitles(
+    project_id: str,
+    request: SubtitleToggleRequest,
+    services: CreatorFileServices = Depends(project_file_services),
+):
+    """Batch enable or disable all subtitle overlay elements.
+
+    ``is_subtitle_overlay`` is the single definition of what counts as a
+    subtitle here, so a pet-OS bubble (which the prompts keep free of
+    ``caption_role`` on purpose) is never hidden by the toolbar toggle.
+    """
+
+    def operation() -> dict[str, Any]:
+        snapshot = services.projects.read(project_id)
+        base = snapshot.project.model_dump(mode="json")
+        candidate = snapshot.project.model_dump(mode="json")
+        content_type = snapshot.project.settings.content_type
+        updated_count = 0
+        changed: list[str] = []
+        captions: list[str] = []
+        for timeline_id, timeline in snapshot.project.timelines.items.items():
+            # Rolled-back copies are frozen; the work graph never reads them.
+            if str(timeline_id).startswith("snapshot:"):
+                continue
+            for element_id, element in timeline.elements_by_id.items():
+                creation = element.creation
+                if not isinstance(creation, OverlayCreation):
+                    continue
+                if not is_subtitle_overlay(
+                    text=creation.text,
+                    vibe=creation.vibe,
+                    caption_role=creation.caption_role,
+                    content_type=content_type,
+                ):
+                    continue
+                pointer = (
+                    "/timelines/items/"
+                    f"{escape_pointer_token(str(timeline_id))}"
+                    "/elements_by_id/"
+                    f"{escape_pointer_token(str(element_id))}/enabled"
+                )
+                captions.append(pointer)
+                if bool(element.enabled) == request.enabled:
+                    continue
+                candidate["timelines"]["items"][timeline_id]["elements_by_id"][
+                    element_id
+                ]["enabled"] = request.enabled
+                updated_count += 1
+                changed.append(pointer)
+        # The final cut bakes captions in, so a toggle has to flag the render
+        # stale; committing on its own keeps the previously composed video.
+        # Repeating a toggle that changes nothing still refreshes the cut,
+        # which recovers videos composed before their captions were hidden.
+        if changed:
+            candidate, _ = apply_frontend_edit_impacts(
+                candidate,
+                changed,
+                base=base,
+            )
+        elif captions:
+            candidate, _ = apply_frontend_edit_impacts(candidate, captions)
+        return {
+            "candidate": candidate,
+            "snapshot": snapshot,
+            "count": updated_count,
+        }
+
+    try:
+        data = await asyncio.to_thread(operation)
+    except ProjectNotFound as exc:
+        raise NotFoundError(str(exc)) from exc
+    except InvalidProjectId as exc:
+        raise BadRequestError(str(exc)) from exc
+    except (ProjectIntegrityError, ProjectStoreError) as exc:
+        raise StorageIntegrityError(str(exc)) from exc
+
+    result = await services.commit_candidate(
+        base=data["snapshot"],
+        candidate=data["candidate"],
+        origin="frontend_edit",
+        review_policy="auto_fix",
+    )
+    notify_creator_agent_runtime(project_id)
+    return {
+        "ok": True,
+        "generation": result.snapshot.generation,
+        "toggled": data["count"],
+        "enabled": request.enabled,
+    }
+
+
+class SubtitleStyleRequest(StrictModel):
+    """One request that changes how subtitles look and keeps copy honest.
+
+    A key that is present wins, so the same call can switch, adjust or go
+    back: ``subtitleTemplate`` ``null``/``""`` mean smart recommend and
+    ``subtitleStyle`` ``null`` (or an all-default object) clears the colour /
+    size / outline overrides.  ``animation`` overrides the pack's signature
+    motion for the addressed captions, field by field.
+    """
+
+    subtitle_template: str | None = Field(None, alias="subtitleTemplate")
+    subtitle_style: SubtitleStylePolicy | None = Field(
+        None,
+        alias="subtitleStyle",
+    )
+    animation: SubtitleAnimationPolicy | None = None
+    element_ids: list[str] | None = Field(
+        None,
+        alias="elementIds",
+        max_length=500,
+    )
+    sync_prompts: bool = Field(True, alias="syncPrompts")
+
+
+@router.patch("/{project_id}/subtitles/style")
+# pylint: disable-next=too-many-statements
+async def set_subtitle_style(
+    project_id: str,
+    request: SubtitleStyleRequest,
+    services: CreatorFileServices = Depends(project_file_services),
+):
+    """Switch the subtitle style pack and keep every layer of it in step.
+
+    Picking a pack used to change only what the creation form remembered:
+    the burned-in captions, the live preview and each subtitle's 动效描述
+    kept describing the old look until a model happened to redesign them.
+    This route writes the setting, redraws the deterministic caption
+    documents it owns and fills the canonical style sentence into empty
+    descriptions — never overwriting wording a user or an agent wrote.
+    """
+
+    from services.media_files.informal_launch_template import (
+        uses_informal_launch_captions,
+    )
+    from services.media_files.motion_blueprints import (
+        SUBTITLE_TEMPLATE_PACKS,
+        subtitle_pack_prompt_line,
+        sync_subtitle_prompt,
+    )
+    from services.media_files.motion_design import (
+        build_caption_document,
+        caption_animation_override,
+        caption_owned_template,
+        design_canvas_size,
+        externalize_motion_document,
+        normalise_caption_animation,
+        pack_caption_animation,
+        resolve_caption_animation,
+        resolve_caption_location,
+    )
+    from services.project_files.models import (
+        IndexedFile,
+        MotionGraphic,
+    )
+
+    # pylint: disable-next=too-many-branches,too-many-statements
+    def operation() -> dict[str, Any]:
+        snapshot = services.projects.read(project_id)
+        project = snapshot.project
+        settings = project.settings
+        pack_id = settings.subtitle_template
+        # A style pack is a project-wide promise (see the section's own note):
+        # scoping it to some captions would leave the rest describing — and
+        # drawing — the previous look, which is the drift this route removes.
+        if request.element_ids and (
+            "subtitle_template" in request.model_fields_set
+            or "subtitle_style" in request.model_fields_set
+        ):
+            raise ValidationError(
+                "elementIds 只能配合入场/出场/循环选择；风格包与覆盖样式始终作用于全项目字幕。",
+            )
+        # A present key is authoritative, so the UI can also go back:
+        # ``null``/``""`` mean smart recommend and an explicit ``null`` style
+        # clears every colour / size / outline override.
+        if "subtitle_template" in request.model_fields_set:
+            wanted = (request.subtitle_template or "").strip()
+            if wanted and wanted not in SUBTITLE_TEMPLATE_PACKS:
+                raise ValidationError(f"未知的字幕风格包：{wanted}")
+            pack_id = wanted or None
+        style_model = settings.subtitle_style
+        if "subtitle_style" in request.model_fields_set:
+            style_model = (
+                SubtitleStyle(**request.subtitle_style.model_dump())
+                if request.subtitle_style is not None
+                else None
+            )
+            if style_model is not None and not (
+                style_model.color
+                or style_model.font_scale is not None
+                or style_model.stroke_scale is not None
+                or style_model.background_opacity is not None
+                or style_model.font_family is not None
+            ):
+                # "No overrides" is stored as no style object at all, so an
+                # untouched project keeps serialising exactly as it did.
+                style_model = None
+        style_json = (
+            style_model.model_dump(mode="json")
+            if style_model is not None
+            else None
+        )
+        candidate = project.model_dump(mode="json")
+        candidate["settings"]["subtitle_template"] = pack_id
+        candidate["settings"]["subtitle_style"] = style_json
+        # Redrawn documents are published as content-addressed Project files
+        # before the commit references them, exactly as the design pass does,
+        # so switching a pack here cannot leave a second copy of the truth.
+        file_store = AssetFileStore(services.projects.project_root(project_id))
+        indexed_files: dict[str, IndexedFile] = {}
+
+        def externalize(document: MotionGraphic) -> dict[str, Any]:
+            stored, indexed = externalize_motion_document(document, file_store)
+            indexed_files[indexed.file_id] = indexed
+            return stored.model_dump(mode="json")
+
+        timelines = candidate["timelines"]["items"]
+        # The caption boxes are validated against the same canvas the design
+        # pass and the renderer use, so a switch here cannot bake a document
+        # the next pass would refuse to repair.
+        canvas_size = design_canvas_size(project)
+        pointers = ["/settings/subtitle_template", "/settings/subtitle_style"]
+        selected = set(request.element_ids or ())
+        requested_animation = (
+            request.animation.model_dump(exclude_none=True)
+            if request.animation is not None
+            else None
+        )
+        synced = 0
+        redrawn = 0
+        skipped = 0
+        for timeline_id, timeline in project.timelines.items.items():
+            # Rolled-back copies are frozen, and a 发布会 timeline owns its
+            # lettering through the official template: neither is redrawn.
+            if str(timeline_id).startswith("snapshot:"):
+                continue
+            if uses_informal_launch_captions(timeline):
+                continue
+            items = timelines[str(timeline_id)]["elements_by_id"]
+            for element_id, element in timeline.elements_by_id.items():
+                creation = element.creation
+                if not isinstance(creation, OverlayCreation):
+                    continue
+                if not is_subtitle_overlay(
+                    text=creation.text,
+                    vibe=creation.vibe,
+                    caption_role=creation.caption_role,
+                    content_type=settings.content_type,
+                ):
+                    continue
+                if selected and element_id not in selected:
+                    continue
+                raw = items.get(str(element_id))
+                if not isinstance(raw, dict):
+                    continue
+                # The element root is what invalidates the composed master;
+                # a ``/creation/prompt`` pointer would also throw away a
+                # hand-designed document, which a style switch must not do.
+                pointers.append(
+                    "/timelines/items/"
+                    f"{escape_pointer_token(str(timeline_id))}"
+                    "/elements_by_id/"
+                    f"{escape_pointer_token(str(element_id))}",
+                )
+                motion = creation.motion
+                # Only these two kinds of caption can honour a pack in pixels:
+                # the documents this pipeline drew (redrawn below) and a
+                # caption with no document at all (the compose-time fallback
+                # burns the pack typography into it).  A free-form design, a
+                # blueprint 花字 or an authored card owns its own look, so its
+                # description must keep describing that — writing the pack
+                # sentence into it would invent the very mismatch users report.
+                owned = caption_owned_template(motion)
+                if not owned and motion is not None:
+                    if requested_animation:
+                        skipped += 1
+                    continue
+                override = caption_animation_override(settings)
+                animation = normalise_caption_animation(
+                    resolve_caption_animation(motion, pack_id, override)
+                    if owned
+                    else pack_caption_animation(pack_id, override),
+                )
+                if requested_animation:
+                    animation.update(requested_animation)
+                if request.sync_prompts:
+                    prompt, changed = sync_subtitle_prompt(
+                        creation.prompt,
+                        pack_id,
+                        style_json,
+                        animation,
+                    )
+                    if changed and prompt != creation.prompt:
+                        raw["creation"]["prompt"] = prompt
+                        synced += 1
+                if not owned and not requested_animation:
+                    # A caption that never had a document and got no motion
+                    # pick keeps waiting for its design pass; a style switch
+                    # must not quietly preempt a pending free-form design.
+                    continue
+                location = resolve_caption_location(
+                    text=creation.text,
+                    caption_role=creation.caption_role,
+                    content_type=settings.content_type,
+                    vibe=creation.vibe,
+                    location=element.location,
+                    canvas_size=canvas_size,
+                )
+                document, _concept = build_caption_document(
+                    text=creation.text,
+                    location=location,
+                    pack_id=pack_id,
+                    style=style_json,
+                    animation=animation,
+                )
+                payload = externalize(document)
+                if raw["creation"].get("motion") != payload:
+                    raw["creation"]["motion"] = payload
+                    redrawn += 1
+                if raw.get("location") != location.model_dump(mode="json"):
+                    # The document was measured for the box it is being drawn
+                    # into, so the element has to end up with that same box;
+                    # leaving a narrower one behind would clip the copy again.
+                    raw["location"] = location.model_dump(mode="json")
+        files_by_id = candidate["assets"]["files_by_id"]
+        for file_id, indexed in indexed_files.items():
+            if file_id not in files_by_id:
+                files_by_id[file_id] = indexed.model_dump(mode="json")
+        # No ``base`` on purpose: a repeated pick of the same pack still has
+        # to refresh the composed video (see the toolbar toggle for the same
+        # deliberate no-op refresh).
+        candidate, _impact = apply_frontend_edit_impacts(candidate, pointers)
+        return {
+            "candidate": candidate,
+            "snapshot": snapshot,
+            "pack": pack_id,
+            "style": style_json,
+            # The exact sentence the renderer was built from, so the UI can
+            # echo the truth instead of keeping a second copy of the wording.
+            "style_line": subtitle_pack_prompt_line(pack_id, style_json),
+            "synced": synced,
+            "redrawn": redrawn,
+            "skipped": skipped,
+        }
+
+    try:
+        data = await asyncio.to_thread(operation)
+    except ProjectNotFound as exc:
+        raise NotFoundError(str(exc)) from exc
+    except InvalidProjectId as exc:
+        raise BadRequestError(str(exc)) from exc
+    except (ProjectIntegrityError, ProjectStoreError) as exc:
+        raise StorageIntegrityError(str(exc)) from exc
+
+    try:
+        result = await services.commit_candidate(
+            base=data["snapshot"],
+            candidate=data["candidate"],
+            origin="frontend_edit",
+            review_policy="auto_fix",
+        )
+    except JsonCasConflict as exc:
+        # The agent may be editing the same caption; a stale-field collision is
+        # a retryable conflict, never a 500 (same mapping /patch already gives).
+        raise CasConflictError(
+            "Project 字段已被其他写者修改",
+            details={"conflicts": exc.conflicts},
+        ) from exc
+    notify_creator_agent_runtime(project_id)
+    return {
+        "ok": True,
+        "generation": result.snapshot.generation,
+        "subtitleTemplate": data["pack"],
+        "subtitleStyle": data["style"],
+        "styleLine": data["style_line"],
+        "syncedPrompts": data["synced"],
+        "redrawnDocuments": data["redrawn"],
+        # Captions whose look belongs to an independent design: the caller has
+        # to be able to say so instead of reporting a silent success.
+        "skippedNonTemplate": data["skipped"],
+    }
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -586,6 +1267,13 @@ async def delete_project(
     from api.file_session_routes import _cancel_detached_project_tasks
 
     _cancel_detached_project_tasks(services, project_id)
+    # Release the poller and the per-project log before the directory
+    # rename. On Windows an open creator.log inside the tree makes
+    # os.replace fail with WinError 5.
+    services.poller.close(project_id)
+    from utils.logger import close_creator_project_logging
+
+    close_creator_project_logging(project_id)
     try:
         await asyncio.to_thread(
             services.projects.delete,
@@ -596,9 +1284,9 @@ async def delete_project(
         pass
     except (ProjectIntegrityError, ProjectStoreError) as exc:
         raise StorageIntegrityError(str(exc)) from exc
-    services.poller.close(project_id)
-    from utils.logger import close_creator_project_logging
-
+    # Cancellation only signals workers; a late project-scoped emit can
+    # reopen the log between the pre-delete close and rename. Drop that
+    # handler again so deleted projects do not keep an open target.
     close_creator_project_logging(project_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -634,7 +1322,29 @@ async def get_recreate_params(
             if url and isinstance(url, str):
                 source_urls.append(url)
 
+        # Uploaded materials travel with a re-creation: the composer refetches
+        # them as attachment drafts. Replica-produced segments are outputs,
+        # and person crops are extraction artifacts (review-tray only) —
+        # neither is something the user uploaded, so both stay out.
+        source_files: list[dict[str, Any]] = []
+        for version in project.assets.source_versions_by_id.values():
+            if version.file_id is None:
+                continue
+            if version.logical_asset_id.startswith(("replica-", "person-")):
+                continue
+            if version.file_id not in project.assets.files_by_id:
+                continue
+            source_files.append(
+                {
+                    "name": version.name,
+                    "mediaKind": version.media_kind,
+                    "assetId": version.logical_asset_id,
+                    "versionId": version.version_id,
+                },
+            )
+
         return {
+            "projectId": project_id,
             "name": next_name,
             "description": project.description,
             "scenario": project.scenario,
@@ -642,6 +1352,11 @@ async def get_recreate_params(
             "resolution": project.settings.resolution,
             "aspectRatio": project.settings.aspect_ratio,
             "sourceUrls": source_urls,
+            "templateId": (
+                project.settings.video_template_id
+                or project.settings.replica_template_id
+            ),
+            "sourceFiles": source_files,
         }
 
     try:
