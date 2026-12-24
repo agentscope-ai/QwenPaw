@@ -19,17 +19,20 @@ from .mcp_stateful_client import (
     _restore_cancel,
     _wait_task_uncancelled,
 )
-from .mcp_streamable_http import HttpAutoClient
+from .mcp_streamable_http import HttpAutoClient, _JsonRpcError
 from .results import call_result, plain
 
 _CAPABILITY_CACHE_TTL_SECONDS = 10.0
 _MAX_STALE_AGE_SECONDS = 60.0
 _DISCOVERY_RETRY_SECONDS = 3.0
+_TRANSIENT_HTTP_STATUSES = (408, 500, 502, 503, 504)
 
 
 def _transient_discovery_error(exc):
     if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.status_code in (408, 500, 502, 503, 504)
+        return exc.response.status_code in _TRANSIENT_HTTP_STATUSES
+    if isinstance(exc, _JsonRpcError):
+        return exc.http_status in _TRANSIENT_HTTP_STATUSES
     return isinstance(
         exc,
         (
@@ -247,7 +250,7 @@ class MCPConnection:
                 if not _transient_discovery_error(exc):
                     self._capability_cache = None
                     raise
-                cached = self._cached_capabilities(_MAX_STALE_AGE_SECONDS)
+                cached = self._cached_capabilities(on_error=True)
                 if cached is not None:
                     self._logger.warning(
                         "Using cached MCP tools after discovery failed: %s",
@@ -286,11 +289,18 @@ class MCPConnection:
             self._capability_cache = (time.monotonic(), specs)
             return specs
 
-    def _cached_capabilities(self, max_age=_CAPABILITY_CACHE_TTL_SECONDS):
-        if self._capability_cache is not None:
-            timestamp, specs = self._capability_cache
-            if time.monotonic() - timestamp <= max_age:
-                return specs
+    def _cached_capabilities(self, *, on_error=False):
+        if self._capability_cache is None:
+            return None
+        timestamp, specs = self._capability_cache
+        age = time.monotonic() - timestamp
+        if age <= _CAPABILITY_CACHE_TTL_SECONDS:
+            return specs
+        # Avoid queuing behind a reconnect without extending the cache age.
+        if age <= _MAX_STALE_AGE_SECONDS and (
+            on_error or getattr(self._client, "is_reconnecting", False)
+        ):
+            return specs
         return None
 
     async def invoke(self, name, arguments, request):

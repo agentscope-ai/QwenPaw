@@ -443,16 +443,24 @@ class _MCPClientMixin:
     # Public API
     # ------------------------------------------------------------------
 
+    @property
+    def is_reconnecting(self) -> bool:
+        task = self._lifecycle_task
+        return (
+            not self.is_connected
+            and not self._stop_event.is_set()
+            and not self._oauth_required
+            and not self._circuit_open
+            and task is not None
+            and not task.done()
+        )
+
     async def list_tools(self):
         """Return fresh schemas. MCPConnection owns caching and retry."""
-        if self._circuit_open:
-            raise self._circuit_open_error()
-        if not self.is_connected and not self._stop_event.is_set():
-            task = self._lifecycle_task
-            if task is not None and not task.done():
-                await self._wait_ready(_LIST_TOOLS_RECONNECT_WAIT)
-                if not self.is_connected and not self._stop_event.is_set():
-                    raise TimeoutError("MCP session is reconnecting")
+        if self.is_reconnecting:
+            await self._wait_ready(_LIST_TOOLS_RECONNECT_WAIT)
+            if self.is_reconnecting:
+                raise TimeoutError("MCP session is reconnecting")
 
         self._validate_connection()
         session, closed = self.session, self._session_closed
