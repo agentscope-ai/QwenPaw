@@ -556,7 +556,9 @@ async def test_mcp_invalid_protocol_mode_management(tmp_path):
             await api("PUT", f"/{name}", 422, json={"name": name + "-renamed"})
             assert load_card(path).endpoint["protocol_mode"] == old
             repaired = await api(
-                "PUT", f"/{name}", json={"protocol_mode": "auto"}
+                "PUT",
+                f"/{name}",
+                json={"protocol_mode": "auto"},
             )
             assert repaired["protocol_mode"] == "auto"
             assert repaired["connection_error"] is None
