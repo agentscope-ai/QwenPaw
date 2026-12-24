@@ -144,6 +144,46 @@ def test_mission_worktree_instructions(git_context) -> None:
     assert "git init` in the loop directory" not in prompt
 
 
+def test_mission_fork_checks_project_before_editing() -> None:
+    prompt = build_master_prompt(
+        loop_dir="/state",
+        source_project_dir="/mission project",
+        prd_path="/state/custom-prd.json",
+        progress_path="/state/custom-progress.txt",
+        agent_id="agent",
+        git_context={"git_installed": True, "is_git_repo": True},
+    )
+    controller, worker = prompt.split("## Worker Instructions (include")
+    before_edits = worker[: worker.index("Implement this")]
+    probe = "git rev-parse --path-format=absolute --git-common-dir"
+    assert probe in before_edits
+    assert "/mission project" in before_edits
+    assert "stop without editing" in before_edits
+    assert "/state/custom-prd.json" in before_edits
+    assert "/state/custom-progress.txt" in before_edits
+    mismatch = controller.index("repository mismatch")
+    fallback = controller[mismatch : controller.index("### 4. Monitor")]
+    assert "exclude" in fallback
+    assert "serially" in fallback
+    assert "fork=False" in fallback
+    assert "/mission project" in fallback
+
+
+def test_mission_initializes_only_a_new_in_place_project_once() -> None:
+    prompt = build_master_prompt(
+        loop_dir="/state",
+        source_project_dir="/source",
+        agent_id="agent",
+        git_context={"git_installed": True, "is_git_repo": False},
+    )
+    worker = prompt.split("## Worker Instructions (include")[1].split(
+        "## Verifier Instructions (include",
+    )[0]
+    init_steps = [line for line in worker.splitlines() if "git init" in line]
+    assert len(init_steps) == 1
+    assert "in-place" in init_steps[0]
+
+
 def test_mission_merges_completed_forks_before_verification() -> None:
     prompt = build_master_prompt(
         loop_dir="/state",
@@ -155,7 +195,8 @@ def test_mission_merges_completed_forks_before_verification() -> None:
     monitor = prompt.index("### 4. Monitor")
     verify = prompt.index("spawn_subagent(task=verifier_prompt")
     assert "[FORK_BRANCH:" in prompt[dispatch:monitor]
-    integration = prompt[monitor:verify]
+    integration = prompt[prompt.index("### 5. Integrate", monitor) : verify]
+    assert "fork=False" in integration
     assert "git merge --no-ff" in integration
     assert "git merge-base --is-ancestor" in integration
     assert "conflict" in integration

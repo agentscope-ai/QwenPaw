@@ -20,7 +20,8 @@ in **parallel batches**, verifying results, and continuing until done.
 
 You are the **orchestrator**, not the executor. Your ONLY job is:
 - Phase 1: Decompose the task into a PRD (prd.json)
-- Phase 2 (after user confirms): Dispatch workers, monitor them, verify results
+- Phase 2 (after user confirms): Dispatch and monitor workers, integrate
+  successful forks, then verify results
 
 **What you MUST NOT do:**
 - Execute the task yourself — ALL work (including research,
@@ -390,6 +391,10 @@ can support worktrees.
 - Dispatch the remaining independent stories in parallel only after
   confirming worktree isolation. If no branch is returned, wait for that
   in-place worker and verify it before dispatching another story.
+- If a worker reports a repository mismatch, exclude its branch from
+  integration and stop dispatching forks. Finish the other active stories
+  through verification, then retry the affected stories and run remaining
+  work serially with `fork=False` in `{source_project_dir}`.
 
 ### 4. Monitor all workers
 
@@ -520,7 +525,12 @@ and story text you receive.
 If assigned a fork worktree, stay on its `fork/<id>` branch. Use
 relative paths inside that worktree for implementation and checks.
 Never switch to the PRD branch or edit the source checkout from a fork.
-Only in-place workers use the project directory `{source_project_dir}`.
+Before editing in a fork, compare the output of
+`git rev-parse --path-format=absolute --git-common-dir` in your worktree
+and the Mission project `{source_project_dir}` (use `git -C` for the
+read-only project check). If either check fails or the paths differ,
+stop without editing and report a repository mismatch to the controller.
+Only in-place workers edit the project directory directly.
 Use the supplied absolute paths for Mission state in either case.
 {worker_git_section}
 
@@ -664,11 +674,11 @@ def _build_git_sections(git_context: dict | None) -> dict[str, str]:
             "git_read_step": "- `git log --oneline -5` (after git init).",
             "git_compose_hint": "- Recent git log (if available).\n",
             "git_verify_step": "3. `git log --oneline -3` for a new commit.",
-            "worker_git_section": (
-                "Git is installed. Run `git init` if this directory is "
-                "not a repo yet."
+            "worker_git_section": "Git is installed.",
+            "worker_git_step": (
+                "4. For in-place work only, run `git init` if the project "
+                "is not yet a Git repository.\n"
             ),
-            "worker_git_step": ("4. If not a git repo yet, run `git init`.\n"),
             "worker_commit_step": commit_step,
             "commit_or_save_reminder": "Commit frequently",
         }
