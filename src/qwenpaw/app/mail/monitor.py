@@ -55,7 +55,7 @@ from ...config.config import (
     AgentMailPushConfig,
     AgentMailPushRule,
 )
-from ...config.context import deactivate_f1_for_session
+from ...config.context import mail_wake_scope
 from ...utils.io_utils import run_sync_io, write_json_atomic
 from ..channels.schema import DEFAULT_CHANNEL
 from ..inbox_store import append_event as append_inbox_event
@@ -970,8 +970,9 @@ async def wake_agent_for_mail(
     }
 
     async def _consume() -> None:
-        async for _ in workspace.stream_query(req):
-            pass
+        with mail_wake_scope(req["session_id"]):
+            async for _ in workspace.stream_query(req):
+                pass
 
     payload = {
         "uid": uid,
@@ -1049,12 +1050,6 @@ async def wake_agent_for_mail(
                 payload=payload,
             )
         return False
-    finally:
-        # Restore normal approval flow after the wake run: clear any F1
-        # exploration mode the agent may have activated for this session.
-        # (The generic MailF1CleanupHook in the FINALLY phase is the
-        # request-level safety net; this covers the monitor path too.)
-        deactivate_f1_for_session(req["session_id"])
     delta = await _collect_wake_delta(
         workspace,
         agent_id,
