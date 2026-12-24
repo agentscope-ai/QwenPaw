@@ -54,7 +54,12 @@ describe("chat.meta prefill", () => {
     const { rerender } = renderHook(
       ({ session, text }: { session: string; text?: string }) =>
         useChatInputDraft(true, AGENT, session, text),
-      { initialProps: { session: "chat-a" } as { session: string; text?: string } },
+      {
+        initialProps: { session: "chat-a" } as {
+          session: string;
+          text?: string;
+        },
+      },
     );
     fireEvent.input(textarea(), { target: { value: "draft A" } });
     rerender({ session: "chat-b", text: "platform prompt" });
