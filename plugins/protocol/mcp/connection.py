@@ -11,7 +11,7 @@ from qwenpaw.plugins.drivers import DriverCapabilitySpec
 
 from .bindings import implicit_auth_headers, resolve_binding
 from .credentials import CredentialResolver
-from .diagnostics import MCPLogger
+from .diagnostics import MCPLogger, error_summary
 from .mcp_stateful_client import (
     HttpStatefulClient,
     StdIOStatefulClient,
@@ -23,6 +23,23 @@ from .mcp_streamable_http import HttpAutoClient
 from .results import call_result, plain
 
 _CAPABILITY_CACHE_TTL_SECONDS = 10.0
+_MAX_STALE_AGE_SECONDS = 60.0
+_DISCOVERY_RETRY_SECONDS = 3.0
+
+
+def _transient_discovery_error(exc):
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in (408, 500, 502, 503, 504)
+    return isinstance(
+        exc,
+        (
+            TimeoutError,
+            ConnectionError,
+            httpx.TimeoutException,
+            httpx.NetworkError,
+            httpx.RemoteProtocolError,
+        ),
+    )
 
 
 def _build_capabilities(tools, source_id):
@@ -220,7 +237,31 @@ class MCPConnection:
             client, token = self._client, self._discovery_token
             if token is None or client is None:
                 raise RuntimeError("MCP connection is closed or closing")
-            tools = await client.list_tools()
+            started = time.monotonic()
+            try:
+                tools = await client.list_tools()
+            except Exception as exc:
+                request.check_cancelled()
+                if token is not self._discovery_token:
+                    raise
+                if not _transient_discovery_error(exc):
+                    self._capability_cache = None
+                    raise
+                cached = self._cached_capabilities(_MAX_STALE_AGE_SECONDS)
+                if cached is not None:
+                    self._logger.warning(
+                        "Using cached MCP tools after discovery failed: %s",
+                        error_summary(exc),
+                    )
+                    return cached
+                # Only retry a fast failure. Never replay tools/call.
+                remaining = _DISCOVERY_RETRY_SECONDS - (
+                    time.monotonic() - started
+                )
+                if remaining <= 0:
+                    raise
+                async with asyncio.timeout(remaining):
+                    tools = await client.list_tools()
             request.check_cancelled()
             worker = asyncio.create_task(
                 asyncio.to_thread(
@@ -245,10 +286,10 @@ class MCPConnection:
             self._capability_cache = (time.monotonic(), specs)
             return specs
 
-    def _cached_capabilities(self):
+    def _cached_capabilities(self, max_age=_CAPABILITY_CACHE_TTL_SECONDS):
         if self._capability_cache is not None:
             timestamp, specs = self._capability_cache
-            if time.monotonic() - timestamp <= _CAPABILITY_CACHE_TTL_SECONDS:
+            if time.monotonic() - timestamp <= max_age:
                 return specs
         return None
 
