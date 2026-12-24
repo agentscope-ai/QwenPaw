@@ -1189,7 +1189,18 @@ def read_skill_content_and_metadata_from_dir(
         content = read_text_file_with_encoding_fallback(skill_md)
         try:
             post = dict(frontmatter.loads(content).metadata)
-        except Exception:
+        except Exception as exc:
+            # A broken frontmatter previously fell back with no signal at
+            # all: the skill loaded with an empty description and nobody
+            # could tell why (#9401 item 21). Surface the parse failure;
+            # the fallback itself is kept so the skill stays usable.
+            logger.warning(
+                "Skill '%s' has invalid SKILL.md frontmatter at %s (%s); "
+                "falling back to directory-name metadata",
+                single_line_log_value(skill_name),
+                single_line_log_value(skill_md),
+                single_line_log_value(exc),
+            )
             post = {"name": skill_name, "description": ""}
         metadata = _build_skill_metadata_from_post(
             skill_name,
