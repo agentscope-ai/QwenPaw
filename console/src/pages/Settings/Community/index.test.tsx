@@ -178,6 +178,24 @@ describe("community account settings", () => {
     ).toBeDisabled();
   });
 
+  it("uses the shared Platform account without a second community login", async () => {
+    mocks.status.mockResolvedValue({
+      ...connected,
+      managed_by_platform: true,
+      platform_url: "https://platform.agentscope.io",
+    });
+    render(<CommunitySettings />);
+    await screen.findByText("Alice");
+    expect(screen.getByText("community.platformManaged")).toBeInTheDocument();
+    expect(screen.queryByLabelText("community.loginAccount")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "community.browserConnect" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "community.disconnect" }),
+    ).toBeNull();
+  });
+
   it("pauses sync while retaining the connected account", async () => {
     mocks.status
       .mockResolvedValueOnce(connected)

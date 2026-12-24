@@ -1,6 +1,14 @@
 import { create } from "zustand";
 import { getApiToken } from "../../api/config";
-import { platformAccessApi, type PlatformConnection } from "./api";
+import {
+  isHostedConsole,
+  platformAccessApi,
+  type PlatformConnection,
+} from "./api";
+import {
+  resetCommunityBridge,
+  syncHostedCommunityAccount,
+} from "./unifyCommunity";
 
 interface PlatformAccessState {
   connection: PlatformConnection | null;
@@ -22,8 +30,20 @@ export const usePlatformAccess = create<PlatformAccessState>((set) => ({
     const promise = platformAccessApi
       .status()
       .then((connection) => {
-        if (getApiToken() === token) set({ connection });
+        if (getApiToken() === token) {
+          set({ connection });
+          if (isHostedConsole) {
+            void syncHostedCommunityAccount(connection).catch(() => {});
+          }
+        }
         return connection;
+      })
+      .catch((error) => {
+        if (isHostedConsole && getApiToken() === token) {
+          set({ connection: null });
+          resetCommunityBridge();
+        }
+        throw error;
       })
       .finally(() => {
         if (pending?.promise === promise) pending = null;

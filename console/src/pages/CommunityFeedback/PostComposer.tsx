@@ -76,6 +76,7 @@ import {
   openAuthorizationUrl,
 } from "@/utils/communityAuthorization";
 import { communityErrorKey } from "@/utils/communityError";
+import { COMMUNITY_ACCOUNT_CHANGED_EVENT } from "@/features/platform-access/unifyCommunity";
 import { communityMediaApi } from "@/pages/Market/Community/api";
 import {
   isGithubRepoLink,
@@ -423,9 +424,11 @@ export function PostComposer({
         });
     void refresh();
     const timer = window.setInterval(() => void refresh(), 3000);
+    window.addEventListener(COMMUNITY_ACCOUNT_CHANGED_EVENT, refresh);
     return () => {
       mounted.current = false;
       window.clearInterval(timer);
+      window.removeEventListener(COMMUNITY_ACCOUNT_CHANGED_EVENT, refresh);
     };
   }, []);
   const login = async () => {

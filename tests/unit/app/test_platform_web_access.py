@@ -11,11 +11,12 @@ import threading
 import time
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from websockets.asyncio.server import serve
 from websockets.exceptions import InvalidProxyStatus
 
@@ -395,6 +396,350 @@ async def test_platform_login_callback_under_mount(tmp_path, mount):
     nonce = urlsplit(redirect_uri).path.split("/")[-1]
     assert connection.account.accepts_callback(nonce)
     assert redirect_uri == f"{origin}{mount}/callback/{nonce}"
+
+
+@pytest.fixture
+def platform_login_app(tmp_path, monkeypatch):
+    app = FastAPI()
+    app.include_router(platform_router, prefix="/api")
+    app.include_router(remote_access.callback_router)
+    connection = PlatformRuntimeConnection(tmp_path, "http://127.0.0.1")
+    app.state.platform_connection = connection
+    platform = Mock(spec=PlatformRelayClient, base_url="https://platform.test")
+    platform.exchange_oauth_code.return_value = PlatformSession(
+        "user-1",
+        "Alice",
+        "access",
+        "refresh",
+        time.time() + 3600,
+    )
+    platform.register_node.return_value = RegisteredNode(
+        "node",
+        "node-secret",
+        "nonce",
+        1,
+    )
+    monkeypatch.setattr(
+        connection.account,
+        "_client_factory",
+        lambda _: platform,
+    )
+    monkeypatch.setattr(connection, "start", AsyncMock())
+    return app, platform
+
+
+def test_platform_managed_detection_uses_sandbox_marker_and_cache(
+    monkeypatch,
+):
+    monkeypatch.delenv("QWENPAW_PLATFORM_MANAGED", raising=False)
+    monkeypatch.setattr(remote_access.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        remote_access.Path,
+        "is_file",
+        Mock(side_effect=AssertionError("unexpected filesystem probe")),
+    )
+    assert not remote_access.detect_platform_managed()
+
+    seen = []
+
+    def probe(path):
+        seen.append(path.name)
+        return True
+
+    monkeypatch.setattr(remote_access.sys, "platform", "linux")
+    monkeypatch.setattr(remote_access.Path, "is_file", probe)
+    assert remote_access.detect_platform_managed()
+    assert seen == ["qwenpaw-platform-managed"]
+
+    app = FastAPI()
+    monkeypatch.setattr(
+        remote_access.Path,
+        "is_file",
+        Mock(side_effect=AssertionError("unexpected per-request probe")),
+    )
+    app.state.platform_managed = False
+    assert not remote_access.app_platform_managed(app)
+    app.state.platform_managed = True
+    assert remote_access.app_platform_managed(app)
+
+
+@pytest.mark.asyncio
+async def test_platform_session_snapshot_and_forced_refresh(
+    tmp_path,
+    monkeypatch,
+):
+    connection = PlatformRuntimeConnection(tmp_path, "http://127.0.0.1")
+    state = replace(
+        connection.store.create(
+            platform_url="https://platform.test",
+            qwenpaw_id="device",
+            name="Office",
+        ),
+        account_id="user-1",
+        account_name="Alice",
+        session=PlatformSession(
+            "user-1",
+            "Alice",
+            "old-access",
+            "old-refresh",
+            time.time() + 3600,
+        ),
+    )
+    connection.store.save(state)
+    refreshes = []
+
+    class Platform:
+        base_url = "https://platform.test"
+
+        def __init__(self, _url):
+            pass
+
+        async def refresh_session(self, session):
+            refreshes.append(session.access_token)
+            return replace(
+                session,
+                access_token="new-access",
+                refresh_token="new-refresh",
+                expires_at=time.time() + 3600,
+            )
+
+    monkeypatch.setattr(
+        connection.account,
+        "_client_factory",
+        Platform,
+    )
+    snapshot = await connection.account.platform_session()
+    assert snapshot is not None
+    assert snapshot[0].access_token == "old-access"
+    assert snapshot[1] == "https://platform.test"
+    assert not refreshes
+
+    refreshed = await connection.account.active_session(force_refresh=True)
+    assert refreshed.access_token == "new-access"
+    assert refreshes == ["old-access"]
+    saved = connection.store.load()
+    assert saved.session.access_token == "new-access"
+    assert saved.session.refresh_token == "new-refresh"
+    assert saved.account_id == "user-1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "zone",
+    [None, "platform.agentscope.io"],
+)
+async def test_hosted_console_cannot_start_local_relay(monkeypatch, zone):
+    if zone:
+        monkeypatch.delenv("QWENPAW_PLATFORM_MANAGED", raising=False)
+    else:
+        monkeypatch.setenv("QWENPAW_PLATFORM_MANAGED", "true")
+        assert remote_access.is_platform_managed()
+    networks = auth._parse_networks(["172.16.0.0/12"])
+    monkeypatch.setattr(auth, "_get_config_cached", lambda: (None, networks))
+    create = Mock(side_effect=AssertionError("must not create a local Relay"))
+    monkeypatch.setattr(
+        remote_access,
+        "create_local_platform_connection",
+        create,
+    )
+    app = FastAPI()
+    app.state.relay_runs = None
+    app.include_router(platform_router, prefix="/api")
+    app.include_router(remote_access.callback_router)
+    app.add_middleware(auth.TrustedProxySchemeMiddleware)
+    api = "/api/remote-access/platform"
+    headers = {"X-Forwarded-Proto": "https"}
+    if zone:
+        headers["X-Forwarded-Host"] = f"deployment-1.qwenpaw.{zone}"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("172.16.2.3", 54321)),
+        base_url=f"http://8088-default--sandbox.{zone or 'test'}",
+        headers=headers,
+    ) as client:
+        for path in ("/login", "/bind", "/reconnect", "/mobile", "/logout"):
+            result = await client.post(api + path, json={"name": "Office"})
+            assert result.status_code == 403, result.text
+        assert (await client.delete(api)).status_code == 403
+        assert (
+            await client.get("/callback/n?code=x&state=y")
+        ).status_code == 403
+    create.assert_not_called()
+
+
+async def _authorize_platform(client, api):
+    login = await client.post(api + "/login", json={"name": "Office"})
+    query = parse_qs(urlsplit(login.json()["authorization_url"]).query)
+    return await client.get(
+        urlsplit(query["redirect_uri"][0]).path,
+        params={"state": query["state"][0], "code": "code"},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mismatch",
+    [None, "qwenpaw_id", "public_key_thumbprint"],
+)
+async def test_existing_node_requires_explicit_disconnect(
+    platform_login_app,
+    mismatch,
+):
+    app, platform = platform_login_app
+    node_id = "89d70541-db48-4bbb-9a18-9e1976832276"
+    platform.create_oauth_enrollment.return_value = EnrollmentToken(
+        "enroll",
+        60,
+        1,
+        "nonce",
+    )
+
+    async def register_existing(**kwargs):
+        node = {
+            "id": node_id,
+            "qwenpaw_id": kwargs["qwenpaw_id"],
+            "public_key_thumbprint": kwargs["key_pair"].thumbprint(),
+            "credential_generation": 1,
+        }
+        if mismatch:
+            node[mismatch] = "another-device"
+        data = {"node": node, "node_credential": None, "dpop_nonce": None}
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(200, json={"data": data}),
+            ),
+        ) as http:
+            upstream = PlatformRelayClient(platform.base_url, client=http)
+            return await upstream.register_node(**kwargs)
+
+    platform.register_node.side_effect = register_existing
+    api = "/api/remote-access/platform"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://127.0.0.1:8088",
+        headers={"Accept-Language": "zh-CN"},
+    ) as client:
+        callback = await _authorize_platform(client, api)
+        status = (await client.get(api)).json()
+        assert status["logged_in"] and status["node_id"] is None
+        platform.account_request.assert_not_awaited()
+        if mismatch:
+            assert callback.status_code == 502
+            assert status["status"] == "not_connected"
+            assert (
+                not app.state.platform_connection.store.load().recovery_node_id
+            )
+            return
+        assert callback.status_code == 200
+        assert "Disconnect node" in callback.text
+        assert status["status"] == "recovery_required"
+        assert node_id not in callback.text
+        assert platform.register_node.await_count == 1
+        retry_bind = await client.post(api + "/bind")
+        assert retry_bind.status_code == 409
+        assert platform.register_node.await_count == 1
+        assert (await client.post(api + "/logout")).status_code == 200
+        assert (await client.get(api)).json()["status"] == "not_connected"
+        assert (await _authorize_platform(client, api)).status_code == 200
+        assert platform.register_node.await_count == 1
+        relogin = (await client.get(api)).json()
+        assert relogin["status"] == "recovery_required"
+        assert relogin["logged_in"]
+        denied = await client.delete(
+            api,
+            headers={"Origin": "https://other.test"},
+        )
+        assert denied.status_code == 403
+        assert all(
+            call.args[0] != "DELETE"
+            for call in platform.account_request.await_args_list
+        )
+        assert (await client.delete(api)).json()["remote_cleanup_confirmed"]
+        platform.account_request.assert_any_await(
+            "DELETE",
+            f"/api/v1/qwenpaw-relay/nodes/{node_id}",
+            "access",
+        )
+        platform.register_node.side_effect = None
+        assert (await _authorize_platform(client, api)).status_code == 200
+        assert (await client.get(api)).json()["status"] == "connected"
+        assert platform.register_node.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusals", [1, 3])
+async def test_platform_callback_retries_node_save_without_registering_twice(
+    platform_login_app,
+    monkeypatch,
+    refusals,
+):
+    app, platform = platform_login_app
+    connection = app.state.platform_connection
+    node = platform.register_node.return_value
+    original_replace = os.replace
+    attempts = []
+
+    def replace_when_available(source, target):
+        if target == connection.store.path and platform.register_node.called:
+            attempts.append(source)
+            if len(attempts) <= refusals:
+                error = PermissionError("platform-node.json is busy")
+                error.winerror = 5
+                raise error
+        original_replace(source, target)
+
+    monkeypatch.setattr(
+        "qwenpaw.utils.io_utils.sys",
+        SimpleNamespace(platform="win32"),
+    )
+    monkeypatch.setattr(os, "replace", replace_when_available)
+    api = "/api/remote-access/platform"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://127.0.0.1:8088",
+    ) as client:
+        callback = await _authorize_platform(client, api)
+        if refusals == 3:
+            assert callback.status_code == 409
+            assert "platform-node.json" not in callback.text
+            status = (await client.get(api)).json()
+            assert status["logged_in"] and not status["node_id"]
+            retry = await client.post(api + "/bind")
+            assert retry.status_code == 200, retry.text
+        else:
+            assert callback.status_code == 200, callback.text
+        assert len(attempts) == refusals + 1
+        platform.exchange_oauth_code.assert_awaited_once()
+        platform.register_node.assert_awaited_once()
+        assert connection.store.load().registered_node == node
+        assert "node-secret" not in connection.store.path.read_text()
+
+
+@pytest.mark.parametrize(
+    "peer,hosts",
+    [
+        ("203.0.113.5", ["app.qwenpaw.platform.agentscope.io"]),
+        ("172.16.2.3", ["other.test"]),
+        ("172.16.2.3", ["app.qwenpaw.platform.agentscope.io"] * 2),
+        ("172.16.2.3", ["a,b.qwenpaw.platform.agentscope.io"]),
+        ("172.16.2.3", ["a@b.qwenpaw.platform.agentscope.io"]),
+        ("172.16.2.3", ["app.qwenpaw.platform.agentscope.io/path"]),
+    ],
+)
+def test_platform_gateway_ignores_untrusted_hosts(monkeypatch, peer, hosts):
+    networks = auth._parse_networks(["172.16.0.0/12"])
+    monkeypatch.setattr(auth, "_get_config_cached", lambda: (None, networks))
+    backend = "8088-sandbox.platform.agentscope.io"
+    request = Request(
+        {
+            "type": "http",
+            "scheme": "https",
+            "path": "/",
+            "client": (peer, 54321),
+            "headers": [(b"host", backend.encode())]
+            + [(b"x-forwarded-host", value.encode()) for value in hosts],
+        },
+    )
+    assert not remote_access._via_platform_gateway(request)
 
 
 @pytest.mark.asyncio

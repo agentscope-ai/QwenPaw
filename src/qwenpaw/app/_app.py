@@ -34,6 +34,7 @@ from ..constant import (
 from ..envs import load_envs_into_environ
 from ..providers.provider_manager import ProviderManager
 from ..process_ownership import backend_instance
+from ..remote_access.platform_client import RelayPlatformError
 from ..remote_access.run_state import RelayRuns
 from ..shutdown import WORKSPACE_SHUTDOWN_SECONDS
 from ..utils.daily_telemetry import start_daily_telemetry
@@ -79,6 +80,7 @@ from .routers.voice import voice_router
 from .routers.remote_access import (
     callback_router as platform_callback_router,
     create_local_platform_connection,
+    detect_platform_managed,
     runtime_router as platform_runtime_router,
 )
 from .routers.console_frontend import create_console_frontend_router
@@ -882,7 +884,25 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
 
     from .community_connection import CommunityConnectionService
 
-    community_service = CommunityConnectionService()
+    platform_managed = await asyncio.to_thread(detect_platform_managed)
+    app.state.platform_managed = platform_managed
+
+    async def _local_platform_session(*, force_refresh: bool = False):
+        connection = getattr(app.state, "platform_connection", None)
+        if connection is None:
+            return None
+        try:
+            return await connection.account.platform_session(
+                force_refresh=force_refresh,
+            )
+        except RelayPlatformError as exc:
+            if exc.status_code in {401, 403}:
+                return None
+            raise
+
+    community_service = CommunityConnectionService(
+        platform_session_provider=_local_platform_session,
+    )
     app.state.community_connection_service = community_service
     community_task = asyncio.create_task(community_service.poll_loop())
     # Background-task completion notices: wake idle callers (see
@@ -900,7 +920,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     api_address = read_last_api()
     app.state.relay_runs = RelayRuns()
     app.state.platform_connection = None
-    if api_address is not None:
+    if api_address is not None and not platform_managed:
         host, port = api_address
         app.state.platform_connection = create_local_platform_connection(
             host,

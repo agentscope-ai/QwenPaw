@@ -4,6 +4,8 @@ export function communityErrorKey(error: unknown): string {
   const codes: Record<string, string> = {
     credentials_rejected: "credentialsRejected",
     credentials_required: "credentialsRequired",
+    platform_session_required: "credentialsRequired",
+    invalid_platform_url: "unavailable",
     password_login_unavailable: "passwordUnavailable",
     authorization_expired: "expired",
     community_login_required: "loginRequired",

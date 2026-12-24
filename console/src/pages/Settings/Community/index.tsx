@@ -23,11 +23,20 @@ import {
   openAuthorizationUrl,
 } from "@/utils/communityAuthorization";
 import { communityErrorKey } from "@/utils/communityError";
+import { isHostedConsole } from "@/features/platform-access/api";
+import { usePlatformAccess } from "@/features/platform-access/store";
+import {
+  syncHostedCommunityAccount,
+  useCommunityBridge,
+} from "@/features/platform-access/unifyCommunity";
 import styles from "./index.module.less";
 
 export default function CommunitySettings() {
   const { t } = useTranslation();
   const { message, modal } = useAppMessage();
+  const platformConnection = usePlatformAccess((state) => state.connection);
+  const refreshPlatform = usePlatformAccess((state) => state.refresh);
+  const bridge = useCommunityBridge();
   const [status, setStatus] = useState<CommunityConnectionStatus | null>(null);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -151,6 +160,46 @@ export default function CommunitySettings() {
   const unavailable =
     status?.status === "not_configured" ||
     status?.status === "unsupported_remote";
+  const hostedPlatformReady = !!(
+    isHostedConsole &&
+    platformConnection?.logged_in &&
+    platformConnection.account_id
+  );
+  const bridgeReady =
+    isHostedConsole &&
+    bridge.status === "ready" &&
+    bridge.accountId === platformConnection?.account_id;
+  const managedByPlatform = !!status?.managed_by_platform || bridgeReady;
+  const connectingPlatform =
+    isHostedConsole && hostedPlatformReady && !status?.account;
+  const platformOnly = isHostedConsole || managedByPlatform;
+  const platformAccountName =
+    platformConnection?.account_name || status?.account?.display_name;
+  const retryBridge = () => {
+    void syncHostedCommunityAccount(platformConnection)
+      .then(() => refresh(true))
+      .catch(() => {});
+  };
+  useEffect(() => {
+    if (isHostedConsole) {
+      void refreshPlatform().catch(() => {});
+    }
+  }, [refreshPlatform]);
+  useEffect(() => {
+    if (hostedPlatformReady) {
+      void refresh(true);
+    }
+  }, [hostedPlatformReady, platformConnection?.account_id, refresh]);
+  useEffect(() => {
+    if (hostedPlatformReady && bridge.status === "idle") {
+      void syncHostedCommunityAccount(platformConnection).catch(() => {});
+    }
+  }, [hostedPlatformReady, platformConnection, bridge.status]);
+  useEffect(() => {
+    if (bridge.status === "ready") {
+      void refresh(true);
+    }
+  }, [bridge.status, bridge.accountId, refresh]);
   return (
     <div className={styles.page}>
       <PageHeader parent={t("nav.settings")} current={t("community.title")} />
@@ -167,6 +216,21 @@ export default function CommunitySettings() {
             }
           />
         )}
+        {isHostedConsole && bridge.status === "error" && (
+          <Alert
+            type="error"
+            showIcon
+            message={t("community.platformBridgeFailed")}
+            description={
+              bridge.error ? t(communityErrorKey(bridge.error)) : undefined
+            }
+            action={
+              <Button loading={busy} onClick={retryBridge}>
+                {t("community.retry")}
+              </Button>
+            }
+          />
+        )}
         {!status && !error && <Spin />}
         {status && (
           <>
@@ -175,6 +239,20 @@ export default function CommunitySettings() {
                 showIcon
                 type="info"
                 message={t(`community.${status.status}`)}
+              />
+            )}
+            {managedByPlatform && (
+              <Alert
+                showIcon
+                type="info"
+                message={t("community.platformManaged")}
+              />
+            )}
+            {isHostedConsole && !hostedPlatformReady && !status.account && (
+              <Alert
+                showIcon
+                type="info"
+                message={t("community.platformLoginRequired")}
               />
             )}
             <Card title={t("community.account")}>
@@ -188,17 +266,19 @@ export default function CommunitySettings() {
                   </Space>
                 ) : (
                   <Typography.Text type="secondary">
-                    {t("community.disconnected")}
+                    {managedByPlatform || connectingPlatform
+                      ? platformAccountName || t("community.platformConnecting")
+                      : t("community.disconnected")}
                   </Typography.Text>
                 )}
-                {status.status === "expired" && (
+                {status.status === "expired" && !managedByPlatform && (
                   <Alert
                     type="warning"
                     showIcon
                     message={t("community.expired")}
                   />
                 )}
-                {pending ? (
+                {!platformOnly && pending ? (
                   <Space wrap>
                     <Typography.Text>{t("community.waiting")}</Typography.Text>
                     <Button
@@ -226,7 +306,7 @@ export default function CommunitySettings() {
                       {t("common.cancel")}
                     </Button>
                   </Space>
-                ) : (
+                ) : platformOnly ? null : (
                   <Space wrap>
                     {(!status.password_login_supported ||
                       status.local_login_supported) && (
@@ -254,7 +334,7 @@ export default function CommunitySettings() {
                     )}
                   </Space>
                 )}
-                {status.password_login_supported && (
+                {!platformOnly && status.password_login_supported && (
                   <form
                     className={styles.passwordForm}
                     onSubmit={(event) => {

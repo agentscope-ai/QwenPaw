@@ -19,6 +19,7 @@ import {
 } from "@/api/modules/community";
 import { openExternalLink } from "@/utils/openExternalLink";
 import { communityErrorKey } from "@/utils/communityError";
+import { COMMUNITY_ACCOUNT_CHANGED_EVENT } from "@/features/platform-access/unifyCommunity";
 import { communityPostsApi, type Post } from "./api";
 import AuthorBadges from "./AuthorBadges";
 import { PostBody } from "./PostBody";
@@ -188,6 +189,20 @@ export function PostDetail({ id }: { id: string }) {
       });
     return () => controller.abort();
   }, [id, reload]);
+  useEffect(() => {
+    const refreshConnection = () => {
+      void communityConnectionApi
+        .status()
+        .then((value) => setConnection(value))
+        .catch(() => {});
+    };
+    window.addEventListener(COMMUNITY_ACCOUNT_CHANGED_EVENT, refreshConnection);
+    return () =>
+      window.removeEventListener(
+        COMMUNITY_ACCOUNT_CHANGED_EVENT,
+        refreshConnection,
+      );
+  }, []);
   const interact = async (action: "like" | "favorite") => {
     if (connection?.status !== "connected" || !connection.account) {
       navigate("/settings/community");

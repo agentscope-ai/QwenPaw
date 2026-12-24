@@ -43,6 +43,7 @@ import {
 import { communityErrorKey } from "@/utils/communityError";
 import styles from "./index.module.less";
 import { communityConnectionApi } from "@/api/modules/community";
+import { COMMUNITY_ACCOUNT_CHANGED_EVENT } from "@/features/platform-access/unifyCommunity";
 import {
   latestWritingSession,
   type WritingSession,
@@ -114,7 +115,8 @@ export default function CommunityPage() {
   const [accountAvatar, setAccountAvatar] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    if (!editor) {
+    const loadAccount = () => {
+      if (editor) return;
       void communityConnectionApi
         .status()
         .then((status) => {
@@ -136,9 +138,12 @@ export default function CommunityPage() {
             setAccountAvatar(null);
           }
         });
-    }
+    };
+    loadAccount();
+    window.addEventListener(COMMUNITY_ACCOUNT_CHANGED_EVENT, loadAccount);
     return () => {
       active = false;
+      window.removeEventListener(COMMUNITY_ACCOUNT_CHANGED_EVENT, loadAccount);
     };
   }, [editor, showingDrafts]);
   const openEditor = (path: "write" | "ask", articleType?: string) => {

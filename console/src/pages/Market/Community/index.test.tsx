@@ -8,6 +8,7 @@ import {
   openExternalLinkChecked,
 } from "@/utils/openExternalLink";
 import { communityConnectionApi } from "@/api/modules/community";
+import { COMMUNITY_ACCOUNT_CHANGED_EVENT } from "@/features/platform-access/unifyCommunity";
 import { communityPostsApi, communityRelatedApi } from "./api";
 vi.mock("@/utils/openExternalLink", () => ({
   openExternalLink: vi.fn(),
@@ -97,6 +98,31 @@ describe("Embedded community", () => {
     expect(await screen.findByText("Existing comment")).toBeInTheDocument();
     expect(communityPostsApi.comment).not.toHaveBeenCalled();
   });
+  it("refreshes the displayed community account after hosted bridge completion", async () => {
+    vi.mocked(communityConnectionApi.status).mockResolvedValue({
+      status: "disconnected",
+      sync_enabled: false,
+      messages_enabled: true,
+    });
+    renderWithProviders(<CommunityPage />, {
+      initialEntries: ["/market?tab=community"],
+    });
+    expect(
+      await screen.findByText("communityPage.account"),
+    ).toBeInTheDocument();
+    vi.mocked(communityConnectionApi.status).mockResolvedValue({
+      status: "connected",
+      account: { id: "alice", display_name: "Alice" },
+      sync_enabled: true,
+      messages_enabled: true,
+      managed_by_platform: true,
+    });
+    act(() => {
+      window.dispatchEvent(new CustomEvent(COMMUNITY_ACCOUNT_CHANGED_EVENT));
+    });
+    expect(await screen.findByText("Alice")).toBeInTheDocument();
+  });
+
   it("shows the GitHub link beside the author row when attached", async () => {
     vi.mocked(communityPostsApi.detail).mockResolvedValue({
       ...post,
