@@ -62,4 +62,4 @@ Author SDK: [DriverProtocolSpec](../../../website/public/docs/plugins.en.md).
 
 ### Plugin versions and updates
 
-The MCP page displays the installed plugin version and offers an explicit update when the bundled version is newer. Official Plugins provides online releases under the protocol category. Both paths preserve configuration and enabled intent through the normal installation transaction. Opening the page never installs or checks the network. MCP 1.0.1 requires SDK 1.2.0 and QwenPaw 2.3.1 or later with that SDK; publish the compatible host before the plugin.
+Use Extensions → Plugins to check the installed version, update, disable, or uninstall MCP. The plugin catalog includes bundled and online releases. Updates preserve configuration and enabled intent. Opening MCP Clients does not install or update the plugin. MCP 1.0.1 requires SDK 1.2.0 and QwenPaw 2.3.1 or later with that SDK; publish the compatible host before the plugin.
