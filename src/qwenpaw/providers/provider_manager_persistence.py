@@ -488,12 +488,12 @@ class ProviderManagerPersistenceMixin(
         )
         await self._commit_provider_snapshot(provider_id, snapshot)
 
-    def _install_ephemeral_provider_snapshot(
+    def _swap_ephemeral_provider_snapshot(
         self,
         provider_id: str,
-        snapshot: Provider,
+        rebuilt: Provider,
     ) -> tuple[Provider | None, bool]:
-        """Install an ephemeral snapshot only if its session is still active."""
+        """Atomically verify session ownership and swap on the event loop."""
         ephemeral_ids = getattr(self, f"_ephemeral_provider_ids", set())
         if provider_id not in ephemeral_ids:
             return None, False
@@ -501,27 +501,40 @@ class ProviderManagerPersistenceMixin(
         if current is None:
             return None, False
         if getattr(current, f"_request_session", None) != getattr(
-            snapshot,
+            rebuilt,
             f"_request_session",
             None,
         ):
             return None, False
-        return self._install_provider_snapshot(provider_id, snapshot), True
+        # pylint: disable=protected-access
+        rebuilt._billing_blocks = current._billing_blocks
+        rebuilt._billing_blocks.clear()
+        rebuilt._billing_blocks.update(
+            model.id
+            for model in {
+                item.id: item
+                for item in rebuilt.discovered_models + rebuilt.all_models()
+            }.values()
+            if model.requires_paid_confirmation
+        )
+        rebuilt.ephemeral = True
+        self.custom_providers[provider_id] = rebuilt
+        return current, True
 
     async def _commit_ephemeral_provider_snapshot(
         self,
         provider_id: str,
         snapshot: Provider,
     ) -> bool:
-        """Commit an ephemeral snapshot only while its owner session exists."""
-        current, installed = await run_sync_io(
-            self._install_ephemeral_provider_snapshot,
+        """Rebuild off-loop, then verify session and swap on the event loop."""
+        rebuilt = await run_sync_io(snapshot.configuration_snapshot)
+        current, installed = self._swap_ephemeral_provider_snapshot(
             provider_id,
-            snapshot,
+            rebuilt,
         )
         if not installed:
             return False
-        await self.clear_invalid_default_models(provider_id, snapshot)
+        await self.clear_invalid_default_models(provider_id, rebuilt)
         if current is not None:
             try:
                 await current.close()

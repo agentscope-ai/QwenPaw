@@ -6,8 +6,9 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock
+import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from acp import RequestError, text_block
@@ -627,6 +628,131 @@ async def test_ephemeral_probe_from_old_session_does_not_overwrite_reinstall(
     release_probe.set()
     await asyncio.wait_for(probe_task, timeout=2.0)
 
+    live = manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID)
+    assert live is not None
+    assert live._request_session == replacement_session
+    assert live.api_key == f"replacement-secret"
+    assert live.models[0].supports_image is None
+    second_agent._remove_runtime_provider()
+
+
+async def test_ephemeral_unregister_during_snapshot_rebuild_does_not_resurrect(
+    isolated_secret_dir,
+    monkeypatch,
+):
+    """Unregistering while snapshot rebuild runs in a thread must win."""
+    del isolated_secret_dir
+    agent = QwenPawACPAgent(
+        agent_id=f"default",
+        runtime_provider=_config(),
+    )
+    await agent._install_runtime_provider()
+    manager = ProviderManager.get_instance()
+    live_provider = manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID)
+    assert live_provider is not None
+
+    stale_snapshot = live_provider.configuration_snapshot()
+    stale_snapshot.models[0].supports_image = False
+
+    rebuild_started = threading.Event()
+    release_rebuild = threading.Event()
+    provider_cls = stale_snapshot.__class__
+    original_snapshot = provider_cls.configuration_snapshot
+
+    def blocking_snapshot(self):
+        if self is stale_snapshot:
+            rebuild_started.set()
+            release_rebuild.wait(timeout=5.0)
+        return original_snapshot(self)
+
+    monkeypatch.setattr(
+        provider_cls,
+        f"configuration_snapshot",
+        blocking_snapshot,
+    )
+
+    commit_task = asyncio.create_task(
+        manager._commit_ephemeral_provider_snapshot(
+            RUNTIME_OPENAI_PROVIDER_ID,
+            stale_snapshot,
+        ),
+    )
+    while not rebuild_started.is_set():
+        await asyncio.sleep(0.01)
+
+    agent._remove_runtime_provider()
+    assert manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID) is None
+
+    release_rebuild.set()
+    installed = await asyncio.wait_for(commit_task, timeout=2.0)
+
+    assert installed is False
+    assert manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID) is None
+
+
+async def test_ephemeral_reinstall_during_snapshot_rebuild_does_not_overwrite(
+    isolated_secret_dir,
+    monkeypatch,
+):
+    """Reinstalling a new session during rebuild must not be clobbered."""
+    del isolated_secret_dir
+    first_agent = QwenPawACPAgent(
+        agent_id=f"default",
+        runtime_provider=_config(),
+    )
+    await first_agent._install_runtime_provider()
+    manager = ProviderManager.get_instance()
+    old_provider = manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID)
+    assert old_provider is not None
+
+    stale_snapshot = old_provider.configuration_snapshot()
+    stale_snapshot.models[0].supports_image = False
+
+    rebuild_started = threading.Event()
+    release_rebuild = threading.Event()
+    provider_cls = stale_snapshot.__class__
+    original_snapshot = provider_cls.configuration_snapshot
+
+    def blocking_snapshot(self):
+        if self is stale_snapshot:
+            rebuild_started.set()
+            release_rebuild.wait(timeout=5.0)
+        return original_snapshot(self)
+
+    monkeypatch.setattr(
+        provider_cls,
+        f"configuration_snapshot",
+        blocking_snapshot,
+    )
+
+    commit_task = asyncio.create_task(
+        manager._commit_ephemeral_provider_snapshot(
+            RUNTIME_OPENAI_PROVIDER_ID,
+            stale_snapshot,
+        ),
+    )
+    while not rebuild_started.is_set():
+        await asyncio.sleep(0.01)
+
+    first_agent._remove_runtime_provider()
+    second_cfg = OpenAIRuntimeProviderConfig(
+        base_url=f"https://replacement.example.test/v1",
+        api_key=f"replacement-secret",
+        model=f"policy",
+    )
+    second_agent = QwenPawACPAgent(
+        agent_id=f"default",
+        runtime_provider=second_cfg,
+    )
+    await second_agent._install_runtime_provider()
+    replacement_session = manager.get_provider(
+        RUNTIME_OPENAI_PROVIDER_ID,
+    )._request_session
+
+    release_rebuild.set()
+    installed = await asyncio.wait_for(commit_task, timeout=2.0)
+
+    assert installed is False
     live = manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID)
     assert live is not None
     assert live._request_session == replacement_session
