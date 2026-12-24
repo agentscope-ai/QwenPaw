@@ -3917,6 +3917,7 @@ export default function ChatPage() {
     [message, t],
   );
 
+  const preparingSubmissions = useRef(new WeakSet<AbortSignal>());
   const customFetch = useCallback(
     async (
       data: {
@@ -3937,6 +3938,8 @@ export default function ChatPage() {
         >
       >,
     ): Promise<Response> => {
+      const { signal } = data;
+      signal?.throwIfAborted();
       if (!data.input?.length) {
         throw new Error(
           "Chat submission has no input; wait for session history to load",
@@ -4018,17 +4021,25 @@ export default function ChatPage() {
       }
 
       if (usesQwenPawBackend) {
-        const activeModels = await loadSessionModel(entrySnapshot.agentId, {
-          sessionId: fallbackLocalChatId || "new",
-          chatId: resolveBackendChatId(fallbackLocalChatId || undefined),
-        }).catch(() => null);
-        assertCurrentSubmission();
-        if (
-          !activeModels?.active_llm?.provider_id ||
-          !activeModels?.active_llm?.model
-        ) {
-          setShowModelPrompt(true);
-          return buildModelError();
+        if (signal) preparingSubmissions.current.add(signal);
+        try {
+          const modelRequest = loadSessionModel(entrySnapshot.agentId, {
+            sessionId: fallbackLocalChatId || "new",
+            chatId: resolveBackendChatId(fallbackLocalChatId || undefined),
+          }).catch(() => null);
+          const activeModels = await (signal
+            ? awaitInChatScope(modelRequest, signal)
+            : modelRequest);
+          assertCurrentSubmission();
+          if (
+            !activeModels?.active_llm?.provider_id ||
+            !activeModels?.active_llm?.model
+          ) {
+            setShowModelPrompt(true);
+            return buildModelError();
+          }
+        } finally {
+          if (signal) preparingSubmissions.current.delete(signal);
         }
       }
 
@@ -6049,9 +6060,19 @@ export default function ChatPage() {
         onFileCardClick,
         async cancel(
           data: IAgentScopeRuntimeWebUITransportContext & {
+            signal?: AbortSignal;
             abort?: () => void;
           },
         ) {
+          // The chat POST has not been sent for this request.
+          if (
+            data.signal &&
+            data.abort &&
+            preparingSubmissions.current.has(data.signal)
+          ) {
+            data.abort();
+            return;
+          }
           const snapshot = resolveChatRequestSnapshot(
             data,
             {},
