@@ -1763,14 +1763,7 @@
     },
     "local": "本地",
     "remote": "远程",
-    "invalidJson": "请输入有效的 JSON，且至少包含一个 MCP 服务。",
-    "plugin": {
-      "version": "MCP 插件版本：{{version}}",
-      "updateAvailable": "MCP 插件 {{version}} 可更新",
-      "update": "更新插件",
-      "versionCheckUnavailable": "暂时无法检查插件版本，MCP 可继续使用。",
-      "frontendRefreshFailed": "插件已更新，但界面刷新失败，请刷新页面。"
-    }
+    "invalidJson": "请输入有效的 JSON，且至少包含一个 MCP 服务。"
   },
   "heartbeat": {
     "customInterval": "自定义间隔",

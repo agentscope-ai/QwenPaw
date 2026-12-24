@@ -1955,14 +1955,7 @@
     },
     "local": "Local",
     "remote": "Remote",
-    "invalidJson": "Enter valid JSON containing at least one MCP server.",
-    "plugin": {
-      "version": "MCP plugin version: {{version}}",
-      "updateAvailable": "MCP plugin {{version}} is available",
-      "update": "Update plugin",
-      "versionCheckUnavailable": "Plugin version check is unavailable. MCP can continue running.",
-      "frontendRefreshFailed": "The plugin was updated, but its interface could not refresh. Reload the page."
-    }
+    "invalidJson": "Enter valid JSON containing at least one MCP server."
   },
   "heartbeat": {
     "customInterval": "Custom interval",
