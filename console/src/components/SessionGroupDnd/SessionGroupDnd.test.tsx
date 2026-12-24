@@ -1,3 +1,4 @@
+import { DndContext } from "@dnd-kit/core";
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -5,7 +6,6 @@ import {
   DraggableSession,
   SessionDropZone,
   SessionGroupDndProvider,
-  sessionGroupCollisionDetection,
 } from "./index";
 
 const { mockMeasureDroppableContainers, mockPointerDown, hoveredZone } =
@@ -17,68 +17,65 @@ const { mockMeasureDroppableContainers, mockPointerDown, hoveredZone } =
 
 vi.mock("@dnd-kit/core", async (original) => ({
   ...(await original<typeof import("@dnd-kit/core")>()),
-  DndContext: ({
-    children,
-    onDragStart,
-    onDragEnd,
-    onDragCancel,
-    measuring,
-    collisionDetection,
-  }: {
-    children: ReactNode;
-    onDragStart: (event: unknown) => void;
-    onDragEnd: (event: unknown) => void;
-    onDragCancel: () => void;
-    measuring?: { droppable?: { strategy?: string } };
-    collisionDetection?: unknown;
-  }) => (
-    <div
-      data-testid="dnd-context"
-      data-measuring-strategy={measuring?.droppable?.strategy}
-      data-pointer-targets={
-        collisionDetection === sessionGroupCollisionDetection
-      }
-    >
-      {children}
-      <button
-        onClick={() =>
-          onDragStart({
-            active: {
-              data: {
-                current: {
-                  sessionId: "session-1",
-                  groupId: "work",
-                  label: "Conversation",
+  DndContext: vi.fn(
+    ({
+      children,
+      onDragStart,
+      onDragEnd,
+      onDragCancel,
+      measuring,
+    }: {
+      children: ReactNode;
+      onDragStart: (event: unknown) => void;
+      onDragEnd: (event: unknown) => void;
+      onDragCancel: () => void;
+      measuring?: { droppable?: { strategy?: string } };
+    }) => (
+      <div
+        data-testid="dnd-context"
+        data-measuring-strategy={measuring?.droppable?.strategy}
+      >
+        {children}
+        <button
+          onClick={() =>
+            onDragStart({
+              active: {
+                data: {
+                  current: {
+                    sessionId: "session-1",
+                    groupId: "work",
+                    label: "Conversation",
+                  },
                 },
               },
-            },
-          })
-        }
-      >
-        start dragging
-      </button>
-      <button
-        onClick={() =>
-          onDragEnd({
-            active: {
-              data: { current: {} },
-            },
-            over: { data: { current: { groupId: "new-group" } } },
-          })
-        }
-      >
-        drop target
-      </button>
-      <button onClick={onDragCancel}>cancel dragging</button>
-      <button onClick={() => onDragEnd({ over: null })}>drop outside</button>
-      <button
-        onClick={() =>
-          onDragEnd({ over: { data: { current: { groupId: "work" } } } })
-        }
-      >
-        drop original group
-      </button>
-    </div>
+            })
+          }
+        >
+          start dragging
+        </button>
+        <button
+          onClick={() =>
+            onDragEnd({
+              active: {
+                data: { current: {} },
+              },
+              over: { data: { current: { groupId: "new-group" } } },
+            })
+          }
+        >
+          drop target
+        </button>
+        <button onClick={onDragCancel}>cancel dragging</button>
+        <button onClick={() => onDragEnd({ over: null })}>drop outside</button>
+        <button
+          onClick={() =>
+            onDragEnd({ over: { data: { current: { groupId: "work" } } } })
+          }
+        >
+          drop original group
+        </button>
+      </div>
+    ),
   ),
   DragOverlay: ({ children }: { children: ReactNode }) => children,
   MeasuringStrategy: { Always: "always" },
@@ -188,10 +185,6 @@ describe("SessionGroupDndProvider", () => {
       "always",
     );
     expect(mockMeasureDroppableContainers).toHaveBeenCalled();
-    expect(screen.getByTestId("dnd-context")).toHaveAttribute(
-      "data-pointer-targets",
-      "true",
-    );
   });
 
   it.each(["drop outside", "drop original group", "cancel dragging"])(
@@ -253,6 +246,16 @@ describe("DraggableSession", () => {
 
 describe("sessionGroupCollisionDetection", () => {
   it("accepts visible pointer targets and rejects clipped rows and overlay-only overlaps", () => {
+    render(
+      <SessionGroupDndProvider onMove={vi.fn()} onDragStateChange={vi.fn()}>
+        <div />
+      </SessionGroupDndProvider>,
+    );
+    const sessionGroupCollisionDetection =
+      vi.mocked(DndContext).mock.lastCall?.[0].collisionDetection;
+    if (!sessionGroupCollisionDetection) {
+      throw new Error("Expected a session drop target detector");
+    }
     const viewport = document.createElement("div");
     viewport.style.overflowY = "auto";
     const row = document.createElement("div");

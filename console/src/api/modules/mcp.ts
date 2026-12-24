@@ -27,6 +27,11 @@ export const mcpApi = {
   getMCPClient: (clientKey: string) =>
     request<MCPClientInfo>(`/mcp/${encodeURIComponent(clientKey)}`),
 
+  reconnectMCPClient: (clientKey: string) =>
+    request<MCPClientInfo>(`/mcp/reconnect/${encodeURIComponent(clientKey)}`, {
+      method: "POST",
+    }),
+
   /**
    * Create a new MCP client
    */
@@ -113,9 +118,11 @@ export const mcpApi = {
   /**
    * Get current OAuth token status for an MCP client.
    */
-  getOAuthStatus: (clientKey: string) =>
+  getOAuthStatus: (clientKey: string, sessionId?: string) =>
     request<MCPOAuthStatusResponse>(
-      `/mcp/oauth/status/${encodeURIComponent(clientKey)}`,
+      `/mcp/oauth/status/${encodeURIComponent(clientKey)}${
+        sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ""
+      }`,
     ),
 
   /**

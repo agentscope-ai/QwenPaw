@@ -9,6 +9,7 @@ locks, so both identification and snapshotting run in a fresh interpreter.
 from __future__ import annotations
 
 import json
+import runpy
 from pathlib import Path
 import sqlite3
 import shutil
@@ -17,6 +18,14 @@ import sys
 import time
 from collections.abc import Sequence
 from threading import Event
+
+if __package__:
+    from ...utils.sqlite_uri import sqlite_uri
+else:
+    # This file is also executed directly by a stdlib-only Python worker.
+    sqlite_uri = runpy.run_path(
+        str(Path(__file__).resolve().parents[2] / "utils/sqlite_uri.py"),
+    )["sqlite_uri"]
 
 _SNAPSHOT_TIMEOUT_SECONDS = 60
 _WORKER_TIMEOUT_SECONDS = 1800
@@ -81,7 +90,7 @@ def _snapshot(source: Path, destination: Path) -> None:
         if time.monotonic() >= deadline:
             raise TimeoutError(f"SQLite snapshot timed out: {source}")
 
-    src = sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)
+    src = sqlite3.connect(sqlite_uri(source.resolve(), "ro"), uri=True)
     try:
         dst = sqlite3.connect(destination)
         try:
@@ -118,6 +127,7 @@ def _stage(manifest: Path) -> None:
         candidate = any(
             Path(str(entry) + suffix).exists() for suffix in _SIDECARS
         )
+        staging_started = False
         try:
             with entry.open("rb") as handle:
                 header = handle.read(16)
@@ -127,13 +137,15 @@ def _stage(manifest: Path) -> None:
                     or (not header and database_suffix)
                 )
                 if not candidate:
+                    staging_started = True
                     with destination.open("wb") as copy:
                         copy.write(header)
                         shutil.copyfileobj(handle, copy)
         except OSError:
-            if candidate or database_suffix:
+            if candidate or database_suffix or staging_started:
                 raise
-            # Unrelated inaccessible files remain best-effort.
+            # Unrelated inaccessible sources remain best-effort, but once
+            # copying starts any failure must abort the incomplete backup.
             continue
         if candidate:
             databases.append((entry, destination))

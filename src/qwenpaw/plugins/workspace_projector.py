@@ -136,6 +136,46 @@ class WorkspaceProjector:
         intent.bindings[key] = token
         return True
 
+    def bind_workspace_token(
+        self,
+        kind: str,
+        name: str,
+        plugin_id: str,
+        workspace: Any,
+        *,
+        token: Any,
+    ) -> bool:
+        """Record a live workspace binding for an active intent."""
+        intent = self._find(kind, name, plugin_id)
+        if (
+            intent is None
+            or not intent.active
+            or not self.start_allowed(kind, name, plugin_id, workspace)
+        ):
+            return False
+        self._remember(intent, workspace, token)
+        return True
+
+    def clear_workspace_binding(
+        self,
+        kind: str,
+        name: str,
+        plugin_id: str,
+        workspace: Any,
+        *,
+        expected: Any = None,
+    ) -> bool:
+        """Remove a workspace binding after its owned channel stops."""
+        intent = self._find(kind, name, plugin_id)
+        if intent is None or not self._has_binding(intent, workspace):
+            return False
+        key = _workspace_key(workspace)
+        if expected is not None and intent.bindings[key] is not expected:
+            return False
+        intent.bindings.pop(key, None)
+        intent.workspaces.pop(key, None)
+        return True
+
     def intend(
         self,
         kind: str,
@@ -201,16 +241,19 @@ class WorkspaceProjector:
         plugin_id: str,
         *,
         expected: WorkspaceIntent | None = None,
+        owned_start: bool = False,
     ) -> None:
         intent = self._find(kind, name, plugin_id)
         if intent is None or (expected is not None and intent is not expected):
             return
-        await self._project_one(intent, workspace)
+        await self._project_one(intent, workspace, owned_start=owned_start)
 
     async def _project_one(
         self,
         intent: WorkspaceIntent,
         workspace: Any,
+        *,
+        owned_start: bool = False,
     ) -> None:
         key = _workspace_key(workspace)
         retiring = intent.retiring.get(key)
@@ -243,6 +286,10 @@ class WorkspaceProjector:
             task = asyncio.create_task(apply())
             intent.pending[key] = task
             task.add_done_callback(finished)
+            if owned_start:
+                # An unpublished candidate's owner waits for rollback.
+                await task
+                return
         # A cancelled workspace hook must not abandon a starting resource.
         await asyncio.shield(task)
 
@@ -447,10 +494,15 @@ def default_live_workspaces() -> list[Any]:
     try:
         from .registry import PluginRegistry
 
-        manager = PluginRegistry().get_workspace_manager()
-        if manager is None:
-            return []
-        return list(getattr(manager, "agents", {}).values())
+        registry = PluginRegistry()
+        manager = registry.get_workspace_manager()
+        workspaces = [
+            *getattr(manager, "agents", {}).values(),
+            *registry._stop_workspaces.values(),
+        ]
+        return list(
+            {id(workspace): workspace for workspace in workspaces}.values(),
+        )
     except Exception:  # noqa: BLE001
         return []
 

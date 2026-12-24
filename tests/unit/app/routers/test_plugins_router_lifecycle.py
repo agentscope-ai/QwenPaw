@@ -23,7 +23,7 @@ from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -71,6 +71,7 @@ def _record(plugin_id: str = "plug", meta: dict | None = None) -> Any:
         description="desc",
         author="auth",
         plugin_type="general",
+        sdk={},
         entry=SimpleNamespace(frontend="ui/index.js"),
         meta=meta if meta is not None else {},
     )
@@ -116,7 +117,7 @@ def _loader_stub(
     *,
     record: Any = None,
     registry: Any = None,
-    load_result: Any = "LOADED",
+    load_result: Any = None,
 ) -> MagicMock:
     """A PluginLoader stand-in recording lifecycle and load calls."""
     loader = MagicMock(name="PluginLoader")
@@ -140,7 +141,7 @@ def _loader_stub(
             f"before={kwargs.get('before_force_unload') is not None}:"
             f"after={kwargs.get('after_force_unload') is not None}",
         )
-        return load_result
+        return load_result if load_result is not None else _record()
 
     loader.load_plugin_from_path = AsyncMock(side_effect=_load)
     loader.retains_preparation_source.return_value = False
@@ -176,7 +177,7 @@ class TestZipExtractionHelpers:
         assert not (tmp_path.parent / "escape.txt").exists()
 
     def test_extract_bytes_without_manifest_raises(self, tmp_path):
-        with pytest.raises(ValueError, match="No plugin.json"):
+        with pytest.raises(ValueError, match="no plugin.json found"):
             _extract_plugin_zip_bytes(_zip_bytes({"a.txt": "A"}), tmp_path)
 
     def test_extract_downloaded_removes_the_zip(self, tmp_path):
@@ -382,7 +383,9 @@ class TestListPluginsRoute:
                 "loaded": False,
                 "plugin_type": "general",
                 "frontend_entry": None,
+                "sdk_harnesses": False,
                 "market_id": None,
+                "installation_origin": None,
             },
         ]
 
@@ -406,6 +409,7 @@ class TestListPluginsRoute:
                 "plugin_type": "general",
                 "frontend_entry": "ui/index.js",
                 "market_id": None,
+                "installation_origin": None,
             },
         ]
 
@@ -612,7 +616,7 @@ class TestInstallPluginSource:
                 force=True,
                 reload_agents=False,
             )
-        assert result == "LOADED"
+        assert result.manifest.id == "plug"
         kwargs = loader.load_plugin_from_path.call_args.kwargs
         assert kwargs["source_path"] == tmp_path
         assert kwargs["force"] is True
@@ -651,7 +655,7 @@ class TestInstallPluginSource:
             seen_at_load["manifest"] = (source / "plugin.json").read_text(
                 encoding="utf-8",
             )
-            return "LOADED"
+            return _record("p")
 
         loader.load_plugin_from_path = AsyncMock(side_effect=_capture_load)
         with (
@@ -668,10 +672,11 @@ class TestInstallPluginSource:
                 side_effect=_mkdtemp,
             ),
         ):
-            await install_plugin_source(
+            result = await install_plugin_source(
                 "https://example.test/p.zip",
                 app=_app(loader),
             )
+        assert result.manifest.id == "p"
         assert urls == ["https://example.test/p.zip"]
         # the ZIP was extracted into the temp dir and that dir handed to
         # the loader as the install source
@@ -849,6 +854,31 @@ class TestUninstallPluginSource:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("background", [False, True])
+def test_dependency_upgrade_apply_response(monkeypatch, background):
+    operation = {"id": "operation", "status": "needs_confirmation"}
+    completed = {**operation, "status": "succeeded"}
+    manager = SimpleNamespace(
+        status=Mock(return_value=operation),
+        apply=AsyncMock(return_value=completed),
+    )
+    monkeypatch.setattr(
+        plugins_module,
+        "_upgrade_manager",
+        lambda request: manager,
+    )
+
+    with _client() as client:
+        response = client.post(
+            "/api/plugins/dependency-upgrades/operation/apply",
+            params={"background": str(background).lower()},
+        )
+    assert response.status_code == (202 if background else 200)
+    assert response.json() == (operation if background else completed)
+    options = {"wait_for_readers": True} if background else {}
+    manager.apply.assert_awaited_once_with("operation", **options)
+
+
 class TestInstallPluginRoute:
     @pytest.mark.parametrize(
         "stage,error,status",
@@ -933,6 +963,7 @@ class TestInstallPluginRoute:
             "enabled": True,
             "diagnostics": diagnostics,
             "message": "Plugin 'plug display name' installation: active.",
+            "installation_origin": None,
         }
 
     @pytest.mark.parametrize(
@@ -1602,6 +1633,49 @@ class TestResidualBranches:
 
 
 class TestPublicPluginAndFileContracts:
+    def test_disk_pawapp_is_pending_only_during_startup(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        from qwenpaw.plugins.settings import record_plugin_uninstall
+
+        monkeypatch.setattr(
+            "qwenpaw.config.utils.get_plugins_dir",
+            lambda: tmp_path,
+        )
+        source = tmp_path / "creator"
+        source.mkdir()
+        (source / "plugin.json").write_text(
+            json.dumps(
+                {
+                    "id": "creator",
+                    "name": "Creator",
+                    "version": "1.0.0",
+                    "type": "app",
+                    "entry": {"frontend": "ui/index.js"},
+                    "meta": {"pawapp": {"entry_page": "/apps/creator"}},
+                },
+            ),
+            encoding="utf-8",
+        )
+        client = _client(_loader_stub([]))
+        client.app.state.pawapp_scan_pending = True
+        url = "/api/frontend_plugin?pawapp_id=creator"
+
+        assert client.get("/api/pawapps").json()["apps"][0]["id"] == "creator"
+        assert client.get("/api/frontend_plugin").json() == []
+        pending = client.get(url)
+        assert pending.status_code == 503
+        assert pending.json()["detail"]["code"] == "PAWAPP_DISCOVERING"
+
+        client.app.state.pawapp_scan_pending = False
+        assert client.get(url).json() == []
+
+        client.app.state.pawapp_scan_pending = True
+        record_plugin_uninstall("creator", plugins_dir=tmp_path)
+        assert client.get(url).json() == []
+
     @pytest.mark.parametrize("records", [False, True])
     def test_frontend_list_contract(self, records):
         loader = _loader_stub([], record=_record() if records else None)
@@ -1614,13 +1688,228 @@ class TestPublicPluginAndFileContracts:
             assert isinstance(item.get("id"), str) and item["id"]
             assert isinstance(item.get("name"), str) and item["name"]
 
+    def test_frontend_list_reports_declared_sdk(self):
+        record = _record()
+        record.manifest.sdk = {
+            "version": "1.2.0",
+            "capabilities": ["themeTokens"],
+        }
+        response = _client(_loader_stub([], record=record)).get(
+            "/api/frontend_plugin",
+        )
+        assert response.status_code == 200
+        item = response.json()[0]
+        assert item["sdk_version"] == "1.2.0"
+        assert item["sdk_capabilities"] == ["themeTokens"]
+
+    def test_frontend_list_normalises_a_malformed_sdk_declaration(
+        self,
+        tmp_path,
+    ):
+        plugins = tmp_path / "plugins"
+        plugins.mkdir()
+        (plugins / "odd").mkdir()
+        (plugins / "odd" / "plugin.json").write_text(
+            json.dumps(
+                {
+                    "id": "odd",
+                    "name": "Odd",
+                    "version": "1.0.0",
+                    "entry": {"frontend": "ui/index.js"},
+                    "sdk": {
+                        "version": "1.2.0",
+                        "capabilities": "themeTokens",
+                    },
+                },
+            ),
+            encoding="utf-8",
+        )
+        with patch(
+            "qwenpaw.config.utils.get_plugins_dir",
+            return_value=plugins,
+        ):
+            response = _client(None).get("/api/frontend_plugin")
+        assert response.status_code == 200
+        item = response.json()[0]
+        # A malformed declaration is not forwarded at all: the loader would
+        # reject it, so the disk fallback reports "not declared" instead of
+        # expanding the bare string into one entry per character.
+        assert item["sdk_capabilities"] == []
+        assert item["sdk_version"] is None
+
+    @pytest.mark.parametrize("version", ["1.2.0rc1", "1.2.0.dev1"])
+    def test_frontend_list_rejects_incompatible_prerelease_on_disk(
+        self,
+        tmp_path,
+        version,
+    ):
+        """A pre-release below 1.2.0 may not carry `themeTokens`.
+
+        The loader rejects that combination, so the disk fallback must reach
+        the same verdict instead of forwarding it for the console to judge.
+        """
+        plugins = tmp_path / "plugins"
+        plugins.mkdir()
+        (plugins / "pre").mkdir()
+        (plugins / "pre" / "plugin.json").write_text(
+            json.dumps(
+                {
+                    "id": "pre",
+                    "name": "Pre",
+                    "version": "1.0.0",
+                    "entry": {"frontend": "ui/index.js"},
+                    "sdk": {
+                        "version": version,
+                        "capabilities": ["themeTokens"],
+                    },
+                },
+            ),
+            encoding="utf-8",
+        )
+        with patch(
+            "qwenpaw.config.utils.get_plugins_dir",
+            return_value=plugins,
+        ):
+            response = _client(None).get("/api/frontend_plugin")
+        assert response.status_code == 200
+        item = response.json()[0]
+        assert item["sdk_version"] is None
+        assert item["sdk_capabilities"] == []
+
+    def test_frontend_list_keeps_a_prerelease_without_extended_capabilities(
+        self,
+        tmp_path,
+    ):
+        """Only the incompatible combination is downgraded, not pre-releases."""
+        plugins = tmp_path / "plugins"
+        plugins.mkdir()
+        (plugins / "pre").mkdir()
+        (plugins / "pre" / "plugin.json").write_text(
+            json.dumps(
+                {
+                    "id": "pre",
+                    "name": "Pre",
+                    "version": "1.0.0",
+                    "entry": {"frontend": "ui/index.js"},
+                    "sdk": {"version": "1.2.0rc1", "capabilities": []},
+                },
+            ),
+            encoding="utf-8",
+        )
+        with patch(
+            "qwenpaw.config.utils.get_plugins_dir",
+            return_value=plugins,
+        ):
+            response = _client(None).get("/api/frontend_plugin")
+        assert response.status_code == 200
+        item = response.json()[0]
+        assert item["sdk_version"] == "1.2.0rc1"
+        assert item["sdk_capabilities"] == []
+
+    def test_frontend_list_applies_the_same_check_when_loaded(self):
+        record = _record()
+        record.manifest.sdk = {
+            "version": "1.2.0rc1",
+            "capabilities": ["themeTokens"],
+        }
+        response = _client(_loader_stub([], record=record)).get(
+            "/api/frontend_plugin",
+        )
+        assert response.status_code == 200
+        item = response.json()[0]
+        assert item["sdk_version"] is None
+        assert item["sdk_capabilities"] == []
+
+    @pytest.mark.parametrize("surface", ["loaded", "disk"])
+    def test_frontend_list_keeps_a_legacy_storage_declaration(
+        self,
+        tmp_path,
+        surface,
+    ):
+        """A valid `legacy_storage` manifest must still declare `themeTokens`.
+
+        ``_sdk_declaration`` called ``validate_sdk`` without the plugin id, so
+        ``validate_sources`` compared the legacy path against ``None`` and
+        rejected every declaration that carried one. The declaration was
+        silently downgraded to "not declared", and ``overrideTokens`` refused
+        roles such as ``accent`` for a manifest the loader had accepted.
+        """
+        sdk = {
+            "version": "1.2.0",
+            "capabilities": ["themeTokens"],
+            "legacy_storage": {"custom": "plug/data"},
+        }
+        if surface == "loaded":
+            record = _record()
+            record.manifest.sdk = sdk
+            response = _client(_loader_stub([], record=record)).get(
+                "/api/frontend_plugin",
+            )
+        else:
+            plugins = tmp_path / "plugins"
+            plugins.mkdir()
+            (plugins / "plug").mkdir()
+            (plugins / "plug" / "plugin.json").write_text(
+                json.dumps(
+                    {
+                        "id": "plug",
+                        "name": "Plug",
+                        "version": "1.0.0",
+                        "entry": {"frontend": "ui/index.js"},
+                        "sdk": sdk,
+                    },
+                ),
+                encoding="utf-8",
+            )
+            with patch(
+                "qwenpaw.config.utils.get_plugins_dir",
+                return_value=plugins,
+            ):
+                response = _client(None).get("/api/frontend_plugin")
+        assert response.status_code == 200
+        item = response.json()[0]
+        assert item["sdk_version"] == "1.2.0"
+        assert item["sdk_capabilities"] == ["themeTokens"]
+
+    def test_frontend_startup_tracks_activation_beyond_discovery(self):
+        client = _client()
+        state = client.app.state
+        state.frontend_plugins_pending = True
+        url = "/api/frontend_plugin?startup=1"
+        with patch(
+            "qwenpaw.app.routers.frontend_plugin._disk_frontends",
+            return_value=[],
+        ):
+            assert client.get(url).json() == {"plugins": [], "pending": True}
+
+        state.plugin_loader = _loader_stub([])
+        assert client.get(url).json() == {"plugins": [], "pending": True}
+        record = _record()
+        record.status = "registered"
+        state.plugin_loader = _loader_stub([], record=record)
+        state.pawapp_scan_pending = False
+        snapshot = client.get(url).json()
+        assert snapshot["pending"] is True
+        assert snapshot["plugins"][0]["status"] == "registered"
+
+        record.status = "active"
+        state.frontend_plugins_pending = False
+        plugins = client.get("/api/frontend_plugin").json()
+        assert plugins[0]["status"] == "active"
+        assert client.get(url).json() == {"plugins": plugins, "pending": False}
+
     @pytest.mark.parametrize("endpoint", ["plugins", "frontend_plugin"])
     def test_unknown_plugin_file_is_404(self, endpoint):
         response = _client(_loader_stub([])).get(
             f"/api/{endpoint}/ghost/files/main.js",
         )
         assert response.status_code == 404
-        assert "not found" in response.text.lower()
+        if endpoint == "frontend_plugin":
+            assert (
+                response.json()["detail"] == "Plugin frontend is unavailable"
+            )
+        else:
+            assert "not found" in response.text.lower()
 
     def test_existing_plugin_file_guards(self, tmp_path):
         from qwenpaw.plugins.architecture import PluginManifest

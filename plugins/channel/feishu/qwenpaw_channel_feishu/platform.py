@@ -8,6 +8,7 @@ import asyncio
 import base64
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
+from concurrent.futures import Future
 from contextlib import suppress
 from email.utils import parsedate_to_datetime
 from functools import wraps
@@ -15,17 +16,19 @@ import io
 import json
 import logging
 from pathlib import Path
-import re
+import posixpath
 import sys
 import threading
 import time
 import types
 from typing import Any
+from urllib.parse import unquote, urlparse
 import uuid
 
 import httpx
 
 from qwenpaw.app.channels.utils import file_url_to_local_path
+from qwenpaw.utils.media_paths import media_basename
 from .errors import FeishuDeliveryError
 from .card_templates import (
     build_tool_guard_approval_card,
@@ -42,14 +45,15 @@ from .constants import (
     FEISHU_WS_RECV_TIMEOUT,
 )
 from .utils import (
-    build_interactive_content_chunks,
     detect_file_ext,
     extract_interactive_text,
     extract_json_key,
     extract_post_image_keys,
     extract_post_media_file_keys,
     extract_post_text,
+    has_broadcast_mention,
     normalize_feishu_md,
+    prepare_feishu_text,
 )
 
 
@@ -59,6 +63,7 @@ _WS_CONNECT_TIMEOUT = 30.0
 _WS_HEALTH_CHECK_INTERVAL = 30.0
 _OPERATION_DRAIN_TIMEOUT = 5.0
 _WS_DISCONNECT_TIMEOUT = 5.0
+_WS_CLOSE_RESULT_GRACE = 0.5
 _WS_THREAD_JOIN_TIMEOUT = 5.0
 _WS_PENDING_CANCEL_TIMEOUT = 0.5
 
@@ -172,7 +177,10 @@ class LarkOapiPlatform:
         self._ws_started = threading.Event()
         self._ws_error: BaseException | None = None
         self._ws_connect_task = None
-        self._ws_disconnect_task = None
+        self._ws_receive_enabled = asyncio.Event()
+        self._ws_stop_requested = asyncio.Event()
+        self._ws_retry_close = asyncio.Event()
+        self._ws_close_result: Future[BaseException | None] = Future()
         self._disconnected = asyncio.Event()
         self._last_ws_receive_at = 0.0
         self._closed = False
@@ -236,7 +244,13 @@ class LarkOapiPlatform:
     async def _discard_prepared_resources(self) -> None:
         """Release partially prepared clients after authentication failure."""
         if self._http_client is not None:
-            await self._http_client.aclose()
+            try:
+                await self._http_client.aclose()
+            except Exception as exc:
+                logger.warning(
+                    f"Feishu HTTP client close failed ({type(exc).__name__})",
+                )
+                raise
         self._http_client = None
         self._client = None
         self._secret.clear()
@@ -246,7 +260,7 @@ class LarkOapiPlatform:
         on_message: Callable[[object], Awaitable[None]],
         on_card: Callable[[object], Awaitable[None]],
     ) -> None:
-        """Start one SDK WebSocket connection in its dedicated thread."""
+        """Start one SDK connection and retain resources for cleanup."""
         if self._closing:
             raise RuntimeError("Feishu platform is closing")
         if self._ws_thread is not None:
@@ -255,8 +269,10 @@ class LarkOapiPlatform:
             )
         try:
             self._bot_open_id = await self._fetch_bot_open_id()
-        except Exception:
-            logger.warning("Feishu bot identity lookup failed", exc_info=True)
+        except Exception as exc:
+            logger.warning(
+                f"Feishu bot identity lookup failed ({type(exc).__name__})",
+            )
         self._closed = False
         self._generation += 1
         generation = self._generation
@@ -264,7 +280,10 @@ class LarkOapiPlatform:
         self._disconnected = asyncio.Event()
         self._ws_error = None
         self._ws_connect_task = None
-        self._ws_disconnect_task = None
+        self._ws_receive_enabled = asyncio.Event()
+        self._ws_stop_requested = asyncio.Event()
+        self._ws_retry_close = asyncio.Event()
+        self._ws_close_result = Future()
         self._ws_started.clear()
         handler = (
             lark.EventDispatcherHandler.builder(
@@ -289,26 +308,33 @@ class LarkOapiPlatform:
             )
             .build()
         )
-        self._ws_thread = threading.Thread(
+        thread = threading.Thread(
             target=self._run_ws,
             args=(handler,),
             daemon=True,
         )
-        self._ws_thread.start()
+        thread.start()
+        self._ws_thread = thread
         started = await asyncio.to_thread(
             self._ws_started.wait,
             _WS_CONNECT_TIMEOUT,
         )
         if not started:
-            await self.disconnect()
-            raise TimeoutError("Feishu WebSocket connection timed out")
-        if self._ws_error is not None:
-            error = self._ws_error
-            await self.disconnect()
-            raise RuntimeError("Feishu WebSocket connection failed") from error
+            raise TimeoutError(f"Feishu WebSocket connection timed out")
+        if self._ws_error is not None or self._closed:
+            raise RuntimeError(
+                f"Feishu WebSocket connection failed",
+            ) from self._ws_error
+
+    def start_receiving(self) -> None:
+        """Read frames only after the driver publishes readiness."""
+        loop = self._ws_loop
+        if loop is None or self._closed:
+            raise RuntimeError(f"Feishu WebSocket connection ended")
+        loop.call_soon_threadsafe(self._ws_receive_enabled.set)
 
     async def wait_disconnected(self) -> None:
-        """Wait until the SDK connection terminates."""
+        """Wait until the connection can no longer carry traffic."""
         await self._disconnected.wait()
 
     async def health_snapshot(self) -> dict[str, Any]:
@@ -348,6 +374,10 @@ class LarkOapiPlatform:
                 timeout=max(0, deadline - asyncio.get_running_loop().time()),
             )
             if pending:
+                logger.warning(
+                    f"Feishu work still active at shutdown: "
+                    f"pending={len(pending)}",
+                )
                 raise RuntimeError("Feishu callbacks or sends did not finish")
 
     async def _run_blocking(self, function, *args):
@@ -361,39 +391,32 @@ class LarkOapiPlatform:
         if not task.cancelled():
             task.exception()  # Observe failures after caller cancellation.
 
-    async def disconnect(self) -> None:
-        """Stop ingress, settle owned work and join before dropping handles."""
+    def request_disconnect(self) -> None:
+        """Fence ingress and request SDK shutdown immediately."""
         self._closed = True
         self._generation += 1
-        await self._settle_work()
         loop = self._ws_loop
-        thread = self._ws_thread
-        if loop is not None and not loop.is_closed() and loop.is_running():
-            future = asyncio.run_coroutine_threadsafe(
-                self._disconnect_ws_client(),
-                loop,
-            )
-            wrapped = asyncio.wrap_future(future)
-            wrapped.add_done_callback(
-                lambda item: None if item.cancelled() else item.exception(),
-            )
-            try:
-                await asyncio.wait_for(
-                    asyncio.shield(wrapped),
-                    timeout=_WS_DISCONNECT_TIMEOUT * 1.2,
-                )
-            except asyncio.CancelledError:
-                if asyncio.current_task().cancelling():
-                    raise
-                # Thread finalization can cancel this proxy after closing the
-                # socket. Join and inspect the actual resources below.
-            except Exception as exc:
-                raise RuntimeError(
-                    "Feishu SDK disconnect did not finish",
-                ) from exc
+        if loop is not None:
             with suppress(RuntimeError):
-                loop.call_soon_threadsafe(loop.stop)
+                loop.call_soon_threadsafe(self._request_ws_stop)
+
+    async def disconnect(self) -> None:
+        """Stop ingress, settle owned work and join before dropping handles."""
+        # SDK socket cleanup starts while the runner drains its work.
+        close_deadline = (
+            asyncio.get_running_loop().time()
+            + 2 * _WS_DISCONNECT_TIMEOUT
+            + _WS_CLOSE_RESULT_GRACE
+        )
+        self.request_disconnect()
+        await self._settle_work()
+        thread = self._ws_thread
         if thread is not None and thread is not threading.current_thread():
+            try:
+                async with asyncio.timeout_at(close_deadline):
+                    await self._wait_ws_close()
+            except TimeoutError as exc:
+                raise RuntimeError(f"Feishu SDK disconnect timed out") from exc
             # Cancelling this await does not mean the thread has joined.
             await asyncio.shield(
                 asyncio.to_thread(
@@ -402,23 +425,45 @@ class LarkOapiPlatform:
                 ),
             )
             if thread.is_alive():
+                logger.warning(f"Feishu WebSocket thread did not stop in time")
                 raise RuntimeError("Feishu WebSocket thread did not stop")
         if self._ws_loop is not None and not self._ws_loop.is_closed():
+            logger.warning(f"Feishu WebSocket loop cleanup incomplete")
             raise RuntimeError("Feishu WebSocket loop cleanup is incomplete")
         if getattr(self._ws_client, "_conn", None) is not None:
             raise RuntimeError("Feishu WebSocket socket cleanup is incomplete")
         self._ws_thread = None
         self._ws_client = None
         self._ws_loop = None
-        self._disconnected.set()
+        if thread is not None:
+            logger.debug(f"Feishu WebSocket disconnected and joined")
 
-    async def _disconnect_ws_client(self) -> None:
-        """Share the actual close task across thread-finally and host stop."""
-        if self._ws_disconnect_task is None or self._ws_disconnect_task.done():
-            self._ws_disconnect_task = asyncio.create_task(
-                self._close_ws_connection(),
-            )
-        await asyncio.shield(self._ws_disconnect_task)
+    def _request_ws_stop(self) -> None:
+        """Ask the SDK loop to finish without interrupting its cleanup."""
+        connecting = self._ws_connect_task
+        if connecting is not None and not connecting.done():
+            connecting.cancel()
+        self._ws_stop_requested.set()
+
+    async def _wait_ws_close(self) -> None:
+        """Observe the current socket close and request one retry if needed."""
+        result = self._ws_close_result
+        error = await asyncio.shield(asyncio.wrap_future(result))
+        if error is None:
+            return
+        loop = self._ws_loop
+        if result is self._ws_close_result and loop is not None:
+            self._ws_close_result = Future()
+            try:
+                loop.call_soon_threadsafe(self._ws_retry_close.set)
+            except RuntimeError:
+                self._ws_close_result = result
+                raise
+        error = await asyncio.shield(
+            asyncio.wrap_future(self._ws_close_result),
+        )
+        if error is not None:
+            raise RuntimeError(f"Feishu SDK disconnect failed") from error
 
     async def _close_ws_connection(self) -> None:
         connecting = self._ws_connect_task
@@ -454,14 +499,17 @@ class LarkOapiPlatform:
     ) -> None:
         """Fast-ACK SDK callback that schedules Runner-owned work."""
         generation = self._generation if generation is None else generation
-        if (
-            self._closed
-            or (generation is not None and generation != self._generation)
-            or not self._event_matches_instance(value)
+        if self._closed or (
+            generation is not None and generation != self._generation
         ):
             return
-        if self._event_is_stale(value):
+        if not self._event_matches_instance(value):
+            logger.warning(f"Feishu ignored event for a different app")
             return
+        if self._event_is_stale(value):
+            logger.debug(f"Feishu ignored stale message event")
+            return
+        logger.debug(f"Feishu SDK event im.message.receive_v1")
         self._schedule_callback(
             self._dispatch_native_message(value, callback),
             "message",
@@ -486,6 +534,7 @@ class LarkOapiPlatform:
         parsed = parse_tool_guard_action_value(native.get("action_value"))
         if parsed is None:
             return P2CardActionTriggerResponse({})
+        logger.info(f"Feishu SDK event card.action.trigger")
         native.update(parsed)
         self._schedule_callback(callback(native), "card", generation)
         # Host ACL and approval policy have not run yet; acknowledge only.
@@ -519,11 +568,11 @@ class LarkOapiPlatform:
 
         def finished(task):
             self._callbacks.discard(task)
-            if not task.cancelled() and task.exception() is not None:
+            error = task.exception() if not task.cancelled() else None
+            if error is not None:
                 logger.error(
-                    "Feishu %s callback failed",
-                    event_kind,
-                    exc_info=task.exception(),
+                    f"Feishu {event_kind} callback failed "
+                    f"({type(error).__name__})",
                 )
 
         if loop is not None and loop.is_running():
@@ -532,14 +581,17 @@ class LarkOapiPlatform:
                 return
             except RuntimeError:
                 pass
+        logger.debug(f"Feishu {event_kind} callback has no active event loop")
         coroutine.close()
 
     def _run_ws(self, handler: Any) -> None:
         """Run one lark-oapi connection in a private event loop."""
         runner_loop = self._runner_loop
+        disconnected = self._disconnected
         if runner_loop is None:
-            self._ws_error = RuntimeError("Runner loop is unavailable")
+            self._ws_error = RuntimeError(f"Runner loop is unavailable")
             self._ws_started.set()
+            self._ws_close_result.set_result(None)
             return
         loop = asyncio.new_event_loop()
         self._ws_loop = loop
@@ -564,74 +616,100 @@ class LarkOapiPlatform:
                 connect.__closure__,
             ).__get__(self._ws_client)
             self._ws_client._receive_message_loop = (
-                lambda: self._receive_ws_messages(loop, runner_loop)
+                lambda: self._receive_ws_messages(loop)
             )
-            self._ws_connect_task = loop.create_task(
-                self._ws_client._connect(),
-            )
-            loop.run_until_complete(self._ws_connect_task)
-            self._last_ws_receive_at = time.monotonic()
-            loop.create_task(self._ws_client._ping_loop())
-            loop.create_task(
-                self._monitor_ws_connection(loop, runner_loop),
-            )
-            self._ws_started.set()
-            loop.run_forever()
+
+            async def run_connection():
+                if self._closed:
+                    raise asyncio.CancelledError
+                self._ws_connect_task = loop.create_task(
+                    self._ws_client._connect(),
+                )
+                await self._ws_connect_task
+                self._last_ws_receive_at = time.monotonic()
+                loop.create_task(self._ws_client._ping_loop())
+                loop.create_task(self._monitor_ws_connection())
+                self._ws_started.set()
+                await self._ws_stop_requested.wait()
+
+            loop.run_until_complete(run_connection())
         except BaseException as exc:
             self._ws_error = exc
             self._ws_started.set()
+            if not self._closing and not isinstance(
+                exc,
+                asyncio.CancelledError,
+            ):
+                logger.warning(
+                    f"Feishu WebSocket thread failed ({type(exc).__name__})",
+                )
         finally:
             self._closed = True
-            while True:
-                try:
-                    loop.run_until_complete(self._disconnect_ws_client())
-                    break
-                except Exception:
-                    logger.warning(
-                        "Feishu socket cleanup needs retry",
-                        exc_info=True,
-                    )
-                    # Retain a running loop/thread so a later stop can retry.
-                    loop.run_forever()
-            pending = [
-                task for task in asyncio.all_tasks(loop) if not task.done()
-            ]
-            for task in pending:
-                task.cancel()
-            if pending:
-                with suppress(Exception):
-                    loop.run_until_complete(
-                        asyncio.wait(
-                            pending,
-                            timeout=_WS_PENDING_CANCEL_TIMEOUT,
-                        ),
-                    )
-            remaining = [task for task in pending if not task.done()]
-            if remaining:
-                # A cancellation-resistant SDK task still owns this loop. Keep
-                # the thread alive and observable until its cleanup completes.
-                loop.run_until_complete(
-                    asyncio.gather(
-                        *remaining,
-                        return_exceptions=True,
-                    ),
-                )
-            loop.close()
+            # The Runner must be able to retry even if socket close fails.
             with suppress(RuntimeError):
-                runner_loop.call_soon_threadsafe(self._disconnected.set)
+                runner_loop.call_soon_threadsafe(disconnected.set)
+            cleanup = loop.create_task(self._finish_ws())
+            while not cleanup.done():
+                try:
+                    loop.run_until_complete(cleanup)
+                except RuntimeError:
+                    if cleanup.done():
+                        raise
+                    # A stop interrupted the loop. Resume the same cleanup.
+            try:
+                loop.close()
+            except RuntimeError as exc:
+                logger.error(
+                    f"Feishu WebSocket loop close failed "
+                    f"({type(exc).__name__})",
+                )
+                raise
+
+    async def _finish_ws(self) -> None:
+        """Report each socket-close result while retaining the SDK loop."""
+        while True:
+            result = self._ws_close_result
+            try:
+                await self._close_ws_connection()
+            except (asyncio.CancelledError, Exception) as exc:
+                logger.warning(
+                    f"Feishu socket cleanup needs retry "
+                    f"({type(exc).__name__})",
+                )
+                result.set_result(exc)
+                await self._ws_retry_close.wait()
+                self._ws_retry_close.clear()
+            else:
+                result.set_result(None)
+                break
+
+        current = asyncio.current_task()
+        pending = asyncio.all_tasks() - {current}
+        for task in pending:
+            task.cancel()
+        if pending:
+            logger.debug(f"Feishu cancelling {len(pending)} SDK tasks")
+            _, remaining = await asyncio.wait(
+                pending,
+                timeout=_WS_PENDING_CANCEL_TIMEOUT,
+            )
+            # A cancellation-resistant SDK task still owns this loop.
+            await asyncio.gather(*remaining, return_exceptions=True)
 
     async def _receive_ws_messages(
         self,
         loop: asyncio.AbstractEventLoop,
-        runner_loop: asyncio.AbstractEventLoop,
     ) -> None:
         """Receive SDK frames and terminate the connection on exit."""
         try:
-            while True:
+            await self._ws_receive_enabled.wait()
+            while not self._closed:
                 connection = getattr(self._ws_client, "_conn", None)
                 if connection is None:
                     return
                 message = await connection.recv()
+                if self._closed:
+                    return
                 self._last_ws_receive_at = time.monotonic()
                 loop.create_task(self._ws_client._handle_message(message))
         except Exception:
@@ -640,15 +718,10 @@ class LarkOapiPlatform:
                 exc_info=True,
             )
         finally:
-            if not self._closed:
-                await self._stop_ws_loop(loop, runner_loop)
+            self._ws_stop_requested.set()
 
-    async def _monitor_ws_connection(
-        self,
-        loop: asyncio.AbstractEventLoop,
-        runner_loop: asyncio.AbstractEventLoop,
-    ) -> None:
-        """Close a missing or silent SDK connection."""
+    async def _monitor_ws_connection(self) -> None:
+        """End a missing or silent SDK connection."""
         while not self._closed:
             await asyncio.sleep(_WS_HEALTH_CHECK_INTERVAL)
             connection = getattr(self._ws_client, "_conn", None)
@@ -663,19 +736,8 @@ class LarkOapiPlatform:
                 logger.warning("Feishu WebSocket was silent for too long")
             else:
                 logger.warning("Feishu WebSocket connection was lost")
-            await self._stop_ws_loop(loop, runner_loop)
+            self._ws_stop_requested.set()
             return
-
-    async def _stop_ws_loop(
-        self,
-        loop: asyncio.AbstractEventLoop,
-        runner_loop: asyncio.AbstractEventLoop,
-    ) -> None:
-        """Best-effort disconnect and wake the Runner connection loop."""
-        with suppress(asyncio.TimeoutError, Exception):
-            await self._disconnect_ws_client()
-        runner_loop.call_soon_threadsafe(self._disconnected.set)
-        loop.call_soon(loop.stop)
 
     async def _dispatch_native_message(
         self,
@@ -689,21 +751,50 @@ class LarkOapiPlatform:
     async def _dispatch_native_message_serial(self, value, callback) -> None:
         native = self._native_message(value)
         message_id = str(native.get("message_id") or "")
-        if not message_id or message_id in self._processed_ids:
+        if not message_id:
+            return
+        if message_id in self._processed_ids:
+            logger.debug(f"Feishu duplicate message has been processed")
             return
         sender_id = str(native.get("sender_open_id") or "")
         if not sender_id or sender_id == self._bot_open_id:
             return
+        message_type = native["message_type"]
+        content = native["content"]
+        is_group = native["chat_type"] == "group"
+        ignore_broadcast = is_group and self._config.get("ignore_mention_all")
+        direct_bot_mention = native["direct_bot_mention"]
+        if (
+            ignore_broadcast
+            and not direct_bot_mention
+            and (
+                native["broadcast_mention"]
+                or has_broadcast_mention(message_type, content)
+            )
+        ):
+            logger.debug("Feishu ignored broadcast without a bot mention")
+            return
+        # Preserve the host flag's legacy substring fallback when unfiltered.
+        bot_mentioned = direct_bot_mention or (
+            not ignore_broadcast and "@_all" in content
+        )
+        if (
+            is_group
+            and self._config.get("require_mention")
+            and not bot_mentioned
+        ):
+            logger.debug("Feishu ignored group message without a bot mention")
+            return
+        native["bot_mentioned"] = bot_mentioned
         sender_name = str(native.get("sender_name") or "")
         if not sender_name:
             sender_name = await self._fetch_sender_name(sender_id)
         native["sender_name"] = sender_name
         text_parts: list[str] = []
         content_parts: list[dict[str, Any]] = []
-        message_type = str(native.get("message_type") or "text")
         main_text, hints, parts = await self._parse_message_content(
             message_type,
-            str(native.get("content") or ""),
+            content,
             message_id,
         )
         if message_type == "text" and main_text:
@@ -730,6 +821,7 @@ class LarkOapiPlatform:
             )
         native["content_parts"] = content_parts
         await callback(native)
+        logger.info(f"Feishu message received: type={message_type}")
         self._processed_ids[message_id] = None
         while len(self._processed_ids) > FEISHU_PROCESSED_IDS_MAX:
             self._processed_ids.popitem(last=False)
@@ -756,10 +848,9 @@ class LarkOapiPlatform:
                         "image.jpg",
                     )
                     parts.append({"type": "image", "image_url": locator})
-                except Exception:
+                except Exception as exc:
                     logger.warning(
-                        "Feishu image download failed",
-                        exc_info=True,
+                        f"Feishu image download failed ({type(exc).__name__})",
                     )
                     hints.append("[image: download failed]")
             for file_key in extract_post_media_file_keys(content):
@@ -771,14 +862,27 @@ class LarkOapiPlatform:
                         "file.bin",
                     )
                     parts.append({"type": "file", "file_url": locator})
-                except Exception:
+                except Exception as exc:
                     logger.warning(
-                        "Feishu file download failed",
-                        exc_info=True,
+                        f"Feishu file download failed ({type(exc).__name__})",
                     )
                     hints.append("[media: download failed]")
         elif message_type == "interactive":
             text = extract_interactive_text(content)
+        elif message_type == "location":
+            loc_name = extract_json_key(
+                content,
+                "locationName",
+                "name",
+                "address",
+                "fullAddress",
+            )
+            lat = extract_json_key(content, "latitude")
+            lng = extract_json_key(content, "longitude")
+            bits = [str(loc_name)] if loc_name else []
+            if lat is not None and lng is not None:
+                bits.append(f"({lat},{lng})")
+            text = ("[location] " + " ".join(bits)) if bits else None
         elif message_type in {"image", "file", "media", "audio"}:
             key = extract_json_key(
                 content,
@@ -806,11 +910,10 @@ class LarkOapiPlatform:
                     resource_type,
                     filename,
                 )
-            except Exception:
+            except Exception as exc:
                 logger.warning(
-                    "Feishu %s download failed",
-                    message_type,
-                    exc_info=True,
+                    f"Feishu {message_type} download failed "
+                    f"({type(exc).__name__})",
                 )
                 label = "video" if message_type == "media" else message_type
                 return None, [f"[{label}: download failed]"], []
@@ -844,6 +947,7 @@ class LarkOapiPlatform:
         if result is None:
             return
         message_type, content = result
+        logger.debug(f"Feishu quoted message found: type={message_type}")
         text, hints, parts = await self._parse_message_content(
             message_type,
             content,
@@ -875,9 +979,14 @@ class LarkOapiPlatform:
             request.add_query("card_msg_content_type", "user_card_content")
             response = await self._client.im.v1.message.aget(request)
             if not response.success():
+                code = getattr(response, f"code", None)
+                logger.debug(
+                    f"Feishu quoted message lookup rejected: code={code}",
+                )
                 return None
             items = response.data.items if response.data else []
             if not items:
+                logger.debug(f"Feishu quoted message lookup returned no items")
                 return None
             message = items[0]
             body = getattr(message, "body", None)
@@ -885,8 +994,10 @@ class LarkOapiPlatform:
                 str(getattr(message, "msg_type", "") or ""),
                 str(getattr(body, "content", "") or ""),
             )
-        except Exception:
-            logger.debug("Feishu quoted message fetch failed", exc_info=True)
+        except Exception as exc:
+            logger.debug(
+                f"Feishu quoted message fetch failed ({type(exc).__name__})",
+            )
             return None
 
     async def _fetch_sender_name(self, open_id: str) -> str:
@@ -907,7 +1018,11 @@ class LarkOapiPlatform:
                 self._client.contact.v3.user.get,
                 request,
             )
-            user = response.data.user if response.success() else None
+            if not response.success():
+                code = getattr(response, f"code", None)
+                logger.debug(f"Feishu contact lookup rejected: code={code}")
+                return ""
+            user = response.data.user
             for field in ("name", "en_name", "nickname"):
                 value = getattr(user, field, "") if user is not None else ""
                 if isinstance(value, str) and value.strip():
@@ -918,21 +1033,30 @@ class LarkOapiPlatform:
                     ):
                         self._nickname_cache.popitem(last=False)
                     return name
-        except Exception:
-            logger.debug("Feishu sender name lookup failed", exc_info=True)
+            logger.debug(f"Feishu contact lookup returned no usable name")
+        except Exception as exc:
+            logger.debug(
+                f"Feishu contact lookup failed ({type(exc).__name__})",
+            )
         return ""
 
     async def _fetch_bot_open_id(self) -> str:
         """Fetch bot identity and update the server clock offset."""
         if self._client is None or self._http_client is None:
+            logger.debug(f"Feishu bot info client unavailable")
             return ""
+        phase = f"token"
         try:
             token = await self._run_blocking(
                 TokenManager.get_self_tenant_token,
                 self._client._config,
             )
             if not token:
+                logger.warning(
+                    f"Feishu bot identity lookup lacks tenant token",
+                )
                 return ""
+            phase = f"http"
             response = await self._http_client.get(
                 f"{self._sdk_domain()}/open-apis/bot/v3/info",
                 headers={
@@ -943,16 +1067,32 @@ class LarkOapiPlatform:
             )
             date_value = response.headers.get("Date")
             if date_value:
+                phase = f"clock"
                 server_ms = int(
                     parsedate_to_datetime(date_value).timestamp() * 1000,
                 )
                 self._clock_offset = server_ms - int(time.time() * 1000)
+                logger.debug(
+                    f"Feishu server clock offset_ms={self._clock_offset}",
+                )
+            phase = f"response"
             data = response.json()
             if data.get("code", -1) != 0:
+                code = data.get(f"code")
+                safe_code = code if type(code) is int else None
+                logger.warning(
+                    f"Feishu bot identity lookup rejected: "
+                    f"HTTP {response.status_code}, code={safe_code}",
+                )
                 return ""
-            return str((data.get("bot") or {}).get("open_id") or "")
-        except Exception:
-            logger.debug("Feishu bot identity lookup failed", exc_info=True)
+            bot_open_id = str((data.get("bot") or {}).get("open_id") or "")
+            logger.debug(f"Feishu bot identity available={bool(bot_open_id)}")
+            return bot_open_id
+        except Exception as exc:
+            logger.debug(
+                f"Feishu bot info lookup failed: phase={phase} "
+                f"error={type(exc).__name__}",
+            )
             return ""
 
     async def _download_resource(
@@ -976,9 +1116,14 @@ class LarkOapiPlatform:
         )
         response = await self._client.im.v1.message_resource.aget(request)
         if not response.success() or response.file is None:
+            code = getattr(response, f"code", None)
+            logger.warning(
+                f"Feishu {resource_type} download rejected: code={code}",
+            )
             raise RuntimeError("Feishu media download failed")
         data = response.file.read()
         if not data:
+            logger.warning(f"Feishu empty {resource_type} download")
             raise RuntimeError("Feishu media download was empty")
         if resource_type == "image":
             safe_key = (
@@ -998,6 +1143,7 @@ class LarkOapiPlatform:
                 safe_name = f"file.{extension}"
             path = media_dir / f"{message_id}_{safe_name}"
         await self._run_blocking(path.write_bytes, data)
+        logger.debug(f"Feishu {resource_type} downloaded: bytes={len(data)}")
         return str(path)
 
     @_owned_operation
@@ -1017,18 +1163,16 @@ class LarkOapiPlatform:
                 text_parts.append(str(part.get("text") or ""))
             else:
                 media_parts.append(part)
-        body = "\n".join(text_parts).strip()
+        body = f"\n".join(text_parts)
         prefix = str(self._config.get("bot_prefix") or "")
-        if prefix and body:
-            body = f"{prefix}  {body}"
         last_message_id = ""
         side_effect_possible = False
         try:
-            if body:
+            if body.strip():
                 message_ids = await self._send_text(
                     receive_id_type,
                     receive_id,
-                    body,
+                    f"{prefix}  {body}" if prefix else body,
                     reply_message_id=reply_message_id,
                 )
                 if message_ids:
@@ -1076,31 +1220,39 @@ class LarkOapiPlatform:
         *,
         session_ctx: Mapping[str, Any] | None = None,
     ) -> str:
-        content = build_tool_guard_approval_card(
-            request_id=str(approval.get("request_id") or ""),
-            tool_name=str(approval.get("tool_name") or "tool"),
-            severity=str(approval.get("severity") or "medium"),
-            body_text=fallback_text,
-            session_ctx=dict(session_ctx)
-            if session_ctx is not None
-            else {
-                "chat_id": (
-                    receive_id if receive_id_type == "chat_id" else ""
-                ),
-                "chat_type": (
-                    "group" if receive_id_type == "chat_id" else "p2p"
-                ),
-                "receive_id": receive_id,
-                "receive_id_type": receive_id_type,
-                "is_group": receive_id_type == "chat_id",
-            },
-        )
-        return await self._create_message(
+        try:
+            content = build_tool_guard_approval_card(
+                request_id=str(approval.get("request_id") or ""),
+                tool_name=str(approval.get("tool_name") or "tool"),
+                severity=str(approval.get("severity") or "medium"),
+                body_text=fallback_text,
+                session_ctx=dict(session_ctx)
+                if session_ctx is not None
+                else {
+                    "chat_id": (
+                        receive_id if receive_id_type == "chat_id" else ""
+                    ),
+                    "chat_type": (
+                        "group" if receive_id_type == "chat_id" else "p2p"
+                    ),
+                    "receive_id": receive_id,
+                    "receive_id_type": receive_id_type,
+                    "is_group": receive_id_type == "chat_id",
+                },
+            )
+        except Exception as exc:
+            logger.warning(
+                f"Feishu approval card render failed ({type(exc).__name__})",
+            )
+            raise
+        message_id = await self._create_message(
             receive_id_type,
             receive_id,
             "interactive",
             content,
         )
+        logger.info(f"Feishu approval card accepted by platform")
+        return message_id
 
     async def _send_text(
         self,
@@ -1110,14 +1262,14 @@ class LarkOapiPlatform:
         *,
         reply_message_id: str = "",
     ) -> list[str]:
-        if not reply_message_id and re.search(
-            r"^\s*\|",
+        body, cards = prepare_feishu_text(
             body,
-            re.MULTILINE,
-        ):
+            allow_table_card=not reply_message_id,
+        )
+        if cards:
             message_ids = []
             try:
-                for chunk in build_interactive_content_chunks(body):
+                for chunk in cards:
                     message_ids.append(
                         await self._create_message(
                             receive_id_type,
@@ -1138,7 +1290,7 @@ class LarkOapiPlatform:
         post = {
             "zh_cn": {
                 "content": [
-                    [{"tag": "md", "text": normalize_feishu_md(body)}],
+                    [{f"tag": f"md", f"text": body}],
                 ],
             },
         }
@@ -1166,6 +1318,7 @@ class LarkOapiPlatform:
                 side_effect_possible=False,
             )
         data = await self._read_locator(str(part.get("image_url") or ""))
+        logger.debug(f"Feishu uploading image: bytes={len(data)}")
         request = (
             CreateImageRequest.builder()
             .request_body(
@@ -1179,6 +1332,9 @@ class LarkOapiPlatform:
         try:
             response = await self._client.im.v1.image.acreate(request)
         except Exception as exc:
+            logger.warning(
+                f"Feishu image upload result unknown ({type(exc).__name__})",
+            )
             raise FeishuDeliveryError(
                 "IMAGE_UPLOAD_UNKNOWN",
                 side_effect_possible=True,
@@ -1189,10 +1345,13 @@ class LarkOapiPlatform:
             else ""
         )
         if not image_key:
+            code = getattr(response, f"code", None)
+            logger.warning(f"Feishu image upload failed: code={code}")
             raise FeishuDeliveryError(
                 "IMAGE_UPLOAD_FAILED",
                 side_effect_possible=False,
             )
+        logger.debug(f"Feishu image upload acknowledged")
         try:
             return await self._create_message(
                 receive_id_type,
@@ -1207,6 +1366,35 @@ class LarkOapiPlatform:
                 side_effect_possible=True,
                 retryable=exc.retryable,
             ) from exc
+
+    @staticmethod
+    def _upload_file_name(
+        part: Mapping[str, Any],
+        locator: str,
+    ) -> str:
+        """Return the file name Feishu should show for an uploaded file.
+
+        A tool-result media part usually carries no ``filename``: the display
+        name of the originating ``DataBlock`` is not part of the transport, so
+        the locator is all that is left. Locators are percent-encoded (RFC 8089
+        for ``file://``, plain quoting for http(s)), so their basenames must be
+        decoded before use — otherwise Feishu displays
+        ``%E9%99%84%E4%BB%B6-….docx`` instead of ``附件-….docx``. This mirrors
+        the DingTalk channel.
+        """
+        explicit = part.get("filename")
+        if isinstance(explicit, str) and explicit.strip():
+            name = Path(explicit).name
+            if name:
+                return name
+        local_path = file_url_to_local_path(locator)
+        if local_path is not None:
+            return media_basename(local_path) or "file.bin"
+        parsed = urlparse(locator)
+        if parsed.scheme in {"http", "https"}:
+            # Drop the query — ``report.docx?token=…`` is not a file name.
+            return unquote(posixpath.basename(parsed.path)) or "file.bin"
+        return media_basename(locator) or "file.bin"
 
     async def _send_file_part(
         self,
@@ -1224,13 +1412,14 @@ class LarkOapiPlatform:
         )
         data = await self._read_locator(locator)
         if len(data) > FEISHU_FILE_MAX_BYTES:
+            logger.warning(
+                f"Feishu file too large for upload: bytes={len(data)}",
+            )
             raise FeishuDeliveryError(
                 "FILE_TOO_LARGE",
                 side_effect_possible=False,
             )
-        filename = str(
-            part.get("filename") or Path(locator).name or "file.bin",
-        )
+        filename = self._upload_file_name(part, locator)
         suffix = Path(filename).suffix.lower().lstrip(".")
         file_type = "stream"
         if suffix in {
@@ -1262,6 +1451,9 @@ class LarkOapiPlatform:
         try:
             response = await self._client.im.v1.file.acreate(request)
         except Exception as exc:
+            logger.warning(
+                f"Feishu file upload result unknown ({type(exc).__name__})",
+            )
             raise FeishuDeliveryError(
                 "FILE_UPLOAD_UNKNOWN",
                 side_effect_possible=True,
@@ -1272,10 +1464,13 @@ class LarkOapiPlatform:
             else ""
         )
         if not file_key:
+            code = getattr(response, f"code", None)
+            logger.warning(f"Feishu file upload failed: code={code}")
             raise FeishuDeliveryError(
                 "FILE_UPLOAD_FAILED",
                 side_effect_possible=False,
             )
+        logger.debug(f"Feishu file upload acknowledged")
         try:
             return await self._create_message(
                 receive_id_type,
@@ -1296,6 +1491,10 @@ class LarkOapiPlatform:
             try:
                 return base64.b64decode(locator.split("base64,", 1)[1])
             except Exception as exc:
+                logger.warning(
+                    f"Feishu media base64 decode failed "
+                    f"({type(exc).__name__})",
+                )
                 raise FeishuDeliveryError(
                     "INVALID_DATA_LOCATOR",
                     side_effect_possible=False,
@@ -1304,6 +1503,7 @@ class LarkOapiPlatform:
         if local_path is not None:
             path = Path(local_path)
             if not path.is_file():
+                logger.warning(f"Feishu local media file unavailable")
                 raise FeishuDeliveryError(
                     "LOCAL_FILE_UNAVAILABLE",
                     side_effect_possible=False,
@@ -1311,17 +1511,32 @@ class LarkOapiPlatform:
             return await self._run_blocking(path.read_bytes)
         if locator.startswith(("http://", "https://")):
             if self._http_client is None:
+                logger.warning(f"Feishu media HTTP client unavailable")
                 raise FeishuDeliveryError(
                     "HTTP_CLIENT_UNAVAILABLE",
                     side_effect_possible=False,
                 )
-            response = await self._http_client.get(locator)
+            try:
+                response = await self._http_client.get(locator)
+            except httpx.RequestError as exc:
+                logger.warning(
+                    f"Feishu remote media request failed "
+                    f"({type(exc).__name__})",
+                )
+                raise
             if response.status_code >= 400:
+                logger.warning(
+                    f"Feishu remote media read failed: "
+                    f"HTTP {response.status_code}",
+                )
                 raise FeishuDeliveryError(
                     "REMOTE_MEDIA_UNAVAILABLE",
                     side_effect_possible=False,
                 )
             return response.content
+        logger.warning(
+            f"Feishu media locator unavailable: present={bool(locator)}",
+        )
         raise FeishuDeliveryError(
             "UNSUPPORTED_MEDIA_LOCATOR",
             side_effect_possible=False,
@@ -1336,6 +1551,11 @@ class LarkOapiPlatform:
         *,
         reply_message_id: str = "",
     ) -> str:
+        thread = bool(reply_message_id)
+        logger.debug(
+            f"Feishu {message_type} send: "
+            f"thread={thread} chars={len(content)}",
+        )
         if reply_message_id:
             request = (
                 ReplyMessageRequest.builder()
@@ -1368,11 +1588,20 @@ class LarkOapiPlatform:
             else:
                 response = await self._client.im.v1.message.acreate(request)
         except Exception as exc:
+            logger.warning(
+                f"Feishu {message_type} send failed: thread={thread} "
+                f"error={type(exc).__name__}",
+            )
             raise FeishuDeliveryError(
                 "MESSAGE_RESULT_UNKNOWN",
                 side_effect_possible=True,
             ) from exc
         if not response.success():
+            code = getattr(response, f"code", None)
+            logger.warning(
+                f"Feishu {message_type} send rejected: "
+                f"thread={thread} code={code}",
+            )
             raise FeishuDeliveryError(
                 "MESSAGE_REJECTED",
                 side_effect_possible=False,
@@ -1380,10 +1609,14 @@ class LarkOapiPlatform:
             )
         message_id = getattr(response.data, "message_id", "")
         if not message_id:
+            logger.warning(f"Feishu {message_type} send returned no receipt")
             raise FeishuDeliveryError(
                 "MESSAGE_RESULT_UNKNOWN",
                 side_effect_possible=True,
             )
+        logger.debug(
+            f"Feishu {message_type} send acknowledged: thread={thread}",
+        )
         return str(message_id)
 
     @_owned_operation
@@ -1409,6 +1642,10 @@ class LarkOapiPlatform:
         try:
             response = await self._client.cardkit.v1.card.acreate(request)
         except Exception as exc:
+            logger.warning(
+                f"Feishu streaming card create result unknown "
+                f"({type(exc).__name__})",
+            )
             raise FeishuDeliveryError(
                 "STREAM_CREATE_UNKNOWN",
                 side_effect_possible=True,
@@ -1419,6 +1656,11 @@ class LarkOapiPlatform:
             else ""
         )
         if not card_id:
+            code = getattr(response, f"code", None)
+            logger.warning(
+                f"Feishu streaming card creation failed: code={code} "
+                f"has_card_id=False",
+            )
             raise FeishuDeliveryError(
                 "STREAM_CREATE_FAILED",
                 side_effect_possible=False,
@@ -1434,6 +1676,9 @@ class LarkOapiPlatform:
                 ),
             )
         except FeishuDeliveryError as exc:
+            logger.warning(
+                f"Feishu streaming card send failed: reason={exc.reason_code}",
+            )
             raise FeishuDeliveryError(
                 exc.reason_code,
                 side_effect_possible=True,
@@ -1468,12 +1713,20 @@ class LarkOapiPlatform:
                 request,
             )
         except Exception as exc:
+            logger.warning(
+                f"Feishu streaming card update result unknown "
+                f"({type(exc).__name__})",
+            )
             raise FeishuDeliveryError(
                 "STREAM_UPDATE_UNKNOWN",
                 side_effect_possible=True,
             ) from exc
-        if not response.success() or not final:
-            return bool(response.success())
+        succeeded = bool(response.success())
+        if not succeeded:
+            code = getattr(response, f"code", None)
+            logger.warning(f"Feishu streaming card update failed: code={code}")
+        if not succeeded or not final:
+            return succeeded
         preview = text.strip()
         if len(preview) > 80:
             preview = f"{preview[:77]}..."
@@ -1503,11 +1756,19 @@ class LarkOapiPlatform:
                 finalize,
             )
         except Exception as exc:
+            logger.warning(
+                f"Feishu streaming card finalize result unknown "
+                f"({type(exc).__name__})",
+            )
             raise FeishuDeliveryError(
                 "STREAM_FINALIZE_UNKNOWN",
                 side_effect_possible=True,
             ) from exc
         if not final_response.success():
+            code = getattr(final_response, f"code", None)
+            logger.warning(
+                f"Feishu streaming card finalize failed: code={code}",
+            )
             raise FeishuDeliveryError(
                 "STREAM_FINALIZE_PARTIAL",
                 side_effect_possible=True,
@@ -1553,17 +1814,16 @@ class LarkOapiPlatform:
             )
             resp = await self._client.cardkit.v1.card_element.apatch(req)
             if not resp.success():
+                code = resp.code if type(resp.code) is int else None
                 logger.warning(
-                    "feishu collapse reasoning panel failed: code=%s msg=%s",
-                    resp.code,
-                    resp.msg,
+                    f"Feishu collapse reasoning panel failed: code={code}",
                 )
                 return False
             return True
-        except Exception:
+        except Exception as error:
             logger.warning(
-                "feishu collapse reasoning panel exception",
-                exc_info=True,
+                f"Feishu collapse reasoning panel failed "
+                f"({type(error).__name__})",
             )
             return False
 
@@ -1598,7 +1858,11 @@ class LarkOapiPlatform:
             response = await self._client.im.v1.message_reaction.acreate(
                 request,
             )
-            return bool(response.success())
+            succeeded = bool(response.success())
+            if not succeeded:
+                code = getattr(response, f"code", None)
+                logger.warning(f"Feishu reaction rejected: code={code}")
+            return succeeded
         except Exception:
             logger.debug("Feishu reaction failed", exc_info=True)
             return False
@@ -1611,15 +1875,22 @@ class LarkOapiPlatform:
         mentions = getattr(message, "mentions", None) or []
         mention_keys: list[str] = []
         content = str(getattr(message, "content", "") or "")
-        mentioned = "@_all" in content
+        chat_type = str(getattr(message, "chat_type", "p2p") or "p2p")
+        message_type = str(getattr(message, "message_type", "text") or "text")
+        direct_bot_mention = False
+        broadcast_mention = False
         for mention in mentions:
+            key = str(getattr(mention, "key", "") or "")
             mention_id = getattr(mention, "id", None)
+            open_id = getattr(mention_id, "open_id", "")
             if (
-                self._bot_open_id
-                and getattr(mention_id, "open_id", "") == self._bot_open_id
+                key == "@_all"
+                or open_id == "all"
+                or getattr(mention_id, "user_id", "") == "all"
             ):
-                mentioned = True
-                key = str(getattr(mention, "key", "") or "")
+                broadcast_mention = True
+            if self._bot_open_id and open_id == self._bot_open_id:
+                direct_bot_mention = True
                 if key:
                     mention_keys.append(key)
         header = getattr(value, "header", None)
@@ -1630,10 +1901,8 @@ class LarkOapiPlatform:
             ),
             "message_id": str(getattr(message, "message_id", "") or ""),
             "chat_id": str(getattr(message, "chat_id", "") or ""),
-            "chat_type": str(getattr(message, "chat_type", "p2p") or "p2p"),
-            "message_type": str(
-                getattr(message, "message_type", "text") or "text",
-            ),
+            "chat_type": chat_type,
+            "message_type": message_type,
             "content": content,
             "sender_open_id": str(
                 getattr(sender_id, "open_id", "") or "",
@@ -1645,7 +1914,8 @@ class LarkOapiPlatform:
             ),
             "thread_id": str(getattr(message, "thread_id", "") or ""),
             "parent_id": str(getattr(message, "parent_id", "") or ""),
-            "bot_mentioned": mentioned,
+            "direct_bot_mention": direct_bot_mention,
+            "broadcast_mention": broadcast_mention,
             "bot_mention_keys": mention_keys,
         }
 

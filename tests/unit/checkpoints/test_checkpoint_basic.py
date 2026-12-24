@@ -6,16 +6,17 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import shutil
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from qwenpaw.app.task_tracker import TaskTracker
+from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.checkpoints import policy as checkpoint_policy
 from qwenpaw.runtime.commands.control.checkpoint_handler import (
     CheckpointCommandHandler,
@@ -23,7 +24,6 @@ from qwenpaw.runtime.commands.control.checkpoint_handler import (
 from qwenpaw.checkpoints.service import CheckpointService
 from qwenpaw.checkpoints.policy import (
     ref_session_key,
-    session_file_path,
     session_key,
 )
 from qwenpaw.checkpoints.models import CheckpointError
@@ -77,33 +77,42 @@ def _write_session(
     *,
     session_id: str = SESSION_ID,
 ) -> Path:
-    path = session_file_path(
-        workspace_dir,
+    catalog = TranscriptCatalog(workspace_dir)
+    catalog.replace_runtime_state(
+        session_id=session_id,
+        user_id=USER_ID,
+        channel=CHANNEL,
+        state={
+            "agent": {
+                "state": {
+                    "context": [
+                        {
+                            "id": f"msg-{text}",
+                            "role": "user",
+                            "content": [{"type": "text", "text": text}],
+                        },
+                    ],
+                },
+            },
+        },
+        context_generation=0,
+        current_usage=None,
+    )
+    catalog.close()
+    return workspace_dir
+
+
+def _session_text(workspace_dir: Path, session_id: str = SESSION_ID) -> str:
+    catalog = TranscriptCatalog(workspace_dir)
+    snapshot = catalog.read_runtime_state(
         session_id=session_id,
         user_id=USER_ID,
         channel=CHANNEL,
     )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "agent": {
-                    "state": {
-                        "context": [
-                            {
-                                "id": f"msg-{text}",
-                                "role": "user",
-                                "content": [{"type": "text", "text": text}],
-                            },
-                        ],
-                    },
-                },
-            },
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    return path
+    catalog.close()
+    assert snapshot is not None
+    content = snapshot.state["agent"]["state"]["context"][-1]["content"]
+    return "\n".join(block["text"] for block in content)
 
 
 def _engine(workspace: _Workspace):
@@ -151,6 +160,25 @@ def test_shadow_git_preserves_crlf_despite_user_git_rules(
     assert restored == ["sample.txt"]
     assert deleted == []
     assert source.read_bytes() == expected
+
+
+@pytest.mark.asyncio
+async def test_shadow_git_creates_snapshot_with_long_ref_path(tmp_path):
+    workspace = tmp_path / ("w" * max(1, 175 - len(str(tmp_path))))
+    workspace.mkdir()
+    (workspace / "sample.txt").write_text("before", encoding="utf-8")
+    session_id = "long-session" * 10
+    _write_session(workspace, "before", session_id=session_id)
+    engine = CheckpointService(workspace)
+    ref = await engine.make_snapshot(
+        kind="snap",
+        session_id=session_id,
+        user_id=USER_ID,
+        channel=CHANNEL,
+        name="windows-long-path",
+    )
+    assert len(str(engine.repository.git_dir / (ref + ".lock"))) > 260
+    assert engine.repository.ref_exists(ref)
 
 
 def test_config_fields_are_validated_lazily(tmp_path: Path) -> None:
@@ -432,7 +460,7 @@ async def test_control_restore_waits_for_active_agent(
             break
         await asyncio.sleep(0.01)
 
-    assert "after" in session_path.read_text(encoding="utf-8")
+    assert _session_text(session_path) == "after"
     assert not restore_finished.is_set()
     assert not engine.query_gate.is_set()
 
@@ -444,7 +472,7 @@ async def test_control_restore_waits_for_active_agent(
         pass
 
     assert "**Restore complete**" in restore_result[0]
-    assert "before" in session_path.read_text(encoding="utf-8")
+    assert _session_text(session_path) == "before"
     assert engine.query_gate.is_set()
     assert not engine.maintenance_lock.locked()
     assert not engine.lock.locked()
@@ -490,6 +518,9 @@ async def test_gc_requires_confirmation_and_compacts_auto_checkpoints(
 
     applied = await _run(workspace, "gc --compact --confirm")
     assert "**Checkpoint cleanup complete**" in applied
+    assert engine._compaction is not None
+    await asyncio.to_thread(engine._compaction.join, 10)
+    assert not engine._compacting
 
     after = await engine.timeline(
         session_id=SESSION_ID,
@@ -659,9 +690,17 @@ async def test_snapshot_reuses_index_and_timeline_batches_git_reads(
     calls: list[tuple[str, ...]] = []
     original_run_git = engine.repository.run_git
 
-    def recording_run_git(*args: str, input_text: str | None = None) -> str:
+    def recording_run_git(
+        *args: str,
+        input_text: str | None = None,
+        input_bytes: bytes | None = None,
+    ) -> str:
         calls.append(args)
-        return original_run_git(*args, input_text=input_text)
+        return original_run_git(
+            *args,
+            input_text=input_text,
+            input_bytes=input_bytes,
+        )
 
     monkeypatch.setattr(engine.repository, "run_git", recording_run_git)
     _write_session(tmp_path, "second")
@@ -685,7 +724,7 @@ async def test_snapshot_reuses_index_and_timeline_batches_git_reads(
 
 
 @pytest.mark.asyncio
-async def test_gc_skips_git_maintenance_when_nothing_is_deleted(
+async def test_retention_gc_runs_bounded_auto_gc_only_after_deleting_refs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -700,9 +739,17 @@ async def test_gc_skips_git_maintenance_when_nothing_is_deleted(
     calls: list[tuple[str, ...]] = []
     original_run_git = engine.repository.run_git
 
-    def recording_run_git(*args: str, input_text: str | None = None) -> str:
+    def recording_run_git(
+        *args: str,
+        input_text: str | None = None,
+        input_bytes: bytes | None = None,
+    ) -> str:
         calls.append(args)
-        return original_run_git(*args, input_text=input_text)
+        return original_run_git(
+            *args,
+            input_text=input_text,
+            input_bytes=input_bytes,
+        )
 
     monkeypatch.setattr(engine.repository, "run_git", recording_run_git)
     result = await engine.gc(
@@ -711,7 +758,108 @@ async def test_gc_skips_git_maintenance_when_nothing_is_deleted(
         channel=CHANNEL,
     )
     assert result.deleted_refs == ()
-    assert not any(call[0] == "gc" for call in calls)
+    assert not any("gc" in call for call in calls)
+
+    identity = dict(session_id=SESSION_ID, user_id=USER_ID, channel=CHANNEL)
+    for query in ("expired", "head"):
+        await engine.make_auto_checkpoint(query=query, **identity)
+    config = engine.repository.config_file
+    config.write_text("[gc]\npack_threads = 0\n", encoding="utf-8")
+    engine.policy.reload(force=True)
+    with pytest.raises(CheckpointError, match="gc.pack_threads"):
+        await engine.gc(keep_count=0, keep_days=0, **identity)
+
+    # Older workspaces have no packing options. The expired ref still exists.
+    config.write_text("[gc]\n", encoding="utf-8")
+    engine.policy.reload(force=True)
+    calls.clear()
+    result = await engine.gc(keep_count=0, keep_days=0, **identity)
+    assert len(result.deleted_refs) == 1
+    assert [call for call in calls if "gc" in call] == [
+        (
+            "-c",
+            "pack.threads=1",
+            "-c",
+            "pack.windowMemory=128m",
+            "gc",
+            "--auto",
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_compact_gc_reclaims_expired_packed_garbage_in_background(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = CheckpointService(tmp_path)
+    git = engine.repository.run_git
+    engine.repository.config_file.write_text(
+        "[gc]\npack_threads = 2\npack_window_memory_mb = 64\n",
+        encoding="utf-8",
+    )
+    engine.policy.reload(force=True)
+    identity = dict(session_id=SESSION_ID, user_id=USER_ID, channel=CHANNEL)
+    expired = git("hash-object", "-w", "--stdin", input_text="expired")
+    git("update-ref", "refs/test/expired", expired)
+    git("repack", "-a", "-d")
+    git("update-ref", "-d", "refs/test/expired")
+    month_ago = time.time() - 30 * 86_400
+    for pack in (engine.repository.git_dir / "objects/pack").glob("*.pack"):
+        os.utime(pack, (month_ago, month_ago))
+    recent = git("hash-object", "-w", "--stdin", input_text="recent")
+
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def slow_git(*args, **kwargs):
+        if "gc" in args:
+            calls.append((args, kwargs))
+            started.set()
+            assert release.wait(10)
+        return git(*args, **kwargs)
+
+    monkeypatch.setattr(engine.repository, "run_git", slow_git)
+    await engine.gc(compact=True, dry_run=True, **identity)
+    assert engine._compaction is None
+    try:
+        result = await engine.gc(compact=True, **identity)
+        assert not result.deleted_refs
+        assert await asyncio.to_thread(started.wait, 5)
+        assert await engine.graph_entries() == []
+        await engine.gc(compact=True, **identity)
+        with pytest.raises(CheckpointError, match="compaction"):
+            await engine.reset()
+    finally:
+        release.set()
+        assert engine._compaction is not None
+        await asyncio.to_thread(engine._compaction.join, 10)
+    assert not engine._compacting
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert args == (
+        "-c",
+        "pack.threads=2",
+        "-c",
+        "pack.windowMemory=64m",
+        "gc",
+    )
+    assert kwargs["timeout"] is None
+    objects = git(
+        "cat-file",
+        "--batch-all-objects",
+        "--batch-check=%(objectname)",
+    )
+    assert {expired, recent} & set(objects.split()) == {recent}
+    git("fsck", "--full", "--strict")
+
+
+def test_gc_preserves_stricter_shadow_git_limits(tmp_path: Path) -> None:
+    engine = CheckpointService(tmp_path)
+    git = engine.repository.run_git
+    git("config", "pack.threads", "0")
+    git("config", "pack.windowMemory", "32m")
+    assert engine._gc_command() == ("-c", "pack.threads=1", "gc")
 
 
 @pytest.mark.asyncio
@@ -728,6 +876,7 @@ async def test_delete_sessions_removes_only_target_refs_and_head(
         name="target",
         message="target",
     )
+    _write_session(tmp_path, "other", session_id="session-2")
     other_ref = await engine.make_snapshot(
         kind="snap",
         session_id="session-2",

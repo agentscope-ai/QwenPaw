@@ -21,6 +21,7 @@ ModelErrorKind = Literal[
     "request_body_overflow",
     "content_safety",
     "model_not_found",
+    "quota_exceeded",
     "rate_limited",
     "transient",
     "unknown",
@@ -41,6 +42,26 @@ _SDK_TRANSIENT_ERRORS = (
     anthropic.APITimeoutError,
     anthropic.InternalServerError,
 )
+
+
+def _provider_error_codes(exc: Exception) -> set[str]:
+    """Return normalized structured error codes from provider payloads."""
+    codes: set[str] = set()
+    for payload in (
+        getattr(exc, "body", None),
+        getattr(exc, "details", None),
+    ):
+        if not isinstance(payload, dict):
+            continue
+        for container in (payload, payload.get("error")):
+            if not isinstance(container, dict):
+                continue
+            for key in ("code", "type"):
+                value = container.get(key)
+                if isinstance(value, str):
+                    normalized = value.strip().lower().replace("-", "_")
+                    codes.add(normalized.replace(" ", "_"))
+    return codes
 
 
 def _is_sdk_rate_limit(exc: Exception) -> bool:
@@ -67,6 +88,7 @@ def classify_model_error(exc: Exception) -> ModelErrorDecision:
     """Classify whether a model error may retry or cross-model fallback."""
     status = extract_status_code(exc)
     message = str(exc).lower()
+    provider_codes = _provider_error_codes(exc)
     if status in {401, 403}:
         kind: ModelErrorKind = "authentication"
     elif status == 404 or "model not found" in message:
@@ -94,26 +116,89 @@ def classify_model_error(exc: Exception) -> ModelErrorDecision:
         )
     ):
         kind = "context_overflow"
-    elif any(
+    elif provider_codes & {
+        f"content_filter",
+        f"data_inspection_failed",
+        f"datainspectionfailed",
+    } or any(
         marker in message
         for marker in (
-            "content policy",
-            "content_policy",
-            "content safety",
-            "safety_filter",
-            "moderation",
-            "inappropriate content",
-            "data_inspection_failed",
-            "datainspectionfailed",
+            f"content policy",
+            f"content_policy",
+            f"content safety",
+            f"content_safety",
+            f"content_filter",
+            f"safety_filter",
+            f"moderation",
+            f"inappropriate content",
+            f"sensitive content",
+            f"(1026)",
+            f"data_inspection_failed",
+            f"datainspectionfailed",
         )
     ):
-        kind = "content_safety"
+        kind = f"content_safety"
+    elif (
+        status is not None
+        and 400 <= status < 500
+        and (
+            provider_codes & {"insufficient_quota", "quota_exceeded"}
+            or any(
+                marker in message
+                for marker in (
+                    "quota exceeded",
+                    "quota_exceeded",
+                    "insufficient quota",
+                    "insufficient_quota",
+                )
+            )
+        )
+    ):
+        kind = "quota_exceeded"
+    elif (
+        status is not None
+        and 400 <= status < 500
+        and (
+            provider_codes & {"rate_limit_exceeded", "too_many_requests"}
+            or any(
+                marker in message
+                for marker in (
+                    "rate limit exceeded",
+                    "rate_limit_exceeded",
+                    "too many requests",
+                    "too_many_requests",
+                )
+            )
+        )
+    ):
+        kind = "rate_limited"
+    elif (
+        "too many input tokens" in message
+        or (
+            # Gateways such as Strata phrase it as "prompt (N tokens) + max
+            # tokens (M) exceeds the context (C); requests are never
+            # truncated".
+            "max tokens" in message
+            and "exceeds the context" in message
+        )
+        # Strata also rejects a prompt-only overflow with "request exceeds
+        # the context window: prompt (N tokens) leaves no room to answer in
+        # the context (M); requests are never truncated".
+        or (
+            "exceeds the context window" in message
+            and "leaves no room to answer" in message
+        )
+    ):
+        kind = "context_overflow"
     elif status is not None and 400 <= status < 500:
         kind = "bad_request"
     else:
         kind = "unknown"
     retryable = kind in {"rate_limited", "transient"}
-    fallback_eligible = retryable or kind == "model_not_found"
+    fallback_eligible = retryable or kind in {
+        "model_not_found",
+        "quota_exceeded",
+    }
     return ModelErrorDecision(
         kind=kind,
         status_code=status,

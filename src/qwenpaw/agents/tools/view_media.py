@@ -26,6 +26,7 @@ from agentscope.tool import ToolChunk
 
 from ...config.context import get_current_workspace_dir
 from ...constant import EnvVarLoader, WORKING_DIR
+from ...runtime.turn_context import detached_turn_context
 from ...runtime.tool_registry import tool_descriptor
 from ...utils.io_utils import make_dirs_async, run_sync_io, write_bytes_async
 from ...utils.outbound_media import stage_outbound_file
@@ -516,7 +517,16 @@ async def _probe_multimodal_if_needed(
         from ...providers.provider_manager import ProviderManager
 
         model_info, _ = await run_sync_io(_get_active_model_info)
-        if model_info is None or model_info.supports_multimodal is not None:
+        if model_info is None:
+            return None
+        if media_type == f"image" and model_info.supports_image is not None:
+            return None
+        if media_type == f"video" and model_info.supports_video is not None:
+            return None
+        if (
+            media_type not in {f"image", f"video"}
+            and model_info.supports_multimodal is not None
+        ):
             return None
 
         manager = ProviderManager.get_instance()
@@ -543,13 +553,16 @@ async def _probe_multimodal_if_needed(
                 active.model,
                 supports,
             )
-            # Fire full probe in background to persist video support too
-            asyncio.create_task(
-                manager.probe_model_multimodal(
-                    active.provider_id,
-                    active.model,
-                ),
-            )
+            # Only probe video in the background when image support is
+            # confirmed and video support is still unknown.
+            if supports is True and model_info.supports_video is None:
+                asyncio.create_task(
+                    manager.probe_model_multimodal(
+                        active.provider_id,
+                        active.model,
+                    ),
+                    context=detached_turn_context(),
+                )
         else:
             # video: must run full probe to get video result
             logger.info(
@@ -579,7 +592,9 @@ def _check_multimodal_support(media_type: str = "image") -> bool:
     """Check whether the active model supports the given media type (sync).
 
     For ``image``: returns True when supports_image or supports_multimodal
-    is explicitly True.
+    is explicitly True. A negative persisted verdict is checked against
+    resolved image metadata, but generic resolved multimodal support does
+    not authorize images.
     For ``video``: returns True only when supports_video is explicitly True.
 
     Returns False for unknown (None) or explicitly unsupported (False).
@@ -594,11 +609,34 @@ def _check_multimodal_support(media_type: str = "image") -> bool:
             return True
         if media_type == "video":
             return model_info.supports_video is True
-        # image: True if supports_image or the combined supports_multimodal
-        return (
-            model_info.supports_image is True
-            or model_info.supports_multimodal is True
+        other_modality_only = model_info.supports_image is not True and (
+            getattr(model_info, f"supports_audio", None) is True
+            or getattr(model_info, f"supports_video", None) is True
         )
+        if model_info.supports_image is True or (
+            model_info.supports_multimodal is True and not other_modality_only
+        ):
+            return True
+        try:
+            from ..prompt import _get_active_model_slot
+            from ...providers.provider_manager import ProviderManager
+
+            active = _get_active_model_slot()
+            if not active:
+                return False
+            provider = ProviderManager.get_instance().get_provider(
+                active.provider_id,
+            )
+            if provider is None:
+                return False
+            resolved = provider.resolve_model_info(active.model)
+            return resolved.supports_image is True
+        except Exception:
+            logger.debug(
+                "Resolved image capability check failed",
+                exc_info=True,
+            )
+            return False
     except Exception:
         return True
 

@@ -28,6 +28,13 @@ import type {
   SlotRenderer,
 } from "./types";
 import { auditStore } from "./audit";
+import {
+  EMPTY_DISPOSABLE,
+  MENU_REGISTRATION_IDENTITIES,
+  ROUTE_REGISTRATION_IDENTITIES,
+  type MenuRegistrationIdentity,
+  type RouteRegistrationIdentity,
+} from "./types";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Shared notify bus
@@ -65,6 +72,7 @@ interface MenuEntry {
   source: string;
   item: MenuItem;
   registrationId: string;
+  token: symbol;
   registeredAt: number;
 }
 
@@ -125,6 +133,11 @@ class MenuRegistryImpl {
     }
   }
 
+  /** Registration tokens currently backing one menu id, bottom to top. */
+  registrationTokens(targetId: string): symbol[] {
+    return (this.stacks.get(targetId) ?? []).map((entry) => entry.token);
+  }
+
   removeBySource(source: string): void {
     if (removeEntriesBySource(this.stacks, source)) {
       this.invalidate();
@@ -170,12 +183,14 @@ class MenuRegistryImpl {
         detail: "duplicate id; call replace() to override",
         timestamp: Date.now(),
       });
-      return { dispose: () => {} };
+      return EMPTY_DISPOSABLE;
     }
+    const token = Symbol(`menu:${source}:${item.id}`);
     const entry: MenuEntry = {
       source,
       item,
       registrationId: nextId(),
+      token,
       registeredAt: Date.now(),
     };
     const stack = existing ?? [];
@@ -196,7 +211,7 @@ class MenuRegistryImpl {
     }
 
     let disposed = false;
-    return {
+    const handle: Disposable = {
       dispose: () => {
         if (disposed) return;
         disposed = true;
@@ -220,6 +235,12 @@ class MenuRegistryImpl {
         notify();
       },
     };
+    const identity: MenuRegistrationIdentity = { token, id: item.id };
+    Object.defineProperty(handle, MENU_REGISTRATION_IDENTITIES, {
+      value: [identity],
+      enumerable: false,
+    });
+    return handle;
   }
 
   private invalidate(): void {
@@ -339,6 +360,81 @@ interface RouteEntry {
   source: string;
   route: Route;
   registrationId: string;
+  token: symbol;
+}
+
+export interface RouteRegistrationRemovedEvent {
+  pluginId: string;
+  path: string;
+  token: symbol;
+}
+
+type RouteRegistrationRemovedListener = (
+  event: RouteRegistrationRemovedEvent,
+) => void;
+
+const routeRegistrationRemovedListeners =
+  new Set<RouteRegistrationRemovedListener>();
+
+/**
+ * Observe base-route removals performed through any public path (`route.remove`,
+ * `removeBySource`, handle disposal or a test reset) so ownership records can
+ * follow the actual registry state instead of stale registration arguments.
+ */
+export function subscribeRouteRegistrationRemovals(
+  listener: RouteRegistrationRemovedListener,
+): () => void {
+  routeRegistrationRemovedListeners.add(listener);
+  return () => {
+    routeRegistrationRemovedListeners.delete(listener);
+  };
+}
+
+function notifyRouteRegistrationRemoved(
+  event: RouteRegistrationRemovedEvent,
+): void {
+  for (const listener of routeRegistrationRemovedListeners) {
+    try {
+      listener(event);
+    } catch (error) {
+      console.warn("[QwenPaw registry] route removal listener threw:", error);
+    }
+  }
+}
+
+/**
+ * Route paths whose registration is currently being announced to subscribers.
+ *
+ * A synchronous subscriber runs inside `notify()` before the loader has
+ * received the returned handle and recorded which entry owns it. Marking the
+ * path while subscribers run lets commit checks treat that registration as
+ * uncommitted until the owning entry's call returns.
+ */
+const pendingRouteRegistrationPaths = new Map<string, number>();
+
+export function isRouteRegistrationPending(path: string): boolean {
+  return (pendingRouteRegistrationPaths.get(path) ?? 0) > 0;
+}
+
+function withPendingRouteRegistration(
+  path: string | undefined,
+  fn: () => void,
+): void {
+  if (!path) {
+    fn();
+    return;
+  }
+  pendingRouteRegistrationPaths.set(
+    path,
+    (pendingRouteRegistrationPaths.get(path) ?? 0) + 1,
+  );
+  try {
+    fn();
+  } finally {
+    const remaining = (pendingRouteRegistrationPaths.get(path) ?? 1) - 1;
+    if (remaining > 0) pendingRouteRegistrationPaths.set(path, remaining);
+    else pendingRouteRegistrationPaths.delete(path);
+  }
 }
 
 interface RouteOverrideEntry {
@@ -346,6 +442,7 @@ interface RouteOverrideEntry {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   component: React.ComponentType<any>;
   registrationId: string;
+  token: symbol;
 }
 
 interface RouteWrapEntry {
@@ -390,10 +487,12 @@ class RouteRegistryImpl {
     component: React.ComponentType<any>,
   ): Disposable {
     const stack = this.overrides.get(targetId) ?? [];
+    const token = Symbol(`route-replace:${source}:${targetId}`);
     const entry: RouteOverrideEntry = {
       source,
       component,
       registrationId: nextId(),
+      token,
     };
     const prev = stack[stack.length - 1];
     stack.push(entry);
@@ -405,10 +504,13 @@ class RouteRegistryImpl {
       supersededPluginId: prev?.source,
       timestamp: Date.now(),
     });
-    this.invalidate();
-    notify();
+    const basePath = this.bases.get(targetId)?.route.path;
+    withPendingRouteRegistration(basePath, () => {
+      this.invalidate();
+      notify();
+    });
     let disposed = false;
-    return {
+    const handle: Disposable = {
       dispose: () => {
         if (disposed) return;
         disposed = true;
@@ -425,10 +527,22 @@ class RouteRegistryImpl {
           pluginId: source,
           timestamp: Date.now(),
         });
-        this.invalidate();
-        notify();
+        withPendingRouteRegistration(basePath, () => {
+          this.invalidate();
+          notify();
+        });
       },
     };
+    const identity: RouteRegistrationIdentity = {
+      token,
+      path: basePath ?? "",
+      routeId: targetId,
+    };
+    Object.defineProperty(handle, ROUTE_REGISTRATION_IDENTITIES, {
+      value: [identity],
+      enumerable: false,
+    });
+    return handle;
   }
 
   wrap(source: string, targetId: string, wrapper: RouteWrapper): Disposable {
@@ -472,11 +586,45 @@ class RouteRegistryImpl {
     };
   }
 
+  /** Registration tokens currently backing one route id (base and overrides). */
+  registrationTokens(targetId: string): symbol[] {
+    const tokens: symbol[] = [];
+    const base = this.bases.get(targetId);
+    if (base) tokens.push(base.token);
+    for (const entry of this.overrides.get(targetId) ?? []) {
+      tokens.push(entry.token);
+    }
+    return tokens;
+  }
+
+  /**
+   * Token of the registration that currently determines a path's rendered
+   * component: the top override when one exists, otherwise the base entry.
+   */
+  effectiveRegistrationToken(path: string): symbol | undefined {
+    for (const entry of this.bases.values()) {
+      if (entry.route.path !== path) continue;
+      const stack = this.overrides.get(entry.route.id);
+      const top = stack?.[stack.length - 1];
+      return top ? top.token : entry.token;
+    }
+    return undefined;
+  }
+
   remove(targetId: string): void {
-    const changed =
-      this.bases.delete(targetId) ||
-      this.overrides.delete(targetId) ||
-      this.wraps.delete(targetId);
+    const base = this.bases.get(targetId);
+    let changed = false;
+    if (base) {
+      this.bases.delete(targetId);
+      changed = true;
+      notifyRouteRegistrationRemoved({
+        pluginId: base.source,
+        path: base.route.path,
+        token: base.token,
+      });
+    }
+    changed = this.overrides.delete(targetId) || changed;
+    changed = this.wraps.delete(targetId) || changed;
     if (changed) {
       this.invalidate();
       notify();
@@ -485,13 +633,22 @@ class RouteRegistryImpl {
 
   removeBySource(source: string): void {
     let changed = false;
+    const removedBases: RouteEntry[] = [];
     for (const [id, entry] of this.bases) {
       if (entry.source !== source) continue;
       this.bases.delete(id);
+      removedBases.push(entry);
       changed = true;
     }
     changed = removeEntriesBySource(this.overrides, source) || changed;
     changed = removeEntriesBySource(this.wraps, source) || changed;
+    for (const entry of removedBases) {
+      notifyRouteRegistrationRemoved({
+        pluginId: entry.source,
+        path: entry.route.path,
+        token: entry.token,
+      });
+    }
     if (changed) {
       this.invalidate();
       notify();
@@ -504,10 +661,19 @@ class RouteRegistryImpl {
 
   /** Test-only. */
   __resetForTests(): void {
+    const removedBases = [...this.bases.values()];
     this.bases.clear();
     this.overrides.clear();
     this.wraps.clear();
+    pendingRouteRegistrationPaths.clear();
     this.invalidate();
+    for (const entry of removedBases) {
+      notifyRouteRegistrationRemoved({
+        pluginId: entry.source,
+        path: entry.route.path,
+        token: entry.token,
+      });
+    }
   }
 
   private addInternal(
@@ -523,7 +689,7 @@ class RouteRegistryImpl {
         detail: "duplicate route id; ignored",
         timestamp: Date.now(),
       });
-      return { dispose: () => {} };
+      return EMPTY_DISPOSABLE;
     }
     // Path-uniqueness check across all bases
     for (const existing of this.bases.values()) {
@@ -535,13 +701,15 @@ class RouteRegistryImpl {
           detail: `path ${route.path} already registered by ${existing.source} (${existing.route.id})`,
           timestamp: Date.now(),
         });
-        return { dispose: () => {} };
+        return EMPTY_DISPOSABLE;
       }
     }
+    const token = Symbol(`route:${source}:${route.id}:${route.path}`);
     const entry: RouteEntry = {
       source,
       route,
       registrationId: nextId(),
+      token,
     };
     this.bases.set(route.id, entry);
     if (!silent) {
@@ -551,17 +719,24 @@ class RouteRegistryImpl {
         pluginId: source,
         timestamp: Date.now(),
       });
-      this.invalidate();
-      notify();
+      withPendingRouteRegistration(route.path, () => {
+        this.invalidate();
+        notify();
+      });
     }
     let disposed = false;
-    return {
+    const handle: Disposable = {
       dispose: () => {
         if (disposed) return;
         disposed = true;
         const cur = this.bases.get(route.id);
         if (!cur || cur.registrationId !== entry.registrationId) return;
         this.bases.delete(route.id);
+        notifyRouteRegistrationRemoved({
+          pluginId: entry.source,
+          path: entry.route.path,
+          token: entry.token,
+        });
         auditStore.record({
           kind: "route.dispose",
           targetId: route.id,
@@ -572,6 +747,16 @@ class RouteRegistryImpl {
         notify();
       },
     };
+    const identity: RouteRegistrationIdentity = {
+      token,
+      path: route.path,
+      routeId: route.id,
+    };
+    Object.defineProperty(handle, ROUTE_REGISTRATION_IDENTITIES, {
+      value: [identity],
+      enumerable: false,
+    });
+    return handle;
   }
 
   private invalidate(): void {

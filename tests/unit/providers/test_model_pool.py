@@ -3,17 +3,67 @@
 # pylint: disable=protected-access,unused-argument
 """Candidate selection and runtime reconstruction regression coverage."""
 
+import json
 from unittest.mock import AsyncMock
 
 import pytest
 
 from qwenpaw.config.config import ModelSlotConfig
+from qwenpaw.providers import model_catalog
 from qwenpaw.providers.anthropic_provider import AnthropicProvider
 from qwenpaw.providers.model_info import ModelInfo
 from qwenpaw.providers.provider import Provider
 from qwenpaw.providers.model_pool import ModelPoolQuery, model_pool_page
 from qwenpaw.providers.openrouter_provider import OpenRouterProvider
 from qwenpaw.providers.provider_manager import ProviderManager
+
+
+async def test_modelscope_refresh_preserves_pool_filters(monkeypatch):
+    """A fresh manager must see the same capabilities after a disk reload."""
+    defaults = {
+        f"Qwen/Qwen4-35B-A3B": (1_048_576, True, True),
+        f"deepseek-ai/DeepSeek-V4.1-Flash-1214": (1_000_000, True, False),
+        f"Qwen/Qwen3.8-Flash-Next": (262_144, True, True),
+        f"ZhipuAI/GLM-5.2": (1_000_000, False, False),
+    }
+    row = {
+        f"limit": {f"context": 128_000, f"input": 77_777, f"output": 400_000},
+        f"modalities": {f"input": [f"text"]},
+        f"tool_call": False,
+    }
+    payload = {f"modelscope": {f"models": dict.fromkeys(defaults, row)}}
+    monkeypatch.setenv(model_catalog.METADATA_ENABLED_ENV, f"1")
+    monkeypatch.setattr(
+        model_catalog,
+        f"_download_bytes",
+        lambda *_: json.dumps(payload).encode(),
+    )
+    await ProviderManager().sync_remote_catalogs()
+    assert model_catalog.METADATA_CACHE_PATH.is_file()
+    provider = ProviderManager().get_provider(f"modelscope")
+    for model_id, (context, image, video) in defaults.items():
+        model = provider.resolve_model_info(model_id)
+        assert model.input_token_limit is None
+        assert model.effective_max_input_length == context
+        assert model.max_output_length is None
+        assert model.supports_image is image
+        assert model.supports_video is video
+        assert model.supports_tool_calling is True
+
+    model_catalog._read_json.cache_clear()
+    model_catalog.read_catalog_cached.cache_clear()
+    provider = ProviderManager().get_provider(f"modelscope")
+    for model_id, (context, image, video) in defaults.items():
+        query = ModelPoolQuery(search=model_id, tools=True)
+        page = model_pool_page(provider, query)
+        assert [card.id for card in page.models] == [model_id]
+        card = page.models[0]
+        assert card.input_token_limit is None
+        assert card.effective_max_input_length == context
+        assert card.max_output_length is None
+        assert card.supports_image is image
+        query = ModelPoolQuery(search=model_id, capability=f"video")
+        assert model_pool_page(provider, query).total == int(video)
 
 
 async def test_catalog_is_candidate_until_selected(isolated_secret_dir):
@@ -28,8 +78,8 @@ async def test_catalog_is_candidate_until_selected(isolated_secret_dir):
     )
     assert card.supports_image is True
     assert card.billing == f"paid"
-    assert card.max_output_length == 384000
-    assert card.effective_max_input_length == 1000000
+    assert card.max_output_length == 393216
+    assert card.effective_max_input_length == 1048576
     selected = await manager.update_model_pool(
         provider.id,
         card.id,
@@ -204,7 +254,7 @@ async def test_candidate_config_survives_reload_without_selection(
     manager = ProviderManager()
     await manager.update_model_config(
         f"deepseek",
-        f"deepseek-v4-flash-vision-exp",
+        f"deepseek-v4-pro",
         {f"max_input_length": 64000, f"supports_image": False},
     )
     provider = ProviderManager().get_provider(f"deepseek")
@@ -212,7 +262,7 @@ async def test_candidate_config_survives_reload_without_selection(
     card = next(
         card
         for card in (await provider.get_info()).discovered_models
-        if card.id == f"deepseek-v4-flash-vision-exp"
+        if card.id == f"deepseek-v4-pro"
     )
     assert card.effective_max_input_length == 64000
     assert card.supports_image is False
@@ -305,20 +355,20 @@ async def test_unselected_catalog_model_can_be_tested_and_persisted(
     monkeypatch,
 ):
     manager = ProviderManager()
-    provider = manager.get_provider(f"deepseek")
+    provider = manager.get_provider(f"anthropic")
     monkeypatch.setattr(
         type(provider),
         f"check_model_connection",
         AsyncMock(return_value=(True, f"Connected")),
     )
     result = await manager.check_provider_model(
-        f"deepseek",
-        f"deepseek-v4-flash-vision-exp",
+        f"anthropic",
+        f"claude-fable-5-2",
     )
     assert result.success
-    reloaded = ProviderManager().get_provider(f"deepseek")
+    reloaded = ProviderManager().get_provider(f"anthropic")
     assert not reloaded.configured_models()
-    card = reloaded.get_discovered_model_info(f"deepseek-v4-flash-vision-exp")
+    card = reloaded.get_discovered_model_info(f"claude-fable-5-2")
     assert card.availability_status == f"available"
 
 

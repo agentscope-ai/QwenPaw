@@ -2,6 +2,8 @@
 """Authentication API endpoints."""
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
@@ -46,6 +48,8 @@ class RegisterRequest(BaseModel):
 class AuthStatusResponse(BaseModel):
     enabled: bool
     has_users: bool
+    deployment_type: Literal["cloud", "local"]
+    platform_origin: str | None
 
 
 @router.post("/login")
@@ -142,9 +146,12 @@ async def register(req: RegisterRequest):
 
 
 @router.get("/status")
-async def auth_status():
+async def auth_status(request: Request):
     """Check if authentication is enabled and whether a user exists."""
+    origin = getattr(request.app.state, "hosted_platform_origin", None)
     return AuthStatusResponse(
+        deployment_type="cloud" if origin else "local",
+        platform_origin=origin,
         enabled=is_auth_enabled(),
         has_users=has_registered_users(),
     )

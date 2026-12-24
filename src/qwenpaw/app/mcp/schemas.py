@@ -16,6 +16,7 @@ class MCPClientOAuthStatus(BaseModel):
     expires_at: float = 0.0
     scope: str = ""
     client_id: str = ""
+    can_revoke: bool = False
 
 
 class MCPAccessSummary(BaseModel):
@@ -32,6 +33,14 @@ class MCPClientInfo(BaseModel):
     name: str = Field(..., description="Client display name")
     description: str = Field(default="", description="Client description")
     enabled: bool = Field(..., description="Whether the client is enabled")
+    connection_status: Literal[
+        "disabled",
+        "inactive",
+        "connecting",
+        "active",
+        "failed",
+    ] = "inactive"
+    connection_error: str | None = None
     transport: Literal["stdio", "streamable_http", "sse"] = Field(
         ...,
         description="MCP transport type",

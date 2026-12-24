@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 import re
 from uuid import uuid4
@@ -337,12 +337,36 @@ class ProviderInfo(BaseModel):
                 model.source = "user"
         return self
 
+    def all_models(self) -> List[ModelInfo]:
+        """Return persisted model records, including unselected defaults."""
+        removed = set(self.removed_model_ids)
+        return list(
+            {
+                model.id: model
+                for model in self.models + self.extra_models
+                if model.id not in removed
+            }.values(),
+        )
+
+    def masked_api_key(self) -> str:
+        """Show a configured key in provider API responses without its value."""
+        if not self.api_key:
+            return ""
+        prefix = next(
+            (p for p in self.api_key_prefixes if self.api_key.startswith(p)),
+            self.api_key_prefix,
+        )
+        return prefix + "*" * 6
+
 
 class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
     """Represents a provider instance with its configuration."""
 
+    # Passive diagnostics skip live checks that require plugin activation.
+    connection_check_requires_activation: ClassVar[bool] = False
     capture_cache_headers: ClassVar[bool] = False
     cache_modes: ClassVar[frozenset[str]] = frozenset()
+    decision_model_protocol: ClassVar[str | None] = None
     wire_protocol: ClassVar[str] = f"chat"
     thinking_wire_protocol: ClassVar[str | None] = None
     cache_documentation: ClassVar[str | None] = None
@@ -350,6 +374,11 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
     _resolved_pool: list[ModelInfo] | None = PrivateAttr(default=None)
     _billing_blocks: set[str] = PrivateAttr(default_factory=set)
     _request_session: str = PrivateAttr(default_factory=lambda: uuid4().hex)
+    ephemeral: bool = Field(
+        default=False,
+        exclude=True,
+        description=f"Whether this provider exists only in memory.",
+    )
 
     def configuration_snapshot(self) -> Provider:
         """Copy validated configuration without live clients or locks."""
@@ -357,6 +386,7 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
         # Copy another instance of the same provider's runtime identity.
         # pylint: disable-next=protected-access
         snapshot._request_session = self._request_session
+        snapshot.ephemeral = self.ephemeral
         return snapshot
 
     async def close(self) -> None:
@@ -396,6 +426,16 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
         if model is not None and model.model_type != "chat":
             raise ProviderError(
                 message=f"Model '{model_id}' is not a chat model",
+            )
+
+    def validate_chat_model_override(self, model_id: str) -> None:
+        """Require a configured, available model for an explicit chat override."""
+        self.validate_model_selection(model_id)
+        model = self.resolve_model_info(model_id)
+        if not self.model_available(model):
+            reason = model.availability_message or "model is unavailable"
+            raise ProviderError(
+                message=f"Model '{model_id}' cannot be used: {reason}",
             )
 
     def model_protocol(self, model_id: str) -> str:
@@ -696,17 +736,6 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
             self.removed_model_ids,
         )
 
-    def all_models(self) -> List[ModelInfo]:
-        """Return persisted model records, including unselected defaults."""
-        removed = set(self.removed_model_ids)
-        return list(
-            {
-                model.id: model
-                for model in self.models + self.extra_models
-                if model.id not in removed
-            }.values(),
-        )
-
     def configured_models(self) -> List[ModelInfo]:
         """Return the effective configured model list."""
         removed = set(getattr(self, "removed_model_ids", []))
@@ -888,6 +917,19 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
     def supports_agent_thinking(self, model_id: str) -> bool:
         """Whether this model card declares a usable control surface."""
         return self.thinking_control(model_id).kind in {f"effort", f"budget"}
+
+    def get_disable_thinking_kwargs(self, model_id: str) -> dict:
+        """Return wire params to disable or minimize thinking for a model.
+
+        Models with ``supports_off=False`` (e.g. GLM-5.3) return empty kwargs
+        for ``"off"``; fall back to ``"minimal"`` so auxiliary calls such as
+        Scroll summaries still downgrade reasoning effort.
+        """
+        kwargs = self.get_agent_thinking_kwargs(model_id, f"off")
+        if not kwargs:
+            kwargs = self.get_agent_thinking_kwargs(model_id, f"minimal")
+        kwargs.pop(f"disable_thinking", None)
+        return kwargs
 
     # Keep the supported protocol cases together for review.
     # pylint: disable-next=too-many-branches
@@ -1142,6 +1184,44 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
         """Update per-model configuration (e.g. generate_kwargs)."""
         for model in Provider.all_models(self) + self.discovered_models:
             if model.id == model_id:
+                # Validate every input that can fail before mutating
+                # the model, so a rejected update leaves no partial
+                # changes behind. The checks below mirror, in order,
+                # the validations in the application phase that follows.
+                if "model_type" in config:
+                    if config["model_type"] not in ("chat", "decision"):
+                        raise ValueError(
+                            "model_type must be chat or decision",
+                        )
+                for field in (
+                    f"supports_image",
+                    f"supports_video",
+                    f"supports_audio",
+                    f"supports_tool_calling",
+                ):
+                    if field not in config:
+                        continue
+                    value = config[field]
+                    if value is not None and type(value) is not bool:
+                        raise ValueError(f"{field} must be boolean or null")
+                if f"thinking_control" in config:
+                    raw_control = config[f"thinking_control"]
+                    if raw_control is not None:
+                        ThinkingControl.model_validate(raw_control)
+                if (
+                    "max_input_length" in config
+                    and config["max_input_length"] is not None
+                    and int(config["max_input_length"]) < 1000
+                ):
+                    raise ValueError(
+                        "max_input_length must be at least 1000",
+                    )
+                if (
+                    "thinking_budget" in config
+                    and config["thinking_budget"] is not None
+                    and int(config["thinking_budget"]) < 1
+                ):
+                    raise ValueError("thinking_budget must be at least 1")
                 changed_fields: list[str] = []
                 if "model_type" in config:
                     value = config["model_type"]
@@ -1225,6 +1305,10 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
                     and config["max_input_length"] is not None
                 ):
                     max_input_length = int(config["max_input_length"])
+                    if max_input_length < 1000:
+                        raise ValueError(
+                            "max_input_length must be at least 1000",
+                        )
                     if (
                         model.max_input_length != max_input_length
                         or not model.max_input_length_configured
@@ -1260,6 +1344,10 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
                         if config["thinking_budget"] is not None
                         else None
                     )
+                    if thinking_budget is not None and thinking_budget < 1:
+                        raise ValueError(
+                            "thinking_budget must be at least 1",
+                        )
                     if model.thinking_budget != thinking_budget:
                         model.thinking_budget = thinking_budget
                         changed_fields.append("thinking_budget")
@@ -1425,6 +1513,15 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
             message=f"Provider '{self.id}' has no chat model adapter",
         )
 
+    @asynccontextmanager
+    async def _multimodal_probe(self, _model_id: str):
+        """Prepare the connection and yield a probe for a provider snapshot."""
+
+        async def probe(provider, model_id, **options):
+            return await provider.probe_model_multimodal(model_id, **options)
+
+        yield probe
+
     async def probe_model_multimodal(
         self,
         model_id: str,  # pylint: disable=unused-argument
@@ -1453,37 +1550,24 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
         mock_secret: bool = True,
         *,
         include_candidates: bool = True,
+        include_unselected_models: bool = False,
     ) -> ProviderInfo:
         """Build metadata off the event loop, loading candidates on demand."""
         return await run_sync_io(
             self._build_info,
             mock_secret,
             include_candidates,
+            include_unselected_models,
         )
 
     def _build_info(
         self,
         mock_secret: bool,
         include_candidates: bool,
+        include_unselected_models: bool = False,
     ) -> ProviderInfo:
         """Serialize a provider without retaining runtime clients."""
-        if mock_secret and self.api_key:
-            # Determine which prefix to show in the masked key.
-            # If api_key_prefixes is set, pick the one matching the
-            # actual key; otherwise fall back to api_key_prefix.
-            prefix_for_mask = self.api_key_prefix
-            if self.api_key_prefixes:
-                prefix_for_mask = next(
-                    (
-                        p
-                        for p in self.api_key_prefixes
-                        if self.api_key.startswith(p)
-                    ),
-                    self.api_key_prefix,
-                )
-            api_key = prefix_for_mask + "*" * 6
-        else:
-            api_key = self.api_key
+        api_key = self.masked_api_key() if mock_secret else self.api_key
         removed = set(self.removed_model_ids)
 
         serialized_cards: dict[str, dict[str, Any]] = {}
@@ -1570,7 +1654,11 @@ class Provider(ProviderInfo, ABC):  # pylint: disable=too-many-public-methods
             models=[
                 serialize_model(model)
                 for model in self.models
-                if model.id not in removed and self.automatically_listed(model)
+                if model.id not in removed
+                and (
+                    include_unselected_models
+                    or self.automatically_listed(model)
+                )
             ],
             extra_models=[
                 serialize_model(model)

@@ -194,45 +194,6 @@
       "billing_source": "catalog"
     },
     {
-      "id": "claude-sonnet-4-5-20250929",
-      "name": "claude-sonnet-4-5-20250929",
-      "max_input_length": 200000,
-      "max_output_length": 64000,
-      "max_output_length_source": "catalog",
-      "capability_provenance": {
-        "max_input_length": {
-          "source": "documentation",
-          "reference": "https://platform.claude.com/docs/en/build-with-claude/context-windows",
-          "updated_at": "2026-09-18T00:00:00Z"
-        },
-        "thinking_control": {
-          "source": "catalog",
-          "reference": "https://platform.claude.com/docs/en/build-with-claude/extended-thinking"
-        },
-        "billing": {
-          "source": "documentation",
-          "reference": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "updated_at": "2026-09-20",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      },
-      "supports_tool_calling": true,
-      "supports_image": true,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2025-09-29",
-      "thinking_control": {
-        "kind": "budget",
-        "budget_min": 1024,
-        "budget_max": 62976,
-        "supports_off": true,
-        "wire": "anthropic_budget"
-      },
-      "billing": "paid",
-      "is_free": false,
-      "billing_source": "catalog"
-    },
-    {
       "id": "claude-opus-4-7",
       "name": "claude-opus-4-7",
       "max_input_length": 1000000,
@@ -373,45 +334,6 @@
           "updated_at": "2026-09-20",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
         }
-      },
-      "billing": "paid",
-      "is_free": false,
-      "billing_source": "catalog"
-    },
-    {
-      "id": "claude-sonnet-4-5",
-      "name": "claude-sonnet-4-5",
-      "max_input_length": 200000,
-      "max_output_length": 64000,
-      "max_output_length_source": "catalog",
-      "capability_provenance": {
-        "max_input_length": {
-          "source": "documentation",
-          "reference": "https://platform.claude.com/docs/en/build-with-claude/context-windows",
-          "updated_at": "2026-09-18T00:00:00Z"
-        },
-        "thinking_control": {
-          "source": "catalog",
-          "reference": "https://platform.claude.com/docs/en/build-with-claude/extended-thinking"
-        },
-        "billing": {
-          "source": "documentation",
-          "reference": "https://platform.claude.com/docs/en/about-claude/pricing",
-          "updated_at": "2026-09-20",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      },
-      "supports_tool_calling": true,
-      "supports_image": true,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2025-09-29",
-      "thinking_control": {
-        "kind": "budget",
-        "budget_min": 1024,
-        "budget_max": 62976,
-        "supports_off": true,
-        "wire": "anthropic_budget"
       },
       "billing": "paid",
       "is_free": false,
@@ -647,6 +569,88 @@
           "max"
         ],
         "supports_off": true,
+        "wire": "anthropic_adaptive"
+      }
+    },
+    {
+      "id": "claude-fable-5-2",
+      "name": "Claude Fable 5.2",
+      "max_input_length": 1000000,
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": false,
+      "probe_source": "documentation",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://platform.claude.com/docs/en/about-claude/models/overview",
+          "updated_at": "2026-12-21"
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://platform.claude.com/docs/en/build-with-claude/effort",
+          "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://platform.claude.com/docs/en/about-claude/models/overview",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://platform.claude.com/docs/en/about-claude/models/overview",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://platform.claude.com/docs/en/about-claude/models/overview",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://platform.claude.com/docs/en/about-claude/models/overview",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://platform.claude.com/docs/en/about-claude/models/overview",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://platform.claude.com/docs/en/about-claude/models/overview",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://platform.claude.com/docs/en/about-claude/models/overview",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://platform.claude.com/docs/en/models/fable-5-2/overview",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "released_at": "2026-11-09",
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "supports_off": false,
         "wire": "anthropic_adaptive"
       }
     }

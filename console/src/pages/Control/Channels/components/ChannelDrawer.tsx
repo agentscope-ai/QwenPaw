@@ -33,6 +33,7 @@ import {
 import styles from "../index.module.less";
 import { useAgentStore } from "../../../../stores/agentStore";
 import { openExternalLink } from "../../../../utils/openExternalLink";
+import { pluginErrorMessage } from "@/utils/pluginError";
 import { useSettingsSearchSurface } from "@/pages/SettingsCenter/SettingsSearchRequest";
 import {
   captureChannelSaveJob,
@@ -197,6 +198,7 @@ export function ChannelDrawer({
   const { t, i18n } = useTranslation();
   const searchRequest = useSettingsSearchSurface("channels", open);
   const [repairing, setRepairing] = useState(false);
+  const [updating, setUpdating] = useState(false);
   const [expandedSections, setExpandedSections] = useState<string[]>([]);
   useEffect(() => {
     if (open)
@@ -269,6 +271,7 @@ export function ChannelDrawer({
   );
   const formInitialValues: Record<string, unknown> = {
     ...(activeKey !== "console" ? { no_text_debounce: true } : {}),
+    ...(activeKey === "feishu" ? { ignore_mention_all: false } : {}),
     ...(activeKey === "sip" ? { sip_mode: "dev", sip_transport: "UDP" } : {}),
     ...(activeKey === "mqtt" ? { transport: "tcp", qos: "2" } : {}),
     ...initialValues,
@@ -1452,6 +1455,8 @@ export function ChannelDrawer({
               onError={(type) => {
                 if (type === "expired") {
                   message.warning(t("channels.wechatQrcodeExpired"));
+                } else if (type === "account-in-use") {
+                  message.error(t("channels.botConflictTitle"));
                 } else {
                   message.error(t("channels.wechatQrcodeFailed"));
                 }
@@ -1471,7 +1476,7 @@ export function ChannelDrawer({
               label={t("channels.wechatBotTokenFile")}
               tooltip={t("channels.wechatBotTokenFileTooltip")}
             >
-              <Input placeholder="~/.qwenpaw/wechat_bot_token" />
+              <Input placeholder="<workspace>/wechat/wechat_bot_token" />
             </Form.Item>
             <Form.Item name="media_dir" label={t("channels.wechatMediaDir")}>
               <Input placeholder={defaultMediaDir} />
@@ -2180,6 +2185,40 @@ export function ChannelDrawer({
       footer={null}
       key={activeKey} // Force remount when switching channels
     >
+      {channelSchema?.update && (
+        <Alert
+          type="info"
+          showIcon
+          message={t("channels.update.available", {
+            version: channelSchema.update.version,
+          })}
+          action={
+            <Button
+              loading={updating}
+              disabled={repairing}
+              onClick={async () => {
+                setUpdating(true);
+                try {
+                  const result = await runPluginInstall(
+                    () => channelApi.updateChannelPlugin(channelSchema.update!),
+                    t,
+                  );
+                  if (result === null) return;
+                  await onRuntimeChange?.();
+                } catch (error) {
+                  message.error(
+                    error instanceof Error ? error.message : String(error),
+                  );
+                } finally {
+                  setUpdating(false);
+                }
+              }}
+            >
+              {t("channels.update.action")}
+            </Button>
+          }
+        />
+      )}
       {channelSchema?.availability && (
         <Alert
           type="info"
@@ -2188,11 +2227,19 @@ export function ChannelDrawer({
             `channels.runtime.${channelSchema.availability}`,
             channelSchema.availability.replace(/_/g, " "),
           )}
-          description={channelSchema.diagnostic}
+          description={
+            channelSchema.diagnostic &&
+            pluginErrorMessage(
+              channelSchema.diagnostic,
+              t("pluginManager.installFailed"),
+              t,
+            )
+          }
           action={
             channelSchema.repair && (
               <Button
                 loading={repairing}
+                disabled={updating}
                 onClick={async () => {
                   setRepairing(true);
                   try {
@@ -2204,7 +2251,11 @@ export function ChannelDrawer({
                     await onRuntimeChange?.();
                   } catch (error) {
                     message.error(
-                      error instanceof Error ? error.message : String(error),
+                      pluginErrorMessage(
+                        error,
+                        t("pluginManager.installFailed"),
+                        t,
+                      ),
                     );
                   } finally {
                     setRepairing(false);
@@ -2332,9 +2383,11 @@ export function ChannelDrawer({
                       activeKey === "telegram" ||
                       activeKey === "dingtalk" ||
                       activeKey === "feishu" ||
+                      activeKey === "qq" ||
                       activeKey === "discord" ||
                       activeKey === "slack" ||
-                      activeKey === "matrix") && (
+                      activeKey === "matrix" ||
+                      activeKey === "xiaoyi") && (
                       <>
                         <Form.Item
                           name="streaming_enabled"
@@ -2345,6 +2398,8 @@ export function ChannelDrawer({
                               ? t("channels.streamingEnabledDingtalkHint")
                               : activeKey === "feishu"
                               ? t("channels.streamingEnabledFeishuHint")
+                              : activeKey === "qq"
+                              ? t("channels.streamingEnabledQQHint")
                               : undefined
                           }
                         >
@@ -2396,6 +2451,16 @@ export function ChannelDrawer({
                       {" "}
                       {CHANNELS_WITH_ACCESS_CONTROL.includes(activeKey) &&
                         renderAccessControlFields()}
+                      {activeKey === "feishu" && (
+                        <Form.Item
+                          name="ignore_mention_all"
+                          label={t("channels.ignoreMentionAll")}
+                          valuePropName="checked"
+                          tooltip={t("channels.ignoreMentionAllTooltip")}
+                        >
+                          <Switch />
+                        </Form.Item>
+                      )}
                       {activeKey !== "console" && (
                         <Form.Item
                           className={styles.noTextDebounceItem}

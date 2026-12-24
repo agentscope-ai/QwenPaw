@@ -7,6 +7,7 @@ import inspect
 import json
 import logging
 import re
+import uuid
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, AsyncGenerator, Callable
@@ -22,8 +23,9 @@ from .adapters.usage import (
     cache_usage,
     capture_cache_headers,
 )
+from .completion_reason import CompletionReasonMixin
 
-from ..local_models.tag_parser import (
+from .tool_tag_parser import (
     parse_tool_calls_from_text,
     text_contains_tool_call_tag,
 )
@@ -256,6 +258,20 @@ _SINGLE_SCHEMA_KEYWORDS = frozenset(
 _ARRAY_SCHEMA_KEYWORDS = frozenset(
     {"allOf", "anyOf", "oneOf", "prefixItems"},
 )
+# Keywords whose ``false`` value is the keyword's own native spelling rather
+# than a standalone boolean schema.  ``false`` is the form OpenAI strict-mode
+# tool definitions require and that compatible servers accept, while
+# ``{"not": {}}`` is rejected or silently ignored by several of them.  Only
+# ``false`` is preserved: ``true`` keeps its previous treatment, so the wire
+# format changes no further than the compatibility bug requires.
+_PRESERVED_FALSE_SCHEMA_KEYWORDS = frozenset(
+    {
+        "additionalProperties",
+        "additionalItems",
+        "unevaluatedProperties",
+        "unevaluatedItems",
+    },
+)
 # Keywords whose value is an object whose values are schemas.
 _MAP_SCHEMA_KEYWORDS = frozenset(
     {
@@ -273,11 +289,20 @@ def _walk_schema(
     transform: Callable[[Any], Any],
     *,
     dependency_schema_types: tuple[type, ...] = (dict,),
+    preserve_false_keywords: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
-    """Walk known JSON Schema child positions using *transform*."""
+    """Walk known JSON Schema child positions using *transform*.
+
+    *preserve_false_keywords* is opt-in so the traversal contract stays
+    unchanged for the other sanitizers that share this walker.
+    """
     result: dict[str, Any] = {}
     for key, value in schema.items():
-        if key in _SINGLE_SCHEMA_KEYWORDS:
+        if key in preserve_false_keywords and value is False:
+            # Keep the keyword's native boolean spelling instead of
+            # expanding it into a nested ``not`` schema.
+            result[key] = False
+        elif key in _SINGLE_SCHEMA_KEYWORDS:
             if key == "items" and isinstance(value, list):
                 result[key] = [transform(item) for item in value]
             else:
@@ -348,6 +373,14 @@ def _sanitize_boolean_schemas(schema: Any) -> Any:
     Special-cases retained:
     - ``additionalProperties: true``  → removed (JSON Schema default;
       explicit form rejected by some strict validators).
+    - ``additionalProperties`` / ``additionalItems`` /
+      ``unevaluatedProperties`` / ``unevaluatedItems`` with value
+      ``false`` → kept as-is.  ``false`` is the native keyword spelling
+      used by OpenAI strict-mode tool schemas; compatible servers that do
+      not implement ``not`` treat ``{"not": {}}`` as an opaque schema and
+      drop the surrounding ``properties`` map, so the model sees a
+      zero-parameter function.  ``true`` keeps its previous treatment (an
+      empty schema, or removal for ``additionalProperties``).
     - ``required: <bool>`` inside a property definition → removed
       (malformed; real JSON Schema uses ``required: ["field"]`` on the
       parent object).
@@ -362,6 +395,7 @@ def _sanitize_boolean_schemas(schema: Any) -> Any:
         _strip_boolean_schema_special_cases(schema),
         _sanitize_boolean_schemas,
         dependency_schema_types=(dict, bool),
+        preserve_false_keywords=_PRESERVED_FALSE_SCHEMA_KEYWORDS,
     )
 
 
@@ -678,7 +712,7 @@ def _sanitize_tool_schemas(
     return _map_tool_parameters(tools, _apply_openai_compat_schema_passes)
 
 
-class OpenAIChatModelCompat(OpenAIChatModel):
+class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
     """OpenAIChatModel with robust parsing for malformed tool-call chunks
     and transparent ``extra_content`` (Gemini thought_signature) relay.
 
@@ -883,20 +917,32 @@ class OpenAIChatModelCompat(OpenAIChatModel):
         compatibility endpoint may reject a parameter from another dialect,
         so sending both known disable shapes is not a safe fallback.
         """
-        if not call_kwargs.pop("disable_thinking", False):
+        if not call_kwargs.pop(f"disable_thinking", False):
             return
         translated = dict(self._disable_thinking_kwargs)
         # This is an internal signal, never an OpenAI SDK parameter.  Keep
         # the boundary defensive even if a provider supplies it by mistake.
-        translated.pop("disable_thinking", None)
-        translated_body = translated.pop("extra_body", None)
+        translated.pop(f"disable_thinking", None)
+        if not translated:
+            return
+        call_kwargs.pop(f"reasoning_effort", None)
+        call_kwargs.pop(f"thinking_budget", None)
+        translated_body = translated.pop(f"extra_body", None)
         call_kwargs.update(translated)
         if not translated_body:
+            existing_body = call_kwargs.get(f"extra_body")
+            if isinstance(existing_body, dict):
+                cleaned = dict(existing_body)
+                cleaned.pop(f"reasoning_effort", None)
+                cleaned.pop(f"thinking_budget", None)
+                call_kwargs[f"extra_body"] = cleaned
             return
-        body = dict(getattr(self, "extra_body", None) or {})
-        body.update(call_kwargs.get("extra_body") or {})
+        body = dict(getattr(self, f"extra_body", None) or {})
+        body.update(call_kwargs.get(f"extra_body") or {})
+        body.pop(f"reasoning_effort", None)
+        body.pop(f"thinking_budget", None)
         body.update(translated_body)
-        call_kwargs["extra_body"] = body
+        call_kwargs[f"extra_body"] = body
 
     def _format_tools(
         self,
@@ -939,6 +985,9 @@ class OpenAIChatModelCompat(OpenAIChatModel):
         response: Any,
     ) -> AsyncGenerator[ChatResponse, None]:
         sanitized_response = _SanitizedStream(response)
+        # Recovered calls from several responses can land in one reply
+        # message, so tag the ids of this response to keep them unique.
+        response_tag = uuid.uuid4().hex[:8]
         next_think_tool_call_id = 0
         next_text_tool_call_id = 0
 
@@ -1038,7 +1087,7 @@ class OpenAIChatModelCompat(OpenAIChatModel):
                     for tool_call in think_parsed.tool_calls:
                         recovered_tool_calls.append(
                             ToolCallBlock(
-                                id=f"think_call_{next_think_tool_call_id}",
+                                id=f"think_call_{response_tag}_{next_think_tool_call_id}",
                                 name=tool_call.name,
                                 input=tool_call.raw_arguments,
                             ),
@@ -1062,7 +1111,7 @@ class OpenAIChatModelCompat(OpenAIChatModel):
                         for tool_call in text_parsed.tool_calls:
                             recovered_tool_calls.append(
                                 ToolCallBlock(
-                                    id=f"text_call_{next_text_tool_call_id}",
+                                    id=f"text_call_{response_tag}_{next_text_tool_call_id}",
                                     name=tool_call.name,
                                     input=tool_call.raw_arguments,
                                 ),

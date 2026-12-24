@@ -36,7 +36,7 @@ interface DragData {
 
 const DragSourceGroupContext = createContext<string | null>(null);
 
-export const sessionGroupCollisionDetection: CollisionDetection = (args) => {
+const sessionGroupCollisionDetection: CollisionDetection = (args) => {
   const pointer = args.pointerCoordinates;
   if (!pointer) return [];
   return pointerWithin(args).filter(({ id }) => {

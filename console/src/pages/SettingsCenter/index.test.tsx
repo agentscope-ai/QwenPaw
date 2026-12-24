@@ -18,6 +18,12 @@ import { settingsSearchRegistry } from "@/plugins/settingsSearch";
 import { SettingsSearchNavigation } from "./SettingsSearchNavigation";
 import { SettingsRuntimeConfigContext } from "./SettingsSearchRequest";
 
+const openExternalLinkMock = vi.hoisted(() => vi.fn());
+vi.mock("@/utils/openExternalLink", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/utils/openExternalLink")>()),
+  openExternalLink: openExternalLinkMock,
+}));
+
 // JSDOM cannot run NumberFlow's custom-element animation lifecycle.
 vi.mock("@number-flow/react", () => ({
   default: ({ value, suffix }: { value: number; suffix?: string }) => (
@@ -72,6 +78,7 @@ function LocationProbe() {
 describe("SettingsCenter", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    openExternalLinkMock.mockReset();
     vi.spyOn(Grid, "useBreakpoint").mockReturnValue({ md: true });
     registry.routes = [];
     registry.agentMenu = [];
@@ -424,7 +431,9 @@ describe("SettingsCenter", () => {
     });
 
     await waitFor(() => expect(screen.getByText("Card view")).toBeVisible());
-    const thinkingSwitch = screen.getByRole("switch");
+    const thinkingSwitch = screen.getByRole("switch", {
+      name: "Show thinking",
+    });
     expect(thinkingSwitch).toBeChecked();
     await userEvent.click(thinkingSwitch);
     await userEvent.click(screen.getByText("Raw parameters"));
@@ -905,7 +914,6 @@ describe("SettingsCenter", () => {
   });
 
   it("preserves href-only plugin settings", async () => {
-    const open = vi.spyOn(window, "open").mockImplementation(() => null);
     registry.settingsMenu = [
       {
         id: "example.external-settings",
@@ -922,10 +930,8 @@ describe("SettingsCenter", () => {
       screen.getByRole("button", { name: "External settings" }),
     );
 
-    expect(open).toHaveBeenCalledWith(
+    expect(openExternalLinkMock).toHaveBeenCalledWith(
       "https://example.com/settings",
-      "_blank",
-      "noopener,noreferrer",
     );
   });
 

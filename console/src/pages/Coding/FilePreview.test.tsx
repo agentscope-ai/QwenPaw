@@ -22,6 +22,21 @@ vi.mock("../../utils/openExternalLink", () => ({
 }));
 
 describe("FilePreview", () => {
+  it("renders Markdown tables in a keyboard-accessible scroll container", () => {
+    const command = "pytest tests/unit/modes/test_windowed_markdown.py -v";
+    render(
+      <FilePreview
+        filePath="report.md"
+        content={`| Command | Result |\n| --- | --- |\n| \`${command}\` | Passed |`}
+      />,
+    );
+
+    const table = screen.getByRole("table");
+    expect(table.parentElement).toHaveAttribute("tabindex", "0");
+    expect(within(table).getByRole("cell", { name: command })).toBeVisible();
+    expect(within(table).getByRole("cell", { name: "Passed" })).toBeVisible();
+  });
+
   it.each([
     '"memory_tags": [Orion, Vega]',
     "'memory_tags': [Orion, Vega]",

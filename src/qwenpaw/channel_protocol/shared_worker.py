@@ -11,6 +11,10 @@ from pathlib import Path
 import sys
 from typing import Any
 
+PLATFORM_STATES = frozenset(
+    ("connecting", "connected", "disconnected", "failed"),
+)
+
 
 class DriverContext:
     """Preserve the Channel context and platform state wire contract."""
@@ -44,7 +48,7 @@ class DriverContext:
         await self.peer.notify("channel.auth.required", params.to_mapping())
 
     async def set_platform_state(self, state: str) -> None:
-        if state not in {"connecting", "connected", "disconnected", "failed"}:
+        if state not in PLATFORM_STATES:
             raise ValueError("PLATFORM_STATE_INVALID")
         await self.peer.notify(
             "shared.state",
@@ -57,6 +61,67 @@ class ChannelRuntime:
     control_prefix = "shared."
     initial_state = "connecting"
     failed_state = "failed"
+
+    def __init__(self) -> None:
+        self._verified_contract: tuple[Any, ...] | None = None
+
+    def _load_and_verify_contract(self, boot, packet):
+        """Load and validate descriptor and requirements once per runtime."""
+        from .shared import SharedChannelDescriptor
+
+        verify_digest = bool(packet.get("verify_source_digest", True))
+        if not verify_digest and self._verified_contract is not None:
+            return self._verified_contract
+        root = boot._absolute_existing_directory(
+            packet["code_root"],
+            "code_root",
+        )
+        if verify_digest:
+            if boot._hash_code_root(root) != packet["source_revision"]:
+                raise boot.BootstrapError(
+                    "SOURCE_REVISION_MISMATCH",
+                    "source mismatch",
+                )
+        path = boot._absolute_existing_file(
+            packet["descriptor_path"],
+            "descriptor_path",
+        )
+        if not path.is_relative_to(root):
+            raise boot.BootstrapError(
+                "DESCRIPTOR_OUTSIDE_CODE_ROOT",
+                "descriptor outside root",
+            )
+        descriptor = SharedChannelDescriptor.load(path)
+        expected_descriptor = packet.get("expected_descriptor")
+        if (
+            expected_descriptor is not None
+            and descriptor.to_mapping() != expected_descriptor
+        ):
+            reason = (
+                "SOURCE_REVISION_MISMATCH"
+                if verify_digest
+                else "DESCRIPTOR_CHANGED"
+            )
+            raise boot.BootstrapError(reason, "descriptor mismatch")
+        requirements = descriptor.read_requirements(root, path)
+        expected_requirements = packet.get("expected_requirements")
+        if expected_requirements is not None and tuple(requirements) != tuple(
+            expected_requirements,
+        ):
+            reason = (
+                "SOURCE_REVISION_MISMATCH"
+                if verify_digest
+                else "REQUIREMENTS_CHANGED"
+            )
+            raise boot.BootstrapError(reason, "requirements mismatch")
+        contract = (root, path, descriptor, requirements)
+        self._verified_contract = contract
+        return contract
+
+    def requirements(self, boot, packet):
+        """Read pinned declarations before dependency observation or imports."""
+        _, _, _, requirements = self._load_and_verify_contract(boot, packet)
+        return requirements
 
     def identity(self, packet):
         from .models import IdentityParams
@@ -85,20 +150,46 @@ class ChannelRuntime:
                     return super().register_method(method, handler)
 
                 async def execute(params, request):
-                    with send_budget(getattr(runtime, "_send_timeout", 120.0)):
-                        if getattr(handler, "_channel_effect_budget", False):
-                            return await handler(params, request)
-                        try:
-                            return await await_send(handler(params, request))
-                        except TimeoutError as exc:
+                    try:
+                        with send_budget(
+                            getattr(runtime, f"_send_timeout", 120.0),
+                        ):
+                            if getattr(
+                                handler,
+                                f"_channel_effect_budget",
+                                False,
+                            ):
+                                return await handler(params, request)
+                            try:
+                                return await await_send(
+                                    handler(params, request),
+                                )
+                            except TimeoutError as exc:
+                                raise RpcError(
+                                    RPC_LIFECYCLE_ERROR,
+                                    f"outbound result unknown",
+                                    data={
+                                        f"reason_code": (
+                                            f"PLATFORM_RESULT_UNKNOWN"
+                                        ),
+                                        f"retryable": False,
+                                    },
+                                ) from exc
+                    except ValueError as exc:
+                        if (
+                            method == f"channel.response.open"
+                            and type(exc) is ValueError
+                            and exc.args == (f"OUTBOUND_TARGET_UNKNOWN",)
+                        ):
                             raise RpcError(
                                 RPC_LIFECYCLE_ERROR,
-                                "outbound result unknown",
+                                f"outbound target unavailable",
                                 data={
-                                    "reason_code": "PLATFORM_RESULT_UNKNOWN",
-                                    "retryable": False,
+                                    f"reason_code": f"OUTBOUND_TARGET_UNKNOWN",
+                                    f"retryable": False,
                                 },
                             ) from exc
+                        raise
 
                 return super().register_method(method, execute)
 
@@ -137,6 +228,21 @@ class ChannelRuntime:
             identity,
             self._capabilities,
             send_timeout=getattr(self, "_send_timeout", 120.0),
+        )
+
+    def prepare_component(self, component_class, packet):
+        if not any(
+            base.__module__ == "qwenpaw.plugins.channel_workers"
+            and base.__name__ == "ChannelDriver"
+            for base in getattr(component_class, "__mro__", ())
+        ):
+            return component_class
+        from qwenpaw.plugins._channel_worker import prepare_driver
+
+        return prepare_driver(
+            component_class,
+            packet,
+            capabilities=self._capabilities,
         )
 
     async def state(self, context, state):
@@ -282,7 +388,7 @@ class ChannelRuntime:
 
     def verify(self, boot, packet, identity):
         from .runner_host import RunnerProtocolHost
-        from .shared import SharedChannelDescriptor
+        from .shared import validate_channel_contract
         from .outbound_budget import (
             DEFAULT_SEND_TIMEOUT,
             validate_send_timeout,
@@ -291,24 +397,10 @@ class ChannelRuntime:
         self._send_timeout = validate_send_timeout(
             packet.get("send_timeout", DEFAULT_SEND_TIMEOUT),
         )
-        root = Path(packet["code_root"])
-        if boot._hash_code_root(root) != packet["source_revision"]:
-            raise boot.BootstrapError(
-                "SOURCE_REVISION_MISMATCH",
-                "source mismatch",
-            )
-        path = boot._absolute_existing_file(
-            packet["descriptor_path"],
-            "descriptor_path",
+        root, _, descriptor, requirements = self._load_and_verify_contract(
+            boot,
+            packet,
         )
-        if not path.is_relative_to(root):
-            raise boot.BootstrapError(
-                "DESCRIPTOR_OUTSIDE_CODE_ROOT",
-                "descriptor outside root",
-            )
-        descriptor = SharedChannelDescriptor.load(path)
-        from .shared import validate_channel_contract
-
         validate_channel_contract(
             descriptor.channel_key,
             descriptor.capabilities,
@@ -316,14 +408,6 @@ class ChannelRuntime:
         self._capabilities = descriptor.capabilities
         if descriptor.channel_key != identity.channel_key:
             raise boot.BootstrapError("IDENTITY_MISMATCH", "identity mismatch")
-        requirements = (path.parent / descriptor.requirements_file).resolve(
-            strict=True,
-        )
-        if not requirements.is_relative_to(root):
-            raise boot.BootstrapError(
-                "DEPENDENCY_PATH_INVALID",
-                "requirements outside root",
-            )
         source = boot._entrypoint_source(root, descriptor.entrypoint)
         hello = RunnerProtocolHost(
             packet["source_revision"],
@@ -332,7 +416,8 @@ class ChannelRuntime:
             instance_id=identity.instance_id,
             generation=identity.generation,
             qwenpaw_version=packet["qwenpaw_version"],
-            requirements_path=requirements,
+            requirements_path=None,
+            requirements=requirements,
             capabilities=descriptor.capabilities,
             versions=packet.get("dependency_versions"),
         )
@@ -362,6 +447,11 @@ def main() -> int:
         protected_namespaces=(
             "qwenpaw/channel_protocol",
             "qwenpaw/channel_protocol.py",
+        ),
+        environment_passthrough=(
+            "HOME",
+            "QWENPAW_WORKING_DIR",
+            "QWENPAW_RUNTIME_ID",
         ),
     )
 

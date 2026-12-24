@@ -157,7 +157,7 @@ def test_global_and_explicit_models_apply_identical_thinking(
     ).configuration_snapshot()
     selected = ModelSlotConfig(
         provider_id=provider.id,
-        model=f"claude-sonnet-4-5" if budget else f"gpt-5.2",
+        model=f"claude-haiku-4-5" if budget else f"gpt-5.2",
     )
     captured = []
     model = SimpleNamespace()

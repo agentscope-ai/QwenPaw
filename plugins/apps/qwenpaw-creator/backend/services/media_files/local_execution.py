@@ -81,6 +81,14 @@ from services.media_files.beat_grid import (
     BeatGridUnavailable,
     extract_beat_grid,
 )
+from services.media_files.motion_blueprints import (
+    subtitle_pack_animation,
+    subtitle_pack_typography,
+)
+from services.media_files.motion_design import (
+    caption_animation_for_compose,
+    caption_animation_override,
+)
 from services.media_files.motion_templates import (
     DEFAULT_CAPTION_LOCATION,
     render_caption_template,
@@ -103,6 +111,7 @@ from services.project_files.models import (
     ArtifactVersion,
     ArtifactVersionRenderSource,
     AudioCreation,
+    DEFAULT_TIMELINE_TICKS_PER_SECOND,
     EditCreation,
     ElementOutputRenderSource,
     I2VCreation,
@@ -120,6 +129,7 @@ from services.project_files.models import (
 )
 from services.media_files.element_adapter import (
     find_timeline_element,
+    reconcile_candidate_span,
     selected_element_output,
 )
 from services.media_files.review_admission import (
@@ -159,6 +169,9 @@ from utils.remote_download import download_remote_file
 # pylint: enable=no-name-in-module
 
 if TYPE_CHECKING:
+    # task_scratch reaches back here through its own imports, so the sweep
+    # budget is a type annotation only at runtime.
+    from services.media_files.task_scratch import SweepBudget
     from services.project_files.facade import CreatorFileServices
 
 
@@ -400,7 +413,10 @@ class FfmpegLocalMediaRunner:
             metadata["overlayWarnings"] = overlay_warnings
         return {
             "media_type": "video/mp4",
-            "duration_seconds": spec.expected_duration_seconds,
+            "duration_seconds": await asyncio.to_thread(
+                _measured_output_seconds,
+                spec,
+            ),
             "metadata": metadata,
         }
 
@@ -1333,7 +1349,12 @@ class FfmpegLocalMediaRunner:
             # apad references [0:a]; sources without an audio stream
             # (common for generated R2V footage) must keep the optional
             # 0:a? mapping or ffmpeg rejects the whole filtergraph.
-            has_audio = not is_still_image and self._probe_has_audio(item.path)
+            mute_audio = item.original_sound.strip().casefold() == "mute"
+            has_audio = (
+                not mute_audio
+                and not is_still_image
+                and self._probe_has_audio(item.path)
+            )
             freeze_audio = freeze_duration > 0 and has_audio
             retime_audio = item.playback_rate != 1.0 and has_audio
             placement_filter = self._placement_filter(
@@ -1385,7 +1406,9 @@ class FfmpegLocalMediaRunner:
             )
 
             # Map audio if present
-            if freeze_audio or retime_audio:
+            if mute_audio:
+                ffmpeg_args.append("-an")
+            elif freeze_audio or retime_audio:
                 ffmpeg_args.extend(["-map", "[a]"])
             else:
                 ffmpeg_args.extend(["-map", "0:a?"])
@@ -1571,6 +1594,7 @@ class FfmpegLocalMediaRunner:
                             emotion=str(overlay.get("vibe") or "chill"),
                             box_width=render_location["width"],
                             box_height=render_location["height"],
+                            **_caption_fallback_style_kwargs(overlay),
                         ),
                         "fps": 24,
                         "loop": False,
@@ -1628,6 +1652,7 @@ class FfmpegLocalMediaRunner:
                             emotion=str(overlay.get("vibe") or "chill"),
                             box_width=render_location["width"],
                             box_height=render_location["height"],
+                            **_caption_fallback_style_kwargs(overlay),
                         ),
                         fps=24,
                         loop=False,
@@ -1714,6 +1739,8 @@ class FfmpegLocalMediaRunner:
                 appear_at=overlay["appear_at"],
                 duration=overlay["duration"],
                 location=render_location,
+                style=overlay.get("subtitle_style"),
+                subtitle_template=overlay.get("subtitle_template"),
             )
         if not result.success:
             rendered.unlink(missing_ok=True)
@@ -1970,6 +1997,24 @@ class FfmpegLocalMediaRunner:
                 if isinstance(raw.get("motion"), Mapping)
                 else None
             ),
+            # Carry the project's subtitle-bar overrides through
+            # normalisation so the plain-subtitle renderer can apply them.
+            "subtitle_style": (
+                dict(raw["subtitle_style"])
+                if isinstance(raw.get("subtitle_style"), Mapping)
+                else None
+            ),
+            # ...and the chosen style pack, whose typography the fallback PNG
+            # has to agree with.
+            "subtitle_template": raw.get("subtitle_template"),
+            # ...and the caption's own entrance/exit/loop pick, so a
+            # compose-time fallback burns the animation the user chose
+            # instead of silently reverting to the pack's signature motion.
+            "caption_animation": (
+                dict(raw["caption_animation"])
+                if isinstance(raw.get("caption_animation"), Mapping)
+                else None
+            ),
         }
 
     def _probe_video_size(self, path: Path) -> tuple[int, int]:
@@ -2014,7 +2059,7 @@ class FfmpegLocalMediaRunner:
                 item.original_sound.strip()
                 for item in spec.inputs
                 if item.original_sound.strip().casefold()
-                not in {"", "preserve"}
+                not in {"", "preserve", "mute"}
             },
         )
         if unsupported_original_sound:
@@ -2664,6 +2709,44 @@ def _motion_document_matches_text(html: str, text: str) -> bool:
     return needle in re.sub(r"\s+", "", plain)
 
 
+def _caption_fallback_style_kwargs(
+    overlay: Mapping[str, Any],
+) -> dict[str, Any]:
+    """What the last-resort caption template must burn in for one overlay.
+
+    A compose-time fallback is still the final cut: when the user picked a
+    style pack, a plain white bar under a description that says 综艺花字 would
+    recreate exactly the mismatch the subtitle style route removes.  The same
+    reasoning covers the entrance triple, so a caption that carries its own
+    ``caption_animation=`` pick keeps it here instead of dropping back to the
+    pack's signature motion — the field report this answers was "the animation
+    setting did nothing", which was really the fallback ignoring the pick.
+    Nothing picked hands back no kwargs, so the historical document is
+    reproduced byte-for-byte (``render_caption_template`` defaults *are* the
+    legacy look).
+    """
+
+    pack_id = str(overlay.get("subtitle_template") or "") or None
+    style = overlay.get("subtitle_style")
+    style_map = dict(style) if isinstance(style, Mapping) and style else None
+    stamped = overlay.get("caption_animation")
+    stamp_map = (
+        dict(stamped) if isinstance(stamped, Mapping) and stamped else None
+    )
+    if pack_id is None and style_map is None and stamp_map is None:
+        return {}
+    kwargs: dict[str, Any] = {
+        "typography": subtitle_pack_typography(pack_id),
+    }
+    if style_map is not None:
+        kwargs["style"] = style_map
+    animation = stamp_map or subtitle_pack_animation(pack_id)
+    kwargs["entrance"] = str(animation["entrance"])
+    kwargs["exit"] = str(animation["exit"])
+    kwargs["loop"] = bool(animation["loop"])
+    return kwargs
+
+
 def _motion_document_payload(
     project: Project,
     motion: Any,
@@ -2753,6 +2836,21 @@ def _edit_overlays(
             # Invalidate only this template's old forced-preset renders.
             # Generic subtitle projects retain their existing cache keys.
             template_fields["caption_renderer"] = "authored-v1"
+        # This caption's own motion pick, resolved while the model is still
+        # here: the compose worker only sees this dumped line, and the
+        # last-resort caption template would otherwise replay the pack's
+        # signature instead of what the user chose.  Absent for captions this
+        # pipeline never drew (and for the 发布会 template, which owns its
+        # lettering), so an untouched project keeps the fingerprint it had.
+        caption_animation = (
+            None
+            if template_fields
+            else caption_animation_for_compose(
+                motion,
+                project.settings.subtitle_template,
+                caption_animation_override(project.settings),
+            )
+        )
         result.append(
             {
                 **template_fields,
@@ -2771,6 +2869,23 @@ def _edit_overlays(
                 ),
                 "text": overlay.creation.text,
                 "vibe": overlay.creation.vibe,
+                # Per-project subtitle-bar overrides (colour / font size /
+                # outline).  Consumed by the deterministic plain-subtitle
+                # renderer; designed motion documents ignore it.
+                "subtitle_style": (
+                    project.settings.subtitle_style.model_dump(mode="json")
+                    if project.settings.subtitle_style is not None
+                    else None
+                ),
+                # The style pack belongs in the render fingerprint too: an
+                # overlay without a motion document still burns the pack's
+                # typography into the last-resort PNG.
+                "subtitle_template": project.settings.subtitle_template,
+                **(
+                    {"caption_animation": caption_animation}
+                    if caption_animation is not None
+                    else {}
+                ),
                 "location": (
                     location.model_dump(mode="json")
                     if location is not None
@@ -2918,6 +3033,386 @@ def _validate_contiguous_edit_elements(
             )
         expected_start_tick = element.span.end_tick
         previous_id = element.element_id
+
+
+EDIT_RECONCILIATION_LEDGER = ".edit-source-reconciliation.json"
+
+
+@dataclass(frozen=True, slots=True)
+class EditTimelineReconciliationReport:
+    """What one background Edit pass took on."""
+
+    scanned_projects: int = 0
+    reconciled_projects: int = 0
+    failed_projects: int = 0
+    failures: tuple[str, ...] = ()
+
+
+def _project_document_stamp(project_root: Path) -> tuple[int, int] | None:
+    """``(mtime_ns, size)`` of one ``project.json``, or None when unreadable."""
+
+    try:
+        info = (project_root / "project.json").stat()
+    except OSError:
+        return None
+    return (info.st_mtime_ns, info.st_size)
+
+
+def _reconcile_one_project(services: Any, project_id: str) -> bool:
+    """Cap one Project's live Edit chains, committing only what moved."""
+
+    base = services.projects.read(project_id)
+    candidate = base.project.model_dump(mode="json")
+    file_store = AssetFileStore(services.projects.project_root(project_id))
+    changed = False
+    for timeline_id in (candidate.get("timelines") or {}).get("items", {}):
+        # A ``snapshot:`` timeline is frozen history: an Edit cut inside it
+        # records what was once true, and rewriting it would edit the past.
+        if str(timeline_id).startswith("snapshot:"):
+            continue
+        if _trim_edit_chain(
+            candidate,
+            project=base.project,
+            file_store=file_store,
+            target_ref=str(timeline_id),
+        ):
+            changed = True
+    if not changed:
+        return False
+    services.commits.commit(
+        base=base,
+        candidate=candidate,
+        origin=ChangeOrigin.RUNTIME_TASK,
+        review_policy=ReviewPolicy.AUTO_FIX,
+        caused_by_request_id=(
+            f"edit-source-reconcile:{project_id}:"
+            f"{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}"
+        ),
+    )
+    return True
+
+
+def reconcile_edit_timelines_across_projects(
+    services: Any,
+    *,
+    budget: "SweepBudget | None" = None,
+) -> EditTimelineReconciliationReport:
+    """Cap every Project's Edit chain at its media, without being asked.
+
+    Composing is the natural moment to notice that a cut claims more footage
+    than its file holds, but waiting for one leaves the plan page measuring
+    232 s against a player that says 81.9 s for as long as nobody exports --
+    and a person who just upgraded sees that contradiction on the first
+    look. This pass runs in the post-startup maintenance window instead.
+
+    One ``stat`` per Project decides whether its document moved since the
+    last look, so a healthy install pays a read only for Projects that
+    changed and the identity-only startup sweep the load work just settled
+    on stays that way. ``snapshot:`` timelines are frozen history and are
+    left alone; a Project that cannot be read is reported and skipped
+    rather than ending the pass.
+    """
+
+    ledger_store = AtomicJsonRecordStore(
+        Path(services.root) / EDIT_RECONCILIATION_LEDGER,
+        None,
+    )
+    try:
+        stored = ledger_store.read_or_none()
+    except Exception:  # noqa: BLE001 - a lost ledger only costs one re-read
+        stored = None
+    ledger: dict[str, Any] = stored if isinstance(stored, dict) else {}
+    scanned = 0
+    reconciled = 0
+    failed = 0
+    failures: list[str] = []
+    for project_id in services.projects.discover_project_ids():
+        if budget is not None and not budget.has_room():
+            break
+        project_root = Path(services.projects.project_root(project_id))
+        stamp = _project_document_stamp(project_root)
+        if stamp is None:
+            continue
+        seen = ledger.get(project_id)
+        if isinstance(seen, dict) and seen.get("sourceStamp") == list(stamp):
+            continue
+        scanned += 1
+        try:
+            changed = _reconcile_one_project(services, project_id)
+        except (
+            Exception
+        ) as error:  # noqa: BLE001 - one Project must not stop the pass
+            failures.append(f"{project_id}: {type(error).__name__}: {error}")
+            failed += 1
+            continue
+        # Record the document as it now stands -- a commit moved it.
+        ledger[project_id] = {
+            "sourceStamp": list(
+                _project_document_stamp(project_root) or stamp,
+            ),
+        }
+        if changed:
+            reconciled += 1
+            logger.warning(
+                "edit timelines capped to measured media: project=%s",
+                project_id,
+            )
+    try:
+        ledger_store.write(ledger)
+    except OSError as error:
+        logger.warning(
+            "edit reconciliation ledger cannot be written: %s",
+            error,
+        )
+    return EditTimelineReconciliationReport(
+        scanned_projects=scanned,
+        reconciled_projects=reconciled,
+        failed_projects=failed,
+        failures=tuple(failures),
+    )
+
+
+def _measured_output_seconds(spec: LocalMediaExecutionSpec) -> float | None:
+    """The rendered film's own length, falling back to the planned one.
+
+    The plan's expected duration is what the Timeline asked for, which is not
+    what the file is whenever a source came up short.  Recording the request
+    instead of the result leaves an artifact whose row promises 232 s while
+    the bytes hold 81.9 s, and every later reader that trusts the row --
+    export packaging, the interactive bundle, a reuse check -- inherits the
+    lie.  A file that cannot be probed keeps the planned number rather than
+    publishing a null duration.
+    """
+
+    try:
+        probe = probe_media(os.fspath(spec.output_path))
+    except (MediaProbeError, OSError) as error:
+        logger.warning(
+            "composed duration probe failed, keeping planned duration: %s",
+            error,
+        )
+        return spec.expected_duration_seconds
+    seconds = probe.duration_seconds
+    if not seconds or seconds <= 0:
+        return spec.expected_duration_seconds
+    return round(float(seconds), 3)
+
+
+def _is_edit_chain_element(element: Any) -> bool:
+    """Whether one raw element is an enabled Edit cut reading a source row."""
+
+    if not isinstance(element, dict) or not element.get("enabled"):
+        return False
+    creation = element.get("creation")
+    render_source = element.get("render_source")
+    return bool(
+        isinstance(creation, dict)
+        and creation.get("type") == "edit"
+        and isinstance(element.get("span"), dict)
+        and isinstance(render_source, dict)
+        and render_source.get("type") == "source_asset_version"
+        and isinstance(render_source.get("version_id"), str),
+    )
+
+
+def _measured_source_seconds(
+    project: Project,
+    file_store: AssetFileStore,
+    raw_version: dict[str, Any],
+    version_id: str,
+) -> float | None:
+    """One source's real length, probing the file when the row carries none.
+
+    Uploads stamp ``duration_seconds`` only for recorded takes, so a person's
+    own footage arrives with no length at all.  Every check that then asks
+    "does this cut fit" answers yes by default, and the runner learns the
+    truth only by reading past end of file and stopping early.  The probe is
+    paid once and written back onto the version row, so a later pass costs
+    arithmetic instead of another subprocess.
+    """
+
+    recorded = raw_version.get("duration_seconds")
+    if (
+        isinstance(recorded, (int, float))
+        and not isinstance(recorded, bool)
+        and recorded > 0
+    ):
+        return float(recorded)
+    if not isinstance(raw_version.get("file_id"), str):
+        return None
+    try:
+        indexed, _version = _indexed_version(
+            project,
+            version_id,
+            require_artifact=False,
+        )
+    except (ConflictError, StorageIntegrityError):
+        return None
+    if indexed is None:
+        return None
+    try:
+        probe = probe_media(
+            os.fspath(file_store.resolve_verified_path(indexed)),
+        )
+    except (MediaProbeError, OSError) as error:
+        logger.warning(
+            "source duration probe failed: version=%s error=%s",
+            version_id,
+            error,
+        )
+        return None
+    seconds = probe.duration_seconds
+    if not seconds or seconds <= 0:
+        return None
+    raw_version["duration_seconds"] = round(float(seconds), 3)
+    return float(seconds)
+
+
+def _trim_edit_chain(
+    candidate: dict[str, Any],
+    *,
+    project: Project,
+    file_store: AssetFileStore,
+    target_ref: str,
+) -> bool:
+    """Cap every Edit span at what its media actually is, in place.
+
+    An Edit Element states the same length twice -- the span it occupies in
+    the film, and the source range cut from the media -- and both are written
+    from the script's prose.  When the upload is shorter than the prose, the
+    two rows still agree with each other, so nothing in the document
+    contradicts them; only the rendered file does.  The field case behind
+    this: a clip described as three minutes kept ``duration_tick=180000``
+    against 29.9 s of footage, so the plan page showed 03:00 + 00:52 while
+    the player measured 1:21 on the same artifact.
+
+    The shrink itself is delegated to :func:`reconcile_candidate_span`, the
+    path an s2v clip already takes when its provider delivers less footage
+    than planned: it pulls every element starting at or after the old end
+    forward, which is what keeps the layout in the one shape
+    :func:`_validate_contiguous_edit_elements` accepts.  Shorter media is
+    therefore repaired with a motion rule the pipeline already guarantees,
+    not a second one invented here.
+    """
+
+    timelines = (candidate.get("timelines") or {}).get("items")
+    raw_versions = (candidate.get("assets") or {}).get("source_versions_by_id")
+    if not isinstance(timelines, dict) or not isinstance(raw_versions, dict):
+        return False
+    stripped = target_ref.partition(":")[2] or target_ref
+    timeline = timelines.get(stripped) or timelines.get(target_ref)
+    elements = (
+        timeline.get("elements_by_id") if isinstance(timeline, dict) else None
+    )
+    if not isinstance(elements, dict):
+        return False
+    ticks_per_second = float(
+        timeline.get("ticks_per_second") or DEFAULT_TIMELINE_TICKS_PER_SECOND,
+    )
+
+    def ceiling_of(version_id: str) -> int | None:
+        raw_version = raw_versions.get(version_id)
+        if not isinstance(raw_version, dict):
+            return None
+        seconds = _measured_source_seconds(
+            project,
+            file_store,
+            raw_version,
+            version_id,
+        )
+        if seconds is None:
+            return None
+        return round(seconds * ticks_per_second)
+
+    changed = False
+    ordered = sorted(
+        (
+            (element_id, element)
+            for element_id, element in elements.items()
+            if _is_edit_chain_element(element)
+        ),
+        key=lambda item: int(item[1]["span"].get("start_tick") or 0),
+    )
+    for element_id, element in ordered:
+        span = element["span"]
+        render_source = element["render_source"]
+        planned_duration = int(span.get("duration_tick") or 0)
+        if planned_duration <= 0:
+            continue
+        source_in = int(render_source.get("source_in_tick") or 0)
+        rate = float(render_source.get("playback_rate") or 1.0)
+        ceiling = ceiling_of(str(render_source.get("version_id")))
+        if ceiling is None:
+            continue
+        wanted_out = source_in + round(planned_duration * rate)
+        declared_out = render_source.get("source_out_tick")
+        planned_out = (
+            min(wanted_out, declared_out)
+            if isinstance(declared_out, int)
+            else wanted_out
+        )
+        if planned_out <= ceiling:
+            continue
+        # Never below one tick: a source that starts past the end of the
+        # media stays a beat rather than collapsing into a zero-length
+        # range the schema rejects.
+        trimmed_out = max(source_in + 1, ceiling)
+        render_source["source_out_tick"] = trimmed_out
+        changed = (
+            reconcile_candidate_span(
+                candidate,
+                element_id=element_id,
+                actual_duration_seconds=(
+                    (trimmed_out - source_in) / rate / ticks_per_second
+                ),
+            )
+            or changed
+        )
+    return changed
+
+
+def reconcile_edit_source_durations(
+    services: Any,
+    *,
+    base: ProjectSnapshot,
+    project_id: str,
+    target_ref: str,
+    idempotency_key: str,
+) -> ProjectSnapshot:
+    """Publish the trimmed Edit chain when the media is shorter than the plan.
+
+    Runs ahead of resolution on every local compose, so the Timeline, the
+    rendered file and the rough-cut strip answer with one number.  The
+    correction is an ordinary commit: it carries the composing request's
+    idempotency key, so a retry replays it instead of stacking generations,
+    and a document that already fits its media costs nothing but the read
+    the caller already holds.
+    """
+
+    candidate = base.project.model_dump(mode="json")
+    file_store = AssetFileStore(services.projects.project_root(project_id))
+    if not _trim_edit_chain(
+        candidate,
+        project=base.project,
+        file_store=file_store,
+        target_ref=target_ref,
+    ):
+        return base
+    commit = services.commits.commit(
+        base=base,
+        candidate=candidate,
+        origin=ChangeOrigin.RUNTIME_TASK,
+        review_policy=ReviewPolicy.AUTO_FIX,
+        caused_by_request_id=idempotency_key,
+    )
+    logger.warning(
+        "edit timeline capped to source media: project=%s target=%s "
+        "generation=%s",
+        _log_safe(project_id),
+        target_ref,
+        commit.snapshot.generation,
+    )
+    return commit.snapshot
 
 
 def _edit_motion_overlays(
@@ -3186,6 +3681,9 @@ def _timeline_execution(
                 original_sound=(
                     element.creation.original_sound
                     if isinstance(element.creation, EditCreation)
+                    else "mute"
+                    if getattr(element.creation, "generate_audio", True)
+                    is False
                     else "preserve"
                 ),
                 location=(
@@ -3454,7 +3952,10 @@ def _resolved_fingerprint(resolved: _ResolvedExecution) -> str:
             # old unnormalized deliveries must not be reused after the fix.
             # v11: ordinary and safety-fallback captions use borderless
             # typography, including the last-resort PNG renderer.
-            "rendererVersion": 11,
+            # v12: the subtitle style pack is drawn, not just suggested —
+            # caption templates paint the pack's typography, plate, glow and
+            # entrance/exit triple, and the fallback PNG agrees with it.
+            "rendererVersion": 12,
             **(
                 {"informalLaunchAudio": "uploaded-bgm-only-v1"}
                 if resolved.replace_native_audio
@@ -3767,6 +4268,22 @@ class FileLocalMediaExecutionService:
                     self.services.projects.read,
                     project_id,
                 )
+        if command_value in {
+            CreatorCommandType.EXECUTE_EDIT,
+            CreatorCommandType.COMPOSE_FINAL_VIDEO,
+        }:
+            # Cap the Edit chain at the media before resolving the plan: the
+            # runner reads source ranges and stops at end of file, so an
+            # over-long span resolves into a film shorter than the Timeline
+            # claims and the plan page then shows both numbers at once.
+            base = await asyncio.to_thread(
+                reconcile_edit_source_durations,
+                self.services,
+                base=base,
+                project_id=project_id,
+                target_ref=target_ref,
+                idempotency_key=idempotency_key,
+            )
         resolved = await asyncio.to_thread(
             _resolve_execution,
             snapshot=base,

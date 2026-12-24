@@ -336,7 +336,7 @@ class ApprovalService:
 
         Args:
             scope: how widely an APPROVED call should be remembered
-                (EXACT vs SIMILAR). Stashed on ``pending.scope`` so the
+                (ONCE, EXACT or SIMILAR). Stashed on ``pending.scope`` so the
                 governance consumer can pick the rule target. ``None`` is
                 treated as EXACT. Ignored for non-APPROVED decisions.
             actor: caller identity used by policies stricter than ``AGENT``.
@@ -670,9 +670,11 @@ class ApprovalService:
             logger.info(
                 "Cancelled %d pending approval(s) for root session %s",
                 cancelled,
-                root_session_id[:8]
-                if len(root_session_id) >= 8
-                else root_session_id,
+                (
+                    root_session_id[:8]
+                    if len(root_session_id) >= 8
+                    else root_session_id
+                ),
             )
         return cancelled
 

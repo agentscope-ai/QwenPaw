@@ -131,6 +131,13 @@ class PolicyGuardedTool:
                 from ..plugins._tool_adapter import sdk_function_call
 
                 sdk_methods["call"] = sdk_function_call
+            else:
+                from ..agents.tools.shell import execute_shell_command
+
+                if func is execute_shell_command:
+                    from ..plugins._shell import function_call
+
+                    sdk_methods["call"] = function_call
             real_cls = type(
                 "PolicyGuardedTool",
                 (FunctionTool,),
@@ -300,17 +307,15 @@ async def _policy_tool_check_permissions(
 
     governor = getattr(self, "_qp_governor", None)
     self._qp_raw_params = input_data or {}
+    self._qp_execution_level = None
 
     # ── Effective approval_level check (session > agent) ──
     request_ctx = getattr(self, "_qp_request_context", None) or {}
     effective_level = _resolve_effective_approval_level(request_ctx)
 
     # ── Mail F1 exploration mode: force STRICT for every tool ──
-    # F1 is a session-level flag registered by the
-    # activate_f1_exploration_mode tool (a module-level registry is used
-    # because per-tool asyncio tasks isolate ContextVar writes). While
-    # active it overrides the session/agent approval_level (including
-    # OFF): all tool calls require user approval.
+    # Within this mail wake F1 overrides the session/agent approval
+    # level (including OFF). All tool calls require user approval.
     from ..config.context import (
         get_current_session_id,
         is_f1_active_for_session,
@@ -375,6 +380,12 @@ async def _policy_tool_check_permissions(
         )
 
     tc_spec = self._build_tc_spec()
+    # Retain this call's level after F1 restores the shared policy.
+    self._qp_execution_level = (
+        effective_level.value
+        if effective_level is not None
+        else governor.policy.execution_level
+    )
 
     if f1_active:
         # Temporarily force STRICT for this evaluation only, then restore
@@ -505,6 +516,7 @@ async def _policy_tool_check_permissions(
             policy_findings=decision.findings,
             governance_reason=decision.reason,
             source=decision.source,
+            execution_level=self._qp_execution_level,
         )
     else:
         # Unknown decision → deny as safe default
@@ -627,6 +639,7 @@ async def _policy_tool_call(
         violation_msg=violation_msg or None,
         governance_reason=governance_reason,
         source=governance_source,
+        execution_level=getattr(self, "_qp_execution_level", None),
     )
 
     if decision.behavior == PermissionBehavior.ALLOW:
@@ -660,9 +673,37 @@ async def _policy_tool_call(
 # ---------------------------------------------------------------------------
 
 
+_DECISION_FAILURE_TITLES = {
+    "not_configured": "Decision model not configured; approve manually",
+    "unsupported_provider": "Unsupported decision provider; approve manually",
+    "provider_unavailable": "Decision provider unavailable; approve manually",
+    "configuration_unavailable": (
+        "Decision configuration unavailable; approve manually"
+    ),
+    "authentication_failed": (
+        "Decision model authentication failed; approve manually"
+    ),
+    "access_denied": "Decision model access denied; approve manually",
+    "upstream_not_found": (
+        "Decision endpoint/model not found; approve manually"
+    ),
+    "rate_limited": "Decision model rate limited; approve manually",
+    "upstream_unavailable": "Decision service unavailable; approve manually",
+    "invalid_response": "Invalid decision model response; approve manually",
+    "request_failed": "Decision model request failed; approve manually",
+}
+
+
 def _decision_approval_title(reason: str) -> str:
     if reason.startswith("Decision model preflight"):
         return "Local preflight requires approval — model not called"
+    category_prefix = "Decision model unavailable ("
+    if reason.startswith(category_prefix):
+        category = reason[len(category_prefix) :].split(")", maxsplit=1)[0]
+        return _DECISION_FAILURE_TITLES.get(
+            category,
+            "Decision model unavailable — manual approval required",
+        )
     if reason.startswith("Decision model service/response unavailable"):
         return "Decision model unavailable — manual approval required"
     return "Decision model risk assessment requires approval"
@@ -677,6 +718,7 @@ async def _ask_user_approval(
     governance_reason: str | None = None,
     policy_findings: list[Any] | None = None,
     source: str = "No rule hit",
+    execution_level: str | None = None,
 ) -> Any:
     """Request user approval, blocking until a reply is received."""
     from agentscope.permission import PermissionBehavior, PermissionDecision
@@ -709,15 +751,33 @@ async def _ask_user_approval(
 
     from .generalize import generalize_target_for_approval
 
+    # Describe the existing consumer without promising rule persistence.
+    if execution_level == f"strict" or source == f"STRICT mode":
+        approval_behavior = f"strict"
+    elif source in {f"jev", f"decision_model"} or governor.is_builtin_ask(
+        tc_spec,
+    ):
+        approval_behavior = f"once"
+    elif target and agent_id and session_id:
+        approval_behavior = f"session_rule"
+    else:
+        approval_behavior = f"unknown"
+
+    supports_similar = (
+        approval_behavior == f"session_rule"
+        and source not in {f"jev", f"decision_model", f"builtin_rules"}
+        and ctx.get(f"approval_supports_similar", True) is not False
+        and channel in {f"", f"console", f"tui"}
+    )
     generalized_target = (
-        target
-        if source in {"jev", "decision_model"}
-        else await generalize_target_for_approval(
+        await generalize_target_for_approval(
             tool_name,
             target,
             source,
             agent_id=agent_id,
         )
+        if supports_similar
+        else target
     )
     display_target = generalized_target or target
 
@@ -865,6 +925,7 @@ async def _ask_user_approval(
                 "exact_target": target,
                 "similar_target": display_target,
                 "is_generalized": display_target != target,
+                "approval_behavior": approval_behavior,
             },
             "channel_meta": ctx.get("channel_meta"),
             "_channel_instance": ctx.get("_channel_instance"),
@@ -911,7 +972,10 @@ async def _ask_user_approval(
 
     summary = format_findings_summary(guard_result)
     if decision == ApprovalDecision.APPROVED:
-        if source not in {"jev", "decision_model"}:
+        if scope is not ApprovalScope.ONCE and source not in {
+            "jev",
+            "decision_model",
+        }:
             # A decision-model approval applies to this call only.
             rule_target = (
                 generalized_target

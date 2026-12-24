@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { IAgentScopeRuntimeWebUISession } from "@agentscope-ai/chat";
 import type { ChatStatus } from "../api/types/chat";
@@ -11,42 +11,14 @@ import {
   type ContextMenuItem,
 } from "../components/ContextMenu";
 import { getChannelLabel } from "../utils/channel";
-import { syncSessionsGlobal } from "../stores/sessionListStore";
-import { useAgentStore } from "../stores/agentStore";
+import {
+  syncSessionsGlobal,
+  useSessionListStore,
+} from "../stores/sessionListStore";
 import { useAppMessage } from "../hooks/useAppMessage";
+import { useSessionSwitchStore } from "../stores/sessionSwitchStore";
 
 export { ContextMenu, useContextMenu, type ContextMenuItem, getChannelLabel };
-
-/**
- * Shallow-compare two session arrays by visible fields.
- * Returns true when the list would look identical, so we can skip
- * the state update and avoid a full re-render cascade.
- */
-function sessionsEqual(
-  prev: ExtendedChatSession[],
-  next: ExtendedChatSession[],
-): boolean {
-  if (prev.length !== next.length) return false;
-  for (let i = 0; i < prev.length; i++) {
-    const a = prev[i];
-    const b = next[i];
-    if (
-      a.id !== b.id ||
-      a.name !== b.name ||
-      a.updatedAt !== b.updatedAt ||
-      a.lastFinishedAt !== b.lastFinishedAt ||
-      a.pinned !== b.pinned ||
-      a.generating !== b.generating ||
-      a.status !== b.status ||
-      a.archived !== b.archived ||
-      a.groupId !== b.groupId ||
-      a.source !== b.source
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
 
 /** Sessions from QwenPaw backend include extra fields beyond the runtime UI type */
 export interface ExtendedChatSession extends IAgentScopeRuntimeWebUISession {
@@ -93,8 +65,6 @@ export const formatCreatedAt = (raw: string | null | undefined): string => {
 };
 
 interface UseSessionListDataOptions {
-  /** Whether the sidebar list should fetch sessions. */
-  active: boolean;
   /** Current session id — used to determine active item and block no-op clicks */
   currentSessionId: string | undefined;
   /** Called when user clicks a session; the hook itself does NOT navigate */
@@ -137,15 +107,10 @@ export function useSessionListData(
 ): SessionListData {
   const { t } = useTranslation();
   const { message } = useAppMessage();
-  const { active, currentSessionId, onSessionClick } = opts;
-  // Re-fetch immediately when the selected agent changes — the shared store
-  // is cleared synchronously on the switch and must be repopulated for the
-  // new agent without waiting for the next poll tick.
-  const selectedAgent = useAgentStore((s) => s.selectedAgent);
-
-  const [loading, setLoading] = useState(true);
-  const [switchingSessionId, setSwitchingSessionId] = useState<string | null>(
-    null,
+  const { currentSessionId, onSessionClick } = opts;
+  const loading = useSessionListStore((state) => state.loading);
+  const switchingSessionId = useSessionSwitchStore(
+    (state) => state.intent?.targetId ?? null,
   );
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -155,8 +120,6 @@ export function useSessionListData(
     string | null
   >(null);
 
-  /** Cache last polled sessions to skip no-op state updates */
-  const lastSessionsRef = useRef<ExtendedChatSession[]>([]);
   const currentSessionIdRef = useRef(currentSessionId);
   currentSessionIdRef.current = currentSessionId;
 
@@ -173,70 +136,6 @@ export function useSessionListData(
       console.error("useSessionListData: failed to fetch sessions", err);
     }
   }, [setSessions]);
-
-  useEffect(() => {
-    if (!active) return;
-    let cancelled = false;
-    let inFlight = true;
-    const owner = sessionApi.getActiveOwner();
-
-    const fetchSessions = async () => {
-      setLoading(true);
-      try {
-        const list = await sessionApi.getSessionList();
-        if (!cancelled && sessionApi.isActiveOwner(owner)) {
-          const extended = list as ExtendedChatSession[];
-          if (!sessionsEqual(lastSessionsRef.current, extended)) {
-            lastSessionsRef.current = extended;
-            setSessions(extended);
-            syncSessionsGlobal(extended);
-          }
-        }
-      } catch (err) {
-        console.error("useSessionListData: failed to fetch sessions", err);
-      } finally {
-        inFlight = false;
-        if (!cancelled) setLoading(false);
-      }
-    };
-
-    void fetchSessions();
-
-    const timer = setInterval(async () => {
-      // Pause polling during session switch to avoid bandwidth contention
-      if (document.hidden || sessionApi.isSessionSwitching || inFlight) return;
-      inFlight = true;
-      try {
-        const list = await sessionApi.getSessionList();
-        if (!cancelled && sessionApi.isActiveOwner(owner)) {
-          const extended = list as ExtendedChatSession[];
-          if (!sessionsEqual(lastSessionsRef.current, extended)) {
-            lastSessionsRef.current = extended;
-            setSessions(extended);
-            syncSessionsGlobal(extended);
-          }
-        }
-      } catch {
-        // ignore polling errors
-      } finally {
-        inFlight = false;
-      }
-    }, 10000);
-
-    const onVisibility = () => {
-      if (!document.hidden && !inFlight && !sessionApi.isSessionSwitching) {
-        inFlight = true;
-        void fetchSessions();
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [active, setSessions, selectedAgent]);
 
   const resolvedSessions = useMemo(() => {
     return sessions.filter((s) => {
@@ -260,27 +159,15 @@ export function useSessionListData(
 
   const handleSessionClick = useCallback(
     (sessionId: string) => {
-      if (sessionId === currentSessionId) return;
-      setSwitchingSessionId(sessionId);
+      if (
+        sessionId === currentSessionId &&
+        !useSessionSwitchStore.getState().intent
+      )
+        return;
       onSessionClick(sessionId);
     },
     [currentSessionId, onSessionClick],
   );
-
-  // Clear switchingSessionId once the URL / currentSessionId has settled
-  useEffect(() => {
-    setSwitchingSessionId(null);
-  }, [currentSessionId]);
-
-  // Also clear switchingSessionId when the switch completes (or fails).
-  // This is needed for SidebarSessionList, which may communicate
-  // via DOM events and may not see currentSessionId change on errors.
-  useEffect(() => {
-    const onDone = () => setSwitchingSessionId(null);
-    window.addEventListener("qwenpaw:sidebar-switch-done", onDone);
-    return () =>
-      window.removeEventListener("qwenpaw:sidebar-switch-done", onDone);
-  }, []);
 
   const handleDelete = useCallback(
     async (sessionId: string) => {
@@ -291,7 +178,17 @@ export function useSessionListData(
       const originalCurrentChatId = sessionApi.getSessionIdentity(
         originalCurrentSessionId,
       ).chatId;
-      if (backendId) await chatApi.deleteChat(backendId);
+      if (backendId) {
+        try {
+          await chatApi.deleteChat(backendId);
+        } catch (error) {
+          console.error("Failed to delete conversation", error);
+          message.error(
+            t("sessions.deleteFailed", "Delete failed. Please retry."),
+          );
+          return;
+        }
+      }
 
       // Per-session cleanup is safe regardless of the active agent: it is
       // keyed to the deleted conversation only.
@@ -340,7 +237,7 @@ export function useSessionListData(
       setSessions(freshList);
       syncSessionsGlobal(freshList);
     },
-    [sessions, setSessions],
+    [message, sessions, setSessions, t],
   );
 
   const handleEditStart = useCallback(

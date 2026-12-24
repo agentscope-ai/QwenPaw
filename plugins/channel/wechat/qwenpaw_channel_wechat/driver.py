@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import uuid
 
 from qwenpaw.channel_protocol.models import InboundEvent
@@ -17,6 +18,8 @@ from qwenpaw.channel_protocol.shared_response_driver import (
 )
 from qwenpaw.channel_protocol.targets import decode_reply_target
 from .errors import WeChatDeliveryError
+
+logger = logging.getLogger(__name__)
 
 
 class WeChatDriver(SharedResponseDriver):
@@ -103,7 +106,10 @@ class WeChatDriver(SharedResponseDriver):
             )
         )
         if not str(sender).strip():
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
+            raise WeChatDeliveryError(
+                f"OUTBOUND_TARGET_UNKNOWN",
+                side_effect_possible=False,
+            )
         return {
             "wechat_from_user_id": str(sender),
             "wechat_context_token": str(
@@ -116,12 +122,14 @@ class WeChatDriver(SharedResponseDriver):
     async def _open(self, params, request):
         self._identity(params)
         self._require_connected()
-        handle = "wechat:reply:" + uuid.uuid4().hex
-        await self._persist_route(
-            handle,
-            self._target(params["to_handle"], params.get("meta") or {}),
-        )
-        return {"response_handle": handle}
+        handle = f"wechat:reply:{uuid.uuid4().hex}"
+        with self.target_resolution():
+            route = self._target(
+                params[f"to_handle"],
+                params.get(f"meta") or {},
+            )
+        await self._persist_route(handle, route)
+        return {f"response_handle": handle}
 
     async def _message(self, value):
         platform = self._require_connected()
@@ -197,6 +205,18 @@ class WeChatDriver(SharedResponseDriver):
         try:
             await platform.send_parts(route, params.content_parts)
         except WeChatDeliveryError as exc:
+            logger.warning(
+                "WeChat delivery failed: delivery_id=%s reason=%s "
+                "side_effect_possible=%s error_type=%s",
+                params.delivery_id,
+                exc.reason_code,
+                exc.side_effect_possible,
+                (
+                    type(exc.__cause__).__name__
+                    if exc.__cause__
+                    else type(exc).__name__
+                ),
+            )
             if exc.reason_code == "CONTEXT_TOKEN_INVALID":
                 self._routes.record_delivery(
                     params.to_handle,

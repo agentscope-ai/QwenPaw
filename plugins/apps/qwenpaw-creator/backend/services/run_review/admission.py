@@ -158,6 +158,10 @@ def admit_media_round(
         # and possibly provider cost, so finalization never refunds this.
         round_number = attempts_started + 1
         now = datetime.now(UTC).isoformat()
+        # An admitted attempt supersedes any environment-fault note; the
+        # workbench must not keep showing "review skipped" for a version
+        # that really was (or is being) reviewed.
+        state.pop("last_skip", None)
         state.update(
             {
                 "slot_id": slot_id,
@@ -213,6 +217,73 @@ def media_skip_reason(
     if attempts_started >= MAX_MEDIA_REVIEW_ROUNDS:
         return "budget_spent"
     return "unknown"
+
+
+def record_media_skip(
+    reports_root: Path,
+    *,
+    slot_id: str,
+    version_id: str,
+    reason: str,
+    hint: str,
+) -> None:
+    """Persist why one artifact version was published without a review.
+
+    Environment faults (a missing ffmpeg/ffprobe) never reach admission, so
+    without this durable note the workbench shows a delivered artifact with
+    no explanation for its missing automatic review.  Best-effort: a state
+    write failure must never disturb delivery.
+    """
+
+    state_path = _media_state_path(reports_root, slot_id)
+    try:
+        with _media_lock(reports_root, slot_id):
+            state = read_json(state_path) or {}
+            now = datetime.now(UTC).isoformat()
+            state.update(
+                {
+                    "slot_id": slot_id,
+                    "last_skip": {
+                        "version_id": version_id,
+                        "reason": reason,
+                        "hint": hint,
+                        "at": now,
+                    },
+                    "updated_at": now,
+                },
+            )
+            write_json(state_path, state)
+    except Exception:
+        logger.exception("failed to record media review skip")
+
+
+def media_review_skip_note(
+    reports_root: Path,
+    *,
+    slot_id: str,
+) -> dict[str, str] | None:
+    """Read the durable skip note for one artifact slot, when recorded.
+
+    Read-only and total, mirroring :func:`media_skip_reason`: a malformed
+    state file yields ``None`` rather than an exception.
+    """
+
+    state = read_json(_media_state_path(reports_root, slot_id))
+    if not isinstance(state, Mapping):
+        return None
+    note = state.get("last_skip")
+    if not isinstance(note, Mapping):
+        return None
+    version_id = str(note.get("version_id") or "")
+    reason = str(note.get("reason") or "")
+    if not version_id or not reason:
+        return None
+    return {
+        "version_id": version_id,
+        "reason": reason,
+        "hint": str(note.get("hint") or ""),
+        "at": str(note.get("at") or ""),
+    }
 
 
 def release_media_claim(
@@ -427,41 +498,70 @@ def hold_sync_blocker(
     pointer_group: str,
     reviewed_pointers: Sequence[str],
     round_number: int,
+    reference_order_generation: int | None = None,
 ) -> None:
-    """Keep dependent media gated while an advisory still needs repair.
-
-    The short-lived pre-commit fence only protects the time spent inside the
-    inline reviewer.  A weak advisory must also protect the following agent
-    turn; otherwise the scheduler starts paid generation from the rejected
-    prompt before the model can apply the feedback.  One blocker per pointer
-    group is enough because a newer repair supersedes the older content.
-    """
-
-    write_json(
-        _sync_blocker_dir(reports_root) / f"{safe_ref(pointer_group)}.json",
-        {
-            "token": f"sync-blocker-{safe_ref(pointer_group)}",
+    """Keep dependent media gated while an advisory still needs repair."""
+    token = safe_ref(pointer_group)
+    path = _sync_blocker_dir(reports_root) / f"{token}.json"
+    with _sync_lock(reports_root):
+        previous = read_json(path)
+        if reference_order_generation is not None and previous is not None:
+            # A reference-order recheck cannot settle an independent textual
+            # advisory. Keep both scopes under the stronger existing gate.
+            if "reference_order_generation" not in previous:
+                reference_order_generation = None
+            reviewed_pointers = (
+                *previous.get("reviewed_pointers", ()),
+                *reviewed_pointers,
+            )
+        payload = {
+            "token": f"sync-blocker-{token}",
             "project_id": project_id,
             "pointer_group": pointer_group,
             "reviewed_pointers": sorted(set(reviewed_pointers)),
             "round": round_number,
             "kind": "awaiting_repair",
             "created_at": datetime.now(UTC).isoformat(),
-        },
-    )
+        }
+        if reference_order_generation is not None:
+            payload["reference_order_generation"] = reference_order_generation
+        write_json(path, payload)
 
 
 def clear_sync_blocker(reports_root: Path, *, pointer_group: str) -> None:
     """Release the unresolved-advisory blocker for one pointer group."""
-
     path = _sync_blocker_dir(reports_root) / f"{safe_ref(pointer_group)}.json"
     try:
-        path.unlink(missing_ok=True)
+        with _sync_lock(reports_root):
+            path.unlink(missing_ok=True)
     except OSError:
         logger.exception(
             "failed to release sync-review blocker %s",
             pointer_group,
         )
+
+
+def settle_reference_order_recheck(
+    reports_root: Path,
+    fence: Mapping[str, Any],
+    *,
+    generation: int,
+    passed: bool,
+) -> None:
+    """Commit a reference-only result if no newer review replaced the gate."""
+    path = _sync_blocker_dir(reports_root) / (
+        f"{safe_ref(str(fence['pointer_group']))}.json"
+    )
+    with _sync_lock(reports_root):
+        if read_json(path) != fence:
+            return
+        if passed:
+            path.unlink()
+        else:
+            write_json(
+                path,
+                {**fence, "reference_order_generation": generation},
+            )
 
 
 def active_sync_fences(reports_root: Path) -> tuple[dict[str, Any], ...]:
@@ -625,9 +725,11 @@ __all__ = [
     "end_sync_fence",
     "finalize_media_round",
     "hold_sync_blocker",
+    "media_review_skip_note",
     "media_skip_reason",
     "owner_token",
     "read_json",
+    "record_media_skip",
     "release_media_claim",
     "safe_ref",
     "settle_sync_review",

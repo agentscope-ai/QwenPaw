@@ -41,6 +41,8 @@ _PLAN_FIELDS = (
     "continuation_command",
     "host_bundle_identity",
     "dependency_state_dir",
+    "policy_version",
+    "dependency_entry",
 )
 
 
@@ -75,6 +77,8 @@ def authenticate_plan(directory, operation, *, seal=False):
                 "continuation_command",
                 "host_bundle_identity",
                 "dependency_state_dir",
+                "policy_version",
+                "dependency_entry",
             }
         },
         sort_keys=True,
@@ -110,7 +114,8 @@ def atomic_json(path, value):
 
 
 def _hash(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def environment_fingerprint(snapshot):
@@ -126,20 +131,6 @@ def environment_fingerprint(snapshot):
     return hashlib.sha256(
         json.dumps(evidence, sort_keys=True).encode(),
     ).hexdigest()
-
-
-def visible_distributions(distributions, sites):
-    """Select provider rows by physical site identity without changing them."""
-    visible = {str(canonical(site)) for site in sites}
-    visibility, result = {}, {}
-    for name, row in distributions.items():
-        site = Path(row["metadata_path"]).parent
-        key = str(site)
-        if key not in visibility:
-            visibility[key] = str(canonical(site)) in visible
-        if visibility[key]:
-            result[name] = row
-    return result
 
 
 def verify_providers(observed, proposed, changes, *, full_metadata=True):
@@ -171,7 +162,35 @@ def verify_providers(observed, proposed, changes, *, full_metadata=True):
         )
 
 
-def _owned(row, prefix):
+def _unchanged_launcher_owns(path, content, distributions):
+    """Prove an external command was installed by an unchanged package."""
+    digest = (
+        base64.urlsafe_b64encode(
+            hashlib.sha256(content).digest(),
+        )
+        .decode()
+        .rstrip("=")
+    )
+    for row in distributions.values():
+        record = Path(row["metadata_path"]) / "RECORD"
+        if record.is_symlink() or not record.is_file():
+            continue
+        try:
+            relative = Path(
+                os.path.relpath(path, canonical(record.parent.parent)),
+            ).as_posix()
+        except ValueError:
+            continue
+        expected = [relative, "sha256=" + digest, str(len(content))]
+        for entry in csv.reader(
+            record.read_text(encoding="utf-8").splitlines(),
+        ):
+            if entry == expected:
+                return True
+    return False
+
+
+def _owned(row, prefix, unchanged=None):
     site = canonical(Path(row["metadata_path"]).parent)
     record = Path(row["metadata_path"]) / "RECORD"
     if record.is_symlink() or not record.is_file():
@@ -229,6 +248,13 @@ def _owned(row, prefix):
             except ValueError:
                 actual = None
             if not separator or actual != digest:
+                # A later installation may have replaced a shared command.
+                if (
+                    unchanged
+                    and not contains_environment_path(site, resolved)
+                    and _unchanged_launcher_owns(resolved, content, unchanged)
+                ):
+                    continue
                 raise RuntimeError(
                     "DEPENDENCY_PLAN_STALE: installed file differs from RECORD.",
                 )
@@ -317,8 +343,12 @@ def prepare_payload(
     """Authorize individual files only; never delete a package directory."""
     from email.parser import BytesParser
 
+    installed = snapshot["distributions"]
+    unchanged = {
+        name: row for name, row in installed.items() if name not in changed
+    }
     old_files, ownership = {}, {}
-    for name, row in snapshot["distributions"].items():
+    for name, row in installed.items():
         if name in changed:
             site = canonical(Path(row["metadata_path"]).parent)
             if not dependency_site_is_mutable(
@@ -330,7 +360,7 @@ def prepare_payload(
                 raise RuntimeError(
                     "DEPENDENCY_ENVIRONMENT_PROTECTED: installed site is protected.",
                 )
-            owned = _owned(row, snapshot["prefix"])
+            owned = _owned(row, snapshot["prefix"], unchanged)
             for path, evidence in owned.items():
                 if _immutable_path(path, context):
                     raise RuntimeError(
@@ -342,21 +372,76 @@ def prepare_payload(
                     )
                 old_files[str(path)] = evidence
                 ownership.setdefault(str(path), set()).add(name)
-        else:
-            record = Path(row["metadata_path"]) / "RECORD"
-            if record.is_file():
-                for entry in csv.reader(
-                    record.read_text(encoding="utf-8").splitlines(),
-                ):
-                    if entry:
-                        path = canonical(record.parent.parent / entry[0])
-                        ownership.setdefault(str(path), set()).add(name)
+    # Only these paths are queried below. All providers still participate;
+    # canonicalize each containing directory once, then verify exact matches
+    # and file symlinks with the original canonical operation.
+    queried = {path.casefold() for path in old_files}
+    parents, record_witnesses = {}, []
+
+    def signature(path):
+        value = path.stat()
+        link = path.lstat()
+        return (
+            value.st_dev,
+            value.st_ino,
+            value.st_mtime_ns,
+            value.st_ctime_ns,
+            link.st_dev,
+            link.st_ino,
+            link.st_mtime_ns,
+            link.st_ctime_ns,
+        )
+
+    def owner_path(path):
+        parent = path.parent
+        if parent not in parents:
+            before = signature(parent)
+            resolved = canonical(parent)
+            if signature(parent) != before:
+                raise RuntimeError("DEPENDENCY_ENVIRONMENT_IDENTITY_CHANGED")
+            parents[parent] = (resolved, before)
+        resolved = parents[parent][0] / path.name
+        if str(resolved).casefold() in queried or path.is_symlink():
+            return str(canonical(path))
+        return None
+
+    for name, row in unchanged.items():
+        record = Path(row["metadata_path"]) / "RECORD"
+        if record.is_file():
+            before = signature(record)
+            content = record.read_text(encoding="utf-8")
+            if signature(record) != before:
+                raise RuntimeError("DEPENDENCY_ENVIRONMENT_IDENTITY_CHANGED")
+            record_witnesses.append((record, before))
+            for entry in csv.reader(content.splitlines()):
+                if entry and queried:
+                    path = record.parent.parent / entry[0]
+                    try:
+                        owned_path = owner_path(path)
+                    except FileNotFoundError:
+                        owned_path = str(canonical(path))
+                    if owned_path is not None and owned_path in old_files:
+                        ownership.setdefault(owned_path, set()).add(name)
+
+    def validate_ownership_inputs():
+        for parent, (resolved, witness) in parents.items():
+            if signature(parent) != witness or canonical(parent) != resolved:
+                raise RuntimeError("DEPENDENCY_ENVIRONMENT_IDENTITY_CHANGED")
+        for record, witness in record_witnesses:
+            if signature(record) != witness:
+                raise RuntimeError("DEPENDENCY_ENVIRONMENT_IDENTITY_CHANGED")
+
+    validate_ownership_inputs()
     for path in old_files:
         if len(ownership[path]) != 1 or not ownership[path].issubset(changed):
             raise RuntimeError(
                 "DEPENDENCY_PLAN_UNVERIFIED: shared installed ownership.",
             )
-    from .wheel_additions import _check_installed_tree, _directories
+    from .wheel_additions import (
+        _check_installed_tree,
+        _directories,
+        decode_wheel_record,
+    )
     from .execution.errors import ProtocolValidationError
 
     try:
@@ -411,6 +496,8 @@ def prepare_payload(
                 canonical(prefix / "Scripts").parts,
             }
         }
+        record_path = f"{info}/RECORD"
+        record_text = decode_wheel_record(files[record_path])
         relocated = set()
         if external_scripts:
             # pip-generated launchers are outside site-packages. Preserve them
@@ -423,10 +510,7 @@ def prepare_payload(
                 if old_entrypoints.is_file()
                 else b""
             )
-            record_path = f"{info}/RECORD"
-            record_rows = list(
-                csv.reader(files[record_path].decode().splitlines()),
-            )
+            record_rows = list(csv.reader(record_text.splitlines()))
             for path, evidence in external_scripts.items():
                 script = Path(path)
                 relative = (
@@ -480,13 +564,9 @@ def prepare_payload(
 
             rows = io.StringIO(newline="")
             csv.writer(rows, lineterminator="\n").writerows(record_rows)
-            files[record_path] = rows.getvalue().encode()
-        owned_paths = {
-            row[0]
-            for row in csv.reader(
-                files[f"{info}/RECORD"].decode("utf-8").splitlines(),
-            )
-        }
+            record_text = rows.getvalue()
+            files[record_path] = record_text.encode("utf-8")
+        owned_paths = {row[0] for row in csv.reader(record_text.splitlines())}
         for relative, content in files.items():
             if relative in relocated or relative not in owned_paths:
                 continue
@@ -530,6 +610,7 @@ def prepare_payload(
                     else 0o644
                 ),
             }
+    validate_ownership_inputs()
     return {
         "old": old_files,
         "new": new_files,
@@ -560,20 +641,6 @@ def _imported_observation(old, modules):
         value for _name, _module, value in modules if isinstance(value, str)
     }
     return owned, _imported_origins(owned, origins)
-
-
-def _imported_changes(payload, modules):
-    _owned, origins = _imported_observation(tuple(payload["old"]), modules)
-    return [
-        name
-        for name, _module, value in modules
-        if isinstance(value, str) and origins[value]
-    ]
-
-
-def imported_changes(payload):
-    """Synchronous callers inspect a detached module snapshot."""
-    return _imported_changes(payload, _module_snapshot())
 
 
 async def imported_changes_async(payload):
@@ -695,6 +762,12 @@ def _verify_publication_scope(directory, operation, old_files):
     snapshot, payload = operation["environment"], operation["payload"]
     prefix = snapshot["prefix"]
     context = operation.get("dependency_context")
+    changed = {change["name"] for change in operation["changes"]}
+    unchanged = {
+        name: row
+        for name, row in snapshot["distributions"].items()
+        if name not in changed
+    }
     remaining_old, remaining_new = set(old_files), set(payload["new"])
     sites = set()
     for change in operation["changes"]:
@@ -712,7 +785,7 @@ def _verify_publication_scope(directory, operation, old_files):
                 "DEPENDENCY_ENVIRONMENT_PROTECTED: dependency site is protected.",
             )
         sites.add(str(site))
-        owned = _owned(old, prefix) if old else {}
+        owned = _owned(old, prefix, unchanged) if old else {}
         for path in set(old_files).intersection(map(str, owned)):
             if _immutable_path(path, context):
                 raise RuntimeError(
@@ -792,7 +865,21 @@ def _source_files(root):
     return files
 
 
+def _copy_source_file(source, target):
+    if os.name != "nt":
+        return shutil.copy2(source, target)
+    shutil.copyfile(source, target)
+    # Acquire write access before preserving a source's read-only attributes.
+    with open(target, "r+b") as stream:
+        shutil.copystat(source, target)
+        os.fsync(stream.fileno())
+    return target
+
+
 def _sync_source(root):
+    if os.name == "nt":
+        # Each copy was already synced through its writable file handle.
+        return
     for path in root.rglob("*"):
         if path.is_file():
             with path.open("rb") as stream:
@@ -818,7 +905,7 @@ def backup_source(directory, target):
         backup = directory / "previous_source"
         if backup.exists():
             shutil.rmtree(backup)
-        shutil.copytree(target, backup)
+        shutil.copytree(target, backup, copy_function=_copy_source_file)
         if _source_files(backup) != before["files"]:
             raise RuntimeError(
                 "DEPENDENCY_PLAN_STALE: plugin source changed during backup.",
@@ -842,7 +929,7 @@ def restore_source(directory, operation):
         staging = directory / "restored_source"
         if staging.exists():
             shutil.rmtree(staging)
-        shutil.copytree(backup, staging)
+        shutil.copytree(backup, staging, copy_function=_copy_source_file)
         _sync_source(staging)
     if target.is_symlink():
         raise RuntimeError(
@@ -853,6 +940,20 @@ def restore_source(directory, operation):
     if before["existed"]:
         os.replace(staging, target)
     _sync_directories((target.parent, directory))
+
+
+def _remove_empty_directories(directories):
+    """Remove owned empty directories from the leaves up."""
+    for path in sorted(
+        directories,
+        key=lambda path: len(path.parts),
+        reverse=True,
+    ):
+        if not any(parent.is_symlink() for parent in (path, *path.parents)):
+            try:
+                path.rmdir()
+            except OSError:
+                pass
 
 
 def publish(directory, operation):
@@ -874,10 +975,18 @@ def publish(directory, operation):
             },
         )
     _sync_directories((backup, directory))
+    new = operation["payload"]["new"]
+    created_directories = set()
+    for destination in new:
+        for parent in Path(destination).parents:
+            if parent.exists():
+                break
+            created_directories.add(str(parent))
     journal = {
         "phase": "prepared",
         "old": entries,
-        "new": operation["payload"]["new"],
+        "new": new,
+        "created_directories": sorted(created_directories),
         "sites": operation["payload"]["sites"],
     }
     atomic_json(directory / "journal.json", journal)
@@ -896,7 +1005,7 @@ def publish(directory, operation):
     atomic_json(directory / "journal.json", journal)
     for entry in entries:
         Path(entry["path"]).unlink()
-    for path, evidence in operation["payload"]["new"].items():
+    for path, evidence in new.items():
         _write_file(
             Path(path),
             (directory / evidence["payload"]).read_bytes(),
@@ -909,23 +1018,15 @@ def publish(directory, operation):
         if name not in changed:
             continue
         metadata = Path(row["metadata_path"])
-        for child in sorted(
-            metadata.rglob("*"),
-            key=lambda path: len(path.parts),
-            reverse=True,
-        ):
-            if child.is_dir():
-                try:
-                    child.rmdir()
-                except OSError:
-                    pass
-        if metadata.is_dir():
-            try:
-                metadata.rmdir()
-            except OSError:
-                pass
+        if not metadata.is_symlink():
+            _remove_empty_directories(
+                (
+                    metadata,
+                    *(path for path in metadata.rglob("*") if path.is_dir()),
+                ),
+            )
     _sync_directories(
-        {Path(path).parent for path in (*owned, *operation["payload"]["new"])}
+        {Path(path).parent for path in (*owned, *new)}
         | {Path(site) for site in journal["sites"]},
     )
     journal["phase"] = "published"
@@ -966,12 +1067,9 @@ def rollback(directory):
                 "DEPENDENCY_REPAIR_REQUIRED: rollback backup is damaged.",
             )
         _write_file(Path(row["path"]), saved.read_bytes(), row["mode"])
-    for site in journal["sites"]:
-        for metadata in Path(site).glob("*.dist-info"):
-            try:
-                metadata.rmdir()
-            except OSError:
-                pass
+    _remove_empty_directories(
+        map(Path, journal.get("created_directories", ())),
+    )
     journal["phase"] = "dependencies_restored"
     _sync_directories(
         {Path(row["path"]).parent for row in journal["old"]}
@@ -1074,7 +1172,7 @@ def _reconcile_pending_commit(directory, operation):
     return False
 
 
-async def apply_operation(manager, operation_id):
+async def apply_operation(manager, operation_id, wait_for_readers=False):
     """Stop exact consumers, replace bytes, verify, and resume installation."""
     import asyncio
     from .dependency_maintenance import maintenance_barrier, capability_context
@@ -1092,7 +1190,7 @@ async def apply_operation(manager, operation_id):
 
     async with async_lock(operation_lock(directory)):
         operation = await run_sync_io(manager._read, operation_id)
-        if operation["status"] in {"succeeded", "cancelled"}:
+        if operation["status"] in {"succeeded", "cancelled", "failed"}:
             return manager._public(operation)
         if operation.get("worker_pid") or operation["status"] == "applying":
             return manager._public(operation)
@@ -1100,6 +1198,12 @@ async def apply_operation(manager, operation_id):
         mutated = False
         token = None
         try:
+            operation.update(
+                status="preparing",
+                message="Checking the dependency upgrade plan.",
+                error=None,
+            )
+            await run_sync_io(manager._save, directory, operation)
             source = directory / "source"
             if (
                 await run_sync_io(_source_hash, source)
@@ -1108,7 +1212,10 @@ async def apply_operation(manager, operation_id):
                 raise RuntimeError(
                     "DEPENDENCY_PLAN_STALE: retained source changed after review.",
                 )
-            binding = await manager._binding(source)
+            binding = await manager._binding(
+                source,
+                operation.get("dependency_entry"),
+            )
             fresh = await binding.backend.audit_dependencies(
                 binding.description,
             )
@@ -1121,23 +1228,25 @@ async def apply_operation(manager, operation_id):
                 operation,
                 fresh.to_mapping(),
             )
-            consumers = await manager._consumers(binding, fresh)
+            consumers = await manager._consumers(
+                binding,
+                fresh,
+                operation=operation,
+            )
             manager._check_reviewed_usage(operation, consumers)
-            for consumer in consumers:
-                evidence = consumer["environment"]
-                inventory = dict(evidence["distributions"])
-                inventory.update(
-                    await run_sync_io(
-                        visible_distributions,
-                        operation["proposed"],
-                        evidence["dependency_sites"],
-                    ),
-                )
-                manager._compatible(
-                    consumer["requirements"],
-                    inventory,
-                    evidence["marker_environment"],
-                )
+            consumers = manager._affected(
+                consumers,
+                {
+                    row["name"]: operation["proposed"][row["name"]]
+                    for row in operation["changes"]
+                },
+            )
+            manager._check_core(
+                operation["proposed"],
+                fresh.marker_environment,
+                fresh.distributions,
+                operation["changes"],
+            )
             if not operation[
                 "requires_restart"
             ] and await imported_changes_async(
@@ -1253,7 +1362,16 @@ async def apply_operation(manager, operation_id):
 
             # Lock the complete observed environment before entering the
             # maintenance barrier; verification must not expand nested locks.
-            prepared_consumers = await manager._prepare_consumer_targets()
+            prepared_consumers = await manager._prepare_consumer_targets(
+                operation,
+                fresh,
+            )
+            prepared_binding = (
+                await binding.backend.prepare_dependency_targets(
+                    binding.description,
+                )
+            )
+            prepared_consumers.append(prepared_binding)
             async with environment_observation(
                 (
                     *(fresh.dependency_sites or ()),
@@ -1273,6 +1391,7 @@ async def apply_operation(manager, operation_id):
                         operation_id,
                         operation["capability"],
                         ignore_pid=os.getpid(),
+                        reader_timeout=5 if wait_for_readers else 0,
                     ),
                     on_acquired=claim_maintenance,
                 ):
@@ -1289,7 +1408,11 @@ async def apply_operation(manager, operation_id):
                         raise RuntimeError(
                             "DEPENDENCY_PLAN_STALE: environment changed while consumers stopped.",
                         )
-                    current = await manager._consumers(binding, verified)
+                    current = await manager._consumers(
+                        binding,
+                        verified,
+                        operation=operation,
+                    )
                     manager._check_reviewed_usage(
                         operation,
                         current,

@@ -612,6 +612,14 @@ class ProviderManagerDiscoveryMixin(
                     await asyncio.to_thread(
                         self._capability_registry.reload,
                     )
+                    # ``model_factory`` resolves ``max_image_side`` from the
+                    # module-level registry, which is a different instance
+                    # from ``self._capability_registry``. Refreshing only the
+                    # manager's copy left newly created formatters on the
+                    # previous catalog. Rebuild both from the installed file.
+                    await asyncio.to_thread(
+                        capability_baseline.reload_default_capability_registry,
+                    )
                     self._apply_default_annotations(refresh=True)
             except Exception as exc:  # pylint: disable=broad-exception-caught
                 logger.warning(

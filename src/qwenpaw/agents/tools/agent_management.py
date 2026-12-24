@@ -14,8 +14,9 @@ from agentscope.message import TextBlock
 from agentscope.tool import ToolChunk
 from agentscope.message import ToolResultState
 
+from ...app.base_path import get_runtime_base_path
 from ...config.config import load_agent_config
-from ...config.utils import read_last_api
+from ...config.utils import read_last_api_record
 from ...constant import (
     DEFAULT_SPAWN_FOREGROUND_TIMEOUT_SECONDS,
     DEFAULT_STREAM_TASK_TIMEOUT_SECONDS,
@@ -23,6 +24,8 @@ from ...constant import (
 from ...runtime.tool_registry import tool_descriptor
 from ...utils.runtime_api import (
     api_client,
+    api_url_from_deployment,
+    api_url_from_override,
     async_api_client,
     read_runtime_api,
 )
@@ -40,30 +43,37 @@ MAX_SPAWN_BATCH_CONCURRENCY = 3
 
 
 def resolve_agent_api_base_url(base_url: Optional[str] = None) -> str:
-    """Resolve the agent API base URL.
+    """Discover the deployment root or return a trimmed explicit override.
 
     Priority:
     1. Explicit ``base_url`` argument
     2. Hub-managed runtime endpoint
-    3. Last recorded API host/port from config
+    3. Last recorded API host, port and mount from config
     4. Built-in localhost fallback
     """
     if base_url:
         return base_url.rstrip("/")
 
-    last_api = read_runtime_api() or read_last_api()
-    if last_api:
-        host, port = last_api
-        return f"http://{host}:{port}"
+    runtime = read_runtime_api()
+    if runtime:
+        host, port = runtime
+        return f"http://{host}:{port}{get_runtime_base_path()}"
 
-    return DEFAULT_AGENT_API_BASE_URL
+    record = read_last_api_record()
+    if record is None:
+        return f"{DEFAULT_AGENT_API_BASE_URL}{get_runtime_base_path()}"
+    host = record.host
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    base_path = get_runtime_base_path(record.base_path)
+    return f"http://{host}:{record.port}{base_path}"
 
 
-def _normalize_api_base_url(base_url: Optional[str]) -> str:
-    base = resolve_agent_api_base_url(base_url).rstrip("/")
-    if not base.endswith("/api"):
-        base = f"{base}/api"
-    return base
+def resolve_agent_api_endpoint(base_url: Optional[str] = None) -> str:
+    """Resolve the API endpoint, not the root of the deployment."""
+    if base_url:
+        return api_url_from_override(base_url)
+    return api_url_from_deployment(resolve_agent_api_base_url())
 
 
 def _tool_text_response(text: str) -> ToolChunk:
@@ -77,8 +87,9 @@ def _tool_text_response(text: str) -> ToolChunk:
 def _cooperative_cancel_response(tool_name: str) -> ToolChunk | None:
     """Return an ERROR result for a coordinator-owned single-tool cancel.
 
-    A parent task cancellation means the whole agent turn is stopping and
-    must keep propagating ``CancelledError``.  A cooperative cancellation
+    A parent task cancellation, including a task-level timeout, means the
+    whole agent turn is stopping and must keep propagating
+    ``CancelledError``.  A cooperative cancellation
     raised by ``cancellable_wait`` has no pending task cancellation, so it is
     safe to expose it as a normal tool error and let the agent loop continue.
     """
@@ -121,6 +132,18 @@ def _json_text(data: Any) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2)
 
 
+def _format_task_metadata(metadata: Any) -> str:
+    """Render task metadata compactly for tool output."""
+    if not isinstance(metadata, dict) or not metadata:
+        return ""
+    return json.dumps(
+        metadata,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+
+
 def normalize_id(id_to_normalize: Optional[str]) -> Optional[str]:
     """Trim surrounding whitespace and quotes from an ID."""
     if id_to_normalize is None:
@@ -133,7 +156,7 @@ def create_agent_api_client(
     default_timeout: float = DEFAULT_AGENT_API_TIMEOUT,
 ) -> httpx.Client:
     """Create an HTTP client targeting the local agent API."""
-    normalized = _normalize_api_base_url(base_url)
+    normalized = resolve_agent_api_endpoint(base_url)
     return api_client(
         base_url=normalized,
         timeout=default_timeout,
@@ -319,6 +342,42 @@ def _request_headers(
     return headers
 
 
+def _task_ownership_fields() -> Dict[str, Any]:
+    """Caller identity and parent task for a nested submission.
+
+    Reads the running turn's ContextVars instead of asking the model, so a
+    tool can only attach to the task that is actually executing it. The
+    user/channel pair is the owner identity of the chat in the current
+    workspace; for a cross-agent call that owner is the calling agent.
+    """
+    from ...app.agent_context import (
+        get_current_channel,
+        get_current_root_session_id,
+        get_current_session_id,
+        get_current_task_id,
+        get_current_user_id,
+        peek_current_agent_id,
+    )
+
+    fields: Dict[str, Any] = {}
+    session_id = get_current_root_session_id() or get_current_session_id()
+    if session_id:
+        fields["caller_session_id"] = session_id
+    agent_id = peek_current_agent_id()
+    if agent_id:
+        fields["caller_agent_id"] = agent_id
+    user_id = get_current_user_id()
+    if user_id:
+        fields["caller_user_id"] = user_id
+    channel = get_current_channel()
+    if channel:
+        fields["caller_channel"] = channel
+    parent_task_id = get_current_task_id()
+    if parent_task_id:
+        fields["parent_task_id"] = parent_task_id
+    return fields
+
+
 def stream_agent_chat(
     base_url: Optional[str],
     request_payload: Dict[str, Any],
@@ -385,7 +444,7 @@ async def collect_final_agent_chat_response_async(
     Unlike the sync ``to_thread`` path, cancelling this coroutine exits
     ``AsyncClient`` context managers and aborts the in-flight request.
     """
-    normalized = _normalize_api_base_url(base_url)
+    normalized = resolve_agent_api_endpoint(base_url)
     response_data: Optional[Dict[str, Any]] = None
     async with async_api_client(
         base_url=normalized,
@@ -423,7 +482,7 @@ async def stop_agent_chat_async(
     ``initiator`` carries the caller session that gave up so the target's
     logs can attribute the stop (GH-8252).
     """
-    normalized = _normalize_api_base_url(base_url)
+    normalized = resolve_agent_api_endpoint(base_url)
     async with async_api_client(
         base_url=normalized,
         timeout=httpx.Timeout(timeout),
@@ -530,6 +589,140 @@ def get_agent_chat_task_status(
         return response.json()
 
 
+def list_agent_chat_tasks(
+    base_url: Optional[str],
+    *,
+    caller_session_id: str,
+    state: Optional[str] = None,
+    parent_task_id: Optional[str] = None,
+    root_task_id: Optional[str] = None,
+    limit: int = 50,
+    cursor: Optional[str] = None,
+    to_agent: Optional[str] = None,
+    timeout: int = 10,
+) -> Dict[str, Any]:
+    """List background inter-agent tasks owned by one caller session."""
+    params: Dict[str, Any] = {
+        "caller_session_id": caller_session_id,
+        "limit": limit,
+    }
+    for key, value in (
+        ("state", state),
+        ("parent_task_id", parent_task_id),
+        ("root_task_id", root_task_id),
+        ("cursor", cursor),
+    ):
+        if value:
+            params[key] = value
+    with create_agent_api_client(base_url) as client:
+        response = client.get(
+            "/console/chat/tasks",
+            params=params,
+            headers=_request_headers(to_agent),
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        return response.json()
+
+
+def wait_agent_chat_tasks(
+    base_url: Optional[str],
+    *,
+    caller_session_id: str,
+    task_ids: list[str],
+    mode: str = "all",
+    timeout: float = 30.0,
+    to_agent: Optional[str] = None,
+    request_timeout: float = 70.0,
+) -> Dict[str, Any]:
+    """Wait for background tasks with one server-side long poll."""
+    with create_agent_api_client(base_url) as client:
+        response = client.post(
+            "/console/chat/tasks/wait",
+            json={
+                "caller_session_id": caller_session_id,
+                "task_ids": list(task_ids),
+                "mode": mode,
+                "timeout": timeout,
+            },
+            headers=_request_headers(to_agent),
+            timeout=request_timeout,
+        )
+        response.raise_for_status()
+        return response.json()
+
+
+def cancel_agent_chat_task(
+    base_url: Optional[str],
+    *,
+    task_id: str,
+    caller_session_id: str,
+    cascade: str = "request_cancel",
+    to_agent: Optional[str] = None,
+    timeout: int = 10,
+) -> Dict[str, Any]:
+    """Cancel a background task and, by default, its descendants."""
+    with create_agent_api_client(base_url) as client:
+        response = client.post(
+            f"/console/chat/task/{task_id}/cancel",
+            params={
+                "caller_session_id": caller_session_id,
+                "cascade": cascade,
+            },
+            headers=_request_headers(to_agent),
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        return response.json()
+
+
+def get_agent_chat_task_artifact(
+    base_url: Optional[str],
+    task_id: str,
+    name: str,
+    to_agent: Optional[str] = None,
+    timeout: int = 10,
+) -> str:
+    """Download one artifact of a background task as text."""
+    with create_agent_api_client(base_url) as client:
+        response = client.get(
+            f"/console/chat/task/{task_id}/artifacts/{name}",
+            headers=_request_headers(to_agent),
+            timeout=timeout,
+        )
+        response.raise_for_status()
+        return response.text
+
+
+def _load_task_artifact_result(
+    task_id: str,
+    status: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """Fetch the spilled full result for a finished task, if any."""
+    for item in status.get("artifacts") or []:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        try:
+            payload = json.loads(
+                get_agent_chat_task_artifact(
+                    None,
+                    task_id,
+                    str(item["name"]),
+                ),
+            )
+        except (httpx.HTTPError, ValueError):
+            logger.warning(
+                "Failed to load task artifact %s for %s",
+                item.get("name"),
+                task_id,
+                exc_info=True,
+            )
+            continue
+        if isinstance(payload, dict):
+            return payload
+    return None
+
+
 def format_agent_chat_text(
     response_data: Dict[str, Any],
     session_id: Optional[str] = None,
@@ -583,7 +776,11 @@ def format_background_status_text(
 ) -> str:
     """Format background task status as plain text."""
     status = result.get("status", "unknown")
-    parts = [f"[TASK_ID: {task_id}]", f"[STATUS: {status}]", ""]
+    parts = [f"[TASK_ID: {task_id}]", f"[STATUS: {status}]"]
+    metadata_text = _format_task_metadata(result.get("metadata"))
+    if metadata_text:
+        parts.append(f"[METADATA: {metadata_text}]")
+    parts.append("")
 
     if status == "finished":
         task_result = result.get("result", {})
@@ -623,6 +820,74 @@ def format_background_status_text(
     else:
         parts.append(_json_text(result))
     return "\n".join(parts)
+
+
+def format_task_list_text(result: Dict[str, Any]) -> str:
+    """Format one page of background tasks for tool consumption."""
+    tasks = [
+        item for item in result.get("tasks") or [] if isinstance(item, dict)
+    ]
+    lines = [f"[TASK_COUNT: {len(tasks)}]"]
+    for item in tasks:
+        parts = [
+            f"[TASK_ID: {item.get('task_id')}]",
+            f"[STATE: {item.get('state')}]",
+        ]
+        if item.get("title"):
+            parts.append(f"[TITLE: {item.get('title')}]")
+        if item.get("parent_task_id"):
+            parts.append(f"[PARENT: {item.get('parent_task_id')}]")
+        if item.get("result_summary"):
+            parts.append(f"[SUMMARY: {item.get('result_summary')}]")
+        metadata_text = _format_task_metadata(item.get("metadata"))
+        if metadata_text:
+            parts.append(f"[METADATA: {metadata_text}]")
+        lines.append(" ".join(parts))
+    if not tasks:
+        lines.append("No background tasks.")
+    if result.get("next_cursor"):
+        lines.append(f"[NEXT_CURSOR: {result['next_cursor']}]")
+    return "\n".join(lines)
+
+
+def format_wait_text(result: Dict[str, Any]) -> str:
+    """Format one batch-wait response for tool consumption."""
+    lines = [
+        f"[SATISFIED: {'yes' if result.get('satisfied') else 'no'}]",
+        f"[WAIT_TIMED_OUT: {'yes' if result.get('timed_out') else 'no'}]",
+        f"[MODE: {result.get('mode', 'all')}]",
+    ]
+    for item in result.get("tasks") or []:
+        if not isinstance(item, dict):
+            continue
+        parts = [
+            f"[TASK_ID: {item.get('task_id')}]",
+            f"[STATE: {item.get('state')}]",
+        ]
+        if item.get("result_summary"):
+            parts.append(f"[SUMMARY: {item.get('result_summary')}]")
+        metadata_text = _format_task_metadata(item.get("metadata"))
+        if metadata_text:
+            parts.append(f"[METADATA: {metadata_text}]")
+        lines.append(" ".join(parts))
+    return "\n".join(lines)
+
+
+def format_cancel_text(result: Dict[str, Any]) -> str:
+    """Format one cancel response for tool consumption."""
+    lines = [
+        f"[TASK_ID: {result.get('task_id')}]",
+        f"[STATE: {result.get('state')}]",
+        f"[CANCELLED: {'yes' if result.get('cancelled') else 'no'}]",
+        f"[CASCADE: {result.get('cascade', 'request_cancel')}]",
+    ]
+    for item in result.get("descendants") or []:
+        if isinstance(item, dict):
+            lines.append(
+                f"[DESCENDANT: {item.get('task_id')}] "
+                f"[STATE: {item.get('state')}]",
+            )
+    return "\n".join(lines)
 
 
 @tool_descriptor(
@@ -769,6 +1034,8 @@ async def submit_to_agent(
     text: str,
     session_id: Optional[str] = None,
     task_timeout: float | int | str | None = None,
+    metadata: Optional[Dict[str, Any]] = None,
+    client_request_id: Optional[str] = None,
 ) -> ToolChunk:
     """Submit a background message to another configured agent.
 
@@ -792,6 +1059,12 @@ async def submit_to_agent(
             ``DEFAULT_STREAM_TASK_TIMEOUT_SECONDS`` (3600). Must be a
             positive value when provided; pass a larger explicit value for
             long-running tasks.
+        metadata (`dict`, optional):
+            JSON metadata stored on the task record (for example a batch
+            or run identifier). Maximum 16 KiB, 64 keys, depth 3.
+        client_request_id (`str`, optional):
+            Idempotency key. Repeating the same value from the same caller
+            session returns the original task instead of submitting again.
 
     Returns:
         `ToolChunk`:
@@ -819,6 +1092,10 @@ async def submit_to_agent(
             )
         except ValueError as exc:
             return _tool_text_response(f"ERROR: {exc}")
+    if metadata is not None and not isinstance(metadata, dict):
+        return _tool_text_response(
+            "ERROR: 'metadata' must be a JSON object",
+        )
 
     target_exists = await asyncio.to_thread(
         agent_exists,
@@ -847,6 +1124,12 @@ async def submit_to_agent(
         from_agent=None,
         root_session_id=final_root_session,
     )
+    request_payload.update(_task_ownership_fields())
+    if metadata is not None:
+        request_payload["metadata"] = metadata
+    normalized_request_id = normalize_id(client_request_id)
+    if normalized_request_id:
+        request_payload["client_request_id"] = normalized_request_id
 
     result = await asyncio.to_thread(
         submit_agent_chat_task,
@@ -877,7 +1160,7 @@ async def check_agent_task(
     This tool queries a previously submitted background task by its task ID.
     If the task is still in progress, it returns the current lifecycle state.
     If the task has finished, it returns either the final agent response or a
-    failure message.
+    failure message. The task's metadata is included when it is non-empty.
 
     Args:
         task_id (`str`):
@@ -885,8 +1168,9 @@ async def check_agent_task(
 
     Returns:
         `ToolChunk`:
-            A text response containing a ``[TASK_ID: ...]`` header and current
-            task status. Completed tasks also include the resolved session ID
+            A text response containing a ``[TASK_ID: ...]`` header, current
+            task status, and ``[METADATA: ...]`` when the task carries
+            metadata. Completed tasks also include the resolved session ID
             and final agent text when available.
     """
     normalized_task_id = normalize_id(task_id)
@@ -902,6 +1186,16 @@ async def check_agent_task(
         to_agent=None,
         timeout=10,
     )
+    # A large result is spilled to an artifact; fetch it so the tool still
+    # returns the final text instead of only the inline status.
+    if isinstance(result, dict) and result.get("status") == "finished":
+        spilled = await asyncio.to_thread(
+            _load_task_artifact_result,
+            normalized_task_id,
+            result,
+        )
+        if spilled is not None:
+            result = {**result, "result": spilled}
     # Background fork workers: commit on success, mark failed otherwise.
     if isinstance(result, dict) and result.get("status") == "finished":
         task_result = result.get("result")
@@ -942,6 +1236,241 @@ async def check_agent_task(
     return _tool_text_response(
         format_background_status_text(normalized_task_id, result),
     )
+
+
+@tool_descriptor(
+    async_execution=True,
+    tool_type="internal",
+    policy_name="ListAgentTasks",
+    ui_description="List background agent tasks for this conversation",
+    ui_icon="📋",
+)
+async def list_agent_tasks(
+    state: Optional[str] = None,
+    parent_task_id: Optional[str] = None,
+    limit: int = 20,
+    cursor: Optional[str] = None,
+) -> ToolChunk:
+    """List the background tasks owned by the current conversation.
+
+    Use this before submitting more work to see what is still running, or
+    after a restart to recover task IDs that were not saved. Task lines
+    include ``[METADATA: ...]`` when the task carries metadata.
+
+    Args:
+        state (`str`, optional):
+            Only return tasks in this lifecycle state: ``running``,
+            ``completed``, ``failed``, ``cancelled`` or ``timed_out``.
+        parent_task_id (`str`, optional):
+            Only return direct children of this task.
+        limit (`int`, optional):
+            Page size between 1 and 200. Defaults to 20.
+        cursor (`str`, optional):
+            ``next_cursor`` returned by the previous page.
+
+    Returns:
+        `ToolChunk`:
+            A text response with one ``[TASK_ID: ...] [STATE: ...]`` line
+            per task (including ``[METADATA: ...]`` when present), plus
+            ``[NEXT_CURSOR: ...]`` when more pages exist.
+    """
+    from ...app.agent_context import (
+        get_current_root_session_id,
+        get_current_session_id,
+    )
+
+    caller_session_id = (
+        get_current_root_session_id() or get_current_session_id() or ""
+    )
+    if not caller_session_id:
+        return _tool_text_response(
+            "ERROR: unable to resolve the caller session",
+        )
+    try:
+        parsed_limit = int(limit)
+    except (TypeError, ValueError):
+        return _tool_text_response(
+            "ERROR: 'limit' must be a number between 1 and 200",
+        )
+    if not 1 <= parsed_limit <= 200:
+        return _tool_text_response("ERROR: 'limit' must be between 1 and 200")
+
+    normalized_state = normalize_id(state) or None
+    try:
+        result = await asyncio.to_thread(
+            list_agent_chat_tasks,
+            None,
+            caller_session_id=caller_session_id,
+            state=normalized_state,
+            parent_task_id=normalize_id(parent_task_id) or None,
+            limit=parsed_limit,
+            cursor=normalize_id(cursor) or None,
+        )
+    except httpx.HTTPStatusError as exc:
+        return _tool_text_response(
+            f"ERROR: list failed with HTTP {exc.response.status_code}",
+        )
+    except httpx.HTTPError as exc:
+        return _tool_text_response(f"ERROR: list failed: {exc}")
+
+    return _tool_text_response(format_task_list_text(result))
+
+
+@tool_descriptor(
+    async_execution=True,
+    tool_type="internal",
+    policy_name="WaitAgentTasks",
+    ui_description="Wait for background agent tasks to finish",
+    ui_icon="⏱️",
+)
+async def wait_agent_tasks(
+    task_ids: str,
+    mode: str = "all",
+    timeout: float | int | str = 30,
+) -> ToolChunk:
+    """Wait until the given background tasks finish, then report them.
+
+    This is the batch counterpart to ``check_agent_task``: one server-side
+    long poll instead of repeated polling. Prefer calling it with
+    ``mode="all"`` after submitting several tasks. Task lines include
+    ``[METADATA: ...]`` when the task carries metadata.
+
+    Args:
+        task_ids (`str`):
+            JSON array of task IDs, for example ``["task-a", "task-b"]``.
+        mode (`str`, optional):
+            ``all`` waits until every task is terminal; ``any`` waits until
+            at least one is. Defaults to ``all``.
+        timeout (`float | int | str`, optional):
+            Maximum wait in seconds, between 1 and 60. Defaults to 30.
+
+    Returns:
+        `ToolChunk`:
+            A text response with ``[SATISFIED: ...]``. When satisfied,
+            each task line is terminal; otherwise the lines are the
+            current states. Task lines include ``[METADATA: ...]`` when
+            present.
+    """
+    from ...app.agent_context import (
+        get_current_root_session_id,
+        get_current_session_id,
+    )
+
+    caller_session_id = (
+        get_current_root_session_id() or get_current_session_id() or ""
+    )
+    if not caller_session_id:
+        return _tool_text_response(
+            "ERROR: unable to resolve the caller session",
+        )
+    try:
+        normalized_ids = _normalize_str_list(task_ids, "task_ids") or []
+    except ValueError as exc:
+        return _tool_text_response(f"ERROR: {exc}")
+    normalized_ids = [item for item in normalized_ids if item.strip()]
+    if not normalized_ids:
+        return _tool_text_response(
+            "ERROR: 'task_ids' must contain at least one task ID",
+        )
+    normalized_mode = normalize_id(mode) or "all"
+    if normalized_mode not in {"all", "any"}:
+        return _tool_text_response("ERROR: 'mode' must be 'all' or 'any'")
+    try:
+        parsed_timeout = _parse_positive_timeout_seconds(
+            timeout,
+            field_name="timeout",
+        )
+    except ValueError as exc:
+        return _tool_text_response(f"ERROR: {exc}")
+    if parsed_timeout > 60:
+        return _tool_text_response("ERROR: 'timeout' must be at most 60s")
+
+    try:
+        result = await asyncio.to_thread(
+            wait_agent_chat_tasks,
+            None,
+            caller_session_id=caller_session_id,
+            task_ids=normalized_ids,
+            mode=normalized_mode,
+            timeout=float(parsed_timeout),
+        )
+    except httpx.HTTPStatusError as exc:
+        return _tool_text_response(
+            f"ERROR: wait failed with HTTP {exc.response.status_code}",
+        )
+    except httpx.HTTPError as exc:
+        return _tool_text_response(f"ERROR: wait failed: {exc}")
+
+    return _tool_text_response(format_wait_text(result))
+
+
+@tool_descriptor(
+    async_execution=True,
+    tool_type="internal",
+    policy_name="CancelAgentTask",
+    ui_description="Cancel a background agent task",
+    ui_icon="🛑",
+)
+async def cancel_agent_task(
+    task_id: str,
+    cascade: str = "request_cancel",
+) -> ToolChunk:
+    """Cancel a background task and, by default, every task it spawned.
+
+    The task is marked cancelled first, so a late completion cannot
+    overwrite it. Cancelling an already terminal task is a no-op.
+
+    Args:
+        task_id (`str`):
+            The background task ID to cancel.
+        cascade (`str`, optional):
+            ``abandon`` cancels only this task and leaves its
+            descendants running; ``request_cancel`` (default) also
+            cancels every descendant; ``terminate`` also waits for the
+            cancelled runners to exit.
+
+    Returns:
+        `ToolChunk`:
+            A text response with the final state, whether this call
+            cancelled it, and the cancelled descendants.
+    """
+    from ...app.agent_context import (
+        get_current_root_session_id,
+        get_current_session_id,
+    )
+
+    normalized_task_id = normalize_id(task_id)
+    if not normalized_task_id:
+        return _tool_text_response("ERROR: 'task_id' is required to cancel")
+    caller_session_id = (
+        get_current_root_session_id() or get_current_session_id() or ""
+    )
+    if not caller_session_id:
+        return _tool_text_response(
+            "ERROR: unable to resolve the caller session",
+        )
+    normalized_cascade = normalize_id(cascade) or "request_cancel"
+    if normalized_cascade not in {"abandon", "request_cancel", "terminate"}:
+        return _tool_text_response(
+            "ERROR: 'cascade' must be abandon, request_cancel or terminate",
+        )
+
+    try:
+        result = await asyncio.to_thread(
+            cancel_agent_chat_task,
+            None,
+            task_id=normalized_task_id,
+            caller_session_id=caller_session_id,
+            cascade=normalized_cascade,
+        )
+    except httpx.HTTPStatusError as exc:
+        return _tool_text_response(
+            f"ERROR: cancel failed with HTTP {exc.response.status_code}",
+        )
+    except httpx.HTTPError as exc:
+        return _tool_text_response(f"ERROR: cancel failed: {exc}")
+
+    return _tool_text_response(format_cancel_text(result))
 
 
 def _generate_subagent_session_id() -> str:
@@ -1396,7 +1925,7 @@ async def spawn_subagent(  # pylint: disable=too-many-return-statements
         result = await asyncio.to_thread(
             submit_agent_chat_task,
             None,
-            request_payload,
+            {**request_payload, **_task_ownership_fields()},
             current_agent_id,
             int(DEFAULT_AGENT_API_TIMEOUT),
             parsed_timeout,
@@ -1545,7 +2074,7 @@ async def _spawn_batch(
             result = await asyncio.to_thread(
                 submit_agent_chat_task,
                 None,
-                payload,
+                {**payload, **_task_ownership_fields()},
                 current_agent_id,
                 int(DEFAULT_AGENT_API_TIMEOUT),
                 spec_timeout,
@@ -1576,10 +2105,7 @@ async def _call_fork_api(
     base_url: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """Call POST /api/fork/agent to prepare fork session + worktree."""
-    url = (
-        _normalize_api_base_url(base_url).removesuffix("/api")
-        + "/api/fork/agent"
-    )
+    url = f"{resolve_agent_api_endpoint(base_url)}/fork/agent"
     payload = {
         "agent_id": agent_id,
         "parent_session_id": parent_session_id,
@@ -1706,7 +2232,7 @@ async def _spawn_forked_subagent(
         result = await asyncio.to_thread(
             submit_agent_chat_task,
             None,
-            request_payload,
+            {**request_payload, **_task_ownership_fields()},
             current_agent_id,
             int(DEFAULT_AGENT_API_TIMEOUT),
             # Explicit budget as-is; omit None so /chat/task applies default.
