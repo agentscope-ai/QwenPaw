@@ -677,11 +677,15 @@ async def test_existing_node_requires_explicit_disconnect(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("refusals", [1, 3])
-async def test_platform_callback_retries_node_save_without_registering_twice(
+@pytest.mark.parametrize(
+    ("refusals", "disconnect"),
+    [(1, False), (3, False), (3, True)],
+)
+async def test_platform_callback_handles_node_save_failure(
     platform_login_app,
     monkeypatch,
     refusals,
+    disconnect,
 ):
     app, platform = platform_login_app
     connection = app.state.platform_connection
@@ -719,6 +723,16 @@ async def test_platform_callback_retries_node_save_without_registering_twice(
             revoke = await client.delete(f"{api}/nodes/{node.node_id}")
             assert revoke.status_code == 409
             platform.account_request.assert_not_awaited()
+            if disconnect:
+                result = await client.delete(api)
+                assert result.json() == {"remote_cleanup_confirmed": True}
+                platform.account_request.assert_any_await(
+                    "DELETE",
+                    f"/api/v1/qwenpaw-relay/nodes/{node.node_id}",
+                    "access",
+                )
+                assert not connection.store.path.exists()
+                return
             retry = await client.post(api + "/bind")
             assert retry.status_code == 200, retry.text
         else:

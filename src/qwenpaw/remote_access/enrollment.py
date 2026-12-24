@@ -367,6 +367,13 @@ class RelayEnrollmentService:
         if node_id == current_id:
             raise ValueError("Use Disconnect to remove this device")
 
+    async def binding_snapshot(self) -> RelayNodeState | None:
+        """Include a matching unsaved registration before local cleanup."""
+        state = await asyncio.to_thread(self.store.load)
+        if state and (node := self._pending_registration(state)):
+            return replace(state, registered_node=node)
+        return state
+
     async def revoke_binding(self, state: RelayNodeState | None) -> bool:
         """Revoke a detached binding using only its captured credentials."""
         if state is None:
