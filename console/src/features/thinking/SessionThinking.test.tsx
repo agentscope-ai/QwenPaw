@@ -119,6 +119,66 @@ it("restores the last confirmed effort if the latest queued save fails", async (
   expect(slider).toHaveAttribute("aria-valuenow", "3");
 });
 
+it("keeps only the trigger stable while resolving another chat", async () => {
+  const pending = deferred<ThinkingView>();
+  vi.mocked(sessionThinkingApi.get)
+    .mockResolvedValueOnce(effortView)
+    .mockReturnValueOnce(pending.promise);
+  const { rerender } = renderWithProviders(
+    <SessionThinking agentId="a" sessionId="one" chatId="one" />,
+  );
+  const trigger = screen.getByRole("button", { name: "thinkingControl.title" });
+  await waitFor(() => expect(trigger).toHaveTextContent("Reasoning model"));
+  rerender(<SessionThinking agentId="a" sessionId="two" chatId="two" />);
+  expect(trigger).toHaveTextContent("Reasoning model");
+  expect(trigger).toHaveAttribute("aria-busy", "true");
+  expect(trigger).toBeDisabled();
+  expect(screen.queryByRole("slider")).toBeNull();
+  await act(async () => pending.resolve({ ...effortView, model_name: "Next" }));
+  expect(trigger).toHaveTextContent("Next");
+  expect(trigger).toBeEnabled();
+});
+
+it("drops a previous label on error and ignores a superseded response", async () => {
+  const slow = deferred<ThinkingView>();
+  const failed = deferred<ThinkingView>();
+  vi.mocked(sessionThinkingApi.get)
+    .mockResolvedValueOnce(effortView)
+    .mockReturnValueOnce(slow.promise)
+    .mockReturnValueOnce(failed.promise);
+  const { rerender } = renderWithProviders(
+    <SessionThinking agentId="a" sessionId="one" />,
+  );
+  const trigger = screen.getByRole("button", { name: "thinkingControl.title" });
+  await waitFor(() => expect(trigger).toHaveTextContent("Reasoning model"));
+  rerender(<SessionThinking agentId="a" sessionId="two" />);
+  rerender(<SessionThinking agentId="a" sessionId="three" />);
+  await act(async () => slow.resolve({ ...effortView, model_name: "Late" }));
+  expect(trigger).toHaveTextContent("Reasoning model");
+  await act(async () => failed.reject(new Error("Unavailable")));
+  expect(trigger).toHaveTextContent("modelSelector.selectModel");
+  expect(trigger).toBeEnabled();
+});
+
+it("never carries a model label across agents", async () => {
+  const pending = deferred<ThinkingView>();
+  vi.mocked(sessionThinkingApi.get)
+    .mockResolvedValueOnce(effortView)
+    .mockReturnValueOnce(pending.promise);
+  const { rerender } = renderWithProviders(
+    <SessionThinking agentId="a" sessionId="one" />,
+  );
+  const trigger = screen.getByRole("button", { name: "thinkingControl.title" });
+  await waitFor(() => expect(trigger).toHaveTextContent("Reasoning model"));
+  rerender(<SessionThinking agentId="b" sessionId="one" />);
+  expect(trigger).toHaveTextContent("common.loading");
+  await act(async () =>
+    pending.resolve({ ...effortView, model: null, model_name: null }),
+  );
+  expect(trigger).toHaveTextContent("modelSelector.selectModel");
+  expect(trigger).toBeEnabled();
+});
+
 it("discards queued writes and responses when switching chats", async () => {
   vi.mocked(sessionThinkingApi.get).mockResolvedValue(effortView);
   const first = deferred<ThinkingView>();
