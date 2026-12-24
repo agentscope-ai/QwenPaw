@@ -65,6 +65,13 @@ _DEFAULT_MAX_SLOTS = 2048
 # ever reorders them, instead of silently dropping the ratio to 1x.
 _HEAD_WINDOW = 256
 
+# ``AgentResponse.object`` is an extra field, so it is serialized after
+# ``metadata``. ``Envelope.bind_turn`` fills that metadata with turn
+# identifiers, which pushes the ``"response"`` marker past
+# ``_HEAD_WINDOW``. Missing it keeps the store on the legacy path, which
+# never evicts completed messages and overflows on long runs.
+_RESPONSE_PROBE_WINDOW = 2048
+
 # Merging is the only path that parses, so it is the only one that needs
 # a bound. The largest events of a run are the multi-megabyte
 # ``response`` snapshots, and parsing one inside the tracker lock would
@@ -380,7 +387,10 @@ class ReplayStore:
         ):
             self._discard_state()
             return
-        if self._state is not None or '"response"' in sse[:256]:
+        if (
+            self._state is not None
+            or '"response"' in sse[:_RESPONSE_PROBE_WINDOW]
+        ):
             try:
                 event = json.loads(_payload(sse))
             except (ValueError, TypeError):
