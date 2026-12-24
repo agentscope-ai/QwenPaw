@@ -179,6 +179,33 @@ FROM transcript_messages m;
 )
 
 
+def is_pristine_database(connection: sqlite3.Connection) -> bool:
+    """Return whether a transcript has no durable conversation data."""
+    has_data = connection.execute(
+        "SELECT EXISTS(SELECT 1 FROM transcript_sessions) OR "
+        "EXISTS(SELECT 1 FROM event_log) OR "
+        "EXISTS(SELECT 1 FROM content_objects) OR "
+        "EXISTS(SELECT 1 FROM projection_watermarks) OR "
+        "EXISTS(SELECT 1 FROM context_nodes) OR "
+        "EXISTS(SELECT 1 FROM sqlite_sequence)",
+    ).fetchone()[0]
+    if has_data:
+        return False
+    has_scroll_schema = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND "
+        "(name = 'history_migrations' OR "
+        "name LIKE 'conversation_history%') LIMIT 1",
+    ).fetchone()
+    if has_scroll_schema is not None:
+        return False
+    return (
+        connection.execute(
+            "PRAGMA foreign_key_check",
+        ).fetchone()
+        is None
+    )
+
+
 def validate_database(connection: sqlite3.Connection) -> None:
     """Accept only the fresh event store with complete UI projections."""
     validate_event_database(connection)
