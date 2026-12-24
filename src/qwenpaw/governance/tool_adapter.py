@@ -314,11 +314,8 @@ async def _policy_tool_check_permissions(
     effective_level = _resolve_effective_approval_level(request_ctx)
 
     # ── Mail F1 exploration mode: force STRICT for every tool ──
-    # F1 is a session-level flag registered by the
-    # activate_f1_exploration_mode tool (a module-level registry is used
-    # because per-tool asyncio tasks isolate ContextVar writes). While
-    # active it overrides the session/agent approval_level (including
-    # OFF): all tool calls require user approval.
+    # Within this mail wake F1 overrides the session/agent approval
+    # level (including OFF). All tool calls require user approval.
     from ..config.context import (
         get_current_session_id,
         is_f1_active_for_session,

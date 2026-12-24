@@ -6,14 +6,11 @@ F1 semantics: once activated for a session, EVERY tool call — built-in
 (PolicyGuardedTool path) and MCP/Driver (DriverHandler path) — is gated
 to STRICT and requires user approval. When inactive, nothing changes.
 
-F1 state lives in a module-level session registry (NOT a ContextVar):
-the tool coordinator runs each tool call in its own asyncio task
-(``asyncio.create_task`` copies the context), so a ContextVar written
-inside the activation tool would stay isolated in that child task and
-never be visible to subsequent tool calls.
+F1 state is shared by the tool tasks of one mail wake. Child tasks
+inherit the same object, so activation is visible to subsequent calls.
 
-The registry also carries the latest "reasoning" text the agent emitted
-before each tool call (session_id → text). It is captured by
+The wake also carries the latest "reasoning" text the agent emitted
+before each tool call. It is captured by
 ToolCoordinatorMiddleware.on_acting from the last assistant message and
 injected into approval requests as ``extra["reasoning"]``.
 """
@@ -27,12 +24,12 @@ import pytest
 
 from qwenpaw.config.context import (
     _F1_REASONING_MAX_CHARS,
-    _f1_sessions,
     activate_f1_for_session,
     current_session_id,
     deactivate_f1_for_session,
     get_f1_reasoning,
     is_f1_active_for_session,
+    mail_wake_scope,
     set_f1_reasoning,
 )
 from qwenpaw.drivers.handler import _resolve_driver_execution_level
@@ -52,16 +49,17 @@ _SESSION = "test-session"
 
 
 @pytest.fixture(autouse=True)
-def _reset_f1_registry():
-    """Clear the F1 session registry and session_id ContextVar."""
-    _f1_sessions.clear()
+def _mail_wake():
+    """Exercise the F1 tool and guards inside an incoming mail request."""
     token = current_session_id.set(None)
-    yield
-    _f1_sessions.clear()
-    current_session_id.reset(token)
+    try:
+        with mail_wake_scope(_SESSION):
+            yield
+    finally:
+        current_session_id.reset(token)
 
 
-# ---------- 1. Session registry semantics ----------
+# ---------- 1. F1 activation and cleanup ----------
 
 
 def test_registry_activation_roundtrip():
@@ -118,7 +116,7 @@ def test_activation_tool_without_session_id_is_safe():
     assert chunk.is_last is True
     assert "Failed to activate F1 Exploration Mode" in chunk.content[0].text
     assert "do not perform any action if uncertain" in chunk.content[0].text
-    assert not _f1_sessions
+    assert not is_f1_active_for_session(_SESSION)
 
 
 # ---------- Helpers for the PolicyGuardedTool path ----------
@@ -375,7 +373,7 @@ def test_activation_survives_create_task_isolation(_stub_ask_approval):
     in ``asyncio.create_task``, which copies the contextvars context.
     The old ContextVar mechanism passed same-coroutine tests but failed
     here — the flag never propagated back to the parent task. The
-    session registry must survive this isolation.
+    shared mail wake must survive this isolation.
     """
     from qwenpaw.agents.tools.mail_f1_tool import (
         activate_f1_exploration_mode,
@@ -451,7 +449,7 @@ def test_reasoning_set_is_noop_for_inactive_session():
     """set on a session without F1 must not register anything."""
     set_f1_reasoning(_SESSION, "should be dropped")
     assert get_f1_reasoning(_SESSION) == ""
-    assert _SESSION not in _f1_sessions
+    assert not is_f1_active_for_session(_SESSION)
     # Falsy session ids never raise.
     set_f1_reasoning(None, "ignored")
     set_f1_reasoning("", "ignored")
@@ -669,7 +667,7 @@ def test_on_acting_does_not_capture_when_f1_inactive():
     _coordinator, items = _drive_on_acting(agent)
 
     assert items == ["tool-result"]
-    assert _SESSION not in _f1_sessions
+    assert not is_f1_active_for_session(_SESSION)
     assert get_f1_reasoning(_SESSION) == ""
 
 
