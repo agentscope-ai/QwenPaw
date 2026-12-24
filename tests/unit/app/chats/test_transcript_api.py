@@ -1078,6 +1078,54 @@ async def test_delete_chat_data_removes_all_persistence(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("missing_channel", [False, True])
+@pytest.mark.parametrize("missing_storage", [False, True])
+async def test_delete_console_preserves_acp(
+    tmp_path,
+    missing_channel,
+    missing_storage,
+):
+    index = tmp_path / "chats.json"
+    manager = ChatManager(repo=JsonChatRepository(index))
+    acp = dict(session_id="shared", user_id="acp_user", channel="")
+    console = dict(acp, channel="console")
+    with closing(TranscriptCatalog(tmp_path)) as store:
+        store.write_runtime_state(**acp, state={"source": "acp"})
+        store.write_runtime_state(**console, state={"source": "console"})
+        acp_path = store._store_path(store.storage_id_for(**acp))
+        owner = store.storage_id_for(**console)
+        console_path = store._store_path(owner)
+        await manager.create_chat(ChatSpec(id=owner, **console))
+
+    raw = json.loads(index.read_bytes())
+    if missing_channel:
+        raw["chats"][0].pop("channel")
+    if missing_storage:
+        raw["chats"][0].pop("storage_id")
+    index.write_text(json.dumps(raw))
+    with closing(TranscriptCatalog(tmp_path)) as store:
+        workspace = _workspace(store)
+        workspace.task_tracker = TaskTracker()
+        workspace.chat_manager = manager
+        workspace.session = DatabaseSession(
+            catalog=store,
+            legacy_save_dir=str(tmp_path / "sessions"),
+        )
+        with patch(
+            "qwenpaw.app.chats.api.CHECKPOINT_RUNTIME."
+            "delete_session_checkpoints",
+            new_callable=AsyncMock,
+        ):
+            assert await delete_chat(owner, manager, workspace) == {
+                "deleted": True,
+            }
+    with closing(TranscriptCatalog(tmp_path)) as store:
+        assert acp_path.exists() and not console_path.exists()
+        assert store.read_runtime_state(**acp).state == {"source": "acp"}
+        assert store.read_runtime_state(**console) is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["checkpoint", "staged"])
 async def test_delete_retry_finishes_original_storage(
     tmp_path,

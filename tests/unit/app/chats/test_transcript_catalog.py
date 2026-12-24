@@ -814,6 +814,30 @@ def test_query_catalog_does_not_recover_active_staged_delete(
         owner.close()
 
 
+@pytest.mark.parametrize("wrong_db", [False, True])
+def test_refuse_unverified_legacy_channel(tmp_path, wrong_db):
+    row = dict(session_id="shared", user_id="acp_user")
+    with closing(TranscriptCatalog(tmp_path)) as store:
+        store.write_runtime_state(**row, channel="", state={"acp": True})
+        store.write_runtime_state(**row, channel="console", state={"ui": True})
+        acp = store.storage_id_for(**row, channel="")
+        console = store.storage_id_for(**row, channel="console")
+        path = store._store_path(acp)
+        source = store._store_path(console)
+    if wrong_db:
+        path.write_bytes(source.read_bytes())
+    before = path.read_bytes()
+    row["id"] = acp if wrong_db else "unknown"
+    index = tmp_path / "chats.json"
+    original = json.dumps({"chats": [row]})
+    index.write_text(original)
+    error = "database identity mismatch" if wrong_db else "ambiguous"
+    with pytest.raises(ValueError, match=error):
+        TranscriptCatalog(tmp_path)
+    assert index.read_text() == original
+    assert path.read_bytes() == before
+
+
 def test_stale_catalog_preserves_staged_legacy_chat(tmp_path):
     identity = dict(session_id="a", user_id="user-1", channel="console")
     catalog = tmp_path / "transcript_catalog.db"

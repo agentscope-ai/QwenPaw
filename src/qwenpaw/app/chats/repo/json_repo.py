@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .base import BaseChatRepository
 from ..models import ChatsFile, session_storage_identity
+from ..transcript_schema import is_pristine_database, validate_database
 from ...channels.schema import DEFAULT_CHANNEL
 from ....utils.io_utils import (
     get_sync_path_lock,
@@ -150,26 +151,26 @@ class JsonChatRepository(BaseChatRepository):
             )
             explicit = chat.get("storage_id")
             owner = explicit or chat.get("id")
-            current = explicit
-            if "channel" not in chat:
-                # Channel-less ACP sessions have their own partition.
+            inferred = "channel" not in chat
+            if inferred:
                 default = (*identity[:2], DEFAULT_CHANNEL)
-                if identity in bindings and not (
-                    explicit and explicit == bindings.get(default)
-                ):
-                    chat["channel"] = ""
-                    changed = True
-                else:
+                acp = bindings.get(identity)
+                console = bindings.get(default)
+                if acp and console and owner not in (acp, console):
+                    raise ValueError("ambiguous chat storage identity")
+                if not acp or (owner != acp and (console or explicit)):
                     identity = default
-                # ChatSpec fills a missing storage_id from the chat ID.
-                current = owner
             storage_id = bindings.get(identity)
-            if not storage_id or current == storage_id:
+            if not storage_id or (not inferred and explicit == storage_id):
                 continue
+            if inferred:
+                chat["channel"] = identity[2]
+                changed = True
             if staged is None:
                 staged = staged_storage_ids(directory)
-            if (owner != storage_id and owner in staged) or (
-                explicit and (directory / (explicit + ".db")).exists()
+            if owner != storage_id and (
+                owner in staged
+                or (explicit and (directory / (explicit + ".db")).exists())
             ):
                 raise ValueError(
                     "conflicting chat databases; recovery refused",
@@ -178,6 +179,8 @@ class JsonChatRepository(BaseChatRepository):
             try:
                 path.stat()
             except FileNotFoundError:
+                if inferred and owner == storage_id:
+                    continue
                 # Only fill absent bindings for genuinely missing files.
                 # A staged deletion still owns its original database.
                 if not explicit and storage_id not in staged:
@@ -194,6 +197,10 @@ class JsonChatRepository(BaseChatRepository):
                     "SELECT session_id, user_id, channel, storage_id "
                     "FROM transcript_sessions",
                 ).fetchall()
+                if not rows and inferred and owner == storage_id:
+                    validate_database(connection)
+                    if is_pristine_database(connection):
+                        continue
                 if (
                     len(rows) != 1
                     or session_storage_identity(*rows[0][:3]) != identity
