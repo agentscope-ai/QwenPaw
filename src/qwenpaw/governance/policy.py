@@ -285,13 +285,14 @@ _LINE_DANGER_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 _FALLBACK_LINE_DANGER_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
-            r"\brm\b(?=[^;|&\\r\\n]*[ \t]+-[a-zA-Z]*[rR])"
-            r"[^;|&\\r\\n]*[ \t]+/+(?:[ \t]|$|\*|\.\.?)",
+            r"\brm\b(?=[^;&|\r\n]*[ \t]+"
+            r"(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b)"
+            r"[^;&|\r\n]*[ \t]+/+(?:\*|\.\.?(?:[ \t]|$)|[ \t]|$)",
         ),
         f"Recursive deletion targeting root filesystem",
     ),
     (
-        re.compile(r"\bdd\b[^;|&\\r\\n]*\bof\s*=\s*/dev/"),
+        re.compile(r"\bdd\b[^;&|\r\n]*\bof\s*=\s*/dev/"),
         f"Direct disk device write",
     ),
     (

@@ -10,6 +10,7 @@ import shutil
 
 import pytest
 
+from qwenpaw.governance import policy as policy_mod
 from qwenpaw.governance.policy import (
     DEFAULT_BUILTIN_RULES,
     DEFAULT_USER_RULES,
@@ -21,6 +22,7 @@ from qwenpaw.governance.policy import (
     load_governance_policy,
     save_governance_policy,
 )
+from qwenpaw.governance.shell_parser import ParsedShellCommand
 from qwenpaw.governance.resource_governor import ResourceGovernor
 from qwenpaw.governance.tool_registry import DEFAULT_REGISTRY
 from qwenpaw.governance.audit import AuditLog
@@ -2249,6 +2251,66 @@ def test_ast_danger_detection_denies_real_threats(command: str):
     policy = _create_default_policy()
     decision = policy.evaluate(_tc(f"Bash", command))
     assert decision.action is GovernanceAction.DENY
+
+
+@pytest.mark.parametrize(
+    f"command",
+    [
+        f"rm -rf /",
+        f"rm -r -f /*",
+        f"rm -rf //",
+        f"rm -rf //*",
+        f"rm / -rf",
+        f"rm --recursive /",
+        f"sudo rm -rf /",
+        f"echo ok && rm -rf /",
+        f"dd if=/dev/zero of=/dev/sda",
+        f"mkfs.ext4 /dev/sda1",
+    ],
+)
+def test_ast_fallback_regex_denies_real_threats(monkeypatch, command: str):
+    monkeypatch.setattr(
+        policy_mod,
+        f"parse_shell_commands",
+        lambda cmd: ParsedShellCommand(
+            normalized=cmd,
+            commands=(),
+            is_compound=True,
+            has_redirection=False,
+            has_error=True,
+        ),
+    )
+    policy = _create_default_policy()
+    decision = policy.evaluate(_tc(f"Bash", command))
+    assert decision.action is GovernanceAction.DENY
+
+
+@pytest.mark.parametrize(
+    f"command",
+    [
+        f"rm -rf /tmp/win311\ndf -h /\n",
+        f"rm -rf /tmp/out && node -e '// verify no mapping'",
+        f"rm -rf /.cache",
+    ],
+)
+def test_ast_fallback_regex_does_not_span_lines_or_false_positive(
+    monkeypatch,
+    command: str,
+):
+    monkeypatch.setattr(
+        policy_mod,
+        f"parse_shell_commands",
+        lambda cmd: ParsedShellCommand(
+            normalized=cmd,
+            commands=(),
+            is_compound=True,
+            has_redirection=False,
+            has_error=True,
+        ),
+    )
+    policy = _create_default_policy()
+    decision = policy.evaluate(_tc(f"Bash", command))
+    assert decision.action is not GovernanceAction.DENY
 
 
 @pytest.mark.parametrize(

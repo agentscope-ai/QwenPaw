@@ -68,6 +68,15 @@ async def test_generalize_never_calls_model_factory(monkeypatch):
         (f"pytest tests/test_a.py", f"Bash(pytest *)"),
         (f"ls -la /tmp", f"Bash(ls *)"),
         (f"ls", f"Bash(ls)"),
+        # Command wrappers must stay exact (never `timeout *` or `command *`).
+        (
+            f"timeout 30 git diff src/a.py",
+            f"Bash(timeout 30 git diff src/a.py)",
+        ),
+        (f"command git status", f"Bash(command git status)"),
+        (f"time git diff x", f"Bash(time git diff x)"),
+        (f"nohup pytest tests/a.py", f"Bash(nohup pytest tests/a.py)"),
+        (f"nice -n 5 ls -la", f"Bash(nice -n 5 ls -la)"),
         # Destructive, privilege, interpreter, network, or compound stay exact.
         (f"rm -rf /tmp/foo", f"Bash(rm -rf /tmp/foo)"),
         (f"su - root", f"Bash(su - root)"),

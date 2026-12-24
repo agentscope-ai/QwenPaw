@@ -513,3 +513,123 @@ async def test_ephemeral_provider_probe_never_persists_and_reinstalls(
     await agent._install_runtime_provider()
     assert manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID) is not None
     agent._remove_runtime_provider()
+
+
+async def test_ephemeral_probe_after_unregister_does_not_resurrect_provider(
+    isolated_secret_dir,
+    monkeypatch,
+):
+    """A probe finishing after unregister must not re-add stale credentials."""
+    del isolated_secret_dir
+    agent = QwenPawACPAgent(
+        agent_id=f"default",
+        runtime_provider=_config(),
+    )
+    await agent._install_runtime_provider()
+    manager = ProviderManager.get_instance()
+
+    probe_started = asyncio.Event()
+    release_probe = asyncio.Event()
+
+    async def slow_probe(candidate, model_id, image_only=False):
+        del candidate, model_id, image_only
+        probe_started.set()
+        await release_probe.wait()
+        return ProbeResult(
+            supports_image=False,
+            supports_video=None,
+            image_message=f"no image",
+            video_message=f"skipped",
+        )
+
+    monkeypatch.setattr(
+        manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID).__class__,
+        f"probe_model_multimodal",
+        slow_probe,
+    )
+
+    probe_task = asyncio.create_task(
+        manager.probe_model_multimodal(
+            RUNTIME_OPENAI_PROVIDER_ID,
+            f"policy",
+            image_only=True,
+        ),
+    )
+    await asyncio.wait_for(probe_started.wait(), timeout=2.0)
+
+    agent._remove_runtime_provider()
+    assert manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID) is None
+
+    release_probe.set()
+    await asyncio.wait_for(probe_task, timeout=2.0)
+
+    # Stale probe must not resurrect the unregistered provider.
+    assert manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID) is None
+
+
+async def test_ephemeral_probe_from_old_session_does_not_overwrite_reinstall(
+    isolated_secret_dir,
+    monkeypatch,
+):
+    """A stale probe must not overwrite a newly installed runtime provider."""
+    del isolated_secret_dir
+    first_agent = QwenPawACPAgent(
+        agent_id=f"default",
+        runtime_provider=_config(),
+    )
+    await first_agent._install_runtime_provider()
+    manager = ProviderManager.get_instance()
+
+    probe_started = asyncio.Event()
+    release_probe = asyncio.Event()
+
+    async def slow_probe(candidate, model_id, image_only=False):
+        del candidate, model_id, image_only
+        probe_started.set()
+        await release_probe.wait()
+        return ProbeResult(
+            supports_image=False,
+            supports_video=None,
+            image_message=f"no image",
+            video_message=f"skipped",
+        )
+
+    monkeypatch.setattr(
+        manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID).__class__,
+        f"probe_model_multimodal",
+        slow_probe,
+    )
+
+    probe_task = asyncio.create_task(
+        manager.probe_model_multimodal(
+            RUNTIME_OPENAI_PROVIDER_ID,
+            f"policy",
+            image_only=True,
+        ),
+    )
+    await asyncio.wait_for(probe_started.wait(), timeout=2.0)
+
+    first_agent._remove_runtime_provider()
+    second_cfg = OpenAIRuntimeProviderConfig(
+        base_url=f"https://replacement.example.test/v1",
+        api_key=f"replacement-secret",
+        model=f"policy",
+    )
+    second_agent = QwenPawACPAgent(
+        agent_id=f"default",
+        runtime_provider=second_cfg,
+    )
+    await second_agent._install_runtime_provider()
+    replacement_session = manager.get_provider(
+        RUNTIME_OPENAI_PROVIDER_ID,
+    )._request_session
+
+    release_probe.set()
+    await asyncio.wait_for(probe_task, timeout=2.0)
+
+    live = manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID)
+    assert live is not None
+    assert live._request_session == replacement_session
+    assert live.api_key == f"replacement-secret"
+    assert live.models[0].supports_image is None
+    second_agent._remove_runtime_provider()

@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
+
+import pytest
 
 from qwenpaw.utils import shell_normalization
 
@@ -50,6 +53,10 @@ def test_shell_execution_path_preserves_verbatim_when_present(
     assert result == inherited
 
 
+@pytest.mark.skipif(
+    sys.platform != f"win32",
+    reason=f"Windows PATH case and separator semantics require ntpath",
+)
 def test_shell_execution_path_matches_windows_case_and_separators(
     monkeypatch,
 ):

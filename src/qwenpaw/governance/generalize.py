@@ -60,6 +60,12 @@ _NO_GENERALIZE_COMMANDS = frozenset(
         f"eval",
         f"exec",
         f"cd",
+        # Command wrappers whose real executable must not be collapsed.
+        f"command",
+        f"nice",
+        f"nohup",
+        f"time",
+        f"timeout",
         # Shells, general interpreters, arbitrary exec, and network tools.
         f"bash",
         f"sh",
@@ -196,6 +202,27 @@ def _has_glob_meta(token: str) -> bool:
     return any(ch in _GLOB_META_CHARS for ch in token)
 
 
+def _shell_prefix_length(raw_executable: str, argv: tuple[str, ...]) -> int:
+    """Return the token prefix length to preserve, or 0 to stay exact."""
+    if len(argv) < 2:
+        return 0
+    if raw_executable not in _SUBCOMMAND_TOOLS:
+        return 1
+    subcommand = argv[1]
+    if subcommand.startswith(f"-") or _has_glob_meta(subcommand):
+        return 0
+    prefix_len = 2
+    nested = _NESTED_SUBCOMMANDS.get(raw_executable, frozenset())
+    if subcommand in nested:
+        if len(argv) < 3:
+            return 0
+        third = argv[2]
+        if third.startswith(f"-") or _has_glob_meta(third):
+            return 0
+        prefix_len = 3
+    return prefix_len if len(argv) > prefix_len else 0
+
+
 def _derive_shell_pattern(target: str) -> str:
     """Derive a conservative argv-prefix pattern for a shell command."""
     parsed = parse_shell_commands(target)
@@ -209,41 +236,23 @@ def _derive_shell_pattern(target: str) -> str:
 
     cmd = parsed.commands[0]
     if (
-        cmd.raw_executable in _NO_GENERALIZE_COMMANDS
+        cmd.raw_argv != cmd.unwrapped_argv
+        or cmd.raw_executable in _NO_GENERALIZE_COMMANDS
         or cmd.executable in _NO_GENERALIZE_COMMANDS
         or cmd.executable.startswith(f"mkfs.")
     ):
         return f""
 
-    argv = cmd.raw_argv
-    if len(argv) < 2:
+    prefix_len = _shell_prefix_length(cmd.raw_executable, cmd.raw_argv)
+    if prefix_len == 0:
         return f""
 
-    prefix_len = 1
-    if cmd.raw_executable in _SUBCOMMAND_TOOLS:
-        subcommand = argv[1]
-        if subcommand.startswith(f"-") or _has_glob_meta(subcommand):
-            return f""
-        prefix_len = 2
-        nested = _NESTED_SUBCOMMANDS.get(cmd.raw_executable, frozenset())
-        if subcommand in nested:
-            if len(argv) < 3:
-                return f""
-            third = argv[2]
-            if third.startswith(f"-") or _has_glob_meta(third):
-                return f""
-            prefix_len = 3
-        if len(argv) <= prefix_len:
-            return f""
-
-    prefix_tokens = argv[:prefix_len]
+    prefix_tokens = cmd.raw_argv[:prefix_len]
     if any(_has_glob_meta(tok) for tok in prefix_tokens):
         return f""
 
     prefix = f" ".join(prefix_tokens)
-    if not target.startswith(f"{prefix} "):
-        return f""
-    return f"{prefix} *"
+    return f"{prefix} *" if target.startswith(f"{prefix} ") else f""
 
 
 def _derive_file_pattern(target: str) -> str:

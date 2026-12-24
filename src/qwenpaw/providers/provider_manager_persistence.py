@@ -205,8 +205,12 @@ class ProviderManagerPersistenceMixin(
                 snapshot.ephemeral = True
 
                 async def commit_ephemeral() -> None:
-                    await self._commit_provider_snapshot(provider_id, snapshot)
-                    self._bump_provider_revision(provider_id)
+                    installed = await self._commit_ephemeral_provider_snapshot(
+                        provider_id,
+                        snapshot,
+                    )
+                    if installed:
+                        self._bump_provider_revision(provider_id)
 
                 await run_async_to_completion(commit_ephemeral())
                 return result
@@ -470,7 +474,10 @@ class ProviderManagerPersistenceMixin(
             )
         if is_ephemeral or self._is_ephemeral_provider(provider_id, snapshot):
             snapshot.ephemeral = True
-            await self._commit_provider_snapshot(provider_id, snapshot)
+            await self._commit_ephemeral_provider_snapshot(
+                provider_id,
+                snapshot,
+            )
             return
         provider_path = await self._provider_config_path_async(provider_id)
         await run_sync_io(
@@ -480,6 +487,47 @@ class ProviderManagerPersistenceMixin(
             provider_path,
         )
         await self._commit_provider_snapshot(provider_id, snapshot)
+
+    def _install_ephemeral_provider_snapshot(
+        self,
+        provider_id: str,
+        snapshot: Provider,
+    ) -> tuple[Provider | None, bool]:
+        """Install an ephemeral snapshot only if its session is still active."""
+        ephemeral_ids = getattr(self, f"_ephemeral_provider_ids", set())
+        if provider_id not in ephemeral_ids:
+            return None, False
+        current = self.custom_providers.get(provider_id)
+        if current is None:
+            return None, False
+        if getattr(current, f"_request_session", None) != getattr(
+            snapshot,
+            f"_request_session",
+            None,
+        ):
+            return None, False
+        return self._install_provider_snapshot(provider_id, snapshot), True
+
+    async def _commit_ephemeral_provider_snapshot(
+        self,
+        provider_id: str,
+        snapshot: Provider,
+    ) -> bool:
+        """Commit an ephemeral snapshot only while its owner session exists."""
+        current, installed = await run_sync_io(
+            self._install_ephemeral_provider_snapshot,
+            provider_id,
+            snapshot,
+        )
+        if not installed:
+            return False
+        await self.clear_invalid_default_models(provider_id, snapshot)
+        if current is not None:
+            try:
+                await current.close()
+            except Exception:
+                logger.warning(f"Could not close retired provider resources")
+        return True
 
     async def _commit_provider_snapshot(
         self,
