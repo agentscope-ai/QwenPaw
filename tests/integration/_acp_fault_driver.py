@@ -103,6 +103,11 @@ server.QwenPawACPAgent._shutdown_workspace = _shutdown_workspace
 
 if __name__ == "__main__":
     try:
-        asyncio.run(server.run_qwenpaw_agent())
+        # Keep fault injection isolated from user config. This also avoids
+        # importing that config in the ACP worker thread during session
+        # creation, which can trigger the Windows native-import stall.
+        asyncio.run(
+            server.run_qwenpaw_agent(agent_id="default"),
+        )
     finally:
         server.silence_stdout()

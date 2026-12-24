@@ -1,4 +1,9 @@
 import type { IAgentScopeRuntimeWebUIMessage } from "@agentscope-ai/chat";
+import {
+  getHistoryContentFragment,
+  needsEarlierContent,
+  isPreview,
+} from "./sessionApi/historyFragments";
 import type { MessageScrollAnchor } from "./messageScroll";
 
 export const HISTORY_MESSAGE_WINDOW_CARD = "QwenPawHistoryMessageWindow";
@@ -12,6 +17,42 @@ export interface HistoryUserMessage {
 }
 
 export type HistoryNavigationMode = "replace" | "append-newer";
+
+// A forward page may leave the next turn's assistant tail beside the
+// previous question. Only the oldest turn owns the backward boundary.
+export function olderBoundary(rows: IAgentScopeRuntimeWebUIMessage[][]) {
+  const first = rows[0];
+  const user = first?.find((item) => item.role === "user");
+  if (!user) return;
+  const input = user.cards?.[0]?.data?.input?.[0];
+  if (needsEarlierContent(input)) return;
+  const turn = input?.metadata?.qwenpaw_transcript_position?.turn_id;
+  for (const item of first) {
+    if (item.role !== "assistant") continue;
+    const data = item.cards?.[0]?.data;
+    const replyTurn = data?.metadata?.turn_id;
+    if (turn && replyTurn && turn !== replyTurn) continue;
+    if (data?.output?.some(needsEarlierContent)) return;
+  }
+  return user;
+}
+
+export function hasPendingToolFragment(
+  rows: IAgentScopeRuntimeWebUIMessage[][],
+) {
+  return rows.some((row) =>
+    row.some((item) =>
+      [
+        ...(item.cards?.[0]?.data?.input ?? []),
+        ...(item.cards?.[0]?.data?.output ?? []),
+      ].some(
+        (part) =>
+          isPreview(part) ||
+          Boolean(getHistoryContentFragment(part)?.serialized_start),
+      ),
+    ),
+  );
+}
 
 export function splitHistoryMessagesIntoTurnRows(
   messages: IAgentScopeRuntimeWebUIMessage[],
@@ -55,6 +96,7 @@ export function boundHistoryRows(
 
 export interface HistoryWindowSnapshot {
   sessionId: string;
+  liveVisit?: object;
   turnRows: IAgentScopeRuntimeWebUIMessage[][];
   activeMessageId?: string;
   initialScrollAnchor?: MessageScrollAnchor;
@@ -62,6 +104,10 @@ export interface HistoryWindowSnapshot {
   canLoadOlder: boolean;
   canLoadNewer?: boolean;
   newerLoadFailed?: boolean;
+  livePending?: boolean;
+  pendingForwardFill?: boolean;
+  olderContinuation?: { id: string; before: string };
+  focusOnMount?: boolean;
   userMessages: HistoryUserMessage[];
   onLoadOlder: (target: HTMLElement) => void;
   onFillOlder: (target: HTMLElement) => void;
@@ -107,15 +153,29 @@ export const historyMessageWindow = {
     sessionId: string,
     turnRows: IAgentScopeRuntimeWebUIMessage[][],
     canLoadOlder: boolean,
+    pendingForwardFill = false,
+    olderContinuation?: HistoryWindowSnapshot["olderContinuation"],
   ) {
     if (snapshot?.sessionId === sessionId) {
-      publish({ ...snapshot, turnRows, canLoadOlder });
+      publish({
+        ...snapshot,
+        turnRows,
+        canLoadOlder,
+        pendingForwardFill,
+        olderContinuation,
+      });
     }
   },
   setLoading(sessionId: string, loading: boolean) {
     if (snapshot?.sessionId === sessionId && snapshot.loading !== loading) {
       publish({ ...snapshot, loading });
     }
+  },
+  consumeFocusOnMount(sessionId: string) {
+    if (snapshot?.sessionId !== sessionId || !snapshot.focusOnMount)
+      return false;
+    publish({ ...snapshot, focusOnMount: false });
+    return true;
   },
   setActiveMessage(sessionId: string, activeMessageId: string | undefined) {
     if (
@@ -125,7 +185,10 @@ export const historyMessageWindow = {
       publish({ ...snapshot, activeMessageId });
     }
   },
-  setReturnToLatest(sessionId: string, onReturnToLatest: () => void) {
+  setReturnToLatest(
+    sessionId: string,
+    onReturnToLatest: HistoryWindowSnapshot["onReturnToLatest"],
+  ) {
     if (snapshot?.sessionId === sessionId)
       publish({ ...snapshot, onReturnToLatest });
   },

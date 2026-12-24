@@ -1,3 +1,4 @@
+import { encodedPreviewPath } from "../../utils/filePreview";
 import type { FileTarget } from "./types";
 
 const EXTERNAL_SCHEMES = new Set(["http:", "https:", "mailto:"]);
@@ -88,12 +89,7 @@ export function rootForFileReference(
 }
 
 export function filePathFromPreviewUrl(rawUrl: string): string | null {
-  const marker = "/files/preview/";
-  const markerIndex = rawUrl.indexOf(marker);
-  if (markerIndex < 0) return null;
-  const encodedPath = rawUrl
-    .slice(markerIndex + marker.length)
-    .split(/[?#]/, 1)[0];
+  const encodedPath = encodedPreviewPath(rawUrl);
   if (!encodedPath) return null;
   try {
     const decoded = decodeURIComponent(encodedPath).replace(/\\/g, "/");

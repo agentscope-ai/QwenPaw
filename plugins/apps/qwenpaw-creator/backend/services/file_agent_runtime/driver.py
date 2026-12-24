@@ -356,6 +356,8 @@ RECALL_MEDIA_TOOL_NAME = "recall_media"
 RECALL_HISTORY_TOOL_NAME = "recall_history"
 BROWSER_USE_TOOL_NAME = "browser_use"
 COMPUTER_USE_TOOL_NAME = "computer_use"
+REPLICA_ORCHESTRATE_TOOL_NAME = "replica_orchestrate"
+PERSONS_ANALYZE_TOOL_NAME = "analyze_persons"
 GROUNDING_VISUAL_MAX_BYTES = 16 * 1024 * 1024
 # Restoring a block larger than this would only trade one budget failure for
 # another, and the pointer already records what the bytes were.
@@ -1198,6 +1200,81 @@ def _computer_use_tool_manifest() -> dict[str, Any]:
     }
 
 
+def _replica_orchestrate_tool_manifest() -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": REPLICA_ORCHESTRATE_TOOL_NAME,
+            "description": (
+                "复刻编排的唯一 Agent 入口，四种 action："
+                "status=查询复刻运行状态/段落进度/最近指令与错误（只读，无费用）；"
+                "start=按 prompt 从源片开始全量复刻；"
+                "resume=只补生成时间线缺失的段（停止/失败后恢复）；"
+                "stop=立即停止当前复刻。start 与 resume 会切段、OSS 上传、"
+                "LLM 组装编辑指令、并行生成、remux 原声、逐段上时间线；"
+                "调用成功后本 run 不得再提交 video_edit/r2v 生成指令，"
+                "进度由复刻管线以消息汇报。复刻进行中重复 start 会被拒绝，"
+                "应先 stop 或用 resume。用户只是询问状态时调 status，"
+                "不要重启生成。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "projectId": {"type": "string", "minLength": 1},
+                    "action": {
+                        "type": "string",
+                        "enum": ["start", "resume", "stop", "status"],
+                        "description": "缺省 start。",
+                    },
+                    "prompt": {
+                        "type": "string",
+                        "description": ("本次复刻目标描述；缺省取项目 description。"),
+                    },
+                    "source": {
+                        "type": "string",
+                        "description": (
+                            "start 可选：指定源视频。传版本 id 或 "
+                            "latest_replica（= 最新一个复刻产物）或 "
+                            "latest_upload（= 最早上传的视频）。缺省=最早上传；"
+                            "注意只在 prompt 里写“以成品为源”不会生效，"
+                            "必须用本参数。"
+                        ),
+                    },
+                    "resume": {
+                        "type": "boolean",
+                        "description": ("兼容字段：true 等价 action=resume。"),
+                    },
+                },
+                "required": ["projectId"],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def _persons_analyze_tool_manifest() -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": PERSONS_ANALYZE_TOOL_NAME,
+            "description": (
+                "从源片前 30 秒抽帧，检测并聚类源片人物，产出（或刷新）"
+                "人物卡供定向替换审阅：不改视频、不产生生成费用，单次约几十秒。"
+                "仅在用户要做定向替换（只换其中几个人）时调用；全员替换或"
+                "纯风格化编辑无需调用。产出后用户在审阅托盘勾选对象与主体图。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "projectId": {"type": "string", "minLength": 1},
+                },
+                "required": ["projectId"],
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
 def _creator_agent_tool_manifest(
     external_skills: list[LoadedSkill] | None = None,
 ) -> list[dict[str, Any]]:
@@ -1209,6 +1286,11 @@ def _creator_agent_tool_manifest(
     if get_web_grounding_enabled():
         manifest.append(_ground_prompt_context_tool_manifest())
     manifest.append(_object_grounding_tool_manifest())
+    # Video editing is a first-class branch: the Agent decides single-shot
+    # video_edit vs. segmented replica orchestration from the source length
+    # and the user's intent, never from a separate entry point.
+    manifest.append(_replica_orchestrate_tool_manifest())
+    manifest.append(_persons_analyze_tool_manifest())
     # Every turn that demotes media leaves pointers behind; the model needs the
     # way back on any turn, so this one is never behind a feature switch.
     manifest.append(_recall_media_tool_manifest())
@@ -2820,6 +2902,11 @@ class FileCreatorAgentRuntime:
             limit=None,
         )
         user_messages = [item for item in pending if item.role == "user"]
+        # Replica projects are no longer muted here: every message reaches the
+        # Agent so it can answer status questions and decide start/stop/resume
+        # through replica_orchestrate. Paid-generation exclusivity is enforced
+        # at the tool layer (workgraph execution + r2v/s2v guards) instead of
+        # by swallowing the whole conversation.
 
         # The durable Session, not this process-local coordinator, owns the
         # cross-process run lease. A second QwenPaw process may observe the
@@ -3243,16 +3330,23 @@ class FileCreatorAgentRuntime:
             )
             injected_settled = True
             needs_review = bool(result.review_ids)
-            await asyncio.to_thread(
-                self.sessions.set_goal_status,
+            if needs_review:
+                await asyncio.to_thread(
+                    self.sessions.set_goal_status,
+                    project_id,
+                    goal.goal_id,
+                    CreatorGoalStatus.WAITING_REVIEW,
+                )
+            elif not await asyncio.to_thread(
+                self._has_unfinished_automatic_production,
                 project_id,
-                goal.goal_id,
-                (
-                    CreatorGoalStatus.WAITING_REVIEW
-                    if needs_review
-                    else CreatorGoalStatus.COMPLETED
-                ),
-            )
+            ):
+                await asyncio.to_thread(
+                    self.sessions.set_goal_status,
+                    project_id,
+                    goal.goal_id,
+                    CreatorGoalStatus.COMPLETED,
+                )
             try:
                 await asyncio.to_thread(
                     self.sessions.clear_active_run,
@@ -4158,6 +4252,17 @@ class FileCreatorAgentRuntime:
                             request=request,
                             arguments=call.arguments,
                         )
+                    elif call.name == REPLICA_ORCHESTRATE_TOOL_NAME:
+                        result = await self._run_replica_orchestrate(
+                            request=request,
+                            run_id=run_id,
+                            arguments=call.arguments,
+                        )
+                    elif call.name == PERSONS_ANALYZE_TOOL_NAME:
+                        result = await self._run_persons_analyze(
+                            request=request,
+                            arguments=call.arguments,
+                        )
                     elif call.name == RECALL_MEDIA_TOOL_NAME:
                         result = await self._run_recall_media(
                             arguments=call.arguments,
@@ -4419,6 +4524,14 @@ class FileCreatorAgentRuntime:
         the durable approval wait concurrently; no provider call precedes
         its own approved, freshly revalidated request.
         """
+        from services.media_files.video_replica import replica_pipeline_active
+
+        if await asyncio.to_thread(replica_pipeline_active, project_id):
+            raise FileAgentRuntimeError(
+                "复刻生成进行中，生产通道由其独占；视频生成请求已被拒绝。"
+                "如需变更请先调用 replica_orchestrate(action=stop) 停止复刻，"
+                "或等待复刻完成后再提交。",
+            )
         targets, kinds = parse_request_targets(arguments, project_id)
         fence = _EpochFence(self, project_id, run_id, epoch)
         fence.assert_alive()
@@ -5113,6 +5226,96 @@ class FileCreatorAgentRuntime:
             )
             atomic_replace_bytes(path, content)
             return media_url_for(path)
+
+    async def _run_replica_orchestrate(
+        self,
+        *,
+        request: CreatorMessageRecord,
+        run_id: str,
+        arguments: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Agent-initiated replica orchestration (never interrupts itself)."""
+        from services.media_files.video_replica import (
+            cancel_replica,
+            replica_start_blocked,
+            replica_status,
+            start_adhoc_replica,
+        )
+
+        action = str(arguments.get("action") or "").strip().casefold()
+        if not action:
+            action = (
+                "resume" if bool(arguments.get("resume", False)) else "start"
+            )
+        if action not in {"start", "resume", "stop", "status"}:
+            raise FileAgentRuntimeError(
+                "replica_orchestrate action must be start/resume/stop/status",
+            )
+        if action == "status":
+            return await asyncio.to_thread(
+                replica_status,
+                self.services,
+                request.project_id,
+            )
+        if action == "stop":
+            return {"stopped": bool(cancel_replica(request.project_id))}
+
+        prompt = arguments.get("prompt", "")
+        if prompt is not None and not isinstance(prompt, str):
+            raise FileAgentRuntimeError(
+                "replica_orchestrate prompt must be a string",
+            )
+        source = arguments.get("source", "")
+        if source is not None and not isinstance(source, str):
+            raise FileAgentRuntimeError(
+                "replica_orchestrate source must be a string",
+            )
+        if action == "start" and await asyncio.to_thread(
+            replica_start_blocked,
+            self.services,
+            request.project_id,
+        ):
+            raise FileAgentRuntimeError(
+                "复刻正在生成中，不能重复 start；"
+                "请先 action=stop 停止，或用 action=resume 只补缺失段。",
+            )
+        try:
+            return await start_adhoc_replica(
+                self.services,
+                request.project_id,
+                str(prompt or ""),
+                action == "resume",
+                # The running turn finishes normally; generation exclusivity
+                # is enforced by the tool-layer guards from now on.
+                interrupt_agent=False,
+                # The caller's own run is not an in-flight replica.
+                ignore_run_id=run_id,
+                source_ref=str(source or ""),
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise FileAgentRuntimeError(str(exc)) from exc
+
+    async def _run_persons_analyze(
+        self,
+        *,
+        request: CreatorMessageRecord,
+        arguments: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Extract the source MV's people for targeted replacement review."""
+        from services.media_files.person_extract import analyze_persons
+
+        persons = await analyze_persons(self.services, request.project_id)
+        return {
+            "count": len(persons),
+            "persons": [
+                {
+                    "personId": person.get("person_id")
+                    or person.get("version_id"),
+                    "description": person.get("description", ""),
+                }
+                for person in persons
+            ],
+        }
 
     async def _run_object_grounding(
         self,
@@ -9498,6 +9701,27 @@ class FileCreatorAgentRuntime:
         )
         self._wake.set()
 
+    def _has_unfinished_automatic_production(self, project_id: str) -> bool:
+        if not self.work_scheduler.enabled():
+            return False
+        try:
+            snapshot = self.services.projects.read(project_id)
+            if snapshot.project.settings.production_stage == "script":
+                return False
+            tasks = self.executions.list_tasks(project_id)
+            graph = derive_work_graph(
+                snapshot.project,
+                tasks=tasks,
+                media_models=(get_image_model_name(), get_video_model_name()),
+            )
+        except Exception:  # pylint: disable=broad-except
+            logger.exception(
+                "could not verify production completion for %s",
+                project_id,
+            )
+            return True
+        return any(node.kind != "script" for node in graph.unfinished())
+
     async def _maybe_wake_for_unfinished_work(
         self,
         project_id: str,
@@ -9573,6 +9797,28 @@ class FileCreatorAgentRuntime:
                 )
             )
             if not deterministic_failures:
+                if (
+                    session.active_goal_id == last.goal_id
+                    and (
+                        await asyncio.to_thread(
+                            self.sessions.get_goal,
+                            project_id,
+                            last.goal_id,
+                        )
+                    ).status
+                    is CreatorGoalStatus.ACTIVE
+                    and not await asyncio.to_thread(
+                        self.services.reviews.all_pending,
+                        project_id,
+                    )
+                ):
+                    await asyncio.to_thread(
+                        self.sessions.complete_idle_goal,
+                        project_id,
+                        session.session_id,
+                        goal_id=last.goal_id,
+                        observed_message_seq=session.last_message_seq,
+                    )
                 return
         # Wake the scheduler to dispatch any READY nodes or retry preparations.
         self.work_scheduler.wake(project_id)
@@ -10835,6 +11081,10 @@ def _runtime_action_result_kind(
         return "web_grounding"
     if not failed and tool_name == OBJECT_GROUNDING_TOOL_NAME:
         return "object_grounding"
+    if not failed and tool_name == REPLICA_ORCHESTRATE_TOOL_NAME:
+        return "replica_run"
+    if not failed and tool_name == PERSONS_ANALYZE_TOOL_NAME:
+        return "persons_analysis"
     return None
 
 
@@ -11494,7 +11744,10 @@ async def billing_arguments_for(
     spec: SpecialistToolSpec,
     tool_arguments: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Tool arguments adjusted so the estimate matches what is billed.
+    """Normalize approval terms against the prepared provider request.
+
+    Extension submits both the material and new footage. Keep the wire
+    duration separate from the duration added to the timeline.
 
     ``video_edit`` ignores the tool's ``durationSeconds``: the provider
     bills the input video's own length (truncated to its documented
@@ -11507,7 +11760,57 @@ async def billing_arguments_for(
     arguments = dict(tool_arguments)
     if spec.provider_kind != "video":
         return arguments
-    if str(arguments.get("mode") or "").strip().casefold() != "video_edit":
+    mode = str(arguments.get("mode") or "").strip().casefold()
+    if mode == "video_extend":
+        from services.media_files.r2v_execution import (
+            _build_task_plan,
+            _duration,
+        )
+        from services.media_files.element_adapter import find_timeline_element
+        from services.project_files.models import R2VCreation
+
+        snapshot = await asyncio.to_thread(services.projects.read, project_id)
+        timeline, element = find_timeline_element(
+            snapshot.project,
+            str(arguments.get("extensionElementId") or ""),
+        )
+        timeline_seconds = (
+            element.span.duration_tick / timeline.ticks_per_second
+        )
+        creation = element.creation
+        plan = (
+            creation.generation_plan
+            if isinstance(creation, R2VCreation)
+            else None
+        )
+        if (
+            plan is None
+            or plan.method != "video_extend"
+            or timeline_seconds != arguments.get("durationSeconds")
+        ):
+            raise ValidationError("续写生成方案已修改，请重新申请制作授权")
+        resolved = await asyncio.to_thread(
+            _build_task_plan,
+            snapshot.project,
+            services.projects.project_root(project_id),
+            timeline,
+            element,
+            base_mode="r2v",
+            duration_seconds=_duration(timeline_seconds),
+            ratio=snapshot.project.settings.aspect_ratio,
+        )
+        if resolved.predecessor_version_id != arguments.get(
+            "extensionMaterialVersionId",
+        ):
+            raise ValidationError("续写前段版本已修改，请重新申请制作授权")
+        return {
+            **arguments,
+            "durationSeconds": resolved.submit_duration_seconds,
+            "timelineDurationSeconds": timeline_seconds,
+            "materialDurationSeconds": resolved.material_duration_seconds,
+            "ratio": resolved.ratio,
+        }
+    if mode != "video_edit":
         return arguments
     video_ref = str(arguments.get("videoRef") or "").strip()
     if not video_ref:
@@ -11649,7 +11952,12 @@ def _authorization_summary(
     elif spec.provider_kind == "video":
         mode = str(tool_arguments.get("mode") or "r2v").strip().casefold()
         duration = tool_arguments.get("durationSeconds")
-        if duration:
+        result_seconds = tool_arguments.get("timelineDurationSeconds")
+        if mode == "video_extend" and duration and result_seconds is not None:
+            parts.append(
+                f"视频续写 · 新增 {result_seconds:g} 秒" f" · 提交 {duration} 秒（含前段）",
+            )
+        elif duration:
             # video_edit follows its input video, so name the source of the
             # number the price is computed from.
             parts.append(

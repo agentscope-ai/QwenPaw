@@ -326,9 +326,9 @@ class WorkerAdapter(SharedResponseDriver):
                 )
             roots.append(Path(value))
         storage = WorkerStorage(roots[0], self._storage_guard)
-        media = MediaStore(
+        media = MediaStore._for_preview(
             WorkerStorage(roots[1], self._storage_guard),
-            "/api/files/preview/" + str(roots[1]),
+            base_path=self.packet.get("sdk_base_path", ""),
         )
         log_owner = SimpleNamespace(
             plugin_id=self.packet["plugin_id"],

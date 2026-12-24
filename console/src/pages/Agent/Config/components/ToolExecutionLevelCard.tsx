@@ -1,6 +1,7 @@
 import { Card, Space } from "antd";
 import { useEffect, useState } from "react";
-import { providerApi } from "@/api/modules/provider";
+import { request } from "@/api/request";
+import type { ThinkingView } from "@/features/thinking/types";
 import { Link } from "react-router-dom";
 import { Shield, ShieldCheck, ShieldQuestion, ShieldOff } from "lucide-react";
 import InlineHelp from "@/components/InlineHelp";
@@ -18,38 +19,45 @@ interface LevelOption {
 }
 
 interface ToolExecutionLevelCardProps {
+  agentId: string;
   value: ToolExecutionLevel;
   onChange: (level: ToolExecutionLevel) => void;
   disabled?: boolean;
 }
 
 export function ToolExecutionLevelCard({
+  agentId,
   value: level,
   onChange,
   disabled = false,
 }: ToolExecutionLevelCardProps) {
   const { t } = useTranslation();
-  const [configured, setConfigured] = useState(false);
+  const [availability, setAvailability] = useState<{
+    agentId: string;
+    configured: boolean | undefined;
+  }>();
+  const configured =
+    availability?.agentId === agentId ? availability.configured : undefined;
 
   useEffect(() => {
-    void providerApi
-      .listProviders()
-      .then((providers) => {
-        setConfigured(
-          providers.some(
-            (provider) =>
-              provider.enabled &&
-              ((provider.id === "typesafe" && Boolean(provider.api_key)) ||
-                (provider.id === "qwenpaw-local" &&
-                  Boolean(provider.base_url) &&
-                  [...provider.models, ...provider.extra_models].some(
-                    (model) => model.model_type === "decision",
-                  ))),
-          ),
-        );
+    setAvailability(undefined);
+    if (level !== "JEV") return;
+
+    const controller = new AbortController();
+    void request<Pick<ThinkingView, "decision_model_configured">>(
+      "/chats/thinking-default",
+      { headers: { "X-Agent-Id": agentId }, signal: controller.signal },
+    )
+      .then(({ decision_model_configured }) => {
+        if (!controller.signal.aborted) {
+          setAvailability({ agentId, configured: decision_model_configured });
+        }
       })
-      .catch(() => setConfigured(false));
-  }, []);
+      .catch(() => {
+        // An unavailable status is not evidence of a missing configuration.
+      });
+    return () => controller.abort();
+  }, [agentId, level]);
 
   const levelOptions: LevelOption[] = [
     {
@@ -118,11 +126,13 @@ export function ToolExecutionLevelCard({
           <span>
             {t("agentConfig.toolExecutionLevel.decisionModelPrivacy")}
           </span>
-          <span>
-            {configured
-              ? t("agentConfig.toolExecutionLevel.decisionModelConnected")
-              : t("agentConfig.toolExecutionLevel.decisionModelNotConnected")}
-          </span>
+          {configured !== undefined && (
+            <span>
+              {configured
+                ? t("agentConfig.toolExecutionLevel.decisionModelConnected")
+                : t("agentConfig.toolExecutionLevel.jevRequiresDecision")}
+            </span>
+          )}
           <Link to="/settings/models">
             {t("agentConfig.toolExecutionLevel.decisionModelConfigure")}
           </Link>

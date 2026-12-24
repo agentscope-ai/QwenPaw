@@ -8,8 +8,14 @@ including lazy loading, lifecycle management, and hot reloading.
 import asyncio
 import logging
 import time
-from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
-from typing import Callable, Dict, Set
+from collections.abc import Collection
+from contextlib import (
+    AsyncExitStack,
+    asynccontextmanager,
+    contextmanager,
+    nullcontext,
+)
+from typing import Any, Callable, Dict, Iterable, Iterator, Set
 
 from qwenpaw.exceptions import (
     ConfigurationException,
@@ -18,16 +24,18 @@ from qwenpaw.exceptions import (
 from .agent_startup import (
     AgentStartupStatus,
 )
-from .workspace import Workspace
-from .workspace.service_factories import history_service_path
-from ..agents.context.scroll.sync import (
-    PENDING_MIGRATION,
-    invalidate_agent_migration,
+from .channels.config_apply import (
+    agent_config_digest,
+    canonicalize_channels_map,
+    canonicalize_non_channel_config,
+    diff_channel_config,
 )
+from .workspace import Workspace
 from ..constant import (
     BUILTIN_QA_AGENT_ID,
     CUSTOM_AGENT_STARTUP_CONCURRENCY,
 )
+from ..config.config import load_agent_config
 from ..config.utils import load_config
 from ..utils.io_utils import run_async_to_completion, run_sync_io
 from ..utils.logging import sanitize_log_value
@@ -39,6 +47,10 @@ _OLD_WORKSPACE_TASK_WAIT_SECONDS = 60.0
 _OLD_WORKSPACE_TASK_MAX_WAIT_ROUNDS = 24 * 60
 _OLD_WORKSPACE_CLEANUP_RETRY_SECONDS = 5.0
 _DRIVER_RELOAD_PREPARE_TIMEOUT = 120.0
+
+
+class AgentRestoringError(RuntimeError):
+    """Raised when an agent cannot start or serve during backup restore."""
 
 
 class MultiAgentManager:
@@ -73,12 +85,17 @@ class MultiAgentManager:
         self._uncommitted_cleanup_instances: Set[int] = set()
         self._retired_stop_tasks: Dict[int, asyncio.Task] = {}
         self._uninstalling_agents: Set[str] = set()
+        self._restoring_agents: Dict[str, int] = {}
+        self._restoring_all_count: int = 0
         self._agent_stop_tasks: Dict[int, asyncio.Task] = {}
         self._unloaded_stop_tasks: Dict[str, asyncio.Task] = {}
         self._reloading_agents: Dict[str, int] = {}
         self._driver_preparations: dict[str, asyncio.Task] = {}
-        self._history_transition_agents: Set[str] = set()
         self._config_generations: Dict[str, int] = {}
+        self._applied_non_channel_configs: dict[str, dict[str, Any]] = {}
+        self._config_dispatch_locks: dict[str, asyncio.Lock] = {}
+        self._inflight_reload_digests: dict[str, bytes] = {}
+        self._preserved_channel_deadlines: dict[str, dict[str, float]] = {}
         self._operation_locks: dict[str, asyncio.Lock] = {}
         self._channel_delivery_locks: dict[str, asyncio.Lock] = {}
         self._operations: set[asyncio.Task] = set()
@@ -134,6 +151,7 @@ class MultiAgentManager:
         return (
             self._draining_instances.get(id(workspace)) is workspace
             and not self._closing
+            and not self.is_agent_restoring(workspace.agent_id)
             and workspace.agent_id not in self._uninstalling_agents
             and id(self.agents.get(workspace.agent_id))
             not in self._agent_stop_tasks
@@ -153,6 +171,7 @@ class MultiAgentManager:
         """
         value = self._config_generations.get(agent_id, 0) + 1
         self._config_generations[agent_id] = value
+        self._inflight_reload_digests.pop(agent_id, None)
         return value
 
     def _create_workspace(
@@ -241,61 +260,12 @@ class MultiAgentManager:
         candidate._defer_channel_start = True
         candidate.cron_start_paused = True
         candidate.set_manager(self)
-        await self._drain_history_writers(candidate)
         await candidate.start()
         await self._setup_workspace_plugins(candidate, str(workspace_dir))
         logger.info(
             f"New workspace instance started: {sanitize_log_value(agent_id)}",
         )
         return reusable
-
-    async def _drain_history_writers(self, candidate: Workspace) -> None:
-        """Finish outgoing saves before reconciling a different history sink."""
-        target = history_service_path(candidate)
-        if target is None:
-            return
-        pending = (candidate.workspace_dir / PENDING_MIGRATION).exists()
-        owners = {
-            instance
-            for instance in (
-                *self.agents.values(),
-                *self._retired_instances.values(),
-            )
-            if instance.agent_id == candidate.agent_id
-            and instance is not candidate
-            and (
-                pending
-                or instance.history_store is None
-                or not instance.history_store.matches_path(target)
-            )
-        }
-        if not owners:
-            return
-        self._history_transition_agents.add(candidate.agent_id)
-        # Even a previously used target must reconcile outgoing final saves.
-        await run_sync_io(invalidate_agent_migration, candidate.workspace_dir)
-        tasks = set()
-        for owner in owners:
-            tasks.update(
-                (
-                    await owner.task_tracker.snapshot_active_tasks(owner=owner)
-                ).values(),
-            )
-            if owner.cron_manager is not None:
-                tasks.update(
-                    owner.cron_manager.snapshot_active_tasks().values(),
-                )
-        if asyncio.current_task() in tasks:
-            raise RuntimeError("An active request must schedule its reload")
-        logger.info(
-            "Waiting for %d outgoing request(s) before Scroll migration: %s",
-            len(tasks),
-            candidate.agent_id,
-        )
-        await asyncio.gather(
-            *(asyncio.shield(task) for task in tasks),
-            return_exceptions=True,
-        )
 
     async def _discard_reload_candidate(
         self,
@@ -503,6 +473,7 @@ class MultiAgentManager:
             async with self._lock:
                 self.assert_agent_available(agent_id)
                 self.agents[agent_id] = instance
+                self._record_applied_workspace_config(agent_id, instance)
 
             await run_async_to_completion(
                 self._complete_initial_workspace_startup(instance),
@@ -654,6 +625,7 @@ class MultiAgentManager:
         if (
             self._closing
             or self.agents.get(workspace.agent_id) is not workspace
+            or self.is_agent_restoring(workspace.agent_id)
             or workspace.agent_id in self._uninstalling_agents
             or id(workspace) in self._agent_stop_tasks
         ):
@@ -672,7 +644,8 @@ class MultiAgentManager:
             self._fail_workspace_startup(workspace)
             owns_current = self.agents.get(agent_id) is workspace
             stopping = (
-                agent_id in self._uninstalling_agents
+                self.is_agent_restoring(agent_id)
+                or agent_id in self._uninstalling_agents
                 or id(workspace) in self._agent_stop_tasks
             )
             if owns_current and not stopping:
@@ -956,7 +929,18 @@ class MultiAgentManager:
             f"Old instance cleanup scheduled in background.",
         )
 
+    def is_agent_restoring(self, agent_id: str) -> bool:
+        """Return whether backup restore is currently blocking *agent_id*."""
+        return (
+            self._restoring_all_count > 0
+            or self._restoring_agents.get(agent_id, 0) > 0
+        )
+
     def assert_agent_available(self, agent_id: str) -> None:
+        if self.is_agent_restoring(agent_id):
+            raise AgentRestoringError(
+                f"Agent '{agent_id}' is being restored",
+            )
         if agent_id in self._uninstalling_agents:
             raise RuntimeError(f"Agent '{agent_id}' is being uninstalled")
         if agent_id in self._unloaded_stop_tasks:
@@ -965,10 +949,70 @@ class MultiAgentManager:
         if instance is not None and id(instance) in self._agent_stop_tasks:
             raise RuntimeError(f"Agent '{agent_id}' is stopping")
 
+    def reserve_agent_restore(
+        self,
+        agent_ids: Iterable[str] = (),
+        *,
+        all_agents: bool = False,
+    ) -> None:
+        """Block agent starts and reloads while backup restore runs."""
+        unique_ids = tuple(dict.fromkeys(agent_ids))
+        if all_agents:
+            self._restoring_all_count += 1
+            target_ids = set(self.list_active_agent_ids())
+            target_ids.update(self._driver_preparations)
+        else:
+            for agent_id in unique_ids:
+                self._restoring_agents[agent_id] = (
+                    self._restoring_agents.get(agent_id, 0) + 1
+                )
+            target_ids = set(unique_ids)
+
+        for agent_id in target_ids:
+            self._cancel_channel_config_applies_sync(agent_id)
+            if preparing := self._driver_preparations.get(agent_id):
+                self.note_agent_config_changed(agent_id)
+                preparing.cancel()
+            self._fail_workspace_startup(self.agents.get(agent_id))
+
+    def release_agent_restore(
+        self,
+        agent_ids: Iterable[str] = (),
+        *,
+        all_agents: bool = False,
+    ) -> None:
+        """Lift a previously reserved backup restore gate."""
+        if all_agents:
+            if self._restoring_all_count > 0:
+                self._restoring_all_count -= 1
+            return
+        for agent_id in dict.fromkeys(agent_ids):
+            remaining = self._restoring_agents.get(agent_id, 0) - 1
+            if remaining > 0:
+                self._restoring_agents[agent_id] = remaining
+            else:
+                self._restoring_agents.pop(agent_id, None)
+
+    @contextmanager
+    def restore_guard(
+        self,
+        agent_ids: Iterable[str] = (),
+        *,
+        all_agents: bool = False,
+    ) -> Iterator[None]:
+        """Keep *agent_ids* (or all agents) blocked for a restore window."""
+        unique_ids = tuple(dict.fromkeys(agent_ids))
+        self.reserve_agent_restore(unique_ids, all_agents=all_agents)
+        try:
+            yield
+        finally:
+            self.release_agent_restore(unique_ids, all_agents=all_agents)
+
     def reserve_agent_uninstall(self, agent_ids) -> None:
         """Block new requests while plugin-owned agents are removed."""
         self._uninstalling_agents.update(agent_ids)
         for agent_id in self._uninstalling_agents:
+            self._cancel_channel_config_applies_sync(agent_id)
             self._fail_workspace_startup(self.agents.get(agent_id))
 
     def release_agent_uninstall(self, agent_ids) -> None:
@@ -976,6 +1020,7 @@ class MultiAgentManager:
 
     async def stop_agent(self, agent_id: str) -> bool:
         instance = self.agents.get(agent_id)
+        await self._cancel_channel_config_applies(agent_id)
         if preparing := self._driver_preparations.get(agent_id):
             self.note_agent_config_changed(agent_id)
             preparing.cancel()
@@ -1036,25 +1081,42 @@ class MultiAgentManager:
             ):
                 return False
             if agent_id not in self.agents:
-                logger.warning(
-                    f"Agent not running: {sanitize_log_value(agent_id)}",
+                has_retired = any(
+                    retired.agent_id == agent_id
+                    for retired in self._retired_instances.values()
                 )
-                return False
-
-            instance = self.agents[agent_id]
-            key = id(instance)
-            task = self._agent_stop_tasks.get(key)
-            if task is None or task.done():
-                task = asyncio.create_task(
-                    self._stop_agent_instance(agent_id, instance),
+                if not has_retired:
+                    logger.warning(
+                        f"Agent not running: {sanitize_log_value(agent_id)}",
+                    )
+                    return False
+                instance = None
+                task = None
+            else:
+                instance = self.agents[agent_id]
+                key = id(instance)
+                task = self._agent_stop_tasks.get(key)
+                if task is None or task.done():
+                    task = asyncio.create_task(
+                        self._stop_agent_instance(agent_id, instance),
+                    )
+                    self._agent_stop_tasks[key] = task
+                    # A cancelled caller must not lose the worker's exception.
+                    task.add_done_callback(
+                        lambda done: (
+                            None if done.cancelled() else done.exception()
+                        ),
+                    )
+        if task is None:
+            await self._cancel_cleanup_tasks(agent_id)
+            if any(
+                retired.agent_id == agent_id
+                for retired in self._retired_instances.values()
+            ):
+                raise RuntimeError(
+                    f"Agent '{agent_id}' cleanup is incomplete",
                 )
-                self._agent_stop_tasks[key] = task
-                # A cancelled caller must not lose the worker's exception.
-                task.add_done_callback(
-                    lambda done: (
-                        None if done.cancelled() else done.exception()
-                    ),
-                )
+            return True
         return await asyncio.shield(task)
 
     async def _stop_agent_instance(
@@ -1140,6 +1202,327 @@ class MultiAgentManager:
                 f"{sanitize_log_value(stop_err)}.",
             )
 
+    def _record_applied_workspace_config(
+        self,
+        agent_id: str,
+        workspace: Workspace,
+    ) -> None:
+        """Snapshot the workspace's applied non-channel and channel config."""
+        cfg = getattr(workspace, "_config", None)
+        if cfg is None:
+            return
+        self._applied_non_channel_configs[
+            agent_id
+        ] = canonicalize_non_channel_config(cfg)
+        cm = getattr(workspace, "channel_manager", None)
+        seed_fn = getattr(cm, "seed_applied_channel_configs", None)
+        if callable(seed_fn):
+            seed_fn(cfg)
+
+    def _is_reload_in_progress(self, agent_id: str) -> bool:
+        """Return True if *agent_id* currently holds a reload/lifecycle op."""
+        op_lock = self._operation_locks.get(agent_id)
+        return self._reloading_agents.get(agent_id, 0) > 0 or (
+            op_lock is not None and op_lock.locked()
+        )
+
+    def _can_apply_config(self, agent_id: str) -> Workspace | None:
+        """Return active workspace if config changes may be applied now."""
+        if (
+            self._closing
+            or self.is_agent_restoring(agent_id)
+            or agent_id in self._uninstalling_agents
+        ):
+            return None
+        return self.agents.get(agent_id)
+
+    def _release_reload_reservation(self, agent_id: str) -> None:
+        """Release one reserved reload count and clear digest when idle."""
+        remaining = self._reloading_agents.get(agent_id, 0) - 1
+        if remaining > 0:
+            self._reloading_agents[agent_id] = remaining
+        else:
+            self._reloading_agents.pop(agent_id, None)
+            self._inflight_reload_digests.pop(agent_id, None)
+
+    @staticmethod
+    def _collect_changed_channel_keys(
+        cm: Any,
+        agent_config: Any,
+        target_channels: Collection[str] | None,
+    ) -> set[str]:
+        """Return channel keys that differ from applied state or are pending."""
+        applied_channels = cm.get_applied_channel_configs()
+        new_channels = canonicalize_channels_map(agent_config)
+        candidate_keys: set[str] = {
+            key
+            for key in (set(applied_channels) | set(new_channels))
+            if diff_channel_config(
+                applied_channels.get(key, {}),
+                new_channels.get(key, {}),
+            )
+        }
+        reconcile_fn = getattr(cm, "reconcile_failed_targets", None)
+        if callable(reconcile_fn):
+            candidate_keys.update(reconcile_fn(new_channels))
+        pending_targets = getattr(cm, "_config_apply_targets", {})
+        if isinstance(pending_targets, dict):
+            candidate_keys.update(pending_targets.keys())
+        if target_channels is None:
+            return candidate_keys
+        has_channel_fn = getattr(cm, "has_channel", None)
+        for key in target_channels:
+            if key in candidate_keys:
+                continue
+            is_running = (
+                bool(has_channel_fn(key))
+                if callable(has_channel_fn)
+                else False
+            )
+            desired_enabled = bool(
+                new_channels.get(key, {}).get("enabled", False),
+            )
+            if desired_enabled != is_running:
+                candidate_keys.add(key)
+        return candidate_keys
+
+    def _cancel_channel_config_applies_sync(self, agent_id: str) -> None:
+        """Cancel pending background single-channel apply tasks immediately."""
+        self._preserved_channel_deadlines.pop(agent_id, None)
+        ws = self.agents.get(agent_id)
+        cm = getattr(ws, "channel_manager", None)
+        tasks = getattr(cm, "_config_apply_tasks", None)
+        targets = getattr(cm, "_config_apply_targets", None)
+        if isinstance(tasks, dict):
+            for key in list(tasks):
+                task = tasks.pop(key, None)
+                if isinstance(targets, dict):
+                    targets.pop(key, None)
+                if task is not None and not task.done():
+                    task.cancel()
+
+    async def _cancel_channel_config_applies(self, agent_id: str) -> None:
+        """Cancel and await pending single-channel apply tasks for agent."""
+        self._preserved_channel_deadlines.pop(agent_id, None)
+        ws = self.agents.get(agent_id)
+        cm = getattr(ws, "channel_manager", None)
+        cancel_fn = getattr(cm, "cancel_pending_config_applies", None)
+        if callable(cancel_fn):
+            await cancel_fn()
+
+    async def _suspend_channel_config_applies(
+        self,
+        agent_id: str,
+        cm: Any,
+    ) -> None:
+        """Preserve the original deadlines of tasks still waiting to drain."""
+        snapshot_fn = getattr(cm, "snapshot_pending_config_deadlines", None)
+        deadlines = snapshot_fn() if callable(snapshot_fn) else {}
+        if not deadlines:
+            return
+        bucket = self._preserved_channel_deadlines.setdefault(agent_id, {})
+        for key, deadline in deadlines.items():
+            bucket[key] = min(bucket.get(key, deadline), deadline)
+        await cm.cancel_pending_config_applies(deadlines.keys())
+
+    async def _restore_suspended_channel_config_applies(
+        self,
+        agent_id: str,
+        old_instance: Any,
+        generation: int,
+    ) -> None:
+        """Reconcile channel applies on old_instance after a failed reload."""
+        if self._can_apply_config(agent_id) is not old_instance:
+            self._preserved_channel_deadlines.pop(agent_id, None)
+            return
+        if self._config_generations.get(agent_id, 0) != generation:
+            # A newer full reload is already queued; hand off deadlines to it.
+            return
+        deadlines = self._preserved_channel_deadlines.pop(agent_id, None) or {}
+        old_manager = getattr(old_instance, "channel_manager", None)
+        if old_manager is None or not isinstance(
+            getattr(old_manager, "_applied_channel_configs", None),
+            dict,
+        ):
+            return
+        try:
+            latest_config = await run_sync_io(load_agent_config, agent_id)
+            root_cfg = await run_sync_io(load_config)
+            show_tool_details = getattr(root_cfg, "show_tool_details", None)
+            if self._can_apply_config(agent_id) is not old_instance:
+                return
+            keys = set(deadlines) | self._collect_changed_channel_keys(
+                old_manager,
+                latest_config,
+                None,
+            )
+            now = time.monotonic()
+            for key in sorted(keys):
+                budget = (
+                    max(0.0, deadlines[key] - now)
+                    if key in deadlines
+                    else None
+                )
+                await old_manager.apply_channel_config(
+                    key,
+                    latest_config,
+                    show_tool_details=show_tool_details,
+                    drain_wait_timeout=budget,
+                )
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "Failed to restore suspended channel config applies for "
+                f"agent={sanitize_log_value(agent_id)}",
+            )
+
+    def _reserve_full_reload(self, agent_id: str, digest: bytes) -> None:
+        """Mark a full reload as reserved under the dispatch lock."""
+        self.note_agent_config_changed(agent_id)
+        self._inflight_reload_digests[agent_id] = digest
+        self._reloading_agents[agent_id] = (
+            self._reloading_agents.get(agent_id, 0) + 1
+        )
+
+    async def _run_reserved_full_reload(
+        self,
+        agent_id: str,
+        on_reload_complete: Callable[[bool], None] | None = None,
+    ) -> bool:
+        """Execute a previously reserved full reload and notify completion."""
+        reloaded = False
+        try:
+            reloaded = await self.reload_agent(agent_id)
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                f"Full reload failed for agent={sanitize_log_value(agent_id)}",
+            )
+            reloaded = False
+        finally:
+            self._release_reload_reservation(agent_id)
+            if on_reload_complete is not None:
+                try:
+                    on_reload_complete(reloaded)
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "Reload completion callback failed for "
+                        f"agent={sanitize_log_value(agent_id)}",
+                    )
+        return reloaded
+
+    async def _dispatch_config_locked(
+        self,
+        agent_id: str,
+        *,
+        reason: str,
+        target_channels: Collection[str] | None,
+        agent_config: Any,
+        show_tool_details: bool | None,
+    ) -> str:
+        """Serialize latest-config read, digest dedup, and target dispatch."""
+        workspace = self._can_apply_config(agent_id)
+        if workspace is None:
+            return "noop"
+
+        latest_config = (
+            await run_sync_io(load_agent_config, agent_id)
+            if agent_config is None
+            else agent_config
+        )
+        if show_tool_details is None:
+            root_cfg = await run_sync_io(load_config)
+            show_tool_details = getattr(root_cfg, "show_tool_details", None)
+
+        workspace = self._can_apply_config(agent_id)
+        if workspace is None:
+            return "noop"
+
+        digest = agent_config_digest(latest_config)
+        if self._is_reload_in_progress(agent_id):
+            if self._inflight_reload_digests.get(agent_id) == digest:
+                return "noop"
+            self._reserve_full_reload(agent_id, digest)
+            return "reload"
+
+        if agent_id not in self._applied_non_channel_configs:
+            self._record_applied_workspace_config(agent_id, workspace)
+        applied_non_channel = self._applied_non_channel_configs.get(agent_id)
+        cm = getattr(workspace, "channel_manager", None)
+        if (
+            cm is None
+            or applied_non_channel is None
+            or canonicalize_non_channel_config(latest_config)
+            != applied_non_channel
+        ):
+            logger.info(
+                f"Non-channel config changed for agent={agent_id} "
+                f"(reason={reason}); triggering full reload",
+            )
+            self._reserve_full_reload(agent_id, digest)
+            return "reload"
+
+        candidate_keys = self._collect_changed_channel_keys(
+            cm,
+            latest_config,
+            target_channels,
+        )
+        applied_any = False
+        for key in sorted(candidate_keys):
+            outcome = await cm.apply_channel_config(
+                key,
+                latest_config,
+                show_tool_details=show_tool_details,
+            )
+            if outcome != "noop":
+                applied_any = True
+        return "channel_applied" if applied_any else "noop"
+
+    async def apply_agent_config_change(
+        self,
+        agent_id: str,
+        *,
+        reason: str = "api",
+        target_channels: Collection[str] | None = None,
+        agent_config: Any = None,
+        show_tool_details: bool | None = None,
+        wait_for_reload: bool = True,
+        on_reload_complete: Callable[[bool], None] | None = None,
+    ) -> str:
+        """Apply persisted agent config via single-channel or full reload.
+
+        Returns one of ``"noop"``, ``"channel_applied"``,
+        ``"reload_scheduled"``, ``"reloaded"``, or ``"failed"``.
+        """
+        dispatch_lock = self._config_dispatch_locks.setdefault(
+            agent_id,
+            asyncio.Lock(),
+        )
+        async with dispatch_lock:
+            result = await self._dispatch_config_locked(
+                agent_id,
+                reason=reason,
+                target_channels=target_channels,
+                agent_config=agent_config,
+                show_tool_details=show_tool_details,
+            )
+        if result != "reload":
+            return result
+        if not wait_for_reload:
+            task = asyncio.create_task(
+                self._run_reserved_full_reload(
+                    agent_id,
+                    on_reload_complete=on_reload_complete,
+                ),
+                name=f"agent_full_reload_{agent_id}",
+            )
+            self._operations.add(task)
+            task.add_done_callback(self._operations.discard)
+            return "reload_scheduled"
+        reloaded = await self._run_reserved_full_reload(
+            agent_id,
+            on_reload_complete=on_reload_complete,
+        )
+        return "reloaded" if reloaded else "failed"
+
     def schedule_reload(self, agent_id: str) -> None:
         """Let an in-request restart return before reload drains its writer."""
         self.assert_agent_available(agent_id)
@@ -1173,6 +1556,7 @@ class MultiAgentManager:
             self._reloading_agents[agent_id] -= 1
             if not self._reloading_agents[agent_id]:
                 self._reloading_agents.pop(agent_id)
+                self._inflight_reload_digests.pop(agent_id, None)
 
     async def _run_driver_preparation(self, agent_id, operation, *args):
         async def prepare():
@@ -1265,6 +1649,9 @@ class MultiAgentManager:
             bind_workspace_usage,
         )
 
+        old_manager = getattr(old_instance, "channel_manager", None)
+        # A switch may finish while the candidate is being built.
+        observed = set(getattr(old_manager, "_config_apply_targets", ()))
         usage = await capture_workspace_usage(
             agent_id,
             agent_ref.workspace_dir,
@@ -1279,10 +1666,7 @@ class MultiAgentManager:
         # candidate and must stop it on every exit path.
         candidate_committed = False
         old_channels_stopped = False
-        old_manager = getattr(old_instance, "channel_manager", None)
-        old_keys = (
-            [ch.channel for ch in old_manager.channels] if old_manager else []
-        )
+        old_keys: list[str] = []
         handoff = AsyncExitStack()
         prepared_driver = None
         try:
@@ -1302,6 +1686,7 @@ class MultiAgentManager:
                     not self._closing
                     and self.agents.get(agent_id) is old_instance
                     and self._config_generations.get(agent_id, 0) == generation
+                    and not self.is_agent_restoring(agent_id)
                     and agent_id not in self._uninstalling_agents
                     and id(old_instance) not in self._agent_stop_tasks
                 )
@@ -1315,22 +1700,48 @@ class MultiAgentManager:
                 )
                 prepared_driver = driver
 
-            if (
-                self.agents.get(agent_id) is not old_instance
-                or self._config_generations.get(agent_id, 0) != generation
-            ):
-                await self._discard_reload_candidate(
-                    new_instance,
-                    agent_id,
-                    "stale",
-                )
-                return False
             delivery_lock = self._channel_delivery_locks.setdefault(
                 agent_id,
                 asyncio.Lock(),
             )
-            await handoff.enter_async_context(delivery_lock)
+            switching = getattr(old_manager, "switching_channels", set)
+            while owns_preparation():
+                # Let sibling deliveries proceed during login and rollback.
+                active = switching()
+                if active:
+                    observed.update(active)
+                    for key in active:
+                        await old_manager.wait_for_channel_switch(key)
+                    continue
+                await handoff.enter_async_context(delivery_lock)
+                # A drain may have finished while waiting for delivery.
+                if not switching():
+                    break
+                await handoff.aclose()
+
+            if not owns_preparation():
+                await handoff.aclose()
+                await self._discard_reload_candidate(
+                    new_instance,
+                    agent_id,
+                    f"stale",
+                )
+                return False
             if old_manager is not None:
+                for key in observed:
+                    if old_manager.failed_channel_target(
+                        key,
+                        new_instance._config,
+                    ):
+                        await handoff.aclose()
+                        raise RuntimeError(
+                            f"Channel '{key}' already failed during reload",
+                        )
+                await self._suspend_channel_config_applies(
+                    agent_id,
+                    old_manager,
+                )
+                old_keys = [ch.channel for ch in old_manager.channels]
                 # The delivery lock drains sends already using the old owner.
                 # Dynamically routed cron runs wait on it and resume against
                 # the committed (or restored) owner; waiting for them here
@@ -1366,10 +1777,11 @@ class MultiAgentManager:
             discard_reason = None
             async with self._lock:
                 if (
-                    agent_id in self._uninstalling_agents
+                    self.is_agent_restoring(agent_id)
+                    or agent_id in self._uninstalling_agents
                     or id(self.agents.get(agent_id)) in self._agent_stop_tasks
                 ):
-                    discard_reason = "stopping"
+                    discard_reason = f"stopping"
                 elif agent_id not in self.agents:
                     discard_reason = "removed"
                 elif not owns_preparation():
@@ -1386,6 +1798,10 @@ class MultiAgentManager:
                         )
                     self._draining_instances[id(old_instance)] = old_instance
                     self.agents[agent_id] = new_instance
+                    self._record_applied_workspace_config(
+                        agent_id,
+                        new_instance,
+                    )
                     self._retired_instances[id(old_instance)] = old_instance
                     candidate_committed = True
                     if prepared_driver is not None:
@@ -1434,22 +1850,16 @@ class MultiAgentManager:
                     )
                 return False
         finally:
-            try:
-                if (
-                    agent_id in self._history_transition_agents
-                    and not candidate_committed
-                ):
-                    # A discarded candidate resumes outgoing writers.
-                    await run_async_to_completion(
-                        run_sync_io(
-                            invalidate_agent_migration,
-                            old_instance.workspace_dir,
-                        ),
-                    )
-            finally:
-                self._history_transition_agents.discard(agent_id)
-                self._driver_preparations.pop(agent_id, None)
-                await handoff.aclose()
+            self._driver_preparations.pop(agent_id, None)
+            await handoff.aclose()
+            if candidate_committed:
+                self._preserved_channel_deadlines.pop(agent_id, None)
+            else:
+                await self._restore_suspended_channel_config_applies(
+                    agent_id,
+                    old_instance,
+                    generation,
+                )
 
         logger.info(
             f"Workspace instance replaced: {sanitize_log_value(agent_id)}",
@@ -1475,8 +1885,6 @@ class MultiAgentManager:
             except BaseException:
                 self._fail_workspace_startup(new_instance)
                 raise
-            finally:
-                await new_instance.start_history_retention()
 
         await run_async_to_completion(finish_handoff())
         return True
@@ -1492,7 +1900,17 @@ class MultiAgentManager:
         for key in keys:
             if manager._find_channel(key) is None:
                 try:
-                    await manager.start_one(key, manager._workspace_config)
+                    restore_cfg_fn = getattr(
+                        manager,
+                        "config_for_restore",
+                        None,
+                    )
+                    restore_cfg = (
+                        restore_cfg_fn(key)
+                        if callable(restore_cfg_fn)
+                        else manager._workspace_config
+                    )
+                    await manager.start_one(key, restore_cfg)
                 except Exception:
                     logger.exception(
                         "Unable to restore channel '%s'; retaining owner",
@@ -1576,6 +1994,8 @@ class MultiAgentManager:
         from ..plugins.lifecycle import QuiescenceError
 
         self._closing = True
+        for agent_id in list(self.agents):
+            await self._cancel_channel_config_applies(agent_id)
         for workspace, _ in self._workspace_readiness.values():
             self._fail_workspace_startup(workspace)
         if self.channel_qrcode_sessions is not None:
@@ -1645,6 +2065,25 @@ class MultiAgentManager:
             list[str]: List of loaded agent IDs
         """
         return list(self.agents.keys())
+
+    def list_active_agent_ids(self) -> list[str]:
+        """List agent IDs with loaded, starting, reloading, or retired work."""
+        active: list[str] = []
+        seen: set[str] = set()
+        candidates = (
+            *self.agents.keys(),
+            *self._pending_starts.keys(),
+            *self._reloading_agents.keys(),
+            *(
+                retired.agent_id
+                for retired in self._retired_instances.values()
+            ),
+        )
+        for agent_id in candidates:
+            if agent_id not in seen:
+                seen.add(agent_id)
+                active.append(agent_id)
+        return active
 
     def is_agent_loaded(self, agent_id: str) -> bool:
         """Check if agent is currently loaded.
@@ -1723,6 +2162,16 @@ class MultiAgentManager:
 
     def schedule_agent_startup(self, agent_id: str) -> asyncio.Task[bool]:
         """Queue one custom agent through the shared startup limit."""
+        if self.is_agent_restoring(agent_id):
+
+            async def _restore_blocked() -> bool:
+                return False
+
+            return asyncio.create_task(
+                _restore_blocked(),
+                name=f"agent-startup:{agent_id}",
+            )
+
         existing_task = self._agent_startup_tasks.get(agent_id)
         if existing_task is not None and not existing_task.done():
             return existing_task
@@ -1749,9 +2198,13 @@ class MultiAgentManager:
 
     async def _start_agent_with_limit(self, agent_id: str) -> bool:
         """Start one custom agent inside the process-wide startup bound."""
+        if self.is_agent_restoring(agent_id):
+            return False
         if agent_id in self.agents:
             return not self._has_failed_owner(agent_id)
         async with self._custom_startup_semaphore:
+            if self.is_agent_restoring(agent_id):
+                return False
             return await self.preload_agent(agent_id)
 
     async def cancel_all_startup_tasks(self) -> None:

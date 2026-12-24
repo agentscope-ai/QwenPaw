@@ -1,4 +1,13 @@
+import {
+  ExpansionContext,
+  createExpansionState,
+} from "../../components/Chat/expansionState";
+import { partialPageOwner, retainReadingWindow } from "./retainReadingWindow";
 import { TurnForkAction } from "./TurnForkAction";
+import {
+  sessionSwitch,
+  useSessionSwitchStore,
+} from "../../stores/sessionSwitchStore";
 import { MESSAGE_QUEUE_ENABLED, STEER_SUBMIT_QUEUE } from "./chatFeatures";
 import { useSteerSender } from "./useSteerSender";
 import { useMessageHistoryNavigation } from "./useMessageHistoryNavigation";
@@ -25,7 +34,6 @@ import {
   IAgentScopeRuntimeWebUIOptions,
   type IAgentScopeRuntimeRequest,
   type IAgentScopeRuntimeWebUIInputData,
-  type IAgentScopeRuntimeWebUIMessage,
   type IAgentScopeRuntimeWebUISession,
   type IAgentScopeRuntimeWebUISenderActionInfo,
   type IAgentScopeRuntimeWebUISenderBeforeSubmitResult,
@@ -44,6 +52,7 @@ import {
   type ReactNode,
 } from "react";
 import { Alert, Button, Modal, Result, Tooltip } from "antd";
+import { flushSync } from "react-dom";
 import { useAppMessage } from "../../hooks/useAppMessage";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import {
@@ -64,12 +73,20 @@ import { AnimatePresence } from "motion/react";
 import i18n from "../../i18n";
 import { useLocation, useNavigate } from "react-router-dom";
 import sessionApi, { mergeHistoryMessages } from "./sessionApi";
-import { preserveLiveBubbleIds } from "./chatHistoryRefresh";
 import {
-  getDraftStorageKey,
-  handoverDraftToSession,
-  useChatInputDraft,
-} from "./chatInputDraft";
+  captureLiveTurn,
+  captureResumedTurn,
+  confirmHistoryResponse,
+  getPendingHistoryWriter,
+  type PendingHistoryWriter,
+  hasPendingLiveTurn,
+  hasUncapturedLiveTurn,
+  historyPagingId,
+  historyAnchorId,
+  responseTurnId,
+  reconcileHistorySnapshot,
+} from "./chatHistoryRefresh";
+import { rotatePendingComposer, useChatInputDraft } from "./chatInputDraft";
 import {
   stopBackgroundQueue,
   setBackgroundAbort,
@@ -87,6 +104,7 @@ import { ApiError } from "../../api/request";
 import { agentApi } from "../../api/modules/agent";
 import { skillApi } from "../../api/modules/skill";
 import { getApiUrl } from "../../api/config";
+import { getConsoleAssetUrl } from "../../utils/runtimeBasePath";
 import { buildAuthHeaders } from "../../api/authHeaders";
 import { providerApi } from "../../api/modules/provider";
 import type { SkillSpec } from "../../api/types";
@@ -96,7 +114,11 @@ import {
 } from "./ModelSelector/AdvisorModelsPill";
 import { useTheme } from "../../contexts/ThemeContext";
 import { useAgentStore } from "../../stores/agentStore";
-import { syncSessionsGlobal } from "../../stores/sessionListStore";
+import {
+  findSessionPrefillText,
+  syncSessionsGlobal,
+  useSessionListStore,
+} from "../../stores/sessionListStore";
 import {
   beginLoopModeSubmission,
   fetchActiveLoopMode,
@@ -139,6 +161,7 @@ import {
 import ChatSessionInitializer from "./components/ChatSessionInitializer";
 import { ApprovalCard } from "../../components/ApprovalCard/ApprovalCard";
 import { commandsApi } from "../../api/modules/commands";
+import type { PendingApproval } from "../../api/modules/console";
 import { useApprovalContext } from "../../contexts/ApprovalContext";
 import {
   useChatScalarSnapshot,
@@ -163,6 +186,7 @@ import {
   HISTORY_MESSAGE_WINDOW_CARD,
   historyMessageWindow,
   splitHistoryMessagesIntoTurnRows,
+  olderBoundary,
   boundHistoryRows,
   type HistoryNavigationMode,
 } from "./historyMessageWindowStore";
@@ -230,11 +254,13 @@ import { LongTextPasteInput, LongTextPasteProvider } from "./LongTextPaste";
 import type { ParsedFileReference } from "./fileReferenceFormatting";
 import {
   captureMessageScrollAnchor,
+  focusMessageScrollerOnClick,
   getMessageScroller,
   getUnscrollableHistoryTarget,
   isOldestLoadedMessageVisible,
   needsHistoryFill,
   preserveReverseMessageViewport,
+  SCROLL_TO_LATEST_EVENT,
   scrollReverseMessageList,
 } from "./messageScroll";
 import { LONG_CHAT_USER_MESSAGE_ANCHORS } from "./longChatPerformance";
@@ -262,6 +288,7 @@ interface ApprovalMessageData {
   isGeneralized?: boolean;
   exactTarget?: string;
   similarTarget?: string;
+  approvalBehavior?: PendingApproval["approval_behavior"];
   sourceType: string;
 }
 
@@ -845,6 +872,42 @@ const DEFAULT_USER_ID = "default";
 const DEFAULT_CHANNEL = "console";
 const ACTIVE_RUN_POLL_INTERVAL_MS = 5000;
 const ACTIVE_RUN_SETTLE_MS = 1000;
+const MAX_AUTO_RESUME_ATTEMPTS = 3;
+
+function createActiveRunSync(key: string, visit: object | null) {
+  return {
+    key,
+    visit,
+    sawRunning: false,
+    resumeAttempted: false,
+    awaitingHeaders: 0,
+    executionRevision: 0,
+    disconnected: undefined as
+      | { writer: PendingHistoryWriter; revision: number; latest?: string }
+      | undefined,
+    recovery: { attempts: 0, notified: false },
+    sawOffline: !navigator.onLine,
+  };
+}
+// Carried by the SDK's in-memory submission snapshot, never sent on the wire.
+const DIRECT_SUBMISSION = Symbol("directSubmission");
+type DirectSubmission = {
+  switchVersion: number;
+  onAccepted?: () => void;
+};
+type DirectSubmissionContext = Record<string, unknown> & {
+  [DIRECT_SUBMISSION]?: () => DirectSubmission | undefined;
+};
+
+function takeDirectSubmissionOnce(submission: DirectSubmission) {
+  // The SDK clones context and reuses it for regenerate (a new submission).
+  let pending: DirectSubmission | undefined = submission;
+  return () => {
+    const current = pending;
+    pending = undefined;
+    return current;
+  };
+}
 
 // Stable fallback so an absent queue entry doesn't produce a fresh array
 // reference on every render (which would invalidate the options memo).
@@ -1152,6 +1215,15 @@ export default function ChatPage() {
     () => new URLSearchParams(location.search).get("agent")?.trim(),
     [location.search],
   );
+  const resolvedRouteSession = useSessionListStore(
+    (state) => state.resolvedRouteSession,
+  );
+  const sessionList = useSessionListStore((state) => state.sessions);
+  const prefillText = useMemo(
+    () =>
+      findSessionPrefillText(sessionList, routeChatId, resolvedRouteSession),
+    [routeChatId, resolvedRouteSession, sessionList],
+  );
   const prevSelectedAgentRef = useRef(selectedAgent);
   const [agentTransitionTarget, setAgentTransitionTarget] = useState<{
     agentId: string;
@@ -1197,6 +1269,8 @@ export default function ChatPage() {
       (
         id: string,
         session: IAgentScopeRuntimeWebUISession,
+        disconnectedWriter?: PendingHistoryWriter,
+        directory?: boolean,
       ) => IAgentScopeRuntimeWebUISession
     >();
   const sdkSessionAdapter = useMemo(
@@ -1404,19 +1478,46 @@ export default function ChatPage() {
     setRefreshKey((version) => version + 1);
   }, [retryRouteResolution]);
   const chatRef = useRef<IAgentScopeRuntimeWebUIRef>(null);
+  const activeRunSyncRef = useRef(createActiveRunSync("", null));
   const applyRefreshedHistory = useCallback(
-    (sessionId: string, session: IAgentScopeRuntimeWebUISession) => {
+    (
+      sessionId: string,
+      session: IAgentScopeRuntimeWebUISession,
+      disconnectedWriter?: PendingHistoryWriter,
+    ) => {
       const sdk = chatRef.current?.messages;
       if (!sdk) return;
       const previous = sdk.getSessionMessages(sessionId);
-      const stableSession = {
-        ...session,
-        messages: preserveLiveBubbleIds(previous, session.messages),
-      };
+      const preparing = Boolean(
+        runtimeLoadingBridgeRef.current?.getLoading?.(),
+      );
+      if (preparing) captureResumedTurn(previous, queueVisitRef.current);
+      // The SDK allocates its request and response before invoking fetch.
+      // Keep that short preparation window intact until capture is possible.
+      if (hasUncapturedLiveTurn(previous, preparing)) return;
+      const sync = activeRunSyncRef.current;
+      const last = session.messages[session.messages.length - 1];
+      sync.disconnected = disconnectedWriter?.receipt
+        ? {
+            writer: disconnectedWriter,
+            revision: sync.executionRevision,
+            latest: last && responseTurnId(last),
+          }
+        : undefined;
       const history =
-        transformHistorySessionRef.current?.(sessionId, stableSession)
-          ?.messages ?? stableSession.messages;
+        transformHistorySessionRef.current?.(
+          sessionId,
+          session,
+          disconnectedWriter,
+        )?.messages ??
+        reconcileHistorySnapshot(
+          previous,
+          session.messages,
+          true,
+          disconnectedWriter,
+        );
       sdk.setSessionMessages(sessionId, history);
+      return history;
     },
     [],
   );
@@ -1434,7 +1535,10 @@ export default function ChatPage() {
   queueKeyRef.current = queueKey;
   // A -> new -> A is a new visit even when its queue key is identical. Late
   // async completions from the first visit must not replace the new timer.
-  const queueVisit = useMemo(() => ({}), [queueKey, selectedAgent]);
+  const queueVisit = useMemo(
+    () => ({ expansion: createExpansionState() }),
+    [queueKey, selectedAgent],
+  );
   const queueVisitRef = useRef(queueVisit);
   queueVisitRef.current = queueVisit;
   const queueExecutionScopeRef = useRef(new AbortController());
@@ -1506,22 +1610,29 @@ export default function ChatPage() {
     [],
   );
 
-  const historyTurnRowsRef = useRef<IAgentScopeRuntimeWebUIMessage[][] | null>(
-    null,
-  );
   const [historyViewActive, setHistoryViewActive] = useState(false);
+  const latestViewRef = useRef(false);
   const pendingLatestScrollRef = useRef<string>();
   const restoreLatestHistory = useCallback((scrollToBottom = false): void => {
     const visibleSessionId = chatIdRef.current;
-    if (!visibleSessionId || historyTurnRowsRef.current === null) return;
+    if (!visibleSessionId) return;
+    if (scrollToBottom) latestViewRef.current = true;
+    if (!historyMessageWindow.getSnapshot()) {
+      // SDK reading is already preserved by its viewport controller. Keep
+      // terminal snapshots in this outlet without changing its scroll intent.
+      latestViewRef.current = true;
+      return;
+    }
     const historyScroll = document.querySelector<HTMLElement>(
       '[data-history-message-window="true"]',
     );
     if (
       !scrollToBottom &&
-      historyScroll &&
-      (distanceFromBottom(historyScroll) > BOTTOM_THRESHOLD_PX ||
-        historyMessageWindow.getSnapshot()?.canLoadNewer === true)
+      (!historyScroll ||
+        distanceFromBottom(historyScroll) > BOTTOM_THRESHOLD_PX ||
+        historyMessageWindow.getSnapshot()?.loading ||
+        (historyMessageWindow.getSnapshot()?.canLoadNewer ??
+          sessionApi.isBrowsingHistory(visibleSessionId)))
     ) {
       // A queued/new run must not replace the history the reader is viewing.
       historyMessageWindow.setReturnToLatest(visibleSessionId, () =>
@@ -1529,26 +1640,30 @@ export default function ChatPage() {
       );
       return;
     }
+    latestViewRef.current = true;
+    const root = chatMessagesAreaRef.current;
+    const scroller = root && getMessageScroller(root);
+    if (scroller?.className.includes("bubble-list-order-desc")) {
+      // Both explicit return and an already-following send enter latest.
+      // Release the old SDK anchor before replacing its children.
+      scroller.dispatchEvent(new Event(SCROLL_TO_LATEST_EVENT));
+      scroller.scrollTop = 0;
+    }
     const latest = sessionApi.showLatestHistory(visibleSessionId);
-    const liveMessages = (
-      chatRef.current?.messages.getSessionMessages(visibleSessionId) ?? []
-    ).filter(
-      (item) =>
-        !(item as { history?: boolean }).history &&
-        item.id !== `qwenpaw-history-window-${visibleSessionId}`,
-    );
-    historyTurnRowsRef.current = null;
-    pendingLatestScrollRef.current = scrollToBottom
-      ? visibleSessionId
-      : undefined;
-    historyMessageWindow.end(visibleSessionId);
-    setHistoryViewActive(false);
-    if (latest) {
+    const previous =
+      chatRef.current?.messages.getSessionMessages(visibleSessionId) ?? [];
+
+    pendingLatestScrollRef.current = visibleSessionId;
+    historyLoadAbortRef.current?.abort();
+    // The portal and the SDK CSS visibility must change in the same commit.
+    flushSync(() => {
+      setHistoryViewActive(false);
+      historyMessageWindow.end(visibleSessionId);
       chatRef.current?.messages.setSessionMessages(
         visibleSessionId,
-        mergeHistoryMessages(latest, liveMessages),
+        reconcileHistorySnapshot(previous, latest ?? [], false),
       );
-    }
+    });
   }, []);
 
   /**
@@ -1629,7 +1744,6 @@ export default function ChatPage() {
         )
           return false;
         item = freshItem;
-        restoreLatestHistory();
         store.setCurrentSendingId(item.id);
         store.setItemStatus(freshQueueId, item.id, "sending");
         const accepted = await awaitQueueAcceptance(
@@ -1709,7 +1823,6 @@ export default function ChatPage() {
       selectedAgent,
       queueKey,
       sdkSessionAdapter,
-      restoreLatestHistory,
     ],
   );
 
@@ -2106,11 +2219,11 @@ export default function ChatPage() {
       setStoppingVisit((visit) => (visit === queueVisit ? null : visit));
     }
   }, [backendChatId, message, queueSessionId, queueVisit, selectedAgent, t]);
-  const activeRunSyncRef = useRef({
-    key: "",
-    sawRunning: false,
-    resumeAttempted: false,
-  });
+
+  const notifyRecoveryExhaustedRef = useRef(() => {});
+  notifyRecoveryExhaustedRef.current = () => {
+    message.error(t("chat.recoveryExhausted"));
+  };
 
   useEffect(() => {
     if (
@@ -2126,18 +2239,19 @@ export default function ChatPage() {
     let inFlight = false;
     let recheckPending = false;
     const syncKey = `${selectedAgent}:${queueSessionId}`;
-    if (activeRunSyncRef.current.key !== syncKey) {
-      activeRunSyncRef.current = {
-        key: syncKey,
-        sawRunning: false,
-        resumeAttempted: false,
-      };
+    if (
+      activeRunSyncRef.current.key !== syncKey ||
+      activeRunSyncRef.current.visit !== queueVisit
+    ) {
+      activeRunSyncRef.current = createActiveRunSync(syncKey, queueVisit);
     }
     const syncState = activeRunSyncRef.current;
-    let terminalEventRevision = 0;
     let settleUntil = 0;
     const isCurrent = (revision: number) =>
-      !controller.signal.aborted && revision === terminalEventRevision;
+      !controller.signal.aborted &&
+      activeRunSyncRef.current === syncState &&
+      queueVisitRef.current === syncState.visit &&
+      revision === syncState.executionRevision;
     const refreshMessages = async (
       revision: number,
       { requireIdle }: { requireIdle?: boolean } = {},
@@ -2155,15 +2269,57 @@ export default function ChatPage() {
       ) {
         return false;
       }
-      applyRefreshedHistory(queueSessionId, session);
-      return true;
+      let disconnectedWriter: PendingHistoryWriter | undefined;
+      if (requireIdle) {
+        const candidate = getPendingHistoryWriter(
+          chatRef.current?.messages.getSessionMessages(queueSessionId) ?? [],
+          queueVisit,
+        );
+        if (candidate) {
+          const activeRun = await chatRef.current?.execution.getActiveRun(
+            queueSessionId,
+          );
+          const current = getPendingHistoryWriter(
+            chatRef.current?.messages.getSessionMessages(queueSessionId) ?? [],
+            queueVisit,
+          );
+          if (
+            !isCurrent(revision) ||
+            queueSessionIdRef.current !== queueSessionId ||
+            !isChatActiveRef.current ||
+            chatLoadingRef.current ||
+            runtimeLoadingBridgeRef.current?.getLoading?.() ||
+            current?.owner !== candidate.owner ||
+            current.turnId !== candidate.turnId ||
+            current.receipt !== candidate.receipt
+          )
+            return false;
+          if (activeRun?.getState() === "disconnected")
+            disconnectedWriter = current;
+        }
+      }
+      // Decide from the visible outlet after the await, before replacing
+      // messages. A hidden SDK anchor does not represent the reader's intent.
+      if (session.generating && historyMessageWindow.getSnapshot())
+        restoreLatestHistory();
+      const applied = applyRefreshedHistory(
+        queueSessionId,
+        session,
+        disconnectedWriter,
+      );
+      return Boolean(applied && (!requireIdle || !hasPendingLiveTurn(applied)));
     };
     const syncRun = async () => {
-      if (inFlight || controller.signal.aborted || !isChatActiveRef.current)
+      if (
+        inFlight ||
+        syncState.awaitingHeaders ||
+        controller.signal.aborted ||
+        !isChatActiveRef.current
+      )
         return;
       inFlight = true;
       try {
-        const requestRevision = terminalEventRevision;
+        const requestRevision = syncState.executionRevision;
         const runStatus = await chatApi.getChatStatus(backendChatId, {
           agentId: selectedAgent,
           signal: controller.signal,
@@ -2181,7 +2337,17 @@ export default function ChatPage() {
           settleUntil = 0;
           setRunningVisit(queueVisit);
           if (activeRun && activeRun.getState() !== "disconnected") {
-            syncState.resumeAttempted = false;
+            if (activeRun.getState() === "streaming") {
+              syncState.recovery = { attempts: 0, notified: false };
+              syncState.resumeAttempted = false;
+            }
+            return;
+          }
+          if (syncState.recovery.attempts >= MAX_AUTO_RESUME_ATTEMPTS) {
+            if (!syncState.recovery.notified) {
+              syncState.recovery.notified = true;
+              notifyRecoveryExhaustedRef.current();
+            }
             return;
           }
           if (syncState.resumeAttempted) return;
@@ -2192,13 +2358,15 @@ export default function ChatPage() {
           if (!isCurrent(requestRevision)) return;
           syncState.sawRunning = true;
           syncState.resumeAttempted = true;
+          const recovery = syncState.recovery;
+          recovery.attempts += 1;
           try {
             await execution.resume({
               sessionId: queueSessionId,
               source: "direct",
             });
           } catch (error) {
-            if (isCurrent(requestRevision)) {
+            if (isCurrent(requestRevision) && syncState.recovery === recovery) {
               syncState.resumeAttempted = false;
             }
             throw error;
@@ -2215,6 +2383,7 @@ export default function ChatPage() {
         ) {
           syncState.sawRunning = false;
           syncState.resumeAttempted = false;
+          syncState.recovery = { attempts: 0, notified: false };
         }
       } catch (error) {
         if (!controller.signal.aborted) {
@@ -2230,7 +2399,7 @@ export default function ChatPage() {
     };
 
     recheckRunAfterStopFailureRef.current = () => {
-      terminalEventRevision += 1;
+      syncState.executionRevision += 1;
       settleUntil = 0;
       syncState.resumeAttempted = false;
       if (inFlight) recheckPending = true;
@@ -2239,14 +2408,26 @@ export default function ChatPage() {
 
     const unsubscribeExecution = chatRef.current?.execution.subscribe(
       (event) => {
-        if (event.sessionId !== queueSessionId) return;
+        if (
+          event.sessionId !== queueSessionId ||
+          !isCurrent(syncState.executionRevision)
+        )
+          return;
+        // Any new writer transition invalidates an in-flight idle snapshot.
+        syncState.executionRevision += 1;
+        if (event.state === "streaming") {
+          syncState.recovery = { attempts: 0, notified: false };
+          syncState.resumeAttempted = false;
+        } else if (event.state === "disconnected") {
+          syncState.sawRunning = true;
+          syncState.resumeAttempted = false;
+        }
         const terminal =
           event.state === "completed" ||
           event.state === "failed" ||
           event.state === "canceled";
         settleUntil = terminal ? performance.now() + ACTIVE_RUN_SETTLE_MS : 0;
         if (!terminal) return;
-        terminalEventRevision += 1;
         syncState.resumeAttempted = false;
         setRunningVisit((visit) => (visit === queueVisit ? null : visit));
       },
@@ -2259,18 +2440,32 @@ export default function ChatPage() {
       retryWhenVisible,
       ACTIVE_RUN_POLL_INTERVAL_MS,
     );
-    window.addEventListener("online", retryWhenVisible);
+    const observeOffline = () => {
+      syncState.sawOffline = true;
+    };
+    const retryWhenOnline = () => {
+      if (syncState.sawOffline) {
+        syncState.sawOffline = false;
+        syncState.recovery = { attempts: 0, notified: false };
+        syncState.resumeAttempted = false;
+      }
+      retryWhenVisible();
+    };
+    window.addEventListener("offline", observeOffline);
+    window.addEventListener("online", retryWhenOnline);
     document.addEventListener("visibilitychange", retryWhenVisible);
     return () => {
       controller.abort();
       recheckRunAfterStopFailureRef.current = null;
       unsubscribeExecution?.();
       window.clearInterval(retryTimer);
-      window.removeEventListener("online", retryWhenVisible);
+      window.removeEventListener("offline", observeOffline);
+      window.removeEventListener("online", retryWhenOnline);
       document.removeEventListener("visibilitychange", retryWhenVisible);
     };
   }, [
     applyRefreshedHistory,
+    restoreLatestHistory,
     backendChatId,
     isSessionTransition,
     queueSessionId,
@@ -2370,6 +2565,7 @@ export default function ChatPage() {
         isGeneralized: approval.is_generalized,
         exactTarget: approval.exact_target,
         similarTarget: approval.similar_target,
+        approvalBehavior: approval.approval_behavior,
         sourceType: approval.source_type,
       });
     }
@@ -2405,7 +2601,7 @@ export default function ChatPage() {
   const handleApprove = useCallback(
     async (requestId: string, scope?: "exact" | "similar") => {
       const request = approvalRequests.get(requestId);
-      if (!request) return;
+      if (!request) throw new ApiError(404, "Approval request unavailable");
 
       const rootSessionId = request.rootSessionId || request.sessionId;
       const currentChatId = chatIdRef.current;
@@ -2425,50 +2621,29 @@ export default function ChatPage() {
           isSessionTransitionRef.current,
         )
       ) {
-        console.warn("[Chat] Ignoring stale approval action target");
-        return;
+        throw new ApiError(
+          409,
+          "Approval request is outside the active session",
+        );
       }
 
-      try {
-        const cardElement = document.querySelector(
-          `[data-approval-id="${requestId}"]`,
-        );
-        if (cardElement) {
-          cardElement.classList.add("approvalCardExit");
-        }
-
-        await commandsApi.sendApprovalCommand(
-          "approve",
-          requestId,
-          rootSessionId,
-          undefined,
-          scope,
-        );
-        setApprovals((prev) =>
-          prev.filter((item) => item.request_id !== requestId),
-        );
-        message.success(t("approval.approved"));
-
-        // Delay removal to let exit animation complete
-        setTimeout(() => {
-          setApprovalRequests((prev) => {
-            const next = new Map(prev);
-            next.delete(requestId);
-            return next;
-          });
-        }, 300);
-      } catch (error) {
-        message.error(t("approval.approveFailed"));
-        console.error("Failed to approve:", error);
-      }
+      await commandsApi.sendApprovalCommand(
+        "approve",
+        requestId,
+        rootSessionId,
+        undefined,
+        scope,
+      );
+      dismissApproval(requestId);
+      message.success(t("approval.approved"));
     },
-    [approvalRequests, t, message, setApprovals],
+    [approvalRequests, t, message, dismissApproval],
   );
 
   const handleDeny = useCallback(
     async (requestId: string) => {
       const request = approvalRequests.get(requestId);
-      if (!request) return;
+      if (!request) throw new ApiError(404, "Approval request unavailable");
 
       // Use currentSessionId (root session) instead of request.sessionId (sub-agent session)
       const rootSessionId = request.rootSessionId || request.sessionId;
@@ -2489,40 +2664,23 @@ export default function ChatPage() {
           isSessionTransitionRef.current,
         )
       ) {
-        console.warn("[Chat] Ignoring stale approval action target");
-        return;
+        throw new ApiError(
+          409,
+          "Approval request is outside the active session",
+        );
       }
 
-      try {
-        // Add exit animation class
-        const cardElement = document.querySelector(
-          `[data-approval-id="${requestId}"]`,
-        );
-        if (cardElement) {
-          cardElement.classList.add("approvalCardExit");
-        }
-
-        await commandsApi.sendApprovalCommand("deny", requestId, rootSessionId);
-        setApprovals((prev) =>
-          prev.filter((item) => item.request_id !== requestId),
-        );
-        message.success(t("approval.denied"));
-
-        // Delay removal to let animation complete
-        // Backend will remove from pending list, next poll will update UI
-        setTimeout(() => {
-          setApprovalRequests((prev) => {
-            const next = new Map(prev);
-            next.delete(requestId);
-            return next;
-          });
-        }, 300); // Match animation duration
-      } catch (error) {
-        message.error(t("approval.denyFailed"));
-        console.error("Failed to deny:", error);
-      }
+      await commandsApi.sendApprovalCommand("deny", requestId, rootSessionId);
+      dismissApproval(requestId);
+      message.success(
+        t(
+          request.approvalBehavior === "session_app"
+            ? "approval.appDenied"
+            : "approval.denied",
+        ),
+      );
     },
-    [approvalRequests, t, message, setApprovals],
+    [approvalRequests, t, message, dismissApproval],
   );
 
   // Use custom hooks for better separation of concerns
@@ -2592,7 +2750,44 @@ export default function ChatPage() {
   }, []);
 
   useMessageHistoryNavigation(chatRef, isChatActive, isComposingRef, chatId);
-  useChatInputDraft(isChatActiveRef.current, selectedAgent, routeChatId);
+  const linkedDraft =
+    location.pathname === CHAT_BASE_PATH
+      ? new URLSearchParams(location.search).get("q")
+      : null;
+  const {
+    getSubmitScope,
+    handoverComposerDraft,
+    onDraftChange,
+    onDraftConsumed,
+  } = useChatInputDraft(
+    isChatActivePage && linkedDraft === null,
+    selectedAgent,
+    routeChatId,
+    prefillText,
+  );
+  const importedDraftLocation = useRef<string>();
+  useEffect(() => {
+    if (
+      !isChatActivePage ||
+      linkedDraft === null ||
+      importedDraftLocation.current === location.key
+    ) {
+      return;
+    }
+    importedDraftLocation.current = location.key;
+    if (linkedDraft.trim()) rotatePendingComposer(selectedAgent, linkedDraft);
+
+    const params = new URLSearchParams(location.search);
+    params.delete("q");
+    navigate(
+      {
+        pathname: location.pathname,
+        search: params.toString(),
+        hash: location.hash,
+      },
+      { replace: true, state: location.state },
+    );
+  }, [isChatActivePage, linkedDraft, location, navigate, selectedAgent]);
   useEffect(() => {
     if (!isChatActivePage) return;
     const binding = bindChatComposer({
@@ -2726,6 +2921,9 @@ export default function ChatPage() {
   useEffect(() => {
     if (!isChatActivePage) return;
     const binding = bindChatSubmit(async (input) => {
+      const switchVersion = useSessionSwitchStore.getState().version;
+      if (!sessionSwitch.canSubmit(switchVersion))
+        throw new Error(t("chat.pluginSubmission.staleConversation"));
       if (!MESSAGE_QUEUE_ENABLED) {
         const identity = sessionApi.getSessionIdentity(chatIdRef.current || "");
         const requested = sessionApi.getSessionIdentity(input.sessionId);
@@ -2750,6 +2948,7 @@ export default function ChatPage() {
         }
         if (
           originalChat !== chatIdRef.current ||
+          !sessionSwitch.canSubmit(switchVersion) ||
           selectedAgent !== selectedAgentRef.current
         ) {
           throw new Error(t("chat.pluginSubmission.staleConversation"));
@@ -2764,7 +2963,12 @@ export default function ChatPage() {
             channel: identity.channel,
             agent_id: selectedAgent,
             context: buildChatSubmissionContext(
-              captureRequestContext(),
+              {
+                ...captureRequestContext(),
+                [DIRECT_SUBMISSION]: takeDirectSubmissionOnce({
+                  switchVersion,
+                }),
+              },
               identity,
               selectedAgent,
             ),
@@ -2896,12 +3100,18 @@ export default function ChatPage() {
 
   const handleQueueInterruptAndSend = useCallback(
     (item: QueueItem) => {
-      if (!isOwnerRef.current) return;
+      const switchVersion = useSessionSwitchStore.getState().version;
+      if (!sessionSwitch.canSubmit(switchVersion) || !isOwnerRef.current)
+        return;
       const signal = queueExecutionScopeRef.current.signal;
       const agentId = item.agentId || selectedAgent;
       const sessionId = chatIdRef.current;
       void withSendLock(queueKey, async () => {
-        if (signal.aborted || queueSessionIdRef.current !== queueSessionId)
+        if (
+          !sessionSwitch.canSubmit(switchVersion) ||
+          signal.aborted ||
+          queueSessionIdRef.current !== queueSessionId
+        )
           return;
         try {
           if (sessionId) {
@@ -2917,7 +3127,7 @@ export default function ChatPage() {
               await chatApi.stopChat(resolvedId, agentId);
             }
           }
-          if (signal.aborted) return;
+          if (signal.aborted || !sessionSwitch.canSubmit(switchVersion)) return;
           const store = useMessageQueueStore.getState();
           const current = store
             .getQueue(queueKey)
@@ -2957,6 +3167,7 @@ export default function ChatPage() {
   }, [queueSessionId, queueKey]);
 
   const handleQueuePauseResume = useCallback(() => {
+    if (!sessionSwitch.canSubmit()) return;
     const current = useMessageQueueStore.getState().getRunState(queueKey);
     if (current === "paused" || current === "error") {
       const store = useMessageQueueStore.getState();
@@ -2981,6 +3192,7 @@ export default function ChatPage() {
 
   const handleQueueRetry = useCallback(
     (id: string) => {
+      if (!sessionSwitch.canSubmit()) return;
       useMessageQueueStore.getState().setItemStatus(queueKey, id, "pending");
       useMessageQueueStore.getState().setRunState(queueKey, "running");
       // Trigger send if idle
@@ -2998,6 +3210,7 @@ export default function ChatPage() {
 
   const handleQueueSkip = useCallback(
     (id: string) => {
+      if (!sessionSwitch.canSubmit()) return;
       const store = useMessageQueueStore.getState();
       const skipped = store.getQueue(queueKey).find((item) => item.id === id);
       store.remove(queueKey, id);
@@ -3135,7 +3348,6 @@ export default function ChatPage() {
   const handleCompactCommand = useCallback(() => {
     const execution = chatRef.current?.execution;
     if (!execution || !queueSessionId || queueSessionId === "new") return;
-    restoreLatestHistory();
     const identity = sessionApi.getSessionIdentity(queueSessionId);
     execution.execute(
       {
@@ -3152,12 +3364,7 @@ export default function ChatPage() {
       },
       { sessionId: queueSessionId, source: "direct" },
     );
-  }, [
-    queueSessionId,
-    selectedAgent,
-    captureRequestContext,
-    restoreLatestHistory,
-  ]);
+  }, [queueSessionId, selectedAgent, captureRequestContext]);
 
   const handleNewCommand = useCallback(() => {
     resetCurrentContextUsage();
@@ -3229,7 +3436,7 @@ export default function ChatPage() {
       migrateSessionResources(agentId, tempId, realId);
       // The first send stays on /chat until this id exists. Move the
       // follow-up typed there onto the new session before the route changes.
-      handoverDraftToSession(agentId, realId);
+      handoverComposerDraft(agentId, realId);
       lastSessionIdRef.current = realId;
       sessionApi.trackNavigatedSession(
         realId,
@@ -3411,7 +3618,7 @@ export default function ChatPage() {
         removeLastChatIdRef.current(selectedAgentRef.current);
       } else {
         setLastChatIdRef.current(selectedAgentRef.current, sessionId);
-        handoverDraftToSession(agentId, sessionId);
+        handoverComposerDraft(agentId, sessionId);
       }
       navigateRef.current(
         isLocalTimestampId(sessionId)
@@ -3427,7 +3634,7 @@ export default function ChatPage() {
       sessionApi.onSessionSelected = null;
       sessionApi.onSessionCreated = null;
     };
-  }, []);
+  }, [handoverComposerDraft]);
 
   // Setup multimodal capabilities tracking via custom hook
 
@@ -3738,6 +3945,18 @@ export default function ChatPage() {
           "Chat submission has no input; wait for session history to load",
         );
       }
+      const { [DIRECT_SUBMISSION]: takeSubmission, ...context } =
+        (data.context ?? {}) as DirectSubmissionContext;
+      const submission = takeSubmission?.();
+      const switchVersion =
+        submission?.switchVersion ?? useSessionSwitchStore.getState().version;
+      const assertCurrentSubmission = () => {
+        if (data.signal?.aborted || !sessionSwitch.canSubmit(switchVersion)) {
+          throw new DOMException("Chat submission superseded", "AbortError");
+        }
+      };
+      assertCurrentSubmission();
+      const transportData = { ...data, context };
       pendingFallbackEventsRef.current = [];
       pendingFallbackEventKeysRef.current.clear();
       pendingMediaOmittedRef.current = null;
@@ -3752,7 +3971,7 @@ export default function ChatPage() {
         fallbackLocalChatId || undefined,
       );
       const entrySnapshot = resolveChatRequestSnapshot(
-        data,
+        transportData,
         fallbackIdentity,
         {},
         selectedAgent,
@@ -3760,6 +3979,14 @@ export default function ChatPage() {
       // Every turn goes through this fetch, including the SDK's own regenerate.
       // Clear only this session: another session may still have a stopped turn.
       clearTurnStopped(entrySnapshot.sessionId);
+      const syncState = activeRunSyncRef.current;
+      if (
+        syncState.key === `${entrySnapshot.agentId}:${fallbackLocalChatId}` &&
+        syncState.visit === queueVisitRef.current
+      ) {
+        syncState.recovery = { attempts: 0, notified: false };
+        syncState.resumeAttempted = false;
+      }
       const approvalAtSubmission =
         typeof entrySnapshot.context.approval_level === "string"
           ? normalizeLevel(entrySnapshot.context.approval_level)
@@ -3775,17 +4002,35 @@ export default function ChatPage() {
         headers["X-Agent-Id"] = entrySnapshot.agentId;
       }
 
+      const submissionVisit = queueVisitRef.current;
+      const sdkMessages = fallbackLocalChatId
+        ? chatRef.current?.messages.getSessionMessages(fallbackLocalChatId) ??
+          []
+        : [];
+      const owner = captureLiveTurn(
+        sdkMessages,
+        data.input[data.input.length - 1],
+        data.clientRequestId || data.submission?.queueItemId,
+        submissionVisit,
+      );
+      if (owner && fallbackLocalChatId === chatIdRef.current) {
+        // A rejected model gate still leaves a local pair to navigate to.
+        historyMessageWindow.setReturnToLatest(fallbackLocalChatId, () =>
+          restoreLatestHistory(true),
+        );
+      }
+
       if (usesQwenPawBackend) {
         if (signal) preparingSubmissions.current.add(signal);
         try {
           const modelRequest = loadSessionModel(entrySnapshot.agentId, {
             sessionId: fallbackLocalChatId || "new",
             chatId: resolveBackendChatId(fallbackLocalChatId || undefined),
-          });
+          }).catch(() => null);
           const activeModels = await (signal
             ? awaitInChatScope(modelRequest, signal)
             : modelRequest);
-          signal?.throwIfAborted();
+          assertCurrentSubmission();
           if (
             !activeModels?.active_llm?.provider_id ||
             !activeModels?.active_llm?.model
@@ -3793,13 +4038,17 @@ export default function ChatPage() {
             setShowModelPrompt(true);
             return buildModelError();
           }
-        } catch {
-          signal?.throwIfAborted();
-          setShowModelPrompt(true);
-          return buildModelError();
         } finally {
           if (signal) preparingSubmissions.current.delete(signal);
         }
+      }
+
+      if (
+        owner &&
+        queueVisitRef.current === submissionVisit &&
+        fallbackLocalChatId === chatIdRef.current
+      ) {
+        restoreLatestHistory();
       }
 
       const { input = [], biz_params } = data;
@@ -3812,6 +4061,7 @@ export default function ChatPage() {
             data.submission?.queueItemId ||
             createClientMessageId()
           : undefined;
+      if (owner) owner.receipt = clientMessageId;
       const rewrittenLastMsg: Record<string, unknown> | undefined = lastMsg
         ? clientMessageId
           ? attachClientMessageId(lastMsg, clientMessageId)
@@ -3862,7 +4112,7 @@ export default function ChatPage() {
       }
 
       const requestSnapshot = resolveChatRequestSnapshot(
-        data,
+        transportData,
         fallbackIdentity,
         session,
         selectedAgent,
@@ -3908,14 +4158,32 @@ export default function ChatPage() {
 
       headlineStreamFilterRef.current = createHeadlineFilterState();
 
-      const response = await fetch(getApiUrl("/console/chat"), {
-        method: "POST",
-        headers,
-        body: JSON.stringify(requestBody),
-        signal: data.signal,
-      });
+      assertCurrentSubmission();
+      // The SDK's ordinary sender may have no Run handle. A running status
+      // during this POST belongs to us. Resuming it would abort the original
+      // request before the SDK can acknowledge and consume its draft.
+      const currentSync = activeRunSyncRef.current;
+      const tracksSubmission =
+        currentSync.key === `${entrySnapshot.agentId}:${fallbackLocalChatId}` &&
+        currentSync.visit === queueVisitRef.current;
+      if (tracksSubmission) {
+        currentSync.executionRevision += 1;
+        currentSync.awaitingHeaders += 1;
+      }
+      let response: Response;
+      try {
+        response = await fetch(getApiUrl("/console/chat"), {
+          method: "POST",
+          headers,
+          body: JSON.stringify(requestBody),
+          signal: data.signal,
+        });
+      } finally {
+        if (tracksSubmission) currentSync.awaitingHeaders -= 1;
+      }
 
       const localIdToResolve = fallbackLocalChatId;
+      if (response.ok) submission?.onAccepted?.();
       if (response.ok && projectSessionId) {
         setPendingThinking(requestSnapshot.agentId, projectSessionId, null);
       }
@@ -3968,6 +4236,7 @@ export default function ChatPage() {
       runningConfigApprovalLevel,
       usesQwenPawBackend,
       recoverReplayOverflow,
+      restoreLatestHistory,
     ],
   );
 
@@ -4055,7 +4324,8 @@ export default function ChatPage() {
     historyLoadFailedRef.current = false;
     replayRecoveryRef.current?.abort();
     replayRecoveryRef.current = null;
-    historyTurnRowsRef.current = null;
+
+    latestViewRef.current = false;
     historyMessageWindow.end();
     setHistoryViewActive(false);
     setHistoryLoadFailed(false);
@@ -4083,24 +4353,27 @@ export default function ChatPage() {
         historyMessageWindow.getSnapshot()?.newerLoadFailed
       )
         return;
+      const boundaryMessage =
+        mode === "append-newer"
+          ? (historyMessageWindow.getSnapshot()?.turnRows ?? [])
+              .flat()
+              .reverse()
+              .find((item) => item.role === "user")
+          : undefined;
+      const boundaryMessageId = boundaryMessage?.id;
+      const pagingId = historyPagingId(boundaryMessage);
+      if (mode === "append-newer" && !pagingId) return;
       historyMessageWindow.setNewerLoadFailed(sessionId, false);
       historyLoadAbortRef.current?.abort();
       const controller = new AbortController();
       historyLoadAbortRef.current = controller;
-      if (historyTurnRowsRef.current === null) {
+      if (!historyMessageWindow.getSnapshot()) {
         sessionApi.syncVisibleHistory(
           sessionId,
           chatRef.current?.messages.getSessionMessages(sessionId) ?? [],
         );
       }
       historyMessageWindow.setLoading(sessionId, true);
-      const boundaryMessageId =
-        mode === "append-newer"
-          ? (historyTurnRowsRef.current ?? [])
-              .flat()
-              .reverse()
-              .find((item) => item.role === "user")?.id
-          : undefined;
       const isLatestTarget =
         historyMessageWindow.getSnapshot()?.userMessages.slice(-1)[0]
           ?.messageId === entry.messageId;
@@ -4108,12 +4381,12 @@ export default function ChatPage() {
         .loadHistoryAtAnchor(
           sessionId,
           entry.anchor,
-          boundaryMessageId ?? entry.messageId,
+          mode === "append-newer" ? pagingId : entry.messageId,
           controller.signal,
           mode,
           isLatestTarget,
         )
-        .then(({ messages, noMore }) => {
+        .then(({ messages, noMore, pendingForwardFill }) => {
           if (controller.signal.aborted || chatIdRef.current !== sessionId) {
             return;
           }
@@ -4123,24 +4396,37 @@ export default function ChatPage() {
           }
           if (mode === "replace")
             historyMessageWindow.setCanLoadNewer(sessionId, !isLatestTarget);
-          if (historyTurnRowsRef.current === null) {
+          if (!historyMessageWindow.getSnapshot()) {
             const messagesApi = chatRef.current?.messages;
             if (messagesApi) {
               const isRunning = runtimeLoadingBridgeRef.current?.getLoading?.();
-              const session = transformHistorySessionRef.current?.(sessionId, {
-                id: sessionId,
-                name: sessionId,
-                messages,
-                historyPage: { has_more: !noMore },
-              } as IAgentScopeRuntimeWebUISession);
-              if (session && historyTurnRowsRef.current !== null) {
+              latestViewRef.current = false;
+              const session = transformHistorySessionRef.current?.(
+                sessionId,
+                {
+                  id: sessionId,
+                  name: sessionId,
+                  messages,
+                  historyPage: { has_more: !noMore },
+                } as IAgentScopeRuntimeWebUISession,
+                undefined,
+                true,
+              );
+              if (session && historyMessageWindow.getSnapshot()) {
                 // Keep the response card owned by the active stream mounted.
                 messagesApi.setSessionMessages(
                   sessionId,
                   isRunning
                     ? [
                         ...session.messages,
-                        ...messagesApi.getSessionMessages(sessionId),
+                        ...messagesApi
+                          .getSessionMessages(sessionId)
+                          .filter(
+                            (item) =>
+                              !session.messages.some(
+                                (kept) => kept.id === item.id,
+                              ),
+                          ),
                       ]
                     : session.messages,
                 );
@@ -4160,7 +4446,7 @@ export default function ChatPage() {
             mode === "append-newer"
               ? splitHistoryMessagesIntoTurnRows(
                   mergeHistoryMessages(
-                    (historyTurnRowsRef.current ?? []).flat(),
+                    (historyMessageWindow.getSnapshot()?.turnRows ?? []).flat(),
                     messages,
                   ),
                 )
@@ -4185,7 +4471,7 @@ export default function ChatPage() {
                 )
               : 1,
           );
-          historyTurnRowsRef.current = turnRows;
+
           historyMessageWindow.setTurnRows(
             sessionId,
             turnRows,
@@ -4193,6 +4479,10 @@ export default function ChatPage() {
               ? currentWindow.canLoadOlder ||
                   turnRows.length < allTurnRows.length
               : !noMore,
+            pendingForwardFill,
+            mode === "append-newer"
+              ? currentWindow?.olderContinuation
+              : undefined,
           );
         })
         .catch((error) => {
@@ -4237,12 +4527,31 @@ export default function ChatPage() {
       const sessionId = chatIdRef.current;
       if (!sessionId || historyLoadRef.current || historyLoadFailedRef.current)
         return;
-      const alreadyInHistory = historyTurnRowsRef.current !== null;
+      const snapshot = historyMessageWindow.getSnapshot();
+      const cursor = snapshot?.olderContinuation;
+      const continuation =
+        cursor &&
+        snapshot.turnRows.some((row) =>
+          row.some((item) => item.id === cursor.id),
+        )
+          ? cursor.before
+          : undefined;
+      const user =
+        snapshot && !continuation
+          ? olderBoundary(snapshot.turnRows)
+          : undefined;
+      const beforeMessageId = historyPagingId(user);
+      if (
+        user &&
+        !beforeMessageId &&
+        (!snapshot?.canLoadOlder || (user as { history?: boolean }).history)
+      )
+        return;
       const messagesApi = chatRef.current?.messages;
       if (!messagesApi) return;
       // During a route switch, getMessages() can still belong to the old chat.
       const visibleHistory = messagesApi.getSessionMessages(sessionId);
-      if (!alreadyInHistory) {
+      if (!snapshot) {
         sessionApi.syncVisibleHistory(sessionId, visibleHistory);
       }
       const controller = new AbortController();
@@ -4254,81 +4563,131 @@ export default function ChatPage() {
           sessionId,
           controller.signal,
           accumulate,
-          historyTurnRowsRef.current?.[0]?.find((item) => item.role === "user")
-            ?.id,
+          beforeMessageId,
+          ...(continuation ? [continuation] : []),
         )
-        .then(({ messages: olderMessages, noMore }) => {
+        .then(({ messages, pageMessages, noMore, nextBefore }) => {
           if (
             controller.signal.aborted ||
             historyLoadSessionRef.current !== sessionId
-          ) {
+          )
             return;
-          }
-          if (olderMessages.length === 0) {
-            if (alreadyInHistory) {
+          const current = historyMessageWindow.getSnapshot();
+          const prefix = pageMessages ?? messages;
+          if (!prefix.length) {
+            if (current)
               historyMessageWindow.setTurnRows(
                 sessionId,
-                historyTurnRowsRef.current ?? [],
+                current.turnRows,
                 !noMore,
+                current.pendingForwardFill,
+                current.olderContinuation,
               );
-            }
             return;
           }
-          if (!alreadyInHistory) {
-            const isRunning = runtimeLoadingBridgeRef.current?.getLoading?.();
-            const hasLiveMessages = visibleHistory.some(
-              (item) => !(item as { history?: boolean }).history,
+          const live = messagesApi.getSessionMessages(sessionId);
+          const existing = current?.turnRows.flat() ?? live;
+          const sync = activeRunSyncRef.current;
+          const pending = sync.disconnected;
+          const running = runtimeLoadingBridgeRef.current?.getLoading?.();
+          const eligible =
+            pending &&
+            !running &&
+            pending.revision === sync.executionRevision &&
+            pending.writer.owner.visit === queueVisitRef.current;
+          const merged = mergeHistoryMessages(prefix, existing, "prepend");
+          const recovered =
+            eligible &&
+            sessionApi.confirmDisconnectedHistory(
+              sessionId,
+              live,
+              merged,
+              pending.writer,
             );
-            const retainLive = isRunning || hasLiveMessages;
-            const turnRows = splitHistoryMessagesIntoTurnRows(
-              mergeHistoryMessages(olderMessages, visibleHistory),
-            );
-            historyTurnRowsRef.current = turnRows;
-            historyMessageWindow.begin({
+          const tail = merged[merged.length - 1];
+          const newer = Boolean(
+            recovered && tail && responseTurnId(tail) !== pending.latest,
+          );
+          if (recovered) {
+            sync.disconnected = undefined;
+            sync.executionRevision++;
+            sync.sawRunning = false;
+            sync.resumeAttempted = false;
+            sync.recovery = { attempts: 0, notified: false };
+          }
+          const all = splitHistoryMessagesIntoTurnRows(merged);
+          const boundary = current?.turnRows[0]?.[0];
+          const keep = boundary
+            ? all.findIndex((row) => row.some((m) => m.id === boundary.id)) + 1
+            : 0;
+          const turnRows = boundHistoryRows(
+            all,
+            "oldest",
+            Math.max(keep, splitHistoryMessagesIntoTurnRows(prefix).length + 1),
+          );
+          const owner = partialPageOwner(prefix[0], turnRows);
+          const olderContinuation =
+            nextBefore && owner ? { id: owner, before: nextBefore } : undefined;
+          const trimmed = turnRows.length < all.length;
+          if (current) {
+            historyMessageWindow.setTurnRows(
               sessionId,
               turnRows,
-              initialScrollAnchor:
-                distanceFromBottom(target) > BOTTOM_THRESHOLD_PX
-                  ? captureMessageScrollAnchor(target) ?? undefined
-                  : undefined,
-              canLoadOlder: !noMore,
-              userMessages: [],
-              onLoadOlder: loadOlderHistory,
-              onFillOlder: (scrollTarget) => {
-                loadOlderHistory(scrollTarget);
-              },
-              onNavigateToUserMessage: navigateToHistoryUserMessage,
-              onCancelPending: cancelPendingHistoryInteraction,
-              onReturnToLatest: retainLive
+              !noMore,
+              current.pendingForwardFill,
+              olderContinuation,
+            );
+            if (recovered) {
+              messagesApi.setSessionMessages(sessionId, [
+                createHistoryMessageWindowCard(sessionId),
+              ]);
+              historyMessageWindow.setReturnToLatest(
+                sessionId,
+                newer ? () => restoreLatestHistory(true) : undefined,
+              );
+              historyMessageWindow.setCanLoadNewer(sessionId, newer || trimmed);
+            } else if (trimmed)
+              historyMessageWindow.setCanLoadNewer(sessionId, true);
+            return;
+          }
+          const retainLive =
+            !recovered &&
+            (running ||
+              hasPendingLiveTurn(live) ||
+              live.some((m) => !(m as { history?: boolean }).history));
+          const anchor =
+            distanceFromBottom(target) > BOTTOM_THRESHOLD_PX
+              ? captureMessageScrollAnchor(target)
+              : null;
+          historyMessageWindow.begin({
+            sessionId,
+            liveVisit: queueVisitRef.current,
+            turnRows,
+            focusOnMount: target.contains(document.activeElement),
+            initialScrollAnchor: anchor
+              ? { ...anchor, id: historyAnchorId(anchor.id, live, merged) }
+              : undefined,
+            canLoadOlder: !noMore,
+            canLoadNewer:
+              trimmed || newer ? true : recovered ? false : undefined,
+            olderContinuation,
+            livePending: Boolean(
+              running || (!recovered && hasPendingLiveTurn(live)),
+            ),
+            onLoadOlder: loadOlderHistory,
+            onFillOlder: (scroll) => loadOlderHistory(scroll),
+            onNavigateToUserMessage: navigateToHistoryUserMessage,
+            onCancelPending: cancelPendingHistoryInteraction,
+            onReturnToLatest:
+              retainLive || newer
                 ? () => restoreLatestHistory(true)
                 : undefined,
-            });
-            messagesApi.setSessionMessages(sessionId, [
-              createHistoryMessageWindowCard(sessionId),
-              // SSE updates must keep their response card mounted while the
-              // user browses history, just as with directory navigation.
-              ...(retainLive ? messagesApi.getSessionMessages(sessionId) : []),
-            ]);
-            setHistoryViewActive(true);
-          } else {
-            const currentTurnRows = historyTurnRowsRef.current ?? [];
-            const oldestTurn = currentTurnRows[0] ?? [];
-            const prependedTurns = splitHistoryMessagesIntoTurnRows(
-              mergeHistoryMessages(olderMessages, oldestTurn),
-            );
-            const allTurnRows = splitHistoryMessagesIntoTurnRows(
-              mergeHistoryMessages(olderMessages, currentTurnRows.flat()),
-            );
-            const turnRows = boundHistoryRows(
-              allTurnRows,
-              "oldest",
-              prependedTurns.length,
-            );
-            if (turnRows.length < allTurnRows.length)
-              historyMessageWindow.setCanLoadNewer(sessionId, true);
-            historyTurnRowsRef.current = turnRows;
-            historyMessageWindow.setTurnRows(sessionId, turnRows, !noMore);
-          }
+          });
+          messagesApi.setSessionMessages(sessionId, [
+            createHistoryMessageWindowCard(sessionId),
+            ...(retainLive ? live : []),
+          ]);
+          setHistoryViewActive(true);
         })
         .catch((error) => {
           if (
@@ -4361,70 +4720,142 @@ export default function ChatPage() {
     ],
   );
 
-  transformHistorySessionRef.current = (requestedId, session) => {
+  transformHistorySessionRef.current = (
+    requestedId,
+    session,
+    disconnectedWriter,
+    directory = false,
+  ) => {
     const visibleSessionId = chatIdRef.current;
     if (
       !visibleSessionId ||
-      session.generating ||
-      session.messages.length === 0 ||
       sessionApi.getEffectiveSessionId(requestedId, null) !==
         sessionApi.getEffectiveSessionId(visibleSessionId, null)
     ) {
       return session;
     }
-    if (
-      historyTurnRowsRef.current !== null &&
-      sessionApi.isBrowsingHistory(requestedId)
-    ) {
-      historyMessageWindow.setCanLoadNewer(visibleSessionId, true);
-      historyMessageWindow.setReturnToLatest(visibleSessionId, () =>
-        restoreLatestHistory(true),
-      );
-      return {
-        ...session,
-        messages: [createHistoryMessageWindowCard(visibleSessionId)],
-      };
-    }
-    const turnRows = splitHistoryMessagesIntoTurnRows(session.messages);
-    if (turnRows.length === 0) return session;
-    const liveScroller = chatMessagesAreaRef.current
-      ? getMessageScroller(chatMessagesAreaRef.current)
-      : null;
+    const previous =
+      chatRef.current?.messages.getSessionMessages(visibleSessionId) ?? [];
+    const messages = reconcileHistorySnapshot(
+      previous,
+      session.messages,
+      true,
+      disconnectedWriter,
+    );
+    if (!session.messages.length) return { ...session, messages };
+    const page = (
+      session as {
+        historyPage?: { has_more?: boolean; next_before?: string | null };
+      }
+    ).historyPage;
+    const current = historyMessageWindow.getSnapshot();
+    const scroller =
+      !current && chatMessagesAreaRef.current
+        ? getMessageScroller(chatMessagesAreaRef.current)
+        : null;
     const initialScrollAnchor =
-      liveScroller && distanceFromBottom(liveScroller) > BOTTOM_THRESHOLD_PX
-        ? captureMessageScrollAnchor(liveScroller) ?? undefined
+      scroller && distanceFromBottom(scroller) > BOTTOM_THRESHOLD_PX
+        ? captureMessageScrollAnchor(scroller) ?? undefined
         : undefined;
-    historyTurnRowsRef.current = turnRows;
+    const retained =
+      !directory &&
+      page?.has_more &&
+      initialScrollAnchor &&
+      !sessionApi.isBrowsingHistory(requestedId)
+        ? retainReadingWindow(previous, messages, initialScrollAnchor)
+        : undefined;
+    if (
+      !current &&
+      (latestViewRef.current || session.generating) &&
+      !retained
+    ) {
+      setHistoryViewActive(false);
+      return { ...session, messages };
+    }
+    const projected = {
+      ...session,
+      messages: [createHistoryMessageWindowCard(visibleSessionId), ...messages],
+    };
+    if (
+      current &&
+      (sessionApi.isBrowsingHistory(requestedId) ||
+        current.onReturnToLatest ||
+        current.initialScrollAnchor ||
+        current.loading)
+    ) {
+      const confirmed = current.turnRows.map((row) =>
+        row.map((m) =>
+          confirmHistoryResponse(
+            m,
+            previous,
+            messages,
+            queueVisitRef.current,
+            disconnectedWriter,
+          ),
+        ),
+      );
+      if (
+        confirmed.some((row, i) =>
+          row.some((m, j) => m !== current.turnRows[i][j]),
+        )
+      ) {
+        historyMessageWindow.setTurnRows(
+          visibleSessionId,
+          confirmed,
+          current.canLoadOlder,
+          current.pendingForwardFill,
+          current.olderContinuation,
+        );
+      }
+      const tail = current.turnRows[current.turnRows.length - 1]?.slice(-1)[0];
+      const last = messages[messages.length - 1];
+      const advanced = Boolean(last && last.id !== tail?.id);
+      if (advanced || session.generating || hasPendingLiveTurn(messages)) {
+        historyMessageWindow.setCanLoadNewer(visibleSessionId, true);
+        historyMessageWindow.setReturnToLatest(visibleSessionId, () =>
+          restoreLatestHistory(true),
+        );
+      }
+      return projected;
+    }
+    const turnRows =
+      retained?.turnRows ??
+      splitHistoryMessagesIntoTurnRows(directory ? session.messages : messages);
+    if (!turnRows.length) return session;
+    if (retained) historyLoadAbortRef.current?.abort();
     historyMessageWindow.begin({
       sessionId: visibleSessionId,
+      liveVisit: queueVisitRef.current,
       turnRows,
       initialScrollAnchor,
-      canLoadOlder: Boolean(
-        (
-          session as IAgentScopeRuntimeWebUISession & {
-            historyPage?: { has_more?: boolean };
-          }
-        ).historyPage?.has_more,
-      ),
+      canLoadOlder: Boolean(page?.has_more),
+      canLoadNewer: retained?.canLoadNewer,
+      livePending: Boolean(session.generating || hasPendingLiveTurn(messages)),
+      olderContinuation:
+        retained?.partialId && page?.next_before
+          ? { id: retained.partialId, before: page.next_before }
+          : undefined,
       userMessages: [],
       onLoadOlder: loadOlderHistory,
       onFillOlder: (target) => loadOlderHistory(target),
       onNavigateToUserMessage: navigateToHistoryUserMessage,
       onCancelPending: cancelPendingHistoryInteraction,
-      onReturnToLatest: runtimeLoadingBridgeRef.current?.getLoading?.()
-        ? () => restoreLatestHistory(true)
-        : undefined,
+      onReturnToLatest:
+        session.generating ||
+        retained?.canLoadNewer ||
+        runtimeLoadingBridgeRef.current?.getLoading?.() ||
+        hasPendingLiveTurn(messages)
+          ? () => restoreLatestHistory(true)
+          : undefined,
     });
     historyMessageWindow.setLoading(visibleSessionId, false);
     setHistoryViewActive(true);
-    return {
-      ...session,
-      messages: [createHistoryMessageWindowCard(visibleSessionId)],
-    };
+    return projected;
   };
 
   const handleHistoryScroll = useCallback(
     (event: React.UIEvent<HTMLDivElement>) => {
+      if (historyMessageWindow.getSnapshot()) return;
       const target = event.target;
       const oldestLoadedMessage = chatRef.current?.messages.getMessages()?.[0];
       const oldestLoadedElement = oldestLoadedMessage?.id
@@ -4638,8 +5069,8 @@ export default function ChatPage() {
 
   useLayoutEffect(() => {
     const root = chatMessagesAreaRef.current;
-    if (root) return preserveReverseMessageViewport(root);
-  }, [queueKey]);
+    if (root && !historyViewActive) return preserveReverseMessageViewport(root);
+  }, [queueKey, historyViewActive]);
 
   useEffect(() => {
     const root = chatMessagesAreaRef.current;
@@ -4761,14 +5192,15 @@ export default function ChatPage() {
     ): Promise<boolean | IAgentScopeRuntimeWebUISenderBeforeSubmitResult> => {
       if (
         isComposingRef.current ||
-        isSessionTransition ||
+        isSessionTransitionRef.current ||
+        !sessionSwitch.canSubmit() ||
         !sdkSessionAdapter.isReady(chatIdRef.current)
       )
         return false;
-      restoreLatestHistory();
       // Capture the original route and input before checking backend status.
       // SDK 1.2 owns submission cancellation; the host owns queued snapshots.
       const admissionVisit = queueVisitRef.current;
+      const switchVersion = useSessionSwitchStore.getState().version;
       const enqueueIdentity = sessionApi.getSessionIdentity(
         data.session_id ||
           chatIdRef.current ||
@@ -4777,8 +5209,6 @@ export default function ChatPage() {
       const backendChatId = resolveBackendChatId(chatIdRef.current);
       const textarea = getActiveSenderTextarea();
       const val = data.query.trim() || textarea?.value.trim() || "";
-      const draftStorageKey = getDraftStorageKey(selectedAgent, chatId);
-      const submittedDraft = localStorage.getItem(draftStorageKey);
       const submittedFiles = new Set(pendingFileListRef.current);
       const submittedAttachments = getSubmissionAttachments(data);
       const queueAttachments =
@@ -4813,6 +5243,8 @@ export default function ChatPage() {
           }
         }
       }
+      // 预加载不改变路由；意图版本也能识别切换后又取消回原会话。
+      if (!sessionSwitch.canSubmit(switchVersion)) return false;
       const sameVisit = queueVisitRef.current === admissionVisit;
       // Keep the render-time busy state: an in-flight submission must not
       // fall through to SDK enqueue if the run ends during the status check.
@@ -4830,9 +5262,6 @@ export default function ChatPage() {
           ];
           const sent = await submitSteer(content);
           if (sent && queueVisitRef.current === admissionVisit) {
-            if (localStorage.getItem(draftStorageKey) === submittedDraft) {
-              localStorage.removeItem(draftStorageKey);
-            }
             pendingFileListRef.current = pendingFileListRef.current.filter(
               (file) => !submittedFiles.has(file),
             );
@@ -4882,7 +5311,6 @@ export default function ChatPage() {
         });
         if (sameVisit) {
           pendingFileListRef.current = [];
-          localStorage.removeItem(getDraftStorageKey(selectedAgent, chatId));
         } else if (
           enqueueIdentity.sessionId &&
           backendChatId &&
@@ -4903,14 +5331,6 @@ export default function ChatPage() {
       const prepared = usesQwenPawBackend
         ? beginLoopModeSubmission(data.query)
         : data.query;
-      // Consume this submission before model lookup, session allocation or
-      // transport. Preserve any draft and files added during the status check.
-      if (localStorage.getItem(draftStorageKey) === submittedDraft) {
-        localStorage.removeItem(draftStorageKey);
-      }
-      pendingFileListRef.current = pendingFileListRef.current.filter(
-        (file) => !submittedFiles.has(file),
-      );
       // beforeSubmit runs before the SDK allocates a new session. An empty
       // route therefore has no runtime identity yet; let the SDK supply the
       // new local ID instead of freezing a stale history/global identity.
@@ -4920,11 +5340,21 @@ export default function ChatPage() {
 
       return {
         proceed: true,
-        clear: true,
         query: prepared,
         session_id: identity.sessionId || undefined,
         context: buildChatSubmissionContext(
-          captureRequestContext(data.context),
+          {
+            ...captureRequestContext(data.context),
+            [DIRECT_SUBMISSION]: takeDirectSubmissionOnce({
+              switchVersion,
+              // The SDK consumes the text draft separately via onDraftConsumed.
+              onAccepted: () => {
+                pendingFileListRef.current = pendingFileListRef.current.filter(
+                  (file) => !submittedFiles.has(file),
+                );
+              },
+            }),
+          },
           identity,
           selectedAgent,
         ),
@@ -5237,7 +5667,7 @@ export default function ChatPage() {
       welcome: {
         ...i18nConfig.welcome,
         nick: extNick ?? "QwenPaw",
-        avatar: extAvatar ?? `${import.meta.env.BASE_URL}qwenpaw.png`,
+        avatar: extAvatar ?? getConsoleAssetUrl("qwenpaw.png"),
         ...(extGreeting !== undefined ? { greeting: extGreeting } : {}),
         ...(extDescription !== undefined
           ? { description: extDescription }
@@ -5262,6 +5692,9 @@ export default function ChatPage() {
         ...i18nConfig?.sender,
         components: { input: LongTextPasteInput },
         beforeSubmit: handleBeforeSubmit,
+        getSubmitScope,
+        onDraftChange,
+        onDraftConsumed,
         queue:
           usesQwenPawBackend && !MESSAGE_QUEUE_ENABLED && Boolean(chatLoading)
             ? {
@@ -5669,13 +6102,20 @@ export default function ChatPage() {
             signal?: AbortSignal;
           },
         ) {
-          restoreLatestHistory();
           const headers: Record<string, string> = {
             "Content-Type": "application/json",
             ...buildAuthHeaders(),
           };
 
           const reconnectSessionId = data.chatSessionId || data.session_id;
+          if (reconnectSessionId) {
+            captureResumedTurn(
+              chatRef.current?.messages.getSessionMessages(
+                reconnectSessionId,
+              ) ?? [],
+              queueVisitRef.current,
+            );
+          }
           const reconnectIdentity =
             sessionApi.getSessionIdentity(reconnectSessionId);
           const snapshot = resolveChatRequestSnapshot(
@@ -5686,17 +6126,29 @@ export default function ChatPage() {
           );
           const syncKey = `${snapshot.agentId}:${reconnectSessionId}`;
           if (queueSessionIdRef.current === reconnectSessionId) {
-            if (activeRunSyncRef.current.key !== syncKey) {
-              activeRunSyncRef.current = {
-                key: syncKey,
-                sawRunning: true,
-                resumeAttempted: true,
-              };
-            } else {
-              activeRunSyncRef.current.sawRunning = true;
-              activeRunSyncRef.current.resumeAttempted = true;
+            if (
+              activeRunSyncRef.current.key !== syncKey ||
+              activeRunSyncRef.current.visit !== queueVisitRef.current
+            ) {
+              activeRunSyncRef.current = createActiveRunSync(
+                syncKey,
+                queueVisitRef.current,
+              );
             }
+            activeRunSyncRef.current.sawRunning = true;
+            activeRunSyncRef.current.resumeAttempted = true;
           }
+          const syncState = activeRunSyncRef.current;
+          const recovery = syncState.recovery;
+          const releaseAttempt = () => {
+            if (
+              syncState.key === syncKey &&
+              activeRunSyncRef.current === syncState &&
+              queueVisitRef.current === syncState.visit &&
+              syncState.recovery === recovery
+            )
+              syncState.resumeAttempted = false;
+          };
           // Attaching to a live turn only invalidates this session's stop.
           clearTurnStopped(snapshot.sessionId);
           headers["X-Agent-Id"] = snapshot.agentId;
@@ -5721,11 +6173,10 @@ export default function ChatPage() {
               },
             );
           } catch (error) {
-            if (activeRunSyncRef.current.key === syncKey) {
-              activeRunSyncRef.current.resumeAttempted = false;
-            }
+            releaseAttempt();
             throw error;
           }
+          if (!response.ok) releaseAttempt();
 
           const displayChatId = chatIdRef.current;
           const canonicalChatId = displayChatId
@@ -5736,7 +6187,7 @@ export default function ChatPage() {
           // generated part instantly instead of re-animating it.
           return wrapChatResponseUsageStream(
             batchLiveChatDeltas(
-              wrapReplayFastForward(response, undefined, () => {
+              wrapReplayFastForward(response, "materialized", () => {
                 if (displayChatId && canonicalChatId) {
                   recoverReplayOverflow(
                     displayChatId,
@@ -5857,6 +6308,9 @@ export default function ChatPage() {
     forkResponse,
     submitSteer,
     hasPendingSteer,
+    getSubmitScope,
+    onDraftChange,
+    onDraftConsumed,
     chatLoading,
     handleFileUpload,
     t,
@@ -5947,6 +6401,7 @@ export default function ChatPage() {
         <div className={styles.chatMainArea}>
           <div
             ref={chatMessagesAreaRef}
+            onClick={focusMessageScrollerOnClick}
             onScrollCapture={handleHistoryScroll}
             className={[
               styles.chatMessagesArea,
@@ -6007,11 +6462,13 @@ export default function ChatPage() {
                   onRetry={retrySession}
                 >
                   {!isAgentTransition && (
-                    <AgentScopeRuntimeWebUI
-                      ref={chatRef}
-                      key={refreshKey}
-                      options={options}
-                    />
+                    <ExpansionContext.Provider value={queueVisit.expansion}>
+                      <AgentScopeRuntimeWebUI
+                        ref={chatRef}
+                        key={refreshKey}
+                        options={options}
+                      />
+                    </ExpansionContext.Provider>
                   )}
                 </ChatSessionTransition>
               </RichFileReferenceInputProvider>
@@ -6096,6 +6553,7 @@ export default function ChatPage() {
                   isGeneralized={request.isGeneralized}
                   exactTarget={request.exactTarget}
                   similarTarget={request.similarTarget}
+                  approvalBehavior={request.approvalBehavior}
                   onApprove={(reqId, scope) => handleApprove(reqId, scope)}
                   onDeny={handleDeny}
                   onCancel={() => {

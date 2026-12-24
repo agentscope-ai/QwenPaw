@@ -160,6 +160,11 @@ const ProjectCard = memo(function ProjectCard({
             <span className="truncate">
               {creatorStatusLabel(displayStatus)}
             </span>
+            {project.replicaTemplateId && (
+              <span className="shrink-0 rounded bg-[var(--color-accent)] px-1 text-[10px] font-medium leading-4 text-white">
+                {t("home.replicaBadge")}
+              </span>
+            )}
           </div>
           <span
             className="shrink-0 text-[var(--color-text-tertiary)]"

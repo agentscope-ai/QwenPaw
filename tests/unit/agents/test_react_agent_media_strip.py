@@ -6,6 +6,7 @@ _strip_media_blocks_from_memory (top-level media removal, nested
 tool_result output filtering, empty-content placeholder insertion), plus
 request-only recovery from provider media-payload rejections.
 """
+
 # pylint: disable=protected-access,redefined-outer-name,unused-argument
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from openai import APIStatusError, AsyncOpenAI
 from PIL import Image
 import pytest
 from agentscope.agent import Agent
+from agentscope.event import TextBlockDeltaEvent
 from agentscope.formatter import OpenAIChatFormatter
 from agentscope.message import (
     Base64Source,
@@ -34,13 +36,17 @@ from agentscope.message import (
 
 from qwenpaw.agents import model_factory
 from qwenpaw.agents.react_agent import QwenPawAgent
+from qwenpaw.agents.tools import view_media
 from qwenpaw.agents.tools.send_file import send_file_to_user
 from qwenpaw.agents.utils.image_resize import downscale_image_bytes
+from qwenpaw.agents.utils.message_request_normalizer import (
+    _omit_rejected_media,
+    mark_media_omitted_after_overflow,
+)
 from qwenpaw.constant import MEDIA_UNSUPPORTED_PLACEHOLDER
 from qwenpaw.loop.gates import StopAction, StopHandlerResult
 from qwenpaw.providers import model_capability_cache
 from qwenpaw.providers.model_capability_cache import get_capability_cache
-
 
 _DEEPSEEK_UNSUPPORTED_IMAGE_ERROR = (
     "Error code: 400 - {'error': {'message': 'Failed to deserialize the "
@@ -63,6 +69,10 @@ _VIDEO_SCHEMA_ERROR = (
 )
 _VIDEO_ZERO_LIMIT = (
     "At most 0 video(s) may be provided in one prompt. (parameter=video)"
+)
+_VIDEO_ACCOUNT_REJECTION = (
+    "Video input isn't available on this account yet. It opens up as your "
+    "account builds history. Send text or images instead."
 )
 
 
@@ -191,6 +201,10 @@ def _dump_without_omissions(context: list[Msg]) -> list[dict]:
         metadata = message.get("metadata")
         if isinstance(metadata, dict):
             metadata.pop("qwenpaw_omitted_media_ids", None)
+            # The reason is part of the same marker: it only exists because a
+            # block was omitted, so comparing "nothing else changed" has to
+            # drop it alongside the ids.
+            metadata.pop("qwenpaw_omitted_media_reason", None)
     return dumped
 
 
@@ -321,6 +335,136 @@ class TestStripMediaBlocksFromMemory:
         assert len(tool_result.output) == 2
         assert tool_result.output[0].text == "kept"
         assert tool_result.output[-1].text == MEDIA_UNSUPPORTED_PLACEHOLDER
+
+    def test_an_image_loaded_announcement_is_replaced_not_kept(self):
+        """The success line must not outlive the media it announces (#8629).
+
+        ``view_image`` returns ``[image, "Image loaded: x.png"]``. Keeping that
+        line after the image is stripped tells the model it saw a file the
+        request does not carry.
+        """
+        tool_result = ToolResultBlock(
+            id="t1",
+            name="view_image",
+            state=ToolResultState.SUCCESS,
+            output="seed",
+        )
+        tool_result.output = [
+            TextBlock(type="text", text="Image loaded: photo.png"),
+            {"type": "image", "source": {"media_type": "image/png"}},
+        ]
+        msg = _msg_with([tool_result])
+        agent = _agent_with_context([msg])
+
+        removed = agent._strip_media_blocks_from_memory()
+
+        assert removed == 1
+        texts = [getattr(item, "text", None) for item in tool_result.output]
+        assert "Image loaded: photo.png" not in texts, texts
+        assert MEDIA_UNSUPPORTED_PLACEHOLDER in texts, texts
+
+    def test_a_third_party_lookalike_survives_in_memory_strip(self):
+        """The in-memory fallback must also key on the owning tool.
+
+        A third-party OCR tool returns an image plus "Image loaded: scan.png;
+        OCR result: 42". That text is not view_image's announcement, so the
+        media may go but the result has to stay.
+        """
+        text = "Image loaded: scan.png; OCR result: 42"
+        tool_result = ToolResultBlock(
+            id="t1",
+            name="third_party_ocr",
+            state=ToolResultState.SUCCESS,
+            output="seed",
+        )
+        tool_result.output = [
+            TextBlock(type="text", text=text),
+            {"type": "image", "source": {"media_type": "image/png"}},
+        ]
+        msg = _msg_with([tool_result])
+        agent = _agent_with_context([msg])
+
+        removed = agent._strip_media_blocks_from_memory()
+
+        assert removed == 1
+        texts = [getattr(item, "text", None) for item in tool_result.output]
+        assert text in texts, texts
+
+    def test_a_fallback_hint_is_not_mistaken_for_a_loaded_announcement(self):
+        """The multimodal hint occupies the same slot but is not a success line.
+
+        It says the model cannot receive the file, which is still true after
+        the strip, so replacing it would drop the only explanation left.
+        """
+        tool_result = ToolResultBlock(
+            id="t1",
+            name="view_image",
+            state=ToolResultState.SUCCESS,
+            output="seed",
+        )
+        hint = "Multimodal input is not supported by this model."
+        tool_result.output = [
+            TextBlock(type="text", text=hint),
+            {"type": "image", "source": {"media_type": "image/png"}},
+        ]
+        msg = _msg_with([tool_result])
+        agent = _agent_with_context([msg])
+
+        agent._strip_media_blocks_from_memory()
+
+        texts = [getattr(item, "text", None) for item in tool_result.output]
+        assert hint in texts, texts
+
+    def test_the_placeholder_names_the_recorded_limit(self):
+        """A dimension refusal must not be reported as a body-size limit.
+
+        ``_media_placeholder`` used to hard-code "body size limit", which is
+        wrong for the image-dimension and pixel refusals #8785 also routes
+        here.
+        """
+        history = [
+            Msg(
+                name="user",
+                role="user",
+                content=[
+                    TextBlock(type="text", text="look"),
+                    _media_data_block(),
+                ],
+            ),
+            Msg(name="user", role="user", content=[TextBlock(text="next")]),
+        ]
+
+        marked = mark_media_omitted_after_overflow(
+            history,
+            "provider media limit",
+        )
+        assert marked == 1
+
+        _omit_rejected_media(history)
+
+        text = history[0].content[-1].text
+        assert "provider media limit" in text, text
+        assert "body size limit" not in text, text
+
+    def test_the_placeholder_keeps_the_body_size_wording_by_default(self):
+        """Without a recorded reason the original wording stays unchanged."""
+        history = [
+            Msg(
+                name="user",
+                role="user",
+                content=[
+                    TextBlock(type="text", text="look"),
+                    _media_data_block(),
+                ],
+            ),
+            Msg(name="user", role="user", content=[TextBlock(text="next")]),
+        ]
+
+        assert mark_media_omitted_after_overflow(history) == 1
+        _omit_rejected_media(history)
+
+        text = history[0].content[-1].text
+        assert "body size limit" in text, text
 
     def test_nested_all_media_replaced_with_placeholder(self):
         tool_result = ToolResultBlock(
@@ -521,6 +665,15 @@ async def test_payload_rejection_uses_request_only_retry(
         assert _dump_without_omissions(agent.state.context) == original_dump
         notice = (events[-1].metadata or {}).get("qwenpaw_media_omitted")
         if expected_omitted:
+            # The reason has to reach the marker, not just the user notice:
+            # it is what the placeholder names on every later turn. These are
+            # two separate strings, so the notice assertion cannot cover it.
+            recorded = [
+                message.metadata.get("qwenpaw_omitted_media_reason")
+                for message in agent.state.context
+                if isinstance(getattr(message, "metadata"), dict)
+            ]
+            assert "provider media limit" in recorded, recorded
             assert notice == {
                 "count": expected_omitted,
                 "reason": "provider media limit",
@@ -607,10 +760,45 @@ async def test_payload_rejection_without_safe_retry_raises(
     assert _dump_context(agent.state.context) == original_dump
 
 
-def _error(status: int, message: str) -> httpx.Response:
+def _error(
+    status: int,
+    message: str,
+    code: str | None = None,
+) -> httpx.Response:
+    error = {"message": message, "type": "invalid_request_error"}
+    if code is not None:
+        error["code"] = code
+    return httpx.Response(status, json={"error": error})
+
+
+def _video_account_rejection() -> httpx.Response:
+    return httpx.Response(
+        403,
+        json={
+            "error": {
+                "message": _VIDEO_ACCOUNT_REJECTION,
+                "type": "permission_error",
+                "param": None,
+                "code": "video_not_available",
+            },
+        },
+    )
+
+
+def _mimo_bad_request(
+    status: int = 400,
+    param: str = "",
+) -> httpx.Response:
     return httpx.Response(
         status,
-        json={"error": {"message": message, "type": "invalid_request_error"}},
+        json={
+            "error": {
+                "code": str(status),
+                "message": "Invalid request parameters",
+                "param": param,
+                "type": "BadRequestError",
+            },
+        },
     )
 
 
@@ -626,6 +814,10 @@ def _parts(messages: list[dict]) -> list[dict]:
 @pytest.fixture
 async def video_session(monkeypatch, tmp_path):
     """Use real file-tool output and wire formatting with a mocked server."""
+    monkeypatch.setattr(
+        "qwenpaw.config.context.get_current_workspace_dir",
+        lambda: tmp_path / "workspace",
+    )
     cache = get_capability_cache()
     cache.clear()
     path = tmp_path / "clip.mp4"
@@ -648,6 +840,11 @@ async def video_session(monkeypatch, tmp_path):
         model="test-video",
         model_key="test:video",
         formatter=OpenAIChatFormatter(),
+        credential=SimpleNamespace(
+            api_key="test-account-key",
+            base_url="https://provider.test/v1",
+            organization="test-org",
+        ),
     )
     agent.formatter = model_factory._install_model_formatter(agent.model)
     agent.state.context = [
@@ -714,19 +911,34 @@ async def video_session(monkeypatch, tmp_path):
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
     ) as client:
 
-        async def provider_reasoning(self, tool_choice=None):
-            del tool_choice
-            messages = await self.formatter.format(self.state.context)
-            response = await client.chat.completions.create(
+        async def call_provider(self, messages, tools, tool_choice=None):
+            return await client.chat.completions.create(
                 model="test-video",
-                messages=messages,
+                messages=await self.formatter.format(messages),
+            )
+
+        async def prepare_model_input():
+            return {"messages": agent.state.context, "tools": []}
+
+        async def provider_reasoning(self, tool_choice=None):
+            response = await self._call_model(
+                tool_choice=tool_choice,
+                **await self._prepare_model_input(),
+            )
+            text = response.choices[0].message.content
+            yield TextBlockDeltaEvent(
+                reply_id=self.state.reply_id,
+                block_id="response-text",
+                delta=text,
             )
             yield Msg(
                 name="agent",
                 role="assistant",
-                content=[TextBlock(text=response.choices[0].message.content)],
+                content=[TextBlock(text=text)],
             )
 
+        monkeypatch.setattr(agent, "_prepare_model_input", prepare_model_input)
+        monkeypatch.setattr(Agent, "_call_model", call_provider)
         monkeypatch.setattr(Agent, "_reasoning", provider_reasoning)
         try:
             yield session
@@ -768,9 +980,236 @@ def _assert_recovery(session, video_counts, learned):
     } == {"video": False, "audio": False, "media": False}
 
 
+@pytest.mark.parametrize("with_current_video", [False, True])
+async def test_generic_400_with_historical_tool_video_recovers_each_turn(
+    video_session,
+    monkeypatch,
+    tmp_path,
+    with_current_video,
+):
+    session = video_session
+    agent = session.agent
+    monkeypatch.setattr(
+        view_media,
+        "_check_multimodal_support",
+        lambda modality: True,
+    )
+    clip = tmp_path / "history.mp4"
+    clip.write_bytes(b"video")
+    video = await view_media.view_video(str(clip))
+    archive = tmp_path / "attachment.zip"
+    archive.write_bytes(b"zip")
+    sent = await send_file_to_user(str(archive))
+    # Windows can report this MIME type instead of application/zip.
+    sent.content[0].source.media_type = "application/x-zip-compressed"
+
+    agent.state.context = [
+        Msg(name="user", role="user", content=[TextBlock(text="Inspect")]),
+    ]
+    agent.state.context.extend(
+        Msg(
+            name="agent",
+            role="assistant",
+            content=[
+                ToolCallBlock(id=name, name=name, input="{}"),
+                ToolResultBlock(id=name, name=name, output=result.content),
+            ],
+        )
+        for name, result in [
+            ("view_video", video),
+            ("send_file_to_user", sent),
+        ]
+    )
+    agent.state.context.append(
+        Msg(name="agent", role="assistant", content=[TextBlock(text="OK")]),
+    )
+
+    for question, attach_video in (
+        ("Continue", with_current_video),
+        ("One more question", False),
+    ):
+        content = [TextBlock(text=question)]
+        if attach_video:
+            content.append(
+                DataBlock(
+                    source=URLSource(
+                        url=(tmp_path / "clip.mp4").as_uri(),
+                        media_type="video/mp4",
+                    ),
+                ),
+            )
+        agent.state.context.append(
+            Msg(name="user", role="user", content=content),
+        )
+        before = _dump_context(agent.state.context)
+        session.errors.append(_mimo_bad_request())
+        events = [event async for event in agent._reasoning()]
+
+        assert events[-1].content[0].text == "done"
+        assert _dump_context(agent.state.context) == before
+
+    video_count = 2 if with_current_video else 1
+    assert [
+        model_factory._count_wire_media_blocks(request)
+        for request in session.requests
+    ] == [video_count, 0, video_count, 0]
+    for index, request in enumerate(session.requests):
+        tool_results = {
+            msg["tool_call_id"]: msg["content"]
+            for msg in request
+            if msg["role"] == "tool"
+        }
+        # Odd requests are the media-free retry. It replaces the success line
+        # rather than keeping it: a surviving "Video loaded:" would tell the
+        # model it received a file the request does not carry (#8629). The
+        # request before the retry still carries the media, so its line stays.
+        if index % 2 == 1:
+            assert (
+                "Video loaded: history.mp4" not in tool_results["view_video"]
+            )
+            assert MEDIA_UNSUPPORTED_PLACEHOLDER in tool_results["view_video"]
+        else:
+            assert "Video loaded: history.mp4" in tool_results["view_video"]
+        assert "attachment.zip" in tool_results["send_file_to_user"]
+        assert (
+            f"File prepared for delivery." in tool_results["send_file_to_user"]
+        )
+    for key in ("rejects_video", "rejects_audio", "rejects_media"):
+        assert not session.cache.get("test:video", key, False)
+    assert not agent.formatter._qwenpaw_force_strip_media
+
+
+async def test_generic_400_reports_omitted_current_attachments(video_session):
+    session = video_session
+    agent = session.agent
+    agent.state.context = agent.state.context[:1]
+    before = _dump_context(agent.state.context)
+    session.errors.append(_mimo_bad_request())
+
+    events = [event async for event in agent._reasoning()]
+
+    assert [
+        model_factory._count_wire_media_blocks(request)
+        for request in session.requests
+    ] == [3, 0]
+    assert isinstance(events[0], TextBlockDeltaEvent)
+    for event in (events[0], events[-1]):
+        assert event.metadata.get("qwenpaw_media_omitted") == {
+            "count": 3,
+            "reason": "retry without media",
+        }
+    assert _dump_context(agent.state.context) == before
+
+
+@pytest.mark.parametrize(
+    ("status", "param"),
+    [(422, ""), (400, "temperature")],
+)
+async def test_generic_error_with_media_but_wrong_status_or_named_parameter(
+    video_session,
+    status,
+    param,
+):
+    session = video_session
+    session.errors.append(_mimo_bad_request(status, param))
+    with pytest.raises(APIStatusError, match="Invalid request parameters"):
+        _ = [event async for event in session.agent._reasoning()]
+    _assert_recovery(session, [2], learned=False)
+
+
+@pytest.mark.parametrize(
+    "tool_error",
+    [
+        {"code": "invalid_function_parameters"},
+        {"details": {"path": "tools[0].function.parameters"}},
+    ],
+    ids=["error-code", "parameter-path"],
+)
+async def test_generic_400_with_tool_parameter_error_does_not_retry(
+    video_session,
+    tool_error,
+):
+    session = video_session
+    before = _dump_context(session.agent.state.context)
+    session.errors.append(
+        httpx.Response(
+            400,
+            json={
+                "error": {
+                    "message": "Invalid request parameters",
+                    "code": "400",
+                    "param": "",
+                    **tool_error,
+                },
+            },
+        ),
+    )
+
+    with pytest.raises(APIStatusError, match="Invalid request parameters"):
+        _ = [event async for event in session.agent._reasoning()]
+
+    _assert_recovery(session, [2], learned=False)
+    assert _dump_context(session.agent.state.context) == before
+
+
+@pytest.mark.parametrize(
+    ("message", "filter_field", "filter_value"),
+    [
+        ("Invalid request parameters", "code", "content_filter"),
+        ("Invalid request parameters", "type", "content_filter"),
+        (
+            "The provided URL does not appear to be valid",
+            "code",
+            "content_filter",
+        ),
+        ("Invalid request parameters", "code", "DataInspectionFailed"),
+        ("Invalid request parameters", "type", "data_inspection_failed"),
+    ],
+)
+async def test_content_filter_does_not_retry_with_media(
+    video_session,
+    message,
+    filter_field,
+    filter_value,
+):
+    session = video_session
+    session.errors.append(
+        httpx.Response(
+            400,
+            json={
+                "error": {
+                    "message": message,
+                    "param": "",
+                    filter_field: filter_value,
+                },
+            },
+        ),
+    )
+    with pytest.raises(APIStatusError, match=message):
+        _ = [event async for event in session.agent._reasoning()]
+    _assert_recovery(session, [2], learned=False)
+
+
+async def test_generic_400_media_free_retry_is_attempted_only_once(
+    video_session,
+):
+    session = video_session
+    session.errors.extend([_mimo_bad_request(), _mimo_bad_request()])
+    with pytest.raises(APIStatusError, match="Invalid request parameters"):
+        _ = [event async for event in session.agent._reasoning()]
+    assert [
+        model_factory._count_wire_media_blocks(request)
+        for request in session.requests
+    ] == [4, 0]
+    assert not session.agent.formatter._qwenpaw_force_strip_media
+
+
 @pytest.mark.parametrize(
     ("status", "message"),
-    [(422, _VIDEO_SCHEMA_ERROR), (400, _VIDEO_ZERO_LIMIT)],
+    [
+        (422, _VIDEO_SCHEMA_ERROR),
+        (400, _VIDEO_ZERO_LIMIT),
+    ],
     ids=["deepseek-schema", "zero-video-budget"],
 )
 async def test_video_rejection_recovers_and_next_turn_skips_video(
@@ -793,19 +1232,144 @@ async def test_video_rejection_recovers_and_next_turn_skips_video(
     assert [msg.model_dump() for msg in agent.state.context] == before
 
 
-@pytest.mark.parametrize("other_type", ["image", "audio"])
+@pytest.mark.parametrize(
+    "rejection",
+    [
+        _video_account_rejection(),
+        _error(403, _VIDEO_ACCOUNT_REJECTION),
+        _error(403, "Video input is not available. Send images instead."),
+        _error(
+            403,
+            "This model does not support video. Send images instead.",
+            "video_not_available",
+        ),
+    ],
+    ids=["account-code", "account-text", "image-alternative", "video-only"],
+)
+async def test_video_account_rejection_recovers_and_next_turn_skips_video(
+    video_session,
+    caplog,
+    rejection,
+):
+    session = video_session
+    agent = session.agent
+    before = [msg.model_dump() for msg in agent.state.context]
+    session.errors.append(rejection)
+
+    first = [event async for event in agent._reasoning()]
+    second = [event async for event in agent._reasoning()]
+
+    assert [events[-1].content[0].text for events in (first, second)] == [
+        "done",
+        "done",
+    ]
+    _assert_recovery(session, [2, 0, 0], learned=False)
+    account_fingerprint = agent._video_account_scope_fingerprint(
+        "test:video",
+    )
+    assert account_fingerprint is not None
+    cached_fingerprint = session.cache.get(
+        "test:video",
+        "rejects_video_account",
+    )
+    assert cached_fingerprint == account_fingerprint
+    assert "test-account-key" not in caplog.text
+    assert [msg.model_dump() for msg in agent.state.context] == before
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("api_key", "different-account-key"),
+        ("base_url", "https://other-provider.test/v1"),
+        ("organization", "other-org"),
+    ],
+)
+async def test_video_account_rejection_cache_isolated_by_credentials(
+    video_session,
+    field,
+    value,
+):
+    session = video_session
+    agent = session.agent
+    session.errors.append(_video_account_rejection())
+
+    _ = [event async for event in agent._reasoning()]
+    setattr(agent.model.credential, field, value)
+    _ = [event async for event in agent._reasoning()]
+
+    video_counts = [
+        model_factory._count_wire_video_blocks(request)
+        for request in session.requests
+    ]
+    assert video_counts == [2, 0, 2]
+
+
+async def test_video_account_rejection_skips_cache_for_dynamic_credentials(
+    video_session,
+):
+    session = video_session
+    agent = session.agent
+    agent.model.credential.api_key = "oauth-per-request"
+    session.errors.append(_video_account_rejection())
+
+    _ = [event async for event in agent._reasoning()]
+    _ = [event async for event in agent._reasoning()]
+
+    video_counts = [
+        model_factory._count_wire_video_blocks(request)
+        for request in session.requests
+    ]
+    assert video_counts == [2, 0, 2]
+
+
+async def test_video_account_rejection_cache_expires(
+    video_session,
+    monkeypatch,
+):
+    session = video_session
+    now = [100.0]
+    monkeypatch.setattr(
+        model_capability_cache.time,
+        "monotonic",
+        lambda: now[0],
+    )
+    session.errors.append(_video_account_rejection())
+
+    _ = [event async for event in session.agent._reasoning()]
+    now[0] += 300
+    _ = [event async for event in session.agent._reasoning()]
+
+    video_counts = [
+        model_factory._count_wire_video_blocks(request)
+        for request in session.requests
+    ]
+    assert video_counts == [2, 0, 2]
+
+
+@pytest.mark.parametrize("code", [None, "video_not_available"])
+@pytest.mark.parametrize(
+    ("message", "learn_global"),
+    [
+        ("This model does not support video or image input", False),
+        ("This model does not support video or audio input", False),
+        (
+            "Video input is not available. "
+            "This model does not support image or video input.",
+            False,
+        ),
+        ("Video input is not available. This model is text-only.", True),
+    ],
+)
 async def test_mixed_media_rejection_uses_media_free_retry(
     video_session,
-    other_type,
+    message,
+    learn_global,
+    code,
 ):
     session = video_session
     before = _dump_context(session.agent.state.context)
-    session.errors.append(
-        _error(
-            400,
-            f"This model does not support video or {other_type} input",
-        ),
-    )
+    session.errors.append(_error(400, message, code))
     events = [event async for event in session.agent._reasoning()]
 
     assert events[-1].content[0].text == "done"
@@ -814,13 +1378,14 @@ async def test_mixed_media_rejection_uses_media_free_retry(
         for request in session.requests
     ] == [["image_url", "input_audio", "video_url", "video_url"], []]
     assert _dump_context(session.agent.state.context) == before
+    assert session.cache.get("test:video", "rejects_video_account") is None
     assert {
         key: session.cache.get("test:video", key, False)
         for key in ("rejects_video", "rejects_audio", "rejects_media")
     } == {
         "rejects_video": False,
         "rejects_audio": False,
-        "rejects_media": False,
+        "rejects_media": learn_global,
     }
     assert {
         kind: getattr(
@@ -860,13 +1425,24 @@ async def test_failed_video_retry_does_not_learn_or_mutate_history(
     assert [msg.model_dump() for msg in session.agent.state.context] == before
 
 
-async def test_schema_error_without_wire_video_does_not_retry(video_session):
+@pytest.mark.parametrize(
+    ("make_error", "match"),
+    [
+        (lambda: _error(422, _VIDEO_SCHEMA_ERROR), "unknown variant"),
+        (_mimo_bad_request, "Invalid request parameters"),
+    ],
+)
+async def test_media_fallback_without_wire_media_does_not_retry(
+    video_session,
+    make_error,
+    match,
+):
     session = video_session
     session.agent.state.context = [
         Msg(name="user", role="user", content=[TextBlock(text="hello")]),
     ]
-    session.errors.append(_error(422, _VIDEO_SCHEMA_ERROR))
-    with pytest.raises(APIStatusError, match="unknown variant"):
+    session.errors.append(make_error())
+    with pytest.raises(APIStatusError, match=match):
         _ = [event async for event in session.agent._reasoning()]
     assert len(session.requests) == 1
     assert session.cache.get("test:video", "rejects_video", False) is False
@@ -927,6 +1503,7 @@ async def test_video_cache_expires_and_is_scoped_to_model(
         ("unknown variant `input_video`", True, True),
         ("This model does not support video input", True, True),
         ("video input is not supported", True, True),
+        (_VIDEO_ACCOUNT_REJECTION, True, False),
         ("At most 2 videos may be provided in one prompt", True, False),
         ("unknown variant `input_audio`, expected `video_url`", False, False),
         ("unknown variant `image_url`", False, False),
@@ -944,6 +1521,40 @@ def test_video_classifier_distinguishes_capability_from_request_limits(
         "retry": QwenPawAgent._is_video_fallback_error(error),
         "learn": QwenPawAgent._is_video_capability_error(error),
     } == {"retry": retry, "learn": learn}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Send text or images instead.",
+        "Video input is not available. This model does not support video.",
+    ],
+)
+def test_video_classifier_uses_structured_account_rejection_code(message):
+    error = SimpleNamespace(
+        code="video_not_available",
+        body={
+            "message": message,
+            "type": "permission_error",
+            "param": None,
+            "code": "video_not_available",
+        },
+    )
+
+    assert QwenPawAgent._is_video_fallback_error(error) is True
+    assert QwenPawAgent._is_video_account_rejection_error(error) is True
+    assert QwenPawAgent._is_video_capability_error(error) is False
+
+
+def test_account_video_cache_skips_models_with_fallbacks():
+    agent = _reasoning_agent()
+    agent.model = SimpleNamespace(
+        model_key="test:video",
+        credential=SimpleNamespace(api_key="test-account-key"),
+        _models=[object(), object()],
+    )
+
+    assert agent._video_account_scope_fingerprint("test:video") is None
 
 
 # ---------------------------------------------------------------------------
@@ -1097,8 +1708,6 @@ async def test_the_omission_notice_rides_an_event_consumers_receive():
     only to those never reaches Console or a channel, so it rides the same
     streamed events the model-fallback notice rides.
     """
-    from agentscope.event import TextBlockDeltaEvent
-
     from qwenpaw.runtime.envelope import Envelope
 
     agent: QwenPawAgent = object.__new__(QwenPawAgent)
@@ -1181,8 +1790,6 @@ async def test_the_completed_message_keeps_the_omission_notice():
     starts without any metadata. A notice that only rode the deltas reached
     Console consumers and nothing else.
     """
-    from agentscope.event import TextBlockDeltaEvent
-
     from qwenpaw.runtime.envelope import Envelope
 
     notice = {"count": 2, "reason": "provider media limit"}
@@ -1531,6 +2138,47 @@ def test_a_later_call_reuses_the_accepted_rendition() -> None:
 
     assert reused is not None, "the accepted rendition must be reused"
     assert formatter.max_image_side == 1000
+
+
+def test_a_retry_records_the_totals_it_must_stay_below() -> None:
+    """The retry cap comes from the refused request, not the configured cap.
+
+    A smaller side limit can tile one image into several; the formatter has
+    to know the previous request's whole-request bytes and pixels so tiling
+    cannot make the retry larger.
+    """
+    agent, formatter = _tightening_agent()
+    formatter._qwenpaw_last_wire_max_image_side = 2048
+    formatter._qwenpaw_last_wire_resizable_images = 1
+    formatter._qwenpaw_last_wire_total_image_bytes = 5702
+    formatter._qwenpaw_last_wire_total_image_pixels = 1_048_576
+
+    saved = agent._tighten_media_limits()
+
+    assert saved is not None
+    assert formatter._qwenpaw_media_retry_total_bytes == 5702
+    assert formatter._qwenpaw_media_retry_total_pixels == 1_048_576
+    agent._restore_media_limits(saved)
+    assert formatter._qwenpaw_media_retry_total_bytes == 0
+    assert formatter._qwenpaw_media_retry_total_pixels == 0
+
+
+def test_media_retry_requires_an_actual_shrink() -> None:
+    """Media rejection must require less than the refused payload."""
+    agent, formatter = _tightening_agent()
+    formatter._qwenpaw_last_wire_max_image_side = 2048
+    formatter._qwenpaw_last_wire_resizable_images = 1
+    formatter._qwenpaw_last_wire_total_image_bytes = 5702
+    formatter._qwenpaw_last_wire_total_image_pixels = 1_048_576
+
+    saved = agent._tighten_media_limits(enforce_payload_check=True)
+
+    assert saved is not None
+    assert formatter._qwenpaw_media_retry_must_shrink is True
+    assert formatter._qwenpaw_media_retry_total_bytes == 5702
+    assert formatter._qwenpaw_media_retry_total_pixels == 1_048_576
+    agent._restore_media_limits(saved)
+    assert formatter._qwenpaw_media_retry_must_shrink is False
 
 
 def test_a_structured_tool_schema_error_is_not_media_recovery() -> None:

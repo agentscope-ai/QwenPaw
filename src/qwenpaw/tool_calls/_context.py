@@ -11,6 +11,7 @@ from typing import Any
 class CancelReason(StrEnum):
     USER = "user"
     TIMEOUT = "timeout"
+    TASK_TIMEOUT = "task_timeout"
     AGENT = "agent"
     SHUTDOWN = "shutdown"
 
@@ -46,6 +47,11 @@ def format_cancel_message(
             f"Tool `{tool_name}` was cancelled due to timeout. "
             "Do not retry with the same timeout unless the user asks; "
             "consider a longer timeout or a different approach."
+        )
+    if cancel_reason == CancelReason.TASK_TIMEOUT:
+        return (
+            f"Tool `{tool_name}` was cancelled because the task timed out. "
+            "Do not retry this tool call unless a new task is started."
         )
     reason = cancel_reason.value if cancel_reason else "unknown"
     return (

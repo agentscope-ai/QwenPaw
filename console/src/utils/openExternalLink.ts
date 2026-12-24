@@ -144,6 +144,41 @@ export function openExternalLink(
   }
 }
 
+/** Reserve a browser popup before an authorization request completes. */
+export function reserveExternalPopup(
+  target: string,
+  features: string,
+  blockedMessage: string = "popup_blocked",
+): Window | null {
+  if (getPyWebViewApi()?.open_external_link || isDesktopTauriRuntime()) {
+    return null;
+  }
+
+  const popup = window.open("about:blank", target, features);
+  if (!popup) throw new Error(blockedMessage);
+  popup.opener = null;
+  return popup;
+}
+
+/** Open an HTTP(S) authorization URL in a reserved popup or native browser. */
+export async function openExternalAuthorization(
+  url: string,
+  popup: Window | null,
+): Promise<void> {
+  const fullUrl = resolveSupportedExternalUrl(url);
+  if (!fullUrl || !isHttpExternalUrl(fullUrl)) {
+    throw new Error("invalid_authorization_url");
+  }
+
+  if (popup) {
+    if (popup.closed) throw new Error("popup_blocked");
+    popup.location.replace(fullUrl);
+    return;
+  }
+
+  await openExternalLinkChecked(fullUrl);
+}
+
 /** Await desktop handoff so authorization UIs can report native opener failures. */
 export async function openExternalLinkChecked(url: string): Promise<void> {
   const fullUrl = resolveSupportedExternalUrl(url);

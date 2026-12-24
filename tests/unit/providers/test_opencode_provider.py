@@ -30,21 +30,36 @@ class TestOpenCodeProvider:
     def test_opencode_catalog_excludes_expired_free_models(self):
         """Expired promotions and unsupported IDs stay out of the catalog."""
         model_ids = {model.id for model in OPENCODE_MODELS}
-        assert "deepseek-v4-flash-free" not in model_ids
-        assert "nemotron-3-super-free" not in model_ids
+        assert f"deepseek-v4-flash-free" not in model_ids
+        assert f"nemotron-3-super-free" not in model_ids
+        assert f"mimo-v2.5-free" not in model_ids
+        assert f"nemotron-3-ultra-free" not in model_ids
+        assert {
+            f"deepseek-v4.1-flash-free",
+            f"mimo-v2.6-flash-free",
+            f"muse-ember-1.1-free",
+            f"big-pickle",
+        } <= model_ids
 
     def test_kilo_catalog_contains_current_free_models(self):
         """Kilo's catalog keeps the currently published free routes."""
         model_ids = {model.id for model in KILO_MODELS if model.is_free}
         assert {
-            "kilo-auto/free",
-            "nvidia/nemotron-3-ultra-550b-a55b:free",
-            "nvidia/nemotron-3-super-120b-a12b:free",
-            "stepfun/step-3.7-flash:free",
+            f"kilo-auto/free",
+            f"openrouter/free",
+            f"nvidia/nemotron-3-ultra-550b-a55b:free",
+            f"nvidia/nemotron-3.5-super-vl:free",
+            f"nvidia/nemotron-3.5-lightning:free",
+            f"prime-intellect/intellect-4:free",
+            f"recursive/flint-v1.1:free",
         } <= model_ids
-        assert "poolside/laguna-m.1:free" not in model_ids
-        assert "poolside/laguna-xs.2:free" not in model_ids
-        assert "nex-agi/nex-n2-pro:free" not in model_ids
+        assert f"nvidia/nemotron-3-super-120b-a12b:free" not in model_ids
+        assert f"stepfun/step-3.7-flash:free" not in model_ids
+        assert f"poolside/laguna-s-2.1:free" not in model_ids
+        assert f"poolside/laguna-xs-2.1:free" not in model_ids
+        assert f"poolside/laguna-m.1:free" not in model_ids
+        assert f"poolside/laguna-xs.2:free" not in model_ids
+        assert f"nex-agi/nex-n2-pro:free" not in model_ids
 
     def test_opencode_provider_key_attributes(self):
         """Provider-level attributes should be correctly set."""
@@ -163,9 +178,9 @@ class TestOpenCodeSessionHeaderOnClient:
     @pytest.mark.parametrize(
         "model_id,protocol",
         [
-            ("union-alpha", "anthropic"),
-            ("muse-spark-1.3-contributor-free", "responses"),
-            ("mimo-v2.5-free", "chat"),
+            (f"claude-fable-5-2", f"anthropic"),
+            (f"gpt-6.2-sol", f"responses"),
+            (f"mimo-v2.6-flash-free", f"chat"),
         ],
     )
     def test_every_protocol_route_carries_the_session_header(

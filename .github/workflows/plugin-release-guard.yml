@@ -15,9 +15,19 @@ on:
       check-source:
         type: boolean
         default: true
+      check-only:
+        type: boolean
+        default: false
       dry-run:
         type: boolean
         default: false
+    secrets:
+      OSS_ENDPOINT:
+        required: false
+      OSS_ACCESS_KEY_ID:
+        required: false
+      OSS_ACCESS_KEY_SECRET:
+        required: false
 
 permissions:
   contents: read
@@ -27,7 +37,7 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     concurrency:
-      group: plugins-release
+      group: ${{ inputs.check-only && format('plugins-preflight-{0}', github.run_id) || 'plugins-release' }}
       cancel-in-progress: false
       queue: max
     steps:
@@ -57,6 +67,7 @@ jobs:
         with:
           artifacts-root: dist
           project-root: ${{ inputs.check-source && '.' || '' }}
+          check-only: ${{ inputs.check-only }}
           dry-run: ${{ inputs.dry-run }}
         env:
           OSS_ENDPOINT: ${{ secrets.OSS_ENDPOINT }}

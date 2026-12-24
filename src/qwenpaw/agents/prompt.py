@@ -430,6 +430,11 @@ def _get_active_model_info(agent_config=None):
 
         for m in provider.all_models():
             if m.id == active.model:
+                if hasattr(provider, f"resolve_model_info"):
+                    return (
+                        provider.resolve_model_info(active.model),
+                        active.model,
+                    )
                 return m, active.model
         return None, None
     except Exception:
@@ -499,6 +504,8 @@ def get_model_supports_image(current_model: Any = None) -> bool:
                     None,
                 )
                 if model_info is not None:
+                    if hasattr(provider, f"resolve_model_info"):
+                        model_info = provider.resolve_model_info(model_name)
                     return model_info.supports_image is True
     except Exception:
         pass
@@ -525,12 +532,17 @@ def get_active_model_multimodal_raw() -> bool | None:
     return model_info.supports_multimodal
 
 
-def build_multimodal_hint(agent_config=None) -> str:
+def build_multimodal_hint(agent_config=None, *, model_info=None) -> str:
     """Build a short system-prompt snippet describing multimodal capability."""
-    model_info, model_name = _get_active_model_info(agent_config)
-    if model_info is None:
-        return ""
-    return format_multimodal_hint(model_info, model_name)
+    if model_info is not None:
+        return format_multimodal_hint(
+            model_info,
+            getattr(model_info, f"id", f""),
+        )
+    resolved_info, model_name = _get_active_model_info(agent_config)
+    if resolved_info is None:
+        return f""
+    return format_multimodal_hint(resolved_info, model_name)
 
 
 def build_driver_policy_recheck_hint() -> str:

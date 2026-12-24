@@ -13,6 +13,7 @@ from qwenpaw.agents.memory.embedding_model import (
 )
 from qwenpaw.agents.memory.reme_light_memory_manager import (
     EmbeddingReindexUnavailableError,
+    MemoryReindexConflictError,
     ReMeLightMemoryManager,
     _to_reme_session_id,
 )
@@ -181,6 +182,23 @@ async def test_manual_reindex_clears_persisted_requirement() -> None:
         scope="all",
     )
     assert update_config_mock.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_tag_reindex_runs_without_an_embedding_config() -> None:
+    """A tag-only rebuild must not require an embedding model."""
+    disabled = _config(model_name="")
+    manager, _wrapper, _store = _manager(disabled)
+
+    response = await manager._rebuild_index("tag")
+
+    assert response.success is True
+    manager._run_reme_job.assert_awaited_once_with(
+        "reindex",
+        raise_on_error=True,
+        lifecycle_locked=True,
+        scope="tag",
+    )
 
 
 @pytest.mark.asyncio
@@ -546,7 +564,7 @@ async def test_undo_restores_indexed_config_under_reindex_lock() -> None:
 
 
 @pytest.mark.asyncio
-async def test_undo_cancel_after_persist_reloads_runtime() -> (None):
+async def test_undo_cancel_after_persist_reloads_runtime() -> None:
     indexed = _config(model_name="indexed-model")
     pending = _config(model_name="pending-model")
     manager, _wrapper, _store = _manager(pending)
@@ -760,6 +778,10 @@ async def test_reindex_and_embedding_update_share_lifecycle_boundary() -> None:
     ):
         reindex = asyncio.create_task(manager._rebuild_index())
         await reindex_started.wait()
+        with pytest.raises(MemoryReindexConflictError):
+            await manager._rebuild_index()
+        with pytest.raises(MemoryReindexConflictError):
+            await manager._undo_reindex()
         update = asyncio.create_task(
             manager.apply_tested_embedding(new_config),
         )

@@ -27,7 +27,7 @@ from .services.kimi import KimiProvider
 from .services.zhipu import ZhipuProvider
 from .services.siliconflow import SiliconFlowProvider
 from .services.volcengine import VolcengineProvider
-from .services.aliyun import AliyunPlanProvider
+from .services.aliyun import AliyunPlanProvider, AliyunTokenPlanProvider
 from .services.minimax import MiniMaxProvider
 from .services.azure import AzureOpenAIProvider
 from .services.mimo_plan import MiMoPlanProvider
@@ -144,7 +144,7 @@ PROVIDER_ALIYUN_CODINGPLAN_INTL = AliyunPlanProvider(
     provider_variant="coding_plan_intl",
 )
 
-PROVIDER_ALIYUN_TOKENPLAN = AliyunPlanProvider(
+PROVIDER_ALIYUN_TOKENPLAN = AliyunTokenPlanProvider(
     id="aliyun-tokenplan",
     name="Aliyun Token Plan",
     base_url=(
@@ -445,6 +445,7 @@ PROVIDER_SILICONFLOW_CN = SiliconFlowProvider(
     name="SiliconFlow (China)",
     base_url="https://api.siliconflow.cn/v1",
     api_key_prefix="sk-",
+    api_key_prefixes=["pk-", "sk-"],
     models=[],
     freeze_url=True,
     require_api_key=True,
@@ -459,6 +460,7 @@ PROVIDER_SILICONFLOW_INTL = SiliconFlowProvider(
     name="SiliconFlow (International)",
     base_url="https://api.siliconflow.com/v1",
     api_key_prefix="sk-",
+    api_key_prefixes=["pk-", "sk-"],
     models=[],
     freeze_url=True,
     require_api_key=True,

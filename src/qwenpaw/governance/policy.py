@@ -25,6 +25,7 @@ from typing import Any, List, Optional
 
 import yaml
 
+from .shell_parser import ParsedCommand, parse_shell_commands
 from .tool_registry import ToolRegistry, DEFAULT_REGISTRY
 from ..sandbox import SandboxConfig
 from ..utils.io_utils import write_yaml_atomic
@@ -255,9 +256,7 @@ _BUILTIN_ASK_SPECS: List[tuple[str, str]] = [
 # authoritative shell danger detection is in
 # ``_check_shell_danger_keywords()`` below, which uses regex to catch
 # command variants that fnmatch cannot match.
-_BUILTIN_DENY_SPECS: List[tuple[str, str]] = [
-    ("Bash(rm * -rf *//*)", "Root filesystem deletion"),
-]
+_BUILTIN_DENY_SPECS: List[tuple[str, str]] = []
 
 DEFAULT_BUILTIN_RULES: List[GovernanceRule] = [
     GovernanceRule(match=m, action=GovernanceAction.ASK, reason=r)
@@ -272,52 +271,114 @@ DEFAULT_BUILTIN_RULES: List[GovernanceRule] = [
 # Shell danger keyword patterns (supplement to glob-based deny rules)
 # ---------------------------------------------------------------------------
 
-_SHELL_DANGER_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    # rm with recursive flag targeting root-ish paths (/, /*, /etc, ...)
-    # Catches: rm -rf /, rm -r -f /*, rm    -rf  /, rm / -rf, etc.
+_RAW_DISK_DEVICE_RE = re.compile(r"^/dev/[sh]d[a-z]")
+
+_LINE_DANGER_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
-        re.compile(
-            r"\brm\b(?=[^;|&]*\s+-[a-zA-Z]*[rR])[^;|&]*\s+/(?:\s|$|\*)",
-        ),
-        "Recursive deletion targeting root filesystem",
+        re.compile(r":\(\)\s*\{\s*:\|:\s*&\s*\}"),
+        f"Fork bomb",
     ),
-    # Fork bomb patterns
     (
-        re.compile(
-            r":\(\)\s*\{\s*:\|:\s*&\s*\}",
-        ),
-        "Fork bomb",
+        re.compile(r">\s*/dev/[sh]d[a-z]"),
+        f"Direct disk device write",
     ),
-    # Direct disk write
+]
+
+_FALLBACK_LINE_DANGER_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
-            r">\s*/dev/[sh]d[a-z]|\bdd\b[^;|&]*\bof\s*=\s*/dev/",
+            r"\brm\b(?=[^;&|\r\n]*[ \t]+"
+            r"(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b)"
+            r"[^;&|\r\n]*[ \t]+/+(?:\*|\.\.?(?:[ \t]|$)|[ \t]|$)",
         ),
-        "Direct disk device write",
+        f"Recursive deletion targeting root filesystem",
     ),
-    # mkfs (filesystem formatting)
     (
-        re.compile(
-            r"\bmkfs\b",
-        ),
-        "Filesystem formatting",
+        re.compile(r"\bdd\b[^;&|\r\n]*\bof\s*=\s*/dev/"),
+        f"Direct disk device write",
+    ),
+    (
+        re.compile(r"\bmkfs(?:\.[a-zA-Z0-9_+-]+)?\b"),
+        f"Filesystem formatting",
     ),
 ]
 
 
-def _check_shell_danger_keywords(command: str) -> Optional[str]:
-    """Check a shell command for dangerous patterns via regex.
+def _is_root_rm_operand(operand: str) -> bool:
+    """Return whether a positional ``rm`` operand targets filesystem root."""
+    cleaned = operand.strip()
+    if not cleaned:
+        return False
+    collapsed = re.sub(r"/+", f"/", cleaned)
+    if len(collapsed) > 1:
+        collapsed = collapsed.rstrip(f"/")
+    return collapsed in {f"/", f"/*", f"/.", f"/.."}
 
-    Returns the deny reason if a danger pattern matches, else ``None``.
-    This supplements the glob-based builtin deny rules to catch command
-    variants that ``fnmatch`` cannot match (e.g. flag reordering,
-    extra whitespace, absolute path to sudo, piped sudo, etc.).
+
+def _check_parsed_command_danger(cmd: ParsedCommand) -> Optional[str]:
+    """Inspect one AST-extracted command node for hard-deny danger."""
+    if cmd.executable == f"rm":
+        has_recursive = False
+        after_end_of_opts = False
+        operands: list[str] = []
+        for arg in cmd.unwrapped_argv[1:]:
+            if not after_end_of_opts and arg == f"--":
+                after_end_of_opts = True
+                continue
+            if not after_end_of_opts and arg.startswith(f"--"):
+                if arg == f"--recursive":
+                    has_recursive = True
+                continue
+            if not after_end_of_opts and arg.startswith(f"-") and len(arg) > 1:
+                if f"r" in arg[1:] or f"R" in arg[1:]:
+                    has_recursive = True
+                continue
+            operands.append(arg)
+        if has_recursive and any(_is_root_rm_operand(op) for op in operands):
+            return f"Recursive deletion targeting root filesystem"
+        return None
+
+    if cmd.executable == f"mkfs" or cmd.executable.startswith(f"mkfs."):
+        return f"Filesystem formatting"
+
+    if cmd.executable == f"dd":
+        for arg in cmd.unwrapped_argv[1:]:
+            if re.match(r"^of\s*=\s*/dev/", arg):
+                return f"Direct disk device write"
+    return None
+
+
+def _check_shell_danger_keywords(command: str) -> Optional[str]:
+    """Check a shell command for dangerous patterns without folding newlines.
+
+    Uses tree-sitter-bash AST parsing to inspect each real command node
+    (automatically ignoring comments, quoted text, heredocs, and URLs), and
+    falls back to non-newline-spanning regex when parsing reports errors.
     """
-    # Normalize whitespace for more reliable matching
-    normalized = " ".join(command.split())
-    for pattern, reason in _SHELL_DANGER_PATTERNS:
-        if pattern.search(normalized):
+    parsed = parse_shell_commands(command)
+    for cmd in parsed.commands:
+        reason = _check_parsed_command_danger(cmd)
+        if reason:
             return reason
+
+    if not parsed.has_error:
+        if parsed.has_fork_bomb:
+            return f"Fork bomb"
+        for target in parsed.redirect_targets:
+            if _RAW_DISK_DEVICE_RE.match(target):
+                return f"Direct disk device write"
+        return None
+
+    for line in parsed.normalized.splitlines():
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith(f"#"):
+            continue
+        for pattern, reason in (
+            *_LINE_DANGER_PATTERNS,
+            *_FALLBACK_LINE_DANGER_PATTERNS,
+        ):
+            if pattern.search(line):
+                return reason
     return None
 
 
@@ -699,6 +760,51 @@ class GovernancePolicy:
         """
         return list(self.builtin_rules) + list(self.user_rules)
 
+    def _subcommand_allowed_by_rules(
+        self,
+        sub_spec: ToolCallSpec,
+    ) -> bool:
+        """Return whether a single parsed subcommand resolves to ALLOW."""
+        for rule in (*self.builtin_rules, *self.user_rules):
+            if rule.matches_tool_call(sub_spec, tool_type=f"shell"):
+                return GovernanceAction(rule.action.value) == (
+                    GovernanceAction.ALLOW
+                )
+        return False
+
+    def _allow_rule_covers_shell_command(
+        self,
+        rule: GovernanceRule,
+        tc_spec: ToolCallSpec,
+    ) -> bool:
+        """Prevent wildcard ALLOW rules from approving compound commands.
+
+        Exact non-wildcard rules matching the whole command remain valid.
+        When a wildcard ALLOW rule matches a compound shell command, every
+        extracted subcommand must independently resolve to ALLOW.
+        """
+        _, rule_pattern = _parse_match(rule.match)
+        if not any(ch in rule_pattern for ch in f"*?[]") and (
+            rule_pattern == tc_spec.target
+        ):
+            return True
+        parsed = parse_shell_commands(tc_spec.target)
+        if not parsed.is_compound:
+            return True
+        if parsed.has_error or not parsed.commands:
+            return False
+        for sub in parsed.commands:
+            sub_spec = ToolCallSpec(
+                tool_name=tc_spec.tool_name,
+                target=sub.raw_text,
+                agent_id=tc_spec.agent_id,
+                session_id=tc_spec.session_id,
+                raw_params=tc_spec.raw_params,
+            )
+            if not self._subcommand_allowed_by_rules(sub_spec):
+                return False
+        return True
+
     def evaluate(  # noqa: E501  pylint: disable=too-many-return-statements,too-many-branches
         self,
         tc_spec: ToolCallSpec,
@@ -803,6 +909,15 @@ class GovernancePolicy:
                 tool_type=tool_type,
             ):
                 action = GovernanceAction(rule.action.value)
+                if (
+                    tool_type == f"shell"
+                    and action == GovernanceAction.ALLOW
+                    and not self._allow_rule_covers_shell_command(
+                        rule,
+                        tc_spec,
+                    )
+                ):
+                    continue
                 # STRICT mode: override ALLOW → ASK so every tool
                 # call requires approval (DENY still honoured).
                 if action == GovernanceAction.ALLOW and is_strict:
@@ -845,6 +960,15 @@ class GovernancePolicy:
                 tool_type=tool_type,
             ):
                 action = GovernanceAction(rule.action.value)
+                if (
+                    tool_type == f"shell"
+                    and action == GovernanceAction.ALLOW
+                    and not self._allow_rule_covers_shell_command(
+                        rule,
+                        tc_spec,
+                    )
+                ):
+                    continue
                 if action == GovernanceAction.ALLOW and is_strict:
                     return GovernanceDecision(
                         action=GovernanceAction.ASK,
