@@ -7,9 +7,16 @@ playback receipts.
 """
 
 from dataclasses import dataclass
-from typing import Callable, Collection, Iterable, NamedTuple, Protocol
+from typing import Any, Callable, Collection, Iterable, NamedTuple, Protocol
 
 from .extensions import ExtensionPoint
+
+
+def tell(target: Any, name: str, *args: Any) -> None:
+    """Call an optional method, which older plugins do not have."""
+    method = getattr(target, name, None)
+    if method is not None:
+        method(*args)
 
 
 class VoiceLine(NamedTuple):
@@ -49,8 +56,20 @@ class VoiceReplies(Protocol):
     def complete(self, message: str) -> tuple[str, str] | None:
         """Return the delegation to answer and the first one of the run.
 
-        Both are empty for a typed run. None means not to forward it.
+        Both are empty for a typed run. None means not to forward it. The
+        host also ends a cancelled message with this, and forwards nothing.
         """
+
+    # Optional, so the host uses ``tell`` for these.
+
+    def delta(self, message: str) -> None:
+        """A public message that started got more text, which stays here."""
+
+    def settle(self, event: str) -> None:
+        """This run took or refused the delegation. No later one gets it."""
+
+    def finish(self) -> None:
+        """The run is over. This can be reported late."""
 
 
 class VoiceState(Protocol):
@@ -83,6 +102,17 @@ class VoiceState(Protocol):
 
     def replies(self, typed: bool) -> VoiceReplies:
         """Return the state of a new run, ``typed`` or delegated."""
+
+    # Optional, so the host uses ``tell`` for these.
+
+    def handoff(self, event: str, reply: str) -> None:
+        """The voice model delegated. Whether any run takes it is open.
+
+        ``event`` is unique, while ``reply`` can come back in a later one.
+        """
+
+    def settle(self, event: str) -> None:
+        """No run will get this delegation."""
 
 
 @dataclass(frozen=True)

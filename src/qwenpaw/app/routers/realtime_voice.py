@@ -44,6 +44,7 @@ PROTOCOL = 3  # of worker events and feedback, checked by both sides
 GPT_LIVE = "gpt_live:OpenAILiveWorker"
 OUTDATED = "Voice Chat 0.16.4 or newer is required. Update the plugin."
 TOKEN_SECONDS = 30
+INPUT_FRAMES = 256  # AUDIO_IN_QUEUE_CAPACITY of Codex
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 PROXY_HEADERS = (
     "forwarded",
@@ -375,6 +376,11 @@ async def _listen(
     audio: asyncio.Queue,
     frame_bytes: int,
 ) -> None:
+    """Queue the input in order.
+
+    As in Codex, a full queue drops the new audio frame, while text waits for
+    room. A mute waits too, as one queue keeps the order of all three here.
+    """
     while True:
         frame = await call.socket.receive()
         if frame["type"] == "websocket.disconnect":
@@ -383,7 +389,10 @@ async def _listen(
         if raw is not None:
             if not 0 < len(raw) <= frame_bytes or len(raw) % 2:
                 raise ValueError("invalid voice input")
-            audio.put_nowait({"pcm": base64.b64encode(raw).decode()})
+            try:
+                audio.put_nowait({"pcm": base64.b64encode(raw).decode()})
+            except asyncio.QueueFull:
+                logger.warning("Voice input frame dropped, the queue is full")
             continue
         msg = json.loads(frame["text"])
         if msg["type"] == "stop":
@@ -392,13 +401,13 @@ async def _listen(
         if msg["type"] == "input.text":
             # Nothing but the text is used, in order with the audio.
             if call.admits(msg.get("text")):
-                audio.put_nowait({"text": msg["text"]})
+                await audio.put({"text": msg["text"]})
             else:
                 await call.send("input.refused")
             continue
         if msg["type"] == "input.discard":
             # Keep the mute boundary between the old and new PCM frames.
-            audio.put_nowait({"discard": True})
+            await audio.put({"discard": True})
         await call.control(msg)
 
 
@@ -413,25 +422,39 @@ async def _upload(call: VoiceCall, audio: asyncio.Queue) -> None:
 
 
 async def _monitor(call: VoiceCall) -> None:
+    """Check the call every second, and what the chat does not report.
+
+    That is a new approval, a run that can take input again without having
+    sent anything, and a row or receipt that could not be read or written.
+    """
     while True:
         await call.validate()
         health = call.worker.health_snapshot()
         if health["state"] != "ready" or health["component_state"] != "ready":
             raise ConnectionError("voice worker stopped")
-        for _ in range(4):
-            await call.refresh()
-            await asyncio.sleep(0.25)
+        call.dialogue.wake.set()
+        await asyncio.sleep(1)
+
+
+async def _follow(call: VoiceCall) -> None:
+    """Forward what the chat produced as soon as it reports it."""
+    wake = call.dialogue.wake
+    while True:
+        await wake.wait()
+        wake.clear()  # first, so that a report during the refresh counts
+        await call.refresh()
 
 
 async def _attached(call: VoiceCall, input_rate: int) -> None:
     """Run until the browser stops or any part of the call fails."""
-    audio: asyncio.Queue = asyncio.Queue(maxsize=50)
+    audio: asyncio.Queue = asyncio.Queue(maxsize=INPUT_FRAMES)
     jobs = [
         asyncio.create_task(job)
         for job in (
             _listen(call, audio, input_rate // 25),  # 20 ms of PCM16
             _upload(call, audio),
             _monitor(call),
+            _follow(call),
         )
     ]
     try:
@@ -481,6 +504,8 @@ async def _serve(socket: WebSocket, grant: Grant) -> None:
                 "model": grant.ref.spec.model,
                 "history": history_text(snapshot) + dialogue.history(),
                 "language": "zh" if zh else "en",
+                "transcript_chunks": True,  # plugins before 0.16.6 ignore it
+                "run_events": True,  # and those before 0.16.7 this
                 **_test_recording(socket, grant),
             },
             timeout=20,
@@ -488,6 +513,8 @@ async def _serve(socket: WebSocket, grant: Grant) -> None:
         if opened.get("protocol") != PROTOCOL:
             raise RuntimeError("Voice Chat 0.15.3 or newer is required")
         call.accepts_text = opened.get("text") is True
+        # Only such a plugin has voice.run and voice.played.
+        dialogue.wants_events = opened.get("run_events") is True
         if opened.get("standalone") is True:  # not before plugin 0.16.2
             dialogue.mirror_typed()
         await call.send("ready", text=call.accepts_text)

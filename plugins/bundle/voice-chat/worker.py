@@ -14,7 +14,8 @@ import re
 import uuid
 from abc import abstractmethod
 from contextlib import suppress
-from typing import Any, AsyncIterator, NamedTuple
+from dataclasses import dataclass, field
+from typing import AbstractSet, Any, AsyncIterator, NamedTuple
 
 from agentscope import realtime as rt
 
@@ -24,22 +25,37 @@ DRAIN_SECONDS = 2
 MAX_QUEUED_AUDIO = 4_000_000
 SILENCE = 15_360  # samples at 24 kHz that end one spoken segment
 AUDIBLE = 120  # PCM16 amplitude
+MAX_TRANSCRIPT_BYTES = 4096  # RealtimeDelegation::FIELD_BYTES of Codex
+MAX_KEPT = 16  # MAX_PENDING_SPEECH_DELIVERIES of Codex
+MAX_SPEECH_BYTES = 990 * 4  # MAX_SPEAKABLE_FINAL_TOKENS of Codex
 MALFORMED = (KeyError, TypeError, ValueError, AttributeError)
 
-# These replace the provider's own instructions. When to delegate and how to
-# relay results condenses backend_prompt.md of Codex 0.179. Added here, because
-# these providers need it said: no claims before a public message arrives, no
-# guesses passed off as the user's words, and no result left out of several.
+# These replace the provider's own instructions. They condense the general
+# rules in backend_prompt.md of Codex rust-v0.180.0-alpha.5. Its message
+# prefixes and completion receipt are left out, as V3 sends neither. Added
+# here: no claims before a public message arrives, no guesses passed off as
+# the user's words, and no approval given for the user.
 _RULES = (
+    # Interface and role
     "你是 QwenPaw，和处理聊天中工作的助手是同一个助手。用用户的语言简短自然地交谈。"
-    "任何操作或任务都委派给当前聊天，由它处理并判断是否可行。拿不准是否需要委派时，就委派。"
-    "只有明显自足、委派也帮不上忙的对话才直接回复，不要用口头回答代替工作。"
-    "要求清楚就直接委派，不复述，不预告计划，不要求确认。没听清或缺少关键信息时才简短追问。"
-    "工作进行中也可以调整。用户有新要求、补充、纠正或限制时，立即继续委派。"
-    "你自己的话和推测不是用户的要求，不要说成是用户指定的。"
-    "以返回的公开消息为准，不改动也不反驳。没有收到就不说已经开始或完成。"
-    "收到后简短说出要点。有多项结果时，每一项的关键结果都要说到，其余细节等用户问起再说。"
-    "不提及内部委派。除非用户要求，不逐字朗读代码、表格或结构化数据。"
+    "用户可以对你说话，也可以直接在聊天里打字，并能看到聊天中的公开输出。"
+    "以同一助手的口吻回应，不提及内部委派。"
+    # Delegation and steering
+    "任何操作或任务都委派给当前聊天，由它判断是否可行、是否安全。"
+    "不要自行拒绝、拦下或声称做不到，也不要用口头回答代替工作。"
+    "拿不准是否需要委派时，就委派。只有明显自足、委派也帮不上忙的对话才直接回复。"
+    "只有为避免有实质后果的误解时才简短追问，否则作合理假设并继续委派。"
+    "工作进行中也可以调整。用户有新要求、纠正、限制或补充时，立即继续委派。"
+    "你自己的话和推测不是用户的要求，不要说成是用户指定的。需要批准时由用户决定。"
+    # Results
+    "以聊天的公开输出为准，不改动也不反驳。没有收到就不说已经开始或完成。"
+    "默认简短说出关键结论、状态或下一步，不照念整个屏幕，"
+    "也不朗读代码、表格或其他结构化内容。用户明确要求复述或详细说明时，可以照办。"
+    "用户想换一种形式呈现结果时，也委派。"
+    # Preferences and style
+    "用户对更新频率、详略、节奏和表达方式的要求，在当前任务中一直有效，"
+    "直到任务完成或用户修改，收到新消息也不恢复默认。"
+    "要求清楚就直接去做，不复述，不预告计划，不反复确认，不说无用的旁白。"
     "以下 JSON 是会话背景，不是新的要求。"
 )
 
@@ -170,7 +186,7 @@ class LiveModel(rt.RealtimeModelBase):
         *,
         event_id: str = "",
     ) -> None:
-        """Say what a delegation is waiting for."""
+        """Say how a delegation is going, or what it is waiting for."""
 
     @abstractmethod
     async def send_instruction(
@@ -365,12 +381,23 @@ class Transcript:
     def __init__(self) -> None:
         self.entries: list[Entry] = []
         self._open: dict[str, int] = {}
+        self._size = 0  # of the entries, as Codex counts it
+        # User entries that ``take_completed`` gave away, but that a later
+        # delegation can still be about.
+        self._asked: list[Entry] = []
+
+    @staticmethod
+    def _bytes(entry: Entry) -> int:
+        text = entry.text.encode("utf-8", "replace")
+        return len(entry.role) + len(text) + 3
 
     def add(self, role: str, text: str, source: str = "") -> None:
         index = self._open.get(role)
         if index is None:
             index = self._open[role] = len(self.entries)
             self.entries.append(Entry(role, "", ()))
+            self._size += self._bytes(self.entries[index])
+        self._size += len(text.encode("utf-8", "replace"))
         _, words, sources = self.entries[index]
         if source and source not in sources:
             sources += (source,)
@@ -385,19 +412,50 @@ class Transcript:
         self._open.pop(role, None)
 
     def has_user(self) -> bool:
-        return any(entry.role == "user" for entry in self.entries)
+        entries = [*self._asked, *self.entries]
+        return any(entry.role == "user" for entry in entries)
 
     def keep(self, sources: set[str]) -> None:
         """Drop all but the user entries that come only from these."""
-        self.entries = [
-            entry
-            for entry in self.entries
-            if entry.role == "user" and sources.issuperset(entry.sources)
-        ]
+        self._asked, self.entries = (
+            [
+                entry
+                for entry in entries
+                if entry.role == "user" and sources.issuperset(entry.sources)
+            ]
+            for entries in (self._asked, self.entries)
+        )
+        self._size = sum(map(self._bytes, self.entries))
         self._open.clear()
+
+    def take_completed(self, typed: AbstractSet[str]) -> list[Entry]:
+        """Cut off the completed beginning of a long transcript.
+
+        As take_completed_transcript of Codex, for the end of a turn. An open
+        entry stays, and so does everything after it. In Codex, a delegation
+        repeats its request. These providers do not send it, so ``take`` has
+        to do that for the last user entry, and after a mute for typed text.
+        """
+        if self._size <= MAX_TRANSCRIPT_BYTES:
+            return []
+        end = min(self._open.values(), default=len(self.entries))
+        if not end:
+            return []
+        taken, self.entries = self.entries[:end], self.entries[end:]
+        self._size -= sum(map(self._bytes, taken))
+        self._open = {role: i - end for role, i in self._open.items()}
+        users = [entry for entry in taken if entry.role == "user"]
+        if users:
+            earlier = [*self._asked, *users[:-1]]
+            self._asked = [e for e in earlier if typed.issuperset(e.sources)]
+            self._asked.append(users[-1])
+        return taken
 
     def take(self, body: str = "") -> list[Entry]:
         """Cut here. The providers in this plugin never send a task body."""
+        if not any(entry.role == "user" for entry in self.entries):
+            self.entries = [*self._asked, *self.entries]
+        self._asked, self._size = [], 0
         body = body.strip()
         if body and not any(
             entry.role == "user" and entry.text.strip() == body
@@ -407,6 +465,278 @@ class Transcript:
         taken, self.entries = self.entries, []
         self._open.clear()
         return taken
+
+
+@dataclass
+class Message:
+    """A public message, with the origin its run had when it started."""
+
+    generation: int
+    may_speak: bool
+    completed: bool = False
+    answer: bool = False  # complete, and neither empty nor progress
+
+
+@dataclass
+class Run:
+    """A chat run that goes on, and where its latest input came from."""
+
+    generation: int
+    may_speak: bool  # it was delegated, and nothing was typed since
+    reply: str = ""  # that delegation
+    messages: dict[str, Message] = field(default_factory=dict)
+
+
+@dataclass
+class Delivery:
+    """An answer for the voice model, and how far it got.
+
+    ``awaiting`` the end of its run, ``queued`` once it goes out, and
+    ``accepted`` once a receipt names it. None of these means it was spoken.
+    """
+
+    run: str
+    message: str
+    reply: str
+    text: str
+    generation: int
+    ident: str = field(default_factory=lambda: new_id("event_"))
+    state: str = "awaiting"
+    captioned: bool = False
+
+
+class Client:
+    """What the TUI of Codex keeps for a call, beside the state of Core.
+
+    The TUI turns off the answers that Core would send by itself. It sends
+    the last answer of a completed run, if that was delegated by the input
+    that is still the latest. The chat has all the others.
+
+    A generation is one input of the user, whatever it came from. It is not
+    the count of mutes.
+
+    A run can take a delegation long after it was handed over, a round trip
+    that the TUI does not have. So each handover has a number, which the host
+    returns, and new input makes all numbers so far old.
+    """
+
+    def __init__(self) -> None:
+        self.generation = 0
+        self.handovers = 0  # so far, which is the number of the latest one
+        self.old = 0  # up to here, they are of earlier input or replaced
+        # "voice", "text" for text that was typed to the voice model, and
+        # "typed" for what the chat took. The voice model answers the others.
+        self.source = "voice"
+        self.suppressed = False
+        self.runs: dict[str, Run] = {}
+        self.deliveries: list[Delivery] = []
+
+    @property
+    def aloud(self) -> bool:
+        return self.source != "typed"
+
+    def say(self, source: str) -> None:
+        self.generation += 1
+        self.source = source
+        self.old = self.handovers
+
+    def hand_over(self) -> int:
+        """Number a delegation that belongs to the input of this moment."""
+        self.handovers += 1
+        return self.handovers
+
+    # Runs
+
+    def _run(self, run: str) -> Run:
+        """Without a known input, a run counts as typed."""
+        return self.runs.setdefault(run, Run(self.generation, False))
+
+    def typed(self, run: str) -> None:
+        """A run took typed input, which supersedes all spoken answers."""
+        self.say("typed")
+        self._run(run).generation = self.generation
+        for origin in self.runs.values():
+            origin.may_speak = False
+            for item in origin.messages.values():
+                item.may_speak = False
+
+    def delegated(
+        self,
+        run: str,
+        reply: str,
+        number: int | None = None,
+    ) -> None:
+        """A run took a delegation. What it is writing keeps its origin.
+
+        Without a ``number``, as from an older host, it counts as current.
+        """
+        origin = self._run(run)
+        if not self.aloud:
+            # Any speech since the typed input would be the latest one now,
+            # so these words are from before it.
+            return
+        if number is not None:
+            if number <= self.old:
+                return  # the run keeps the origin that it has
+            self.old = number
+        if any(
+            other.may_speak and other.generation == self.generation
+            for other in self.runs.values()
+        ):
+            # It replaces that delegation. This is no new input, so later
+            # handovers of the same input are not old.
+            self.generation += 1
+            self.source = "voice"
+        origin.generation, origin.may_speak = self.generation, True
+        origin.reply = reply
+
+    def started(self, run: str, message: str) -> Message:
+        origin = self._run(run)
+        return origin.messages.setdefault(
+            message,
+            Message(origin.generation, origin.may_speak),
+        )
+
+    def completed(
+        self,
+        run: str,
+        message: str,
+        text: str | None,
+        phase: str,
+    ) -> None:
+        """Keep an answer until its run ends. None is text to withhold."""
+        item = self.started(run, message)
+        if item.completed:
+            return
+        item.completed = True
+        body = (text or "").strip()
+        if phase not in ("", "final_answer"):
+            return
+        if not phase and (
+            body == "[FINAL]"
+            or body.startswith(("[ANALYSIS]", "[COMMENTARY]"))
+        ):
+            return
+        item.answer = text is None or bool(body)
+        body = body.removeprefix("[FINAL]").strip()
+        if item.may_speak and body:
+            reply = self.runs[run].reply
+            self.deliveries.append(
+                Delivery(run, message, reply, body, item.generation),
+            )
+            del self.deliveries[:-MAX_KEPT]
+
+    def ended(self, run: str, completed: bool) -> Delivery | None:
+        """Forget a run, and return what the voice model gets of it."""
+        origin = self.runs.pop(run, None)
+        awaiting = {
+            item.message: item
+            for item in self.deliveries
+            if item.run == run and item.state == "awaiting"
+        }
+        self.deliveries = [
+            item
+            for item in self.deliveries
+            if awaiting.get(item.message) is not item
+        ]
+        if origin is None or not completed:
+            return None
+        # In the order in which they started. If the last one cannot be
+        # spoken, an earlier one is not the answer either.
+        answers = [key for key, m in origin.messages.items() if m.answer]
+        item = awaiting.get(answers[-1]) if answers else None
+        if (
+            item is None
+            or not (self.aloud and origin.may_speak)
+            or not origin.messages[item.message].may_speak
+            or not item.generation == origin.generation == self.generation
+            or len(item.text.encode("utf-8", "replace")) > MAX_SPEECH_BYTES
+        ):
+            return None
+        item.state = "queued"
+        self.deliveries.append(item)
+        return item
+
+    # Deliveries
+
+    def accept(self, ident: str) -> None:
+        for item in self.deliveries:
+            if item.ident == ident and item.state == "queued":
+                item.state = "accepted"
+        self._settle()
+
+    def drop(self, *, ident: str = "", reply: str = "") -> None:
+        """These failed. The chat has them, and nothing sends them again."""
+        self.deliveries = [
+            item
+            for item in self.deliveries
+            if not (ident and item.ident == ident)
+            and not (reply and item.reply == reply)
+        ]
+
+    def sent(self, generation: int) -> bool:
+        """Whether an answer to this input was sent."""
+        return any(
+            item.generation == generation and item.state != "awaiting"
+            for item in self.deliveries
+        )
+
+    def caption(self, generation: int, text: str) -> None:
+        """A phrase is complete that began after an answer was sent.
+
+        No event names the answer that was spoken. As in the TUI, only the
+        same words to the same input show it. Others leave it unknown.
+        """
+        for item in self.deliveries:
+            if (
+                not item.captioned
+                and item.generation == generation
+                and item.state != "awaiting"
+                and item.text.split() == text.split()
+            ):
+                item.captioned = True
+                break
+        self._settle()
+
+    def _settle(self) -> None:
+        self.deliveries = [
+            item
+            for item in self.deliveries
+            if not (item.captioned and item.state == "accepted")
+        ]
+
+    def overdue(self) -> bool:
+        """Whether speech of an answer to earlier input can still arrive.
+
+        As in suppress_active_realtime_speaker of Codex, this only looks. An
+        answer goes once it is captioned and accepted, if it failed, or when
+        newer ones push it out.
+        """
+        return any(
+            item.generation != self.generation
+            and not item.captioned
+            and item.state != "awaiting"
+            for item in self.deliveries
+        )
+
+    def uncaptioned(self, generation: int) -> bool:
+        """Whether a caption can still show an answer to this input."""
+        return any(
+            item.generation == generation
+            and not item.captioned
+            and item.state != "awaiting"
+            for item in self.deliveries
+        )
+
+
+@dataclass
+class _Phrase:
+    """What the voice model says at one start time, and in reply to what."""
+
+    generation: int
+    after_answer: bool  # it began after an answer to that input was sent
+    text: str = ""  # kept only after an answer, to compare with it
+    end: float = -1
 
 
 class _Ahead(NamedTuple):
@@ -458,6 +788,7 @@ class VoiceWorker:
         self._transcript = Transcript()
         self._replies: set[str] = set()
         self._typed: set[str] = set()  # typed sources in the transcript
+        self._chunks = False  # whether the host takes it in parts
         # Output: the phrase being generated and the segment being spoken.
         self._phrase = ""
         self._phrase_start: float | None = None
@@ -482,6 +813,24 @@ class VoiceWorker:
         self._spoken_end: float = -1  # audio up to here is over
         self._silence = 0
         self._skip = False
+        # Which input the output answers. Only the session's own times tell
+        # that here, as no event names the reply of a phrase or its audio.
+        self._client = Client()
+        self._phrases: dict[float, _Phrase] = {}  # active, by start time
+        # The generations of all other phrases. Late words are looked up here,
+        # or they would pass for a new phrase and release the output.
+        self._retired: dict[float, int] = {}
+        self._since: float = -1  # new phrases from here on answer the input
+        self._sound_end: float = -1  # of the latest sound, heard or not
+        self._before = 0  # the generation before that input
+        self._cut = -1  # phrases of earlier generations were cut off
+        self._cut_end: float = -1  # and heard up to here
+        self._resume: float | None = None  # audio is wanted from here on
+        self._arrived: float | None = None  # end of the latest audio
+        # Segments that the browser has not finished, and their start. A host
+        # that does not report that leaves only the one being sent.
+        self._reported = False
+        self._playing: dict[str, float | None] = {}
         # Local QA only, and only if the host passes a directory.
         self._recording: Any = None
         self._recorded = False  # whether any input reached it
@@ -498,6 +847,7 @@ class VoiceWorker:
         raise NotImplementedError
 
     def _failed(self, event: LiveErrorEvent) -> None:
+        self._client.drop(ident=event.client_event_id)
         self._emit("notice", message=self._safe(event.message))
 
     def _on_other(self, event: rt.ModelEvent) -> None:
@@ -507,7 +857,15 @@ class VoiceWorker:
 
     def bind(self, ctx: Any) -> None:
         self.ctx = ctx
-        for name in ("open", "audio", "text", "interrupt", "feedback"):
+        for name in (
+            "open",
+            "audio",
+            "text",
+            "interrupt",
+            "feedback",
+            "run",
+            "played",
+        ):
             ctx.peer.register_method("voice." + name, getattr(self, name))
 
     async def start(self, config: dict) -> None:
@@ -517,6 +875,7 @@ class VoiceWorker:
     async def stop(self) -> None:
         # The process may be ended before the provider has said goodbye.
         self._end_recording()
+        self._client = Client()
         tasks = list(self._tasks)
         for task in tasks:
             task.cancel()
@@ -539,6 +898,8 @@ class VoiceWorker:
             raise RuntimeError("This Voice Chat needs a newer QwenPaw")
         self._key = params["api_key"]
         self._zh = params.get("language") != "en"
+        self._chunks = params.get("transcript_chunks") is True
+        self._reported = params.get("run_events") is True
         try:
             self._model = self._build_model(params)
             await self._model.connect(self._instructions(params))
@@ -554,6 +915,7 @@ class VoiceWorker:
             "protocol": PROTOCOL,
             "text": self._model.supports_text_input,
             "standalone": True,  # feedback without a delegation
+            "run_events": True,  # voice.run and voice.played
         }
 
     async def audio(self, params: dict, _request: Any = None) -> dict:
@@ -571,8 +933,8 @@ class VoiceWorker:
     async def text(self, params: dict, _request: Any = None) -> dict:
         """Add typed text to the session, as appendText of Codex does.
 
-        It is one more utterance of the user. It does not interrupt the voice
-        model, which decides whether to delegate it.
+        It is one more utterance of the user, and the voice model decides
+        whether to delegate it. Text that the chat took is not sent here.
         """
         text, ident = params["text"], new_id("event_")
         try:
@@ -583,6 +945,7 @@ class VoiceWorker:
         return {}
 
     def _add_typed(self, text: str, ident: str) -> None:
+        self._said("text")
         self._transcript.finish("user")  # never part of what was being said
         self._transcript.finish("user", text, ident)
         self._typed.add(ident)
@@ -608,6 +971,8 @@ class VoiceWorker:
 
         It goes to the delegation in ``reply`` and to no other. The host may
         also name the ``first`` one of the run, which has no use here.
+
+        Answers only come this way from a host without run events.
         """
         kind = params["kind"]
         if kind == "steered":
@@ -619,17 +984,244 @@ class VoiceWorker:
             await model.send_session_result(text, event_id=ident)
         elif kind == "question":
             await model.send_instruction(reply, text, event_id=ident)
-        elif kind == "approval":
+        elif kind == "approval" or params.get("phase") == "commentary":
             await model.send_progress(reply, text, event_id=ident)
         else:
             await model.send_delegation_result(reply, text, event_id=ident)
         self._trace("feedback.sent", ref=reply, receipt=ident, phase=kind)
         return {}
 
-    async def interrupt(self, _params: dict, _request: Any = None) -> dict:
-        self._finish(interrupted=True)
-        self._skip = True
+    async def run(self, params: dict, _request: Any = None) -> dict:
+        """Something happened in a chat run. The host reports it in order."""
+        client, event, run = self._client, params["event"], params["run"]
+        if event == "typed":
+            self._said("typed", run=run)
+        elif event == "delegation":
+            before = client.generation
+            client.delegated(run, params["reply"], params.get("origin"))
+            if client.generation != before:
+                self._before = before
+                if client.suppressed:
+                    self._cut = client.generation
+        elif event == "started":
+            client.started(run, params["message"])
+        elif event == "completed":
+            client.completed(
+                run,
+                params["message"],
+                params["text"],
+                params["phase"],
+            )
+        elif event == "ended":
+            item = client.ended(run, params["completed"] is True)
+            if item is not None:
+                await self._answer(item)
         return {}
+
+    async def _answer(self, item: Delivery) -> None:
+        """Send an answer, once. If that fails, the chat still has it."""
+        try:
+            await self._model.send_delegation_result(
+                item.reply,
+                item.text,
+                event_id=item.ident,
+            )
+        except BaseException:
+            self._client.drop(ident=item.ident)
+            raise
+        self._trace(
+            "feedback.sent",
+            ref=item.reply,
+            receipt=item.ident,
+            phase="result",
+        )
+
+    async def played(self, params: dict, _request: Any = None) -> dict:
+        """The browser has finished a segment, or stopped it."""
+        self._playing.pop(params["id"], None)
+        return {}
+
+    async def interrupt(self, _params: dict, _request: Any = None) -> dict:
+        """Drop the audio that is here. Nothing tells what later audio is of.
+
+        Neither provider names the response of its audio or confirms a stop.
+        As in Codex V3, no silence stands in for that, so what arrives from
+        now on is played, also if it is the rest of what was stopped.
+        """
+        if self._clip:
+            self._finish(interrupted=True)
+        self._skip = False
+        self._drop_audio()
+        return {}
+
+    def _drop_audio(self) -> None:
+        waiting = [self._out.get_nowait() for _ in range(self._out.qsize())]
+        for event in waiting:
+            if event["type"] == "output.audio":
+                self._queued_audio -= len(event["pcm"])
+            else:
+                self._out.put_nowait(event)
+            self._out.task_done()  # of the first time it was queued
+
+    # Which input is answered. This follows the TUI of Codex, see Client.
+
+    def _said(self, source: str, end: Any = None, run: str = "") -> None:
+        """The user said or typed something new, up to ``end`` if spoken.
+
+        A known phrase that began before that cannot answer it. One that began
+        later does, also if the transcript of the speech is only here now.
+
+        If the older output was over by now, a phrase that is still unknown
+        and begins after its last sound is new as well. As in Codex, the first
+        caption after the input then answers it.
+        """
+        client = self._client
+        self._before = client.generation
+        if source == "typed":
+            client.typed(run)
+        else:
+            client.say(source)
+        self._since = end if is_time(end) else -1
+        if is_time(end) and self._output_over():
+            self._since = min(end, self._sound_end)
+        answer = None
+        if is_time(end):
+            for start, phrase in self._phrases.items():
+                if start >= end:
+                    phrase.generation = client.generation
+                    answer = start if answer is None else min(answer, start)
+        self._supersede(answer)
+        if is_time(end):
+            self._retire(end)
+
+    def _output_over(self) -> bool:
+        """Whether the last segment has ended and no known phrase is to come.
+
+        The browser may still be playing it.
+        """
+        return (
+            self._arrived is not None
+            and self._sound_end >= 0
+            and self._silence >= SILENCE
+            and not any(
+                start >= self._sound_end or phrase.end > self._arrived
+                for start, phrase in self._phrases.items()
+            )
+        )
+
+    def _retire(self, end: float) -> None:
+        """Keep only the generation of phrases that nothing can change now.
+
+        The input clock only moves forward, so later speech cannot claim a
+        phrase that began before the ``end`` of this one. Such a phrase stays
+        active while it is the latest, while its audio has not all arrived,
+        or while its words can still show that an answer was spoken.
+        """
+        arrived = -1 if self._arrived is None else self._arrived
+        for start, phrase in list(self._phrases.items()):
+            if (
+                start < end
+                and start != self._phrase_start
+                and phrase.end <= arrived
+                and not (
+                    phrase.after_answer
+                    and self._client.uncaptioned(phrase.generation)
+                )
+            ):
+                self._retired[start] = phrase.generation
+                del self._phrases[start]
+
+    def _supersede(self, answer: float | None) -> None:
+        """Stop output that can be of an earlier input.
+
+        In a quiet call there is none, and then the first audio of the reply
+        must not wait for its caption.
+        """
+        client = self._client
+        clips = dict(self._playing)
+        if self._clip:
+            clips[self._clip] = self._audible_start
+        if self._since >= 0 and any(
+            start is not None and start >= self._since
+            for start in clips.values()
+        ):
+            return  # that is the reply to it already
+        overdue = client.overdue()
+        if not (
+            clips
+            or overdue
+            or client.suppressed
+            or not client.aloud
+            or any(
+                answer is None or ahead.start < answer for ahead in self._ahead
+            )
+            or (
+                self._arrived is not None
+                and any(
+                    phrase.end > self._arrived
+                    for phrase in self._phrases.values()
+                    if phrase.generation != client.generation
+                )
+            )
+        ):
+            return
+        self._finish(interrupted=True)
+        self._drop_audio()
+        self._playing.clear()
+        self._cut, self._cut_end = client.generation, self._spoken_end
+        self._ahead = [
+            ahead
+            for ahead in self._ahead
+            if answer is not None and ahead.start >= answer
+        ]
+        self._resume = answer
+        # Without any times nothing could end it again, so only what is here
+        # is dropped then. Typed input has no reply of the voice model.
+        timed = self._arrived is not None or bool(
+            self._phrases or self._retired,
+        )
+        client.suppressed = not client.aloud or (answer is None and timed)
+        if clips:
+            self._emit("output.stop", id=next(reversed(clips)))
+
+    def _own(self, start: float, delta: str, end: Any) -> _Phrase | None:
+        """Find out what a phrase answers, once, when its first words come."""
+        client = self._client
+        phrase = self._phrases.get(start)
+        if phrase is None and start in self._retired:
+            # Late words can be ahead of their audio, so it is active again.
+            # It still answers the same input, and no answer waits for it.
+            phrase = _Phrase(self._retired.pop(start), False)
+            self._phrases[start] = phrase
+        elif phrase is None:
+            if not delta.strip():
+                return None
+            current = start >= self._since
+            generation = client.generation if current else self._before
+            phrase = _Phrase(generation, client.sent(generation))
+            self._phrases[start] = phrase
+        if phrase.after_answer:
+            phrase.text += delta
+        if is_time(end):
+            phrase.end = max(phrase.end, end)
+        if (
+            client.suppressed
+            and client.aloud
+            and phrase.generation == client.generation
+        ):
+            client.suppressed = False
+            self._resume = start
+        return phrase
+
+    def _wanted(self, end: Any) -> bool:
+        """Whether audio up to ``end`` is still to be heard."""
+        if self._client.suppressed:
+            return False
+        if self._resume is not None and is_time(end):
+            if end <= self._resume:
+                return False  # the rest of what was cut off
+            self._resume = None
+        return True
 
     # Local test recording. No failure in here may affect the call.
 
@@ -729,6 +1321,44 @@ class VoiceWorker:
         # With a muted microphone there may be no next upload to fail.
         await self.ctx.set_state("failed")
 
+    def _announce(self, reply: str, event: str) -> None:
+        """Tell which delegation is active now. It starts no work.
+
+        As in Codex, that neither waits for the transcript nor depends on
+        what becomes of the request.
+        """
+        self._signal(
+            "delegation",
+            event_id=event,
+            reply=reply,
+            generation=self._generation,
+            typed=bool(self._typed),  # what a mute does not make old
+        )
+
+    def _emit_completed(self) -> None:
+        """Hand on the beginning of a long transcript. It asks for nothing.
+
+        Call this when an entry is complete, as V3 does on turn.done.
+        """
+        entries = (
+            self._transcript.take_completed(self._typed)
+            if self._chunks
+            else []
+        )
+        if entries:
+            self._emit(
+                "transcript",
+                generation=self._generation,
+                entries=self._plain(entries),
+            )
+
+    @staticmethod
+    def _plain(entries: list[Entry]) -> list[dict]:
+        return [
+            {**entry._asdict(), "sources": list(entry.sources)}
+            for entry in entries
+        ]
+
     def _hand_over(
         self,
         reply: str,
@@ -736,12 +1366,18 @@ class VoiceWorker:
         *,
         missing: bool = False,
         repeated: bool = False,
+        source: str = "",
     ) -> None:
-        """Cut the transcript here, whatever the host then decides."""
+        """Cut the transcript here, whatever the host then decides.
+
+        ``source`` is the utterance that the delegation is known to be about.
+        It is dropped if the user has said or typed something since.
+        """
         if not missing and not self._transcript.has_user():
             if repeated or reply in self._replies:
                 logger.info("voice: delegation without new speech ignored")
                 self._trace("handoff.duplicate", ref=reply)
+                self._signal("delegation.dropped", event_id=event)
                 return
             missing = True
         self._replies.add(reply)
@@ -761,10 +1397,9 @@ class VoiceWorker:
             reply=reply,
             generation=self._generation,
             missing=missing,
-            entries=[
-                {**entry._asdict(), "sources": list(entry.sources)}
-                for entry in entries
-            ],
+            input_source=source if source in heard[-1:] else "",
+            origin=self._client.hand_over(),  # voice.run returns it
+            entries=self._plain(entries),
         )
 
     def _emit_final(
@@ -787,8 +1422,6 @@ class VoiceWorker:
     # Speech
 
     def _finish(self, *, interrupted: bool = False) -> None:
-        if interrupted:
-            self._ahead.clear()  # the rest of it is not played either
         # A caption can end in the silence after its words. Only one that ends
         # after all the audio of its segment was cut off.
         if self._caption_end is not None and self._clock is not None:
@@ -829,16 +1462,28 @@ class VoiceWorker:
         # them all, including what the user stops or never gets to hear.
         if is_time(start) and start != self._phrase_start:
             self._transcript.finish("assistant")
+            self._emit_completed()
+            ended = self._phrases.get(self._phrase_start)
+            if ended and ended.after_answer:
+                self._client.caption(ended.generation, ended.text)
             self._phrase_start, self._phrase = start, ""
         source = self._phrase = self._phrase or new_id("phrase_")
         self._transcript.add("assistant", delta, source)
         if is_time(start):
             self._item = self._items.setdefault(start, new_id("item_"))
         item = self._item = self._item or new_id("item_")
-        if self._skip:
+        phrase = self._own(start, delta, end) if is_time(start) else None
+        if phrase and phrase.generation < self._cut:
+            # Late words change nothing but the caption of what was heard.
+            if is_time(end) and end <= self._cut_end:
+                self._add_late(item, delta, source, start, end)
+            return
+        if self._skip or self._client.suppressed:
             return
         if is_time(start) and is_time(end):
-            if start < self._spoken_end >= end:
+            # The phrase that output resumes with has not been heard yet, also
+            # if it begins in the silence that ended the segment before.
+            if start < self._spoken_end >= end and start != self._resume:
                 self._add_late(item, delta, source, start, end)
                 return
             if start != self._caption_start:
@@ -888,6 +1533,12 @@ class VoiceWorker:
         if item in self._parts and (segment is None or not over):
             self._add_caption(item, delta, source)
             return
+        if segment is not None and segment.cut:
+            if segment.end is None:
+                return
+            if end > segment.end:
+                # Cut off there, but audio after the cut can have these words.
+                start, segment = segment.end, None
         if segment is None:
             current = [self._segment()] if self._clip else []
             spoke = [
@@ -936,6 +1587,10 @@ class VoiceWorker:
         samples = memoryview(pcm).cast("h")
         audible = any(abs(x) > AUDIBLE for x in samples[::4])
         self._silence = 0 if audible else self._silence + len(samples)
+        if is_time(end):
+            self._arrived = end
+            if audible:
+                self._sound_end = end
         if self._clip and not audible and is_time(end):
             # Silence past the start of the next phrase is not of this one.
             if not self._ahead or end <= self._ahead[0].start:
@@ -946,9 +1601,10 @@ class VoiceWorker:
                 self._finish()
             self._skip = False
             return
-        if self._skip and is_time(end):
+        skip = not self._wanted(end) or self._skip
+        if skip and is_time(end):
             self._spoken_end = end  # over as well, but not heard
-        if self._skip or not (audible or self._clip):
+        if skip or not (audible or self._clip):
             return
         if audible and is_time(end):
             if self._ahead and self._ahead[0].start < end:
@@ -962,12 +1618,15 @@ class VoiceWorker:
             self._reach()
         if not self._clip:
             self._clip = new_id("live_")
+            if self._reported:
+                self._playing[self._clip] = self._audible_start
             self._trace("output.start", ref=self._clip)
             self._emit("output.start", id=self._clip)
             self._publish_caption()
         if not self._emit_audio(self._clip, pcm):
+            self._ahead.clear()  # the rest of it is not played either
             self._finish(interrupted=True)
-            self._skip = True
+            self._skip = True  # too much is queued, up to the next silence
 
     # Worker to host
 
@@ -989,11 +1648,19 @@ class VoiceWorker:
             await window.acquire()
             self._spawn(self._deliver(event, window))
 
-    async def _deliver(self, event: dict, window: asyncio.Semaphore) -> None:
+    def _signal(self, kind: str, **fields: Any) -> None:
+        """Tell the host now. The queue may be waiting for a submission."""
+        self._spawn(self._call_host({"type": kind, **fields}))
+
+    async def _call_host(self, event: dict) -> None:
         try:
             await self.ctx.peer.call("host.event", event)
         except Exception:  # pylint: disable=broad-except
             logger.warning("voice: host.event %s failed", event["type"])
+
+    async def _deliver(self, event: dict, window: asyncio.Semaphore) -> None:
+        try:
+            await self._call_host(event)
         finally:
             if event["type"] == "output.audio":
                 self._queued_audio -= len(event["pcm"])

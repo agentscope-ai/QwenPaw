@@ -25,7 +25,7 @@ type ServerMessage =
   | { type: "ready"; text?: boolean }
   | { type: "history.changed" | "input.refused" }
   | { type: "input.final"; text: string; typed?: boolean }
-  | { type: "output.start" | "output.end"; id: string }
+  | { type: "output.start" | "output.end" | "output.stop"; id: string }
   | { type: "output.transcript"; id: string; text: string }
   | { type: "notice" | "error"; message: string };
 
@@ -192,6 +192,9 @@ export class VoiceCall {
       case "output.end":
         this.player.end(message.id);
         break;
+      case "output.stop": // a newer input replaced all that is here
+        this.player.interrupt();
+        break;
       case "history.changed":
         this.historyChanged();
         break;
@@ -204,9 +207,10 @@ export class VoiceCall {
   private upload(chunk: Float32Array): void {
     const { socket } = this;
     if (this.state.muted || socket?.readyState !== WebSocket.OPEN) return;
-    // End the call before a gap or stale audio can turn into a request.
-    if (socket.bufferedAmount > MAX_BACKLOG) return this.fail("closed");
-    for (const frame of this.framer!.push(chunk)) socket.send(frame);
+    // Behind, skip whole new frames only. The framer still takes every chunk,
+    // so that no frame joins sound from before and after a gap.
+    for (const frame of this.framer!.push(chunk))
+      if (socket.bufferedAmount <= MAX_BACKLOG) socket.send(frame);
   }
 
   private settleText(taken: boolean): void {

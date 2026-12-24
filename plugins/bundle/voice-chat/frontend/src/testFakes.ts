@@ -95,8 +95,10 @@ export function fakeBrowser() {
     sockets,
     track,
     getUserMedia,
-    speak: (samples = 960) =>
-      nodes[0].port.onmessage?.({ data: new Float32Array(samples).fill(0.5) }),
+    speak: (samples = 960, level = 0.5) =>
+      nodes[0].port.onmessage?.({
+        data: new Float32Array(samples).fill(level),
+      }),
   };
 }
 

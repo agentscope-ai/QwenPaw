@@ -23,6 +23,7 @@ from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
 from qwenpaw.app.realtime_voice import VoiceCall
 from qwenpaw.app.routers import console as console_routes
+from qwenpaw.app.routers import realtime_voice as voice_routes
 from qwenpaw.app.task_tracker import TaskTracker
 from qwenpaw.app.voice_dialogue import (
     ChatTurn,
@@ -37,7 +38,7 @@ from qwenpaw.runtime.message_convert import _request_input_to_msgs
 from qwenpaw.runtime.phases import Phase
 from qwenpaw.runtime.runtime import Runtime
 from qwenpaw.runtime.steer import SteerControl, SteerMiddleware
-from qwenpaw.schemas import AgentRequest
+from qwenpaw.schemas import AgentRequest, Message, TextContent
 
 CHAT = Conversation("agent", "chat", "session", "default", 0)
 
@@ -967,8 +968,15 @@ class Speaker:
 
     def __init__(self, console):
         self.console = console
-        self.dialogue = new_dialogue(console, CHAT, False)
-        self.call = new_call(self.dialogue)
+        state = PLUGIN.CallState()
+        self.dialogue = VoiceDialogue(console, CHAT, False, state.replies)
+        self.call = VoiceCall(
+            AsyncMock(),
+            AsyncMock(),
+            self.dialogue,
+            AsyncMock(),
+            state,
+        )
         self.entries = []
         self.shown = {}  # the last caption of each segment, None if in parts
 
@@ -1040,7 +1048,7 @@ class Speaker:
         )
 
     async def tick(self):
-        """What the call does four times a second."""
+        """What the call does on a report, and at least once a second."""
         await self.dialogue.poll()
 
     async def finish(self):
@@ -1120,7 +1128,9 @@ async def test_speech_between_follow_ups_keeps_its_place(
     assert read.count("<realtime_delegation>") == (2 if typed_first else 3)
     blocks = read.split("\n---\n")
     assert not {"w2", "w4", "w5", "w7"} & set(blocks)
-    assert read.count("user: w4") == 2  # <input> and <transcript_delta>
+    # Without a source, the input is the transcript itself.
+    assert "<input>user: w4\nuser: w5\nuser: w6</input>" in read
+    assert read.count("user: w4\nuser: w5\nuser: w6") == 2
     await speaker.call.close()
     assert speaker.words() == first + [f"w{i}" for i in range(1, 8)]
 
@@ -1817,6 +1827,175 @@ async def test_a_typed_run_is_answered_once_without_a_delegation(
         await speaker.call.close()
 
 
+@pytest.mark.parametrize("wanted", [True, False])
+async def test_a_plugin_learns_which_input_a_run_took(
+    speaker,
+    type_text,
+    wanted,
+):
+    """In order, instead of the answers, and only if it asks for that."""
+    speaker.dialogue.wants_events = wanted
+    speaker.dialogue.mirror_typed()
+    speaker.console.model.release.set()
+    try:
+        await speaker.say("disk", handoff=True)
+        await idle(speaker.console)
+        await type_text("tasks")
+        await idle(speaker.console)
+        await settle(speaker.dialogue)
+        await speaker.call.refresh()
+        calls = [c.args for c in speaker.call.worker.call.await_args_list]
+        if not wanted:
+            assert {method for method, _ in calls} == {"voice.feedback"}
+            assert not any("run" in params for _, params in calls)
+            return
+        assert {method for method, _ in calls} == {"voice.run"}
+        events = [p for _, p in calls if p["event"] != "started"]
+        assert [(e["event"], e.get("text")) for e in events] == [
+            ("delegation", None),
+            ("completed", "answer 1"),
+            ("ended", None),
+            ("typed", None),
+            ("completed", "answer 2"),
+            ("ended", None),
+        ]
+        runs = [event["run"] for event in events]
+        assert len(set(runs[:3])) == len(set(runs[3:])) == 1
+        assert runs[0] != runs[3]
+        assert events[0]["reply"] == "reply-disk"
+        assert events[2]["completed"] is events[5]["completed"] is True
+        assert "tasks" not in str(calls)  # what was typed stays here
+    finally:
+        await speaker.call.close()
+
+
+async def test_a_typed_follow_up_is_told_from_one_of_a_call():
+    events = []
+
+    async def follow(*_):
+        return
+        yield  # pylint: disable=unreachable
+
+    turn = ChatTurn(
+        SimpleNamespace(stream_from_queue=follow),
+        "chat",
+        None,
+        Mock(),
+        Mock(),
+        PLUGIN.Replies(False),
+        on_event=events.append,
+        follow_ups=(follow_ups := []),
+    )
+    spoken_one, earlier = Handoff("a", "r"), Handoff("b", "old")
+    follow_ups += [spoken_one.id, earlier.id]
+    turn.unapplied[spoken_one.id] = spoken_one
+
+    def took(command, status="completed", **fields):
+        metadata = {"client_message_id": command} if command else {}
+        fields = {"role": "user", "metadata": metadata, **fields}
+        turn._observe(message("u", status, "private", **fields))
+
+    took(spoken_one.id)
+    took(earlier.id)  # of a call that has ended
+    took(None)  # a row that only shows speech
+    took("mine", "failed")
+    took("mine", role="assistant", type="plugin_call")
+    for _ in range(2):
+        took("voice-mine")  # its name does not tell where it came from
+    assert events == [
+        {"event": "delegation", "run": turn.key, "reply": "r"},
+        {"event": "typed", "run": turn.key},
+    ]
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled", None])
+async def test_a_plugin_gets_public_messages_and_the_end_of_a_run(status):
+    events, answers = [], Mock()
+    long = "x" * 8001
+    rows = [
+        message("m", "in_progress"),
+        message("m", "completed", "Looking", phase="commentary"),
+        message("s", "completed", "sk-abcdefghijklmnopqrstuvwxyz123456"),
+        message("l", "completed", long),
+        message("c", "cancelled", "Half"),
+        message("t", "completed", "private", type="plugin_call"),
+    ]
+    if status:
+        rows.append({"object": "response", "status": status})
+
+    async def follow(*_):
+        for row in rows:
+            yield f"data: {json.dumps(row)}\n\n"
+
+    turn = ChatTurn(
+        SimpleNamespace(stream_from_queue=follow),
+        "chat",
+        None,
+        answers,
+        Mock(),
+        PLUGIN.Replies(True),
+        on_event=events.append,
+    )
+    await turn._task
+    assert {event.pop("run") for event in events} == {turn.key}
+    done = {"event": "completed", "phase": ""}
+    assert events == [
+        {"event": "started", "message": "m"},
+        {**done, "message": "m", "text": "Looking", "phase": "commentary"},
+        {**done, "message": "s", "text": None},
+        {**done, "message": "l", "text": None},
+        {"event": "ended", "completed": status == "completed"},
+    ]
+    # A host without run events still gets the long one, shortened.
+    assert len(answers.call_args.args[1]) < len(long)
+
+
+async def test_every_run_is_followed_without_a_tick(speaker, type_text):
+    """The runs report by themselves, also one that is not the current."""
+    call = speaker.call
+    speaker.dialogue.mirror_typed()
+    await speaker.say("disk", handoff=True)
+    speaker.console.model.release.set()
+    for text in ("tasks", "mail"):
+        await idle(speaker.console)
+        await type_text(text)
+    await idle(speaker.console)
+    assert not answered(call)
+    task = asyncio.create_task(voice_routes._follow(call))
+    try:
+
+        async def followed():
+            while speaker.dialogue.turn or len(answered(call)) < 3:
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(followed(), 5)
+        assert [text for *_, text in answered(call)] == [
+            "answer 1",
+            "answer 2",
+            "answer 3",
+        ]
+        # A queued request goes out once the run before it has ended.
+        speaker.console.model.release.clear()
+        speaker.console.model.started.clear()
+        await speaker.say("next", handoff=True)
+        await asyncio.wait_for(speaker.console.model.started.wait(), 5)
+        speaker.console.steer_runs.clear()
+        await speaker.say("last", handoff=True)
+        assert speaker.dialogue.turn.waiting
+        speaker.console.model.release.set()
+
+        async def finished():
+            while len(answered(call)) < 5:
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(finished(), 5)
+        assert answered(call)[-1][:2] == ("result", "reply-last")
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await call.close()
+
+
 async def test_a_delegation_that_joins_a_typed_run_takes_its_answer(
     speaker,
     type_text,
@@ -1987,6 +2166,52 @@ async def test_only_public_answers_go_to_the_active_request():
     assert len(answers) == 2 and not steered
 
 
+async def test_only_an_explicit_phase_is_passed_on():
+    answers = []
+
+    async def follow(*_):
+        return
+        yield  # pylint: disable=unreachable
+
+    turn = ChatTurn(
+        SimpleNamespace(stream_from_queue=follow),
+        "chat",
+        None,
+        lambda *answer: answers.append(answer),
+        Mock(),
+        PLUGIN.Replies(False),
+    )
+    turn.join(Handoff("a", "r"), applied=True)
+    # The public schema keeps the field on its way to the call.
+    looking = Message(
+        id="1",
+        role="assistant",
+        content=[TextContent(text="Looking.")],
+        phase="commentary",
+    ).completed()
+    looking.object = "message"
+    for _ in range(2):
+        turn._observe(looking.model_dump(mode="json"))
+    turn._observe(message("2", "in_progress", phase="commentary"))
+    turn._observe(message("2", "completed", "Half.", phase="partial_answer"))
+    turn._observe(message("3", "in_progress", phase="commentary"))
+    turn._observe(message("3", "completed", "Marked at the start."))
+    turn._observe(message("4", "in_progress"))
+    turn._observe(message("4", "completed", "Null.", phase=None))
+    marked = {"phase": "commentary"}
+    turn._observe(message("5", "completed", "Elsewhere.", metadata=marked))
+    hidden = {"type": "reasoning", "phase": "commentary"}
+    turn._observe(message("6", "completed", "thinking", **hidden))
+    assert answers == [
+        ("r", "Looking.", "r", "commentary"),
+        ("r", "Half.", "r", "partial_answer"),
+        ("r", "Marked at the start.", "r", "commentary"),
+        ("r", "Null.", "r"),
+        ("r", "Elsewhere.", "r"),
+    ]
+    assert not turn._open
+
+
 async def test_a_typed_run_forwards_public_answers_until_a_handoff():
     answers = []
 
@@ -2014,3 +2239,173 @@ async def test_a_typed_run_forwards_public_answers_until_a_handoff():
         ("first", "taken over", "first"),
         ("first", "spoken", "first"),
     ]
+
+
+def followed(replies):
+    """A run whose events the test observes itself, and its answers."""
+    answers = []
+
+    async def follow(*_):
+        return
+        yield  # pylint: disable=unreachable
+
+    turn = ChatTurn(
+        SimpleNamespace(stream_from_queue=follow),
+        "chat",
+        None,
+        lambda *answer: answers.append(answer),
+        Mock(),
+        replies,
+    )
+    return turn, answers
+
+
+def write(turn, ident, *parts, phase=None):
+    """Stream a message as the envelope does, up to its block snapshot."""
+    content = {"object": "content", "type": "text", "msg_id": ident}
+    turn._observe(message(ident, "in_progress", phase=phase))
+    for part in parts:
+        turn._observe({**content, "index": 0, "delta": True, "text": part})
+    text = "".join(parts)
+    turn._observe({**content, "index": 0, "delta": False, "text": text})
+    return text
+
+
+async def test_a_streamed_message_is_sent_once_and_only_when_checked():
+    state = PLUGIN.CallState()
+    turn, answers = followed(state.replies(True))
+    # Without a delegation nothing is registered, and the phase is kept.
+    text = write(turn, "1", "Look", "ing.", phase="commentary")
+    assert not state._active.streams and not answers
+    turn._observe(message("1", "completed", text))
+    state.handoff("e1", "first")
+    text = write(turn, "2", "Half ", "done.")
+    stream = state._active.streams["2"]
+    assert (stream.reply, stream.begun) == ("first", True)
+    assert answers == [("", "Looking.", "", "commentary")]
+    state.handoff("e2", "second")
+    assert not state._active.streams
+    for _ in range(2):
+        turn._observe(message("2", "completed", text))
+    # No single part of this one shows the credential.
+    text = write(turn, "3", "pass", "word=hunter2", "hunter2")
+    turn._observe(message("3", "completed", text))
+    for ident, status in (("4", "cancelled"), ("5", "failed")):
+        text = write(turn, ident, "never finished")
+        assert list(state._active.streams) == [ident]
+        turn._observe(message(ident, status))
+        assert not state._active.streams
+        turn._observe(message(ident, "completed", text))
+    write(turn, "6", "cut off by the end")
+    await turn._task
+    assert not state._active.streams and not turn._open
+    assert answers == [
+        ("", "Looking.", "", "commentary"),
+        ("second", "Half done.", "second"),
+    ]
+
+
+async def test_the_plugin_learns_of_public_deltas_but_not_their_text():
+    replies = Mock()
+    replies.complete.return_value = None
+    turn, _ = followed(replies)
+    turn._observe(message("think", "in_progress", type="reasoning"))
+    voice = {"qwenpaw_voice": {"interrupted": False}}
+    turn._observe(message("voice", "in_progress", metadata=voice))
+    content = {"object": "content", "type": "text", "delta": True}
+    for ident in ("think", "voice", "unknown", None):
+        turn._observe({**content, "msg_id": ident, "text": "private"})
+    write(turn, "1", "pri", "", "vate")
+    turn._observe({**content, "msg_id": "1", "type": "data", "data": {}})
+    turn._observe(message("1", "completed", "private"))
+    turn._observe({**content, "msg_id": "1", "text": "private"})
+    assert [c.args for c in replies.delta.call_args_list] == [("1",)] * 2
+    assert "private" not in str(replies.mock_calls)
+
+
+async def test_a_plugin_without_the_new_methods_can_follow_a_run():
+    replies = SimpleNamespace(
+        join=Mock(return_value=False),
+        start=Mock(),
+        complete=Mock(return_value=("r", "r")),
+    )
+    turn, answers = followed(replies)
+    turn.join(Handoff("a", "r", event="e"), applied=True)
+    write(turn, "1", "x")
+    turn._observe(message("1", "cancelled"))
+    turn._observe(message("2", "completed", "done"))
+    await turn._task
+    replies.join.assert_called_once_with("r", True)
+    assert answers == [("r", "done", "r")]
+
+
+async def test_an_announced_delegation_outlives_the_run_before_it(
+    speaker,
+    type_text,
+):
+    console, dialogue = speaker.console, speaker.dialogue
+
+    async def announce(text):
+        await speaker.call.event(
+            {
+                "type": "delegation",
+                "event_id": "event-" + text,
+                "reply": "reply-" + text,
+                "generation": 0,
+            },
+        )
+
+    console.model.uses_tool = True
+    dialogue.mirror_typed()
+    try:
+        await announce("disk")
+        await speaker.say("disk", handoff=True)
+        await asyncio.wait_for(console.model.started.wait(), 5)
+        await announce("mail")  # its transcript has not arrived yet
+        console.model.release.set()
+        await idle(console)
+        await settle(dialogue)
+        await speaker.say("mail", handoff=True)
+        await idle(console)
+        await settle(dialogue)
+        await type_text("tasks")
+        await idle(console)
+        await settle(dialogue)
+        await speaker.call.refresh()
+        assert answered(speaker.call) == [
+            ("result", "reply-mail", "answer 2"),
+            ("result", "reply-mail", "answer 3"),
+            ("standalone", "", "answer 4"),
+        ]
+    finally:
+        await speaker.call.close()
+
+
+async def test_a_typed_steer_is_reported_before_it_is_applied(
+    console,
+    monkeypatch,
+):
+    reported = []
+    monkeypatch.setattr(
+        ChatTurn,
+        "_report",
+        lambda _turn, event, **_: reported.append(event),
+    )
+    console.model.uses_tool = True
+    dialogue = new_dialogue(console, CHAT, False)
+    await dialogue.submit(spoken("long work", "1", "1"))
+    await asyncio.wait_for(console.model.started.wait(), 5)
+    (control,) = console.steer_runs.values()
+    await dialogue.submit(spoken("spoken", "2", "2"))
+    assert "typed" not in reported
+    for _ in range(2):
+        await control.accept("mine", [{"type": "text", "text": "typed"}])
+        assert reported.count("typed") == 1
+    # The tool still runs, so neither input was applied.
+    assert len(control.pending) == 2
+    console.model.release.set()
+    await settle(dialogue)
+    assert reported.count("typed") == 1
+    receipts = console.transcript_store.list_steers(**CHAT.identity)
+    assert [r["status"] for r in receipts] == ["applied"] * 2
+    await dialogue.close()

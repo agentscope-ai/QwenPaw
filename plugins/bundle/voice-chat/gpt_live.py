@@ -96,7 +96,10 @@ class GPTLiveModel(LiveModel):
         reply = as_id(delegation.get("id"))
         if delegation.get("target") != "client" or not reply:
             return None
-        return DelegationEvent(delegation_id=reply)
+        return DelegationEvent(
+            delegation_id=reply,
+            event_id=as_id(data.get("event_id")),
+        )
 
     async def push_text(self, text: str, *, event_id: str = "") -> None:
         """Tell Live what was typed, as OpenAI documents it.
@@ -190,6 +193,7 @@ class OpenAILiveWorker(VoiceWorker):
         super().__init__()
         self._turn = ""
         self._words = ""
+        self._speaking = False  # a delegation does not end an utterance
         self._flush_timer: asyncio.TimerHandle | None = None
         self._segment_timer: asyncio.TimerHandle | None = None
 
@@ -237,6 +241,13 @@ class OpenAILiveWorker(VoiceWorker):
         generation = self._generation - self._muted
         self._emit_final(self._turn, self._words, generation)
         self._turn = self._words = ""
+        self._speaking = False
+
+    def _flush_later(self) -> None:
+        self._flush_timer = asyncio.get_running_loop().call_later(
+            UTTERANCE_GAP,
+            self._flush,
+        )
 
     def _heard(self, event: UserSpeechEvent) -> None:
         delta = event.text
@@ -247,11 +258,11 @@ class OpenAILiveWorker(VoiceWorker):
         self._turn = self._turn or new_id("asr_")
         self._words += delta
         if not self._muted:
+            if not self._speaking:  # the first word, as in Codex
+                self._speaking = True
+                self._said("voice")
             self._transcript.add("user", delta, self._turn)
-        self._flush_timer = asyncio.get_running_loop().call_later(
-            UTTERANCE_GAP,
-            self._flush,
-        )
+        self._flush_later()
 
     def _delegate(self, event: DelegationEvent) -> None:
         # The event does not say what it is about. While muted, only typed
@@ -259,10 +270,17 @@ class OpenAILiveWorker(VoiceWorker):
         if self._muted and not self._typed:
             logger.info("voice: delegation from before the mute ignored")
             return
+        ident = event.event_id or new_id("event_")
+        self._announce(event.delegation_id, ident)
         # The event has no text and its offset names no utterance. Hand over
-        # the words that are here. Later ones belong to the next delegation.
+        # the words that are here. Later ones belong to the next delegation,
+        # but they are no new input that would replace this one.
+        speaking = self._speaking
         self._flush()
-        self._hand_over(event.delegation_id, new_id("event_"))
+        if speaking:
+            self._speaking = True
+            self._flush_later()
+        self._hand_over(event.delegation_id, ident)
 
     async def _receive(self) -> None:
         try:
@@ -281,4 +299,4 @@ class OpenAILiveWorker(VoiceWorker):
 
     def _end_segment(self) -> None:
         self._finish()
-        self._skip = False
+        self._skip = False  # after too much audio was queued

@@ -53,6 +53,7 @@ class SteerControl:
         self.envelope = None
         self.closed = False
         self.pending = []
+        self.on_accept = None  # gets the IDs of each input once it is queued
         self.interruptible = False  # see allow_interrupts
         self._responding = False  # a response has begun and is not complete
         self._generating = None  # the task that waits for the model
@@ -133,6 +134,14 @@ class SteerControl:
                     if self._generating and self.interrupting:
                         task, self._generating = self._generating, None
                         task.cancel()
+                    if self.on_accept:
+                        try:
+                            self.on_accept(client_message_id, user_message_id)
+                        except (asyncio.CancelledError, Exception) as exc:
+                            logger.warning(
+                                "Steer observer failed (%s)",
+                                type(exc).__name__,
+                            )
                 return receipt
 
             return await run_async_to_completion(persist())

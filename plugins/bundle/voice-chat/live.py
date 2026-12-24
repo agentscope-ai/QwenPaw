@@ -187,9 +187,10 @@ class DashScopeLiveModel(LiveModel):
     def _snapshot(event: dict) -> tuple[str, float | None]:
         """Where the latest user words came from, and when speech ended.
 
-        This only tells whether they are from before a mute, and how long to
-        wait for a transcript. Typed text has none to wait for. The words of
-        the snapshot and of its summary are never used.
+        This only tells whether they are from before a mute, how long to wait
+        for a transcript, and which transcript it is, as both have the same
+        end. Typed text has none to wait for. The words of the snapshot and
+        of its summary are never used.
         """
         for part in reversed([event, *(event.get("supplements") or [])]):
             context = part.get("context") if isinstance(part, dict) else None
@@ -248,6 +249,7 @@ class LiveWorker(VoiceWorker):
     def __init__(self) -> None:
         super().__init__()
         self._end: float = -1  # end of the latest user transcript
+        self._latest = ""  # and its ID
         self._muted_end: float = -1
         self._pending: list[_Pending] = []
 
@@ -284,6 +286,7 @@ class LiveWorker(VoiceWorker):
             )
             for item in self._pending:
                 self._trace("handoff.retired", ref=item.reply)
+                self._signal("delegation.dropped", event_id=item.event)
             self._pending.clear()
 
     def _delegate(self, event: SnapshotDelegationEvent) -> None:
@@ -296,7 +299,9 @@ class LiveWorker(VoiceWorker):
         ):
             logger.info("voice: delegation from before the mute ignored")
             self._trace("handoff.retired", ref=reply)
-        elif end is not None and end > self._end:
+            return
+        self._announce(reply, ident)
+        if end is not None and end > self._end:
             self._pending.append(_Pending(end, reply, ident))
             self._trace("handoff.pending", ref=reply)
         else:
@@ -304,13 +309,26 @@ class LiveWorker(VoiceWorker):
             # An end before the newest speech does not prove a stale event:
             # nothing says that the snapshot has the speech that caused it.
             # As in Codex, the event then takes all there is, once.
-            self._hand_over(reply, ident, repeated=typed or end is not None)
+            self._hand_over(
+                reply,
+                ident,
+                repeated=typed or end is not None,
+                source=self._source(end),
+            )
+
+    def _source(self, end: float | None) -> str:
+        """The latest transcript, if it ends exactly where the snapshot does.
+
+        An older snapshot may not have the speech that caused the event.
+        """
+        return self._latest if end == self._end else ""
 
     def _heard(self, event: UserSpeechEvent) -> None:
         ident = event.item_id or new_id("asr_")
         text, start, end = event.text, event.start_ms, event.end_ms
-        if end is not None:
-            self._end = max(self._end, end)
+        newest = end is None or end > self._end
+        if end is not None and end > self._end:
+            self._end, self._latest = end, ident
         if self._muted:
             self._muted_end = self._end
         if self._muted or (end is not None and end <= self._muted_end):
@@ -329,14 +347,27 @@ class LiveWorker(VoiceWorker):
                 self._hand_over(item.reply, item.event, missing=True)
                 ready.remove(item)
         if text.strip():
+            if newest:
+                self._said("voice", end)
             self._transcript.finish("user", text, ident)
             self._emit_final(ident, text, self._generation)
         for item in ready:
-            self._hand_over(item.reply, item.event, repeated=True)
+            source = self._source(item.end)
+            self._hand_over(
+                item.reply,
+                item.event,
+                repeated=True,
+                source=source,
+            )
+        self._emit_completed()
 
     def _failed(self, event: LiveErrorEvent) -> None:
         message = self._safe(event.message)
         closed = "delegation is closed" in message.lower()
+        self._client.drop(
+            ident=event.client_event_id,
+            reply=event.delegation_id if closed else "",
+        )
         self._trace(
             "provider.error",
             ref=event.delegation_id,
@@ -351,8 +382,13 @@ class LiveWorker(VoiceWorker):
         self._emit("notice", message=message)
 
     def _on_other(self, event: rt.ModelEvent) -> None:
-        """Time what the provider did with a feedback."""
+        """Note what the provider did with a feedback.
+
+        That it was written names no answer, only its delegation.
+        """
         if isinstance(event, ReceiptEvent):
+            if event.stage == "received":
+                self._client.accept(event.client_event_id)
             fields = {"channel": event.channel, "category": event.category}
             self._trace(
                 "feedback." + event.stage,

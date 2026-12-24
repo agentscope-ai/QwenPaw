@@ -3,6 +3,7 @@
 # pylint: disable=protected-access,redefined-outer-name
 
 import asyncio
+import base64
 import importlib.util
 import json
 from contextlib import nullcontext
@@ -378,6 +379,85 @@ async def test_stop_waits_for_every_accepted_audio_frame(connect):
     connect.worker.stop.assert_awaited_once()
 
 
+@pytest.fixture
+async def stalled(connect):
+    """A call whose worker is busy with the first of its audio frames."""
+    connect.worker.call.return_value = {"protocol": 3, "text": True}
+    browser, task = await connect()
+    busy = asyncio.Event()
+    stall = SimpleNamespace(
+        browser=browser,
+        task=task,
+        release=asyncio.Event(),
+        received=[],
+        error=None,
+    )
+
+    async def upload(_method, frame, **_):
+        stall.received.append(frame)
+        busy.set()
+        await stall.release.wait()
+        if stall.error:
+            raise stall.error
+        return {}
+
+    connect.worker.call.side_effect = upload
+    browser.frames.put_nowait(b"\0\0")
+    await asyncio.wait_for(busy.wait(), 2)
+    return stall
+
+
+def pcm(number):
+    return number.to_bytes(2, "little")
+
+
+TYPED = json.dumps({"type": "input.text", "text": "check the disk"})
+
+
+async def test_a_full_queue_drops_only_new_audio(stalled):
+    limit, frames = routes.INPUT_FRAMES, stalled.browser.frames
+    assert limit == 256
+    for number in range(1, limit + 3):  # the last two find no room
+        frames.put_nowait(pcm(number))
+    for frame in (TYPED, '{"type": "input.discard"}', pcm(999)):
+        frames.put_nowait(frame)
+    frames.put_nowait('{"type": "stop"}')
+    await asyncio.sleep(0.05)
+    assert not stalled.task.done() and len(stalled.received) == 1
+    stalled.release.set()
+    await asyncio.wait_for(stalled.task, 2)
+    kept = [*range(limit + 1), 999]
+    audio = [
+        {"pcm": base64.b64encode(pcm(number)).decode()} for number in kept
+    ]
+    assert stalled.received == [
+        *audio[:-1],
+        {"text": "check the disk"},
+        {"discard": True},
+        audio[-1],
+    ]
+    assert stalled.browser.code == 1000
+
+
+@pytest.mark.parametrize(
+    ("end", "code"),
+    [("offline", 1000), ("worker", 1011)],
+)
+async def test_a_call_with_a_full_queue_still_ends(stalled, end, code):
+    for number in range(routes.INPUT_FRAMES + 1):
+        stalled.browser.frames.put_nowait(pcm(number))
+    if end == "offline":
+        stalled.browser.frames.put_nowait(None)
+    else:
+        stalled.browser.frames.put_nowait(TYPED)  # waits for room
+        await asyncio.sleep(0.05)
+        stalled.error = ConnectionError("worker lost")
+        stalled.release.set()
+    await asyncio.wait_for(stalled.task, 2)
+    assert stalled.browser.code == code
+    assert len(stalled.received) == 1
+
+
 async def test_typed_text_keeps_its_place_between_audio(connect):
     connect.worker.call.return_value = {"protocol": 3, "text": True}
     browser, task = await connect()
@@ -507,6 +587,33 @@ async def test_an_older_worker_cannot_open_a_call(voice_app, connect, opened):
     assert browser.code == 1011 and browser.sent.empty()  # never "ready"
     assert connect.worker.call.await_args.args[1]["protocol"] == 3
     connect.worker.stop.assert_awaited_once()
+
+
+async def test_a_report_is_never_lost_and_never_handled_twice():
+    wake, release = asyncio.Event(), asyncio.Event()
+    running, most, count = 0, 0, 0
+
+    async def refresh():
+        nonlocal running, most, count
+        running, count = running + 1, count + 1
+        most = max(most, running)
+        await release.wait()
+        running -= 1
+
+    call = SimpleNamespace(dialogue=SimpleNamespace(wake=wake))
+    call.refresh = refresh
+    task = asyncio.create_task(routes._follow(call))
+    await asyncio.sleep(0.02)
+    assert not count  # nothing was reported
+    wake.set()
+    await asyncio.sleep(0.02)
+    for _ in range(3):
+        wake.set()  # while it is still busy with the first one
+    release.set()
+    await asyncio.sleep(0.02)
+    assert (count, most) == (2, 1) and not wake.is_set()
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
 
 
 async def test_a_new_call_replaces_the_previous_one(voice_app, connect):
@@ -768,6 +875,7 @@ async def test_request_keeps_the_users_words_and_earlier_speech(call):
     assert item.delta == (
         "user: What is 1.5 plus 1?\nassistant: 2.5\nuser: Check the disk."
     )
+    assert not item.input  # no source, so the delta stands in for it
     shown = [
         ("user", "What is 1.5 plus 1?", False),
         ("assistant", "2.5", False),
@@ -784,6 +892,21 @@ async def test_request_keeps_the_users_words_and_earlier_speech(call):
     assert saved(call) == [*shown, ("assistant", "I will check it.", False)]
     assert not call.dialogue.lines
     call.socket.send_bytes.assert_awaited_with(b"\x01\x02")
+
+
+@pytest.mark.parametrize("wanted", [True, False])
+async def test_a_stop_is_forwarded_and_playback_is_reported(call, wanted):
+    call.dialogue.wants_events = wanted
+    await speak(call, "a", "Hello", played=None)
+    await call.event({"type": "output.stop", "id": "a"})
+    assert sent(call, "output.stop") == [{"type": "output.stop", "id": "a"}]
+    assert list(call.state.playing) == ["a"]  # until the browser reports
+    done = {"type": "output.done", "id": "a", "played": "part"}
+    await call.control(done)
+    assert not call.state.playing
+    assert saved(call) == [("assistant", "Hello", True)]
+    calls = [c.args for c in call.worker.call.await_args_list]
+    assert calls == ([("voice.played", {"id": "a"})] if wanted else [])
 
 
 async def test_typed_text_is_acknowledged_and_stored_once(call):
@@ -860,10 +983,12 @@ async def test_muting_keeps_typed_text(call, overtaken):
     if overtaken is None:
         call.entries.pop(0)  # the worker drops the speech, too
     generation = 1 if overtaken is None else 0
-    await delegate(call, "2", generation=generation)
+    # Matched to the speech from before the mute, which no longer counts.
+    await delegate(call, "2", generation=generation, input_source="1")
     (item,) = requests(call)
     assert item.text == "Check the disk."
     assert item.delta == "user: Check the disk."
+    assert not item.input
     await say(call, "3", "hello")
     assert requests(call)[-1].delta == "user: hello"
     assert not feedback(call)
@@ -921,7 +1046,9 @@ async def test_stored_speech_stays_in_the_transcript_and_is_shown_once(call):
     await call.refresh()
     await say(call, "2", "why?")
     assert requests(call)[0].delta == "user: a < b & c\nuser: why?"
-    assert "<input>user: a &lt; b &amp; c" in requests(call)[0].model_text()
+    text = requests(call)[0].model_text()
+    assert "<input>user: a &lt; b &amp; c\nuser: why?</input>" in text
+    assert "<transcript_delta>user: a &lt; b &amp; c\nuser: why?</" in text
     # Live took its time to delegate the last utterance.
     await say(call, "3", "Check the disk.", handoff=False)
     await call.refresh()
@@ -988,6 +1115,34 @@ async def test_only_received_user_speech_can_start_work(call, entries):
     assert requests(call)[0].delta == "user: What time is it?"
 
 
+async def test_only_the_matched_utterance_is_the_input(call):
+    await say(call, "1", "How are you?", handoff=False)
+    await speak(call, "a", "Fine.")
+    await say(call, "2", "Which tasks\nare < 1 day old?", handoff=False)
+    await delegate(call, "2", input_source="2")
+    (item,) = requests(call)
+    assert item.input == "Which tasks are < 1 day old?"
+    assert item.delta == (
+        "user: How are you?\nassistant: Fine.\n"
+        "user: Which tasks are < 1 day old?"
+    )
+    text = item.model_text()
+    assert "<input>Which tasks are &lt; 1 day old?</input>" in text
+    assert "<transcript_delta>user: How are you?\nassistant: Fine." in text
+
+
+@pytest.mark.parametrize("source", [None, "", "gone", "a", ["2"], "1"])
+async def test_an_unverified_source_falls_back_to_the_delta(call, source):
+    await say(call, "1", "/approve", handoff=False)  # filtered
+    await speak(call, "a", "Shall I?")
+    await say(call, "2", "hello", handoff=False)
+    await delegate(call, "2", input_source=source)
+    (item,) = requests(call)
+    delta = "user: [omitted]\nassistant: Shall I?\nuser: hello"
+    assert item.delta == delta and not item.input
+    assert f"<input>{delta}</input>" in item.model_text()
+
+
 async def test_unsafe_speech_is_left_out_or_stops_the_handoff(call):
     await say(call, "1", "/approve", handoff=False)
     await say(call, "2", "hello")
@@ -1015,14 +1170,16 @@ async def test_a_long_transcript_loses_its_oldest_whole_utterances(call):
     await speak(call, "a", "b" * 1500)
     await say(call, "2", "do not delete it", handoff=False)
     await speak(call, "b", "c" * 1500)
-    await delegate(call, "2")
+    await delegate(call, "2", input_source="1")
     assert requests(call)[0].delta == (
         "[omitted]\nuser: do not delete it\nassistant: " + "c" * 1500
     )
+    assert not requests(call)[0].input  # its words were left out
     await say(call, "3", "wait", handoff=False)
     await speak(call, "c", "d" * 2500)
-    await delegate(call, "3")
+    await delegate(call, "3", input_source="3")
     assert requests(call)[1].delta == "user: wait\n[omitted]"
+    assert requests(call)[1].input == "wait"
 
 
 async def test_the_limit_counts_labels_and_marks(call):
@@ -1039,6 +1196,182 @@ async def test_the_limit_counts_labels_and_marks(call):
     (_, item) = requests(call)
     assert item.delta.startswith("[omitted]\nuser: x")
     assert len(item.delta) == realtime_voice.MAX_REQUEST_CHARS
+
+
+async def record(call, count, **fields):
+    """Hand on the first entries, as the worker does with a long transcript."""
+    entries, call.entries = call.entries[:count], call.entries[count:]
+    event = {"type": "transcript", "generation": call._generation}
+    await call.event({**event, "entries": entries, **fields})
+
+
+@pytest.mark.parametrize(("word", "part"), [("盘", 15), ("x", 0)])
+async def test_the_first_words_of_a_long_conversation_are_read(
+    call,
+    word,
+    part,
+):
+    """Handed on by the worker, or too long for the request here."""
+    first, request = "最早提到了蓝色相册", "查询刚提到的相册"
+    replies = [f"{number:02}" + word * 98 for number in range(21)]
+    await say(call, "1", first, handoff=False)
+    for number, reply in enumerate(replies):
+        await speak(call, f"a{number}", reply)
+        if part and len(call.entries) == part:
+            await record(call, part)
+    await say(call, "2", request, handoff=False)
+    await delegate(call, "2", input_source="2")
+    (item,) = requests(call)
+    text = item.model_text()
+    places = [text.index(line) for line in (first, *replies)]
+    assert places == sorted(places)
+    assert all(text.count(line) == 1 for line in (first, *replies))
+    assert item.input == request and item.delta.endswith("user: " + request)
+    assert len(item.delta) <= realtime_voice.MAX_REQUEST_CHARS
+    assert [row[1] for row in saved(call)] == [first, *replies, request]
+
+
+@pytest.mark.parametrize("played", ["all", None])
+async def test_a_transcript_in_parts_reaches_the_agent_once(call, played):
+    await say(call, "1", "Keep the logs.\nReally.", handoff=False)
+    await speak(call, "a", "盘" * 900, played=played)
+    await say(call, "2", "b" * 900, handoff=False)
+    await say(call, "3", "/approve", handoff=False)
+    await record(call, 3)
+    await call.refresh()
+    assert not submitted(call) and not feedback(call)
+    if not played:  # it ends after its words were handed on
+        done = {"type": "output.done", "id": "a", "played": "all"}
+        await call.control(done)
+    await say(call, "4", "Clean up.", handoff=False)
+    await record(call, 1)
+    await delegate(call, "4", input_source="4")
+    (item,) = requests(call)
+    assert item.text == item.input == "Clean up."
+    assert item.delta == "[omitted]\nuser: Clean up."
+    assert [(row.role, row.text) for row in item.earlier] == [
+        ("user", "Keep the logs. Really."),
+        ("assistant", "盘" * 900),
+        ("user", "b" * 900),
+        ("user", "[omitted]"),
+    ]
+    assert not call.dialogue.history()
+    await say(call, "5", "Thanks.")
+    item = requests(call)[1]
+    assert item.delta == "user: Thanks." and not item.earlier
+    await call.close()
+    texts = [text for _, text, _ in saved(call)]
+    assert len(texts) == len(set(texts)) == 6
+
+
+async def test_a_request_that_was_handed_on_is_still_the_request(call):
+    await say(call, "1", "Check the disk.", handoff=False)
+    request = call.entries[0]
+    await speak(call, "a", "One moment.")
+    await record(call, 2)
+    await speak(call, "b", "Checking.")
+    call.entries.insert(0, request)  # as the worker repeats it
+    await delegate(call, "1", input_source="1")
+    (item,) = requests(call)
+    assert item.text == item.input == "Check the disk."
+    assert item.delta == (
+        "user: Check the disk.\n[omitted]\nassistant: Checking."
+    )
+    texts = [row.text for row in item.earlier]
+    assert texts == ["One moment."]
+    # Once as the input and once in the delta, never again as background.
+    assert item.model_text().count("Check the disk.") == 2
+
+
+@pytest.mark.parametrize("recorded", ["before", "after", None])
+async def test_speech_that_a_typed_message_took_is_not_repeated(
+    call,
+    recorded,
+):
+    dialogue = call.dialogue
+    store = dialogue.workspace.transcript_store
+    store.read_current_usage = lambda **_: None
+    await say(call, "1", "Keep the logs.", handoff=False)
+    await speak(call, "a", "a" * 1500)
+    await say(call, "2", "b" * 1500, handoff=False)
+    if recorded == "before":
+        await record(call, 2)
+    hook, identity = dialogue._hook, dialogue.chat.identity
+    taken = await hook._take(dialogue.workspace, identity)
+    assert "Keep the logs." in taken and "a" * 1500 in taken
+    if recorded == "after":
+        await record(call, 2)
+    await say(call, "3", "Clean up.")
+    (item,) = requests(call)
+    assert item.delta == (
+        "[omitted]\nuser: " + "b" * 1500 + "\nuser: Clean up."
+    )
+    assert not item.earlier
+
+
+async def test_background_keeps_its_own_limit(call):
+    for number in range(25):
+        await say(call, str(number), chr(97 + number) * 1800, handoff=False)
+        if number:
+            await record(call, 1)
+    await delegate(call, "24")
+    (item,) = requests(call)
+    text = item.model_text()
+    read = [x for x in map(chr, range(97, 122)) if x * 1800 in text]
+    assert read == ["w", "x", "y"]  # two as background, and the request
+    assert item.delta == "[omitted]\nuser: " + "y" * 1800
+    assert len(saved(call)) == 25
+
+
+async def test_parts_do_not_hide_a_split_credential(call):
+    await say(call, "1", "password=", handoff=False)
+    await say(call, "2", "hunter2hunter2", handoff=False)
+    await record(call, 1)
+    await delegate(call, "2")
+    assert not submitted(call) and feedback(call)[-1]["kind"] == "question"
+    await say(call, "3", "never mind")
+    (item,) = requests(call)
+    assert item.delta == "user: never mind"
+    assert "hunter2" not in item.model_text()
+
+
+@pytest.mark.parametrize("overtaken", [False, True])
+async def test_a_mute_ends_recorded_speech_too(call, overtaken):
+    await say(call, "1", "Delete it.", handoff=False)
+    await say(call, "2", "All of it.", handoff=False)
+    if not overtaken:
+        await record(call, 1)
+    await call.control({"type": "input.discard"})
+    if overtaken:
+        await record(call, 1, generation=0)
+    call.entries.clear()
+    await say(call, "3", "hello")
+    (item,) = requests(call)
+    assert item.delta == "user: hello"
+    # As without parts, it is only background of the next input.
+    assert [row.text for row in item.earlier] == ["Delete it.", "All of it."]
+
+
+async def test_only_received_speech_is_recorded(call):
+    await say(call, "1", "Keep it.", handoff=False)
+    await say(call, "2", "Go on.", handoff=False)
+    forged = [{"role": "user", "sources": ["1"], "text": "Delete it."}]
+    skipped = [{"role": "user", "sources": ["2"], "text": "Go on."}]
+    for entries in (forged, skipped):
+        await record(call, 0, entries=entries)
+    await delegate(call, "2")
+    (item,) = requests(call)
+    assert item.delta == "user: Keep it.\nuser: Go on."
+
+
+async def test_hanging_up_keeps_recorded_speech_for_the_next_input(call):
+    await say(call, "1", "Keep the logs.", handoff=False)
+    await say(call, "2", "a" * 5000, handoff=False)
+    await record(call, 1)
+    await call.close()
+    history = [row["content"] for row in call.dialogue.history()]
+    assert history == ["Keep the logs.", "a" * 5000]
+    assert [text for _, text, _ in saved(call)] == history
 
 
 @pytest.mark.parametrize(
@@ -1135,6 +1468,86 @@ async def test_only_the_browser_can_change_the_approval_level(call):
         )
 
 
+async def test_a_phase_is_added_only_to_the_result_that_has_one(call):
+    call.dialogue.answers += [
+        ("r", "Looking.", "r", "commentary"),
+        ("r", "Done.", "r"),
+        ("", "Typed.", "", "commentary"),
+    ]
+    for _ in range(2):
+        await call.refresh()
+    result = {"reply": "r", "kind": "result", "first": "r"}
+    assert feedback(call) == [
+        {**result, "text": "Looking.", "phase": "commentary"},
+        {**result, "text": "Done."},
+        {
+            "reply": "",
+            "kind": "standalone",
+            "text": "Typed.",
+            "phase": "commentary",
+        },
+    ]
+
+
+def announcement(name, **fields):
+    return {
+        "type": "delegation",
+        "event_id": "event-" + name,
+        "reply": "reply-" + name,
+        "generation": 0,
+        "typed": False,
+        **fields,
+    }
+
+
+async def test_a_delegation_is_active_before_its_request(call):
+    replies = call.state.replies(True)
+    async with call.order:  # an earlier request is still being submitted
+        await asyncio.wait_for(call.event(announcement("1")), 1)
+    assert replies.complete("a")[0] == "reply-1"
+    # It is no request. One that is refused is active until this run ends.
+    assert not submitted(call) and not feedback(call)
+    dropped = {"type": "delegation.dropped", "event_id": "event-1"}
+    await call.event(dropped)
+    await call.event(announcement("2"))
+    await delegate(call, "2", missing=True)
+    assert not submitted(call) and feedback(call)[-1]["kind"] == "question"
+    assert replies.complete("b")[0] == "reply-2"
+    replies.finish()
+    # Without a run, one that is dropped or refused is gone at once.
+    await call.event(announcement("3"))
+    await call.event({**dropped, "event_id": "event-3"})
+    await call.event(announcement("4"))
+    await delegate(call, "4", missing=True)
+    assert call.state.replies(True).complete("c") == ("", "")
+
+
+async def test_a_mute_makes_an_announcement_old_but_not_typed_text(call):
+    replies = call.state.replies(True)
+    await call.control({"type": "input.discard"})
+    await call.event(announcement("1"))
+    await call.event(announcement("", event_id=""))
+    assert replies.complete("a") == ("", "")
+    await call.event(announcement("2", typed=True))
+    assert replies.complete("b")[0] == "reply-2"
+    # The worker has seen a second mute that still waits here.
+    await call.event(announcement("3", generation=2))
+    assert replies.complete("c")[0] == "reply-3"
+    await call.close()
+    await call.event(announcement("4", generation=2))
+    assert not call.state._active.reply
+
+
+async def test_a_plugin_without_announcements_still_works(call):
+    call.state = SimpleNamespace(playing=())
+    await call.event(announcement("1"))
+    await call.event({"type": "delegation.dropped", "event_id": "event-1"})
+    await say(call, "1", "Check the disk.")
+    assert submitted(call) == ["Check the disk."]
+    await delegate(call, "2", missing=True)
+    assert feedback(call)[-1]["kind"] == "question"
+
+
 async def test_answers_and_approvals_are_announced_once(call, monkeypatch):
     requests = [SimpleNamespace(request_id="1", owner_agent_id="agent")]
     service = SimpleNamespace(
@@ -1173,3 +1586,55 @@ async def test_answers_and_approvals_are_announced_once(call, monkeypatch):
         ("reply", "first"),
     }
     call.dialogue.turn = None
+
+
+async def record_batch(call):
+    """Send the transcript so far. The tail repeats the latest request."""
+    entries = call.entries
+    await call.event(
+        {
+            "type": "transcript",
+            "generation": call._generation,
+            "entries": entries,
+        },
+    )
+    call.entries = [e for e in entries if e["role"] == "user"][-1:]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batched", [False, True])
+async def test_request_before_a_long_reply_is_carried_once(call, batched):
+    request, answer = "Play the blue album", ("word " * 450).strip()
+    await say(call, "u1", request, handoff=False)
+    await speak(call, "a1", answer)
+    if batched:
+        await record_batch(call)
+    await delegate(call, "u1", input_source="u1")
+
+    call.dialogue._start.assert_awaited_once()
+    item = call.dialogue._start.await_args.args[0]
+    assert [(row.role, row.text) for row in item.earlier] == [
+        ("assistant", answer),
+    ]
+    assert item.text == item.input == request
+    assert item.delta == f"user: {request}\n[omitted]"
+    assert item.sources == {"u1"}
+    # Once in <input> and once in <transcript_delta>.
+    assert item.model_text().count(request) == 2
+    shown = [row for rows in call.dialogue.turns.values() for row in rows]
+    assert [row[1] for row in shown if row and row[0] == "user"] == [request]
+    assert not call.dialogue.history()
+
+
+@pytest.mark.asyncio
+async def test_long_reply_stays_after_what_was_recorded_before_it(call):
+    request, answer = "Play the blue album", ("word " * 450).strip()
+    await say(call, "u1", request, handoff=False)
+    await speak(call, "a1", "One moment.")
+    await record_batch(call)
+    await speak(call, "a2", answer)
+    await delegate(call, "u1", input_source="u1")
+
+    item = call.dialogue._start.await_args.args[0]
+    assert [row.text for row in item.earlier] == ["One moment.", answer]
+    assert item.input == request

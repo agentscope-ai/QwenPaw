@@ -130,6 +130,25 @@ it("shows the latest words and stops a segment on request", async () => {
   ]);
 });
 
+it("stops old segments for the host, and plays what comes next", async () => {
+  const { call, socket } = await connected();
+  socket.receive(
+    { type: "output.start", id: "a" },
+    new ArrayBuffer(480),
+    { type: "output.end", id: "a" },
+    { type: "output.stop", id: "a" },
+  );
+  expect(call.state.speaking).toBe(false);
+  // Only a receipt. The host needs no request to stop.
+  expect(socket.json().at(-1)).toEqual({
+    type: "output.done",
+    id: "a",
+    played: "none",
+  });
+  socket.receive({ type: "output.start", id: "b" }, new ArrayBuffer(480));
+  expect(call.state.speaking).toBe(true);
+});
+
 it("hangs up locally at once and refreshes after the host has stored", async () => {
   const { call, socket, onHistoryChanged } = await connected();
   socket.receive({ type: "output.start", id: "a" });
@@ -146,16 +165,59 @@ it("hangs up locally at once and refreshes after the host has stored", async () 
   expect(call.state.phase).toBe("ended");
 });
 
-it("reports a lost connection, device or slow upload once", async () => {
+it("skips only new audio while the upload is behind", async () => {
   const { call, socket } = await connected();
+  const audio = () =>
+    socket.sent.flatMap((data) =>
+      typeof data === "string" ? [] : [[...new Set(new Int16Array(data))]],
+    );
+  browser.speak(480, 0.25); // half a frame
   socket.bufferedAmount = 64_000;
-  browser.speak();
-  expect(call.state).toMatchObject({ phase: "failed", failure: "closed" });
-  browser.track.onended?.();
-  socket.close();
-  expect(call.state.failure).toBe("closed");
-  expect(browser.track.stop).toHaveBeenCalledOnce();
+  browser.speak(960, 0.5);
+  expect(audio()).toEqual([]);
+  expect(call.state.phase).toBe("live");
+  socket.bufferedAmount = 32_000;
+  browser.speak(480, 0.75);
+  // Nothing from before the gap is joined to what follows it.
+  expect(audio()).toEqual([[16383, 24575]]);
 });
+
+it("sends every control message while the upload is behind", async () => {
+  const { call, socket } = await connected();
+  socket.receive(
+    { type: "ready", text: true },
+    { type: "output.start", id: "a" },
+  );
+  socket.bufferedAmount = 64_000;
+  const typed = call.sendText("check the disk");
+  call.stopSpeaking();
+  call.toggleMute();
+  call.setApprovalLevel("AUTO");
+  call.hangup();
+  await expect(typed).rejects.toThrow();
+  expect(socket.json().slice(-6)).toEqual([
+    { type: "input.text", text: "check the disk" },
+    { type: "output.done", id: "a", played: "none" },
+    { type: "interrupt" },
+    { type: "input.discard" },
+    { type: "session.settings", approval_level: "AUTO" },
+    { type: "stop" },
+  ]);
+});
+
+it.each(["closed", "microphone"])(
+  "reports a failure (%s) once, also while the upload is behind",
+  async (failure) => {
+    const { call, socket } = await connected();
+    socket.bufferedAmount = 64_000;
+    browser.speak();
+    if (failure === "microphone") browser.track.onended?.();
+    socket.close();
+    browser.track.onended?.();
+    expect(call.state).toMatchObject({ phase: "failed", failure });
+    expect(browser.track.stop).toHaveBeenCalledOnce();
+  },
+);
 
 it.each(["microphone", "chat", "session"])(
   "names a failed %s",

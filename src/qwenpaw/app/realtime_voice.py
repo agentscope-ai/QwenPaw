@@ -13,11 +13,17 @@ from ..agents.context.scroll.continuation_summary import (
     contains_secret,
 )
 from ..constant import QWENPAW_USER_CONTENT_KEY
-from ..plugins.voice import VoiceState, VoiceUpdate
+from ..plugins.voice import VoiceState, VoiceUpdate, tell
 from ..security.tool_guard.execution_level import ToolExecutionLevel
 from ..utils.io_utils import run_async_to_completion
 from .approvals import get_approval_service
-from .voice_dialogue import Handoff, Speech, VoiceDialogue, splits_secret
+from .voice_dialogue import (
+    Handoff,
+    Row,
+    Speech,
+    VoiceDialogue,
+    splits_secret,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -100,15 +106,15 @@ def _fit(lines: list[str], request: int) -> str | None:
         lines[others.pop(0)] = OMITTED
 
 
-def _request(
-    entries: list,
-    inputs: dict[str, str],
-    reply: str,
-) -> Handoff | None:
-    """Check a transcript against what the call received, and render it."""
-    rows: list[tuple[str, str]] = []
-    heard: list[str] = []
-    sources: set[str] = set()
+def _turns(entries: list) -> list[str]:
+    """The user utterances that these entries consist of."""
+    users = (entry for entry in entries if entry["role"] == "user")
+    return [turn for entry in users for turn in entry["sources"]]
+
+
+def _checked(entries: list, inputs: dict[str, str]) -> list[Row] | None:
+    """Check entries against what the call received, and make them safe."""
+    rows = []
     for entry in entries:
         role, text, ids = entry["role"], entry["text"], entry["sources"]
         unsafe = _unsafe(text)
@@ -116,26 +122,81 @@ def _request(
             if not ids or text != "".join(inputs[turn] for turn in ids):
                 return None
             unsafe = unsafe or any(_unsafe(inputs[turn]) for turn in ids)
-            heard += ids
         elif role != "assistant":
             return None
-        sources.update(ids)
         # A line break in the text must not look like another speaker.
         line = " ".join(text.splitlines())
-        rows.append((role, OMITTED if unsafe else line))
-    if not heard or heard != list(inputs):
+        line = OMITTED if unsafe else line
+        rows.append(Row(frozenset(ids), role, line, whole=True))
+    return rows
+
+
+def _request(
+    entries: list,
+    inputs: dict[str, str],
+    reply: str,
+    source: Any,
+    recorded: set[str],
+    start: list[Row],
+) -> Handoff | None:
+    """Check a transcript against what the call received, and render it.
+
+    Its beginning may be ``recorded`` already, and ``start`` is what the
+    agent still has to get of that. It then has every new user utterance, or
+    repeats the latest recorded one if the user has said nothing since.
+    """
+    rows, heard = _checked(entries, inputs), _turns(entries)
+    fresh = [turn for turn in inputs if turn not in recorded]
+    if rows is None or not heard or heard[-1] != next(reversed(inputs)):
         return None
-    last = max(i for i, (role, _) in enumerate(rows) if role == "user")
-    if rows[last][1] == OMITTED or splits_secret(rows):
+    if fresh and heard != fresh:
         return None
-    delta = _fit([f"{role}: {text}" for role, text in rows], last)
+    last = max(i for i, row in enumerate(rows) if row.role == "user")
+    # Being recorded in parts must not hide what several of them make up,
+    # also if a typed message has taken some of them.
+    said = [(row.role, row.text) for row in rows]
+    before = [
+        ("user", OMITTED if _unsafe(text) else text)
+        for turn, text in inputs.items()
+        if turn in recorded
+    ]
+    if (
+        rows[last].text == OMITTED
+        or splits_secret([*before, *said])
+        or splits_secret([*((row.role, row.text) for row in start), *said])
+    ):
+        return None
+    lines = [f"{row.role}: {row.text}" for row in rows]
+    if recorded and fresh:
+        lines[0] = f"{OMITTED}\n{lines[0]}"
+    elif recorded:
+        lines[last] += f"\n{OMITTED}"  # what was recorded after it
+    delta = _fit(lines, last)
     if delta is None:
         return None
+    # The agent gets what was left out for its length as background.
+    overflow: list[Row] = []
+    carried: set[str] = set()
+    for row, line in zip(rows, lines):
+        new = not row.sources <= recorded
+        if line == OMITTED:
+            if new:
+                overflow.append(row)
+        elif new or row.role == "user":
+            # A repeated utterance is whole here. What Live said may not be.
+            carried |= row.sources
+    if overflow and not fresh:
+        # Keep these after what was recorded since the repeated request.
+        overflow = [*start, *overflow]
+    matched = entries[last]["sources"] == [source]
     return Handoff(
         inputs[heard[-1]].strip(),
         reply,
         delta,
-        frozenset(sources),
+        frozenset(carried),
+        # Empty means that the delta is the input.
+        input=rows[last].text.strip() if matched else "",
+        overflow=overflow,
     )
 
 
@@ -161,6 +222,9 @@ class VoiceCall:
         # in the chat. A handoff must account for all of it.
         self._inputs: dict[str, str] = {}
         self._said: dict[str, Speech] = {}
+        # Utterances of these, and of Live, that the dialogue got before the
+        # handoff that they belong to.
+        self._recorded: set[str] = set()
         # Typed text, which a mute does not end, and the entries of it that
         # the browser has no receipt for yet.
         self._typed: set[str] = set()
@@ -190,26 +254,34 @@ class VoiceCall:
 
     async def _feedback(self, reply: str, kind: str, **fields: str) -> None:
         """Report on a delegation. The chat keeps it if this fails."""
+        await self._report("feedback", reply=reply, kind=kind, **fields)
+
+    async def _report(self, method: str, **params: Any) -> None:
         try:
-            await self.worker.call(
-                "voice.feedback",
-                {"reply": reply, "kind": kind, **fields},
-                timeout=3,
-            )
+            await self.worker.call(f"voice.{method}", params, timeout=3)
         except Exception as exc:  # pylint: disable=broad-except
-            logger.warning("Voice feedback failed (%s)", type(exc).__name__)
+            logger.warning(
+                "Voice %s failed (%s)",
+                method,
+                type(exc).__name__,
+            )
 
     # Worker events
 
     async def event(self, data: dict, _request: Any = None) -> dict:
+        kind = data["type"]
+        if kind in ("delegation", "delegation.dropped"):
+            self._delegation(kind, data)  # must not wait for a submission
+            return {}
         async with self.order:
-            kind = data["type"]
             if self._closed:
                 return {}
             if kind == "input.final":
                 await self._heard(data)
             elif kind == "handoff":
                 await self._handoff(data)
+            elif kind == "transcript":
+                self._record(data)
             elif kind.startswith("output."):
                 await self._output(kind, data)
             elif kind in ("notice", "error"):
@@ -272,6 +344,11 @@ class VoiceCall:
             )
         elif kind == "output.end":
             update = self.state.end(ident, data["interrupted"])
+        elif kind == "output.stop":
+            # In order with the audio, so that it cannot stop a later clip.
+            # The browser reports what was heard, as after any other stop.
+            await self.send(kind, id=ident)
+            return
         else:
             return
         self._show(update)
@@ -291,6 +368,44 @@ class VoiceCall:
             self.dialogue.note(sources, "assistant", text)
 
     # Handoffs
+
+    def _record(self, data: dict) -> None:
+        """Take the beginning of a long transcript. It asks for nothing.
+
+        The agent's next input carries it as background. ``_inputs`` keeps the
+        user's words, to check the handoff against all of them.
+        """
+        if data["generation"] != self._generation:
+            return  # a mute overtook it, so none of it is for a handoff
+        entries = data["entries"]
+        turns = _turns(entries)
+        fresh = [turn for turn in self._inputs if turn not in self._recorded]
+        rows = None
+        if turns == fresh[: len(turns)]:
+            rows = _checked(entries, self._inputs)
+        if rows is None:
+            logger.warning("Voice transcript does not match what was said")
+            return
+        self.dialogue.record(rows, fresh[len(turns) :])
+        known = self._recorded.union(*(row.sources for row in rows))
+        left = self.dialogue.recorded(known)
+        self._recorded = known & self._inputs.keys()
+        self._recorded.update(*(row.sources for row in left))
+
+    def _delegation(self, kind: str, data: dict) -> None:
+        """Pass on which delegation is active. This authorizes nothing."""
+        event, reply = data.get("event_id"), data.get("reply")
+        if self._closed or not event:
+            return
+        if kind == "delegation.dropped":
+            tell(self.state, "settle", event)
+        # The worker can be ahead by a mute that is still waiting here. Only
+        # one that it had not seen makes the event old, except typed text.
+        elif reply and (
+            data.get("generation", -1) >= self._generation
+            or data.get("typed") is True
+        ):
+            tell(self.state, "handoff", event, reply)
 
     async def _handoff(self, data: dict) -> None:
         event, reply = data.get("event_id"), data.get("reply")
@@ -312,22 +427,33 @@ class VoiceCall:
             ]
             if not entries:
                 logger.info("Voice handoff from before the mute ignored")
+                tell(self.state, "settle", event)
                 return
         # The boundary moves here, whatever becomes of this handoff.
         inputs, self._inputs = self._inputs, {}
         said, self._said = self._said, {}
+        recorded, self._recorded = self._recorded, set()
         item = None
         try:
             if not data["missing"]:
-                item = _request(entries, inputs, reply)
+                item = _request(
+                    entries,
+                    inputs,
+                    reply,
+                    data.get("input_source"),
+                    recorded,
+                    self.dialogue.recorded(recorded),
+                )
             if item:
                 await self.validate()
         except Exception as exc:  # pylint: disable=broad-except
             logger.warning("Voice handoff invalid (%s)", type(exc).__name__)
             item = None
         if item is None:
+            tell(self.state, "settle", event)
             await self._refuse(reply)
             return
+        item.event, item.origin = event, data.get("origin")
         # The chat has every utterance as an entry of its own. The last one
         # is the request, and turns into the input instead of repeating it.
         item.speech = said[next(reversed(inputs))]
@@ -337,6 +463,7 @@ class VoiceCall:
             notice = await run_async_to_completion(self.dialogue.submit(item))
         except Exception as exc:  # pylint: disable=broad-except
             logger.warning("Voice request unknown (%s)", type(exc).__name__)
+            tell(self.state, "settle", event)
             await self._feedback(
                 reply,
                 "question",
@@ -380,17 +507,20 @@ class VoiceCall:
                 self.dialogue.approval_level = ToolExecutionLevel(level).name
             elif kind == "output.done":
                 self._show(self.state.finish(msg["id"], msg["played"]))
+                if self.dialogue.wants_events:
+                    await self._report("played", id=msg["id"])
                 await self._store()
             elif kind == "interrupt":
                 await self.worker.call("voice.interrupt", {}, timeout=2)
             elif kind == "input.discard":
                 # The worker drops its transcript at this boundary too.
                 self._generation += 1
+                self._recorded &= self._typed
                 for turn in self._inputs.keys() - self._typed:
                     del self._inputs[turn], self._said[turn]
 
     async def refresh(self) -> None:
-        """Forward what the chat produced since the last tick."""
+        """Forward what the chat produced since the last time."""
         async with self.order:
             following = self.dialogue.turn
             if following and following.waiting:
@@ -404,12 +534,18 @@ class VoiceCall:
             while self.dialogue.steered:
                 reply = self.dialogue.steered.popleft()
                 await self._feedback(reply, "steered")
+            while self.dialogue.run_events:
+                event = self.dialogue.run_events.popleft()
+                await self._report("run", **event)
             while self.dialogue.answers:
-                reply, text, first = self.dialogue.answers.popleft()
+                reply, text, first, *phase = self.dialogue.answers.popleft()
+                fields = {"text": text}
+                if phase:  # the plugin decides what it means
+                    fields["phase"] = phase[0]
                 if not reply:  # typed, so no delegation may take it
-                    await self._feedback("", "standalone", text=text)
+                    await self._feedback("", "standalone", **fields)
                     continue
-                await self._feedback(reply, "result", text=text, first=first)
+                await self._feedback(reply, "result", first=first, **fields)
             await self._announce_approvals()
 
     async def _announce_approvals(self) -> None:
