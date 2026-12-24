@@ -308,38 +308,6 @@
       "note": "GLM-5V-Turbo supports image and video input"
     },
     {
-      "provider_id": "zhipu-cn-codingplan",
-      "model_id": "glm-5",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5",
-      "note": "GLM text/code models are text-only"
-    },
-    {
-      "provider_id": "zhipu-cn-codingplan",
-      "model_id": "glm-5.1",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5.1",
-      "note": "GLM text/code models are text-only"
-    },
-    {
-      "provider_id": "zhipu-cn-codingplan",
-      "model_id": "glm-5-turbo",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5-turbo",
-      "note": "GLM text/code models are text-only"
-    },
-    {
-      "provider_id": "zhipu-cn-codingplan",
-      "model_id": "glm-5v-turbo",
-      "expected_image": null,
-      "expected_video": null,
-      "doc_url": "https://docs.bigmodel.cn/cn/coding-plan/overview",
-      "note": "Coding Plan documentation does not specify image or video input for GLM-5V-Turbo."
-    },
-    {
       "provider_id": "zhipu-intl",
       "model_id": "glm-5",
       "expected_image": false,
@@ -370,38 +338,6 @@
       "expected_video": true,
       "doc_url": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
       "note": "GLM-5V-Turbo supports image and video input"
-    },
-    {
-      "provider_id": "zhipu-intl-codingplan",
-      "model_id": "glm-5",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://docs.z.ai/guides/llm/glm-5",
-      "note": "GLM text/code models are text-only"
-    },
-    {
-      "provider_id": "zhipu-intl-codingplan",
-      "model_id": "glm-5.1",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://docs.z.ai/guides/llm/glm-5.1",
-      "note": "GLM text/code models are text-only"
-    },
-    {
-      "provider_id": "zhipu-intl-codingplan",
-      "model_id": "glm-5-turbo",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://docs.z.ai/guides/llm/glm-5-turbo",
-      "note": "GLM text/code models are text-only"
-    },
-    {
-      "provider_id": "zhipu-intl-codingplan",
-      "model_id": "glm-5v-turbo",
-      "expected_image": null,
-      "expected_video": null,
-      "doc_url": "https://docs.z.ai/devpack/overview",
-      "note": "Coding Plan documentation does not specify image or video input for GLM-5V-Turbo."
     },
     {
       "provider_id": "openai",
@@ -1157,14 +1093,6 @@
       "note": "GLM-5.3-Flash supports image and video input"
     },
     {
-      "provider_id": "zhipu-cn-codingplan",
-      "model_id": "glm-5.2",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5.2",
-      "note": "GLM-5.2 is text/code model, no vision input"
-    },
-    {
       "provider_id": "zhipu-intl-codingplan",
       "model_id": "glm-5.4",
       "expected_image": true,
@@ -1187,14 +1115,6 @@
       "expected_video": true,
       "doc_url": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
       "note": "GLM-5.3-Flash supports image and video input"
-    },
-    {
-      "provider_id": "zhipu-intl-codingplan",
-      "model_id": "glm-5.2",
-      "expected_image": false,
-      "expected_video": false,
-      "doc_url": "https://docs.z.ai/guides/llm/glm-5.2",
-      "note": "GLM-5.2 is text/code model, no vision input"
     },
     {
       "provider_id": "kimi-codingplan",
@@ -1225,7 +1145,7 @@
       "model_id": "deepseek-flash",
       "expected_image": true,
       "expected_video": false,
-      "doc_url": "https://api-docs.deepseek.com/",
+      "doc_url": "https://api-docs.deepseek.com/quick_start/pricing/",
       "note": "DeepSeek V4.1 Flash 1214 supports image input"
     },
     {
@@ -1505,16 +1425,16 @@
       "model_id": "gemma-4-31b-it",
       "expected_image": true,
       "expected_video": false,
-      "doc_url": "https://ai.google.dev/gemini-api/docs/models",
-      "note": "Free Gemma 4 31B model with image input"
+      "doc_url": "https://gemma.ai/models/gemma-4/model-card/",
+      "note": "The Gemma 4 model card documents image input. Multi-frame video does not establish native video input on the Gemini API."
     },
     {
       "provider_id": "gemini",
       "model_id": "gemma-4-26b-a4b-it",
       "expected_image": true,
       "expected_video": false,
-      "doc_url": "https://ai.google.dev/gemini-api/docs/models",
-      "note": "Free Gemma 4 26B A4B model with image input"
+      "doc_url": "https://gemma.ai/models/gemma-4/model-card/",
+      "note": "The Gemma 4 model card documents image input. Multi-frame video does not establish native video input on the Gemini API."
     },
     {
       "provider_id": "opencode",

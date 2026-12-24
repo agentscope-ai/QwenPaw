@@ -6,6 +6,7 @@
   "template_owner": false,
   "default_model_ids": [
     "qwen4-max",
+    "qwen4-35b-a3b",
     "auto",
     "qwen3.8-max",
     "qwen3.8-flash",
@@ -67,8 +68,8 @@
         },
         "thinking_control": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking",
-          "updated_at": "2026-12-21"
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+          "updated_at": "2026-12-24"
         },
         "billing": {
           "source": "documentation",
@@ -112,6 +113,54 @@
           "source": "documentation",
           "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
           "updated_at": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "qwen4-35b-a3b",
+      "name": "Qwen4 35B-A3B",
+      "max_input_length": 1000000,
+      "supports_image": true,
+      "probe_source": "documentation",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "The model is available in both Personal and Team Token Plans."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-35b-a3b",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-35b-a3b",
+          "updated_at": "2026-12-24",
+          "note": "The model card lists approximate, mode-dependent input limits.",
+          "status": "unknown"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-35b-a3b",
+          "updated_at": "2026-12-24",
+          "note": "The model card lists approximate, mode-dependent output limits.",
+          "status": "unknown"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwenpaw",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
         }
       }
     },

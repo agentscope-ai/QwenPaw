@@ -282,7 +282,7 @@
       "supports_audio": false,
       "supports_tool_calling": true,
       "max_input_length": 1000000,
-      "max_output_length": 65536,
+      "max_output_length": 65000,
       "max_output_length_source": "catalog",
       "released_at": "2026-08-11",
       "probe_source": "documentation",
@@ -315,7 +315,8 @@
         "max_output_length": {
           "source": "documentation",
           "reference": "https://api.kilo.ai/api/gateway/models",
-          "updated_at": "2026-12-24"
+          "updated_at": "2026-12-24",
+          "note": "The gateway limit is listed in top_provider.max_completion_tokens."
         },
         "supports_image": {
           "source": "documentation",

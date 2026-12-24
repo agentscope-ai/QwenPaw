@@ -829,7 +829,7 @@
         "pricing": {
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/pricing",
-          "updated_at": "2026-10-26",
+          "updated_at": "2026-12-24",
           "note": "USD per token. Standard processing; excludes tools, regional premiums and subscription usage.",
           "context_threshold": 272000,
           "long_context_input_multiplier": 2,
@@ -854,9 +854,9 @@
         "wire": "native"
       },
       "pricing": {
-        "prompt": "0.000004",
-        "completion": "0.00002",
-        "input_cache_read": "0.0000004"
+        "prompt": "0.000005",
+        "completion": "0.00003",
+        "input_cache_read": "0.0000005"
       },
       "billing_checked_at": "2026-10-26"
     },
@@ -1984,7 +1984,7 @@
         "pricing": {
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/pricing",
-          "updated_at": "2026-10-26",
+          "updated_at": "2026-12-24",
           "note": "USD per token. Standard processing; excludes tools, regional premiums and subscription usage.",
           "context_threshold": 272000,
           "long_context_input_multiplier": 2,
@@ -2009,9 +2009,9 @@
         "wire": "native"
       },
       "pricing": {
-        "prompt": "0.000004",
-        "completion": "0.00002",
-        "input_cache_read": "0.0000004"
+        "prompt": "0.000005",
+        "completion": "0.00003",
+        "input_cache_read": "0.0000005"
       },
       "billing_checked_at": "2026-10-26"
     },

@@ -697,6 +697,7 @@ def test_dashscope_flash_and_prime_provenance():
         origin = prime.capability_provenance[field]
         assert origin[f"source"] == f"documentation"
         assert origin[f"reference"] == f"{base}/kimi-k3-1-pro"
+        assert releases in origin[f"note"]
 
 
 def test_dashscope_kimi_medium_effort():
@@ -791,7 +792,7 @@ def test_paid_model_billing_uses_channel_references():
         (
             f"mimo-tokenplan",
             speed,
-        ): f"https://mimo.mi.com/docs/price/token-plan",
+        ): f"https://mimo.mi.com/docs/zh-CN/price/token-plan",
         (f"volcengine-cn-agentplan", f"doubao-seed-2.1-lite"): (
             f"https://docs.volcengine.com/docs/ark/"
             f"agent-plan-personal-afp-credits-billing-rules?lang=zh"
@@ -1100,6 +1101,12 @@ def test_modelscope_provenance():
     }
     for model_id, model in models.items():
         origins = model.capability_provenance
+        assert model.billing == f"unknown"
+        assert model.is_free is False
+        billing = origins[f"billing"]
+        assert billing[f"source"] == f"documentation"
+        assert billing[f"status"] == f"unknown"
+        assert billing[f"reference"].endswith(f"/API-Inference/intro")
         for field in (
             f"max_input_length",
             f"supports_image",
@@ -1215,15 +1222,13 @@ def test_thinking_control_references():
     cn = f"{studio}/deep-thinking"
     ds_api = f"{studio}/deepseek-api"
     ds_guide = f"https://api-docs.deepseek.com/guides/thinking_mode/"
-    intl = (
-        f"https://docs.modelstudio.console.alibabacloud.com"
-        f"/en/model-studio/deep-thinking"
-    )
+    intl = f"https://docs.modelstudio.console.alibabacloud.com/en/model-studio"
     kimi = f"https://www.kimi.com/code/docs/en/kimi-code/models.html"
     moonshot = f"{studio}/kimi-api-by-moonshot-ai"
     cases = {
         f"dashscope": {
             f"glm-5.4": cn,
+            f"qwen4-max": f"{studio}/qwen4-max",
             f"kimi/kimi-k3.1-pro": moonshot,
             f"kimi/kimi-k3.1-pro-highspeed": moonshot,
             f"qwen3.8-max": f"{studio}/qwen-api-via-openai-chat-completions",
@@ -1238,8 +1243,18 @@ def test_thinking_control_references():
             f"deepseek-v4-pro": ds_guide,
             f"deepseek-flash": ds_guide,
         },
-        f"aliyun-tokenplan": {f"glm-5.4": cn},
-        f"aliyun-tokenplan-intl": {f"glm-5.4": intl},
+        f"aliyun-tokenplan": {
+            f"glm-5.4": cn,
+            f"qwen4-max": f"{studio}/qwen4-max",
+        },
+        f"aliyun-tokenplan-intl": {
+            f"glm-5.4": f"{intl}/deep-thinking",
+            f"qwen4-max": f"{intl}/qwen4-max",
+        },
+        f"openai-response": dict.fromkeys(
+            (f"gpt-6.2-astra", f"gpt-6.2-sol"),
+            f"https://developers.openai.com/api/docs/guides/deployment-checklist",
+        ),
         f"kimi-codingplan": {f"kimi-for-coding": kimi},
     }
     catalog = model_catalog._read_document(

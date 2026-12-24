@@ -120,35 +120,26 @@ def test_token_plan_kimi_media_matches_catalog(provider_id, tmp_path):
     )
 
 
-@pytest.mark.parametrize(
-    (f"provider_id", f"url"),
-    [
-        (
-            f"zhipu-cn-codingplan",
-            f"https://docs.bigmodel.cn/cn/coding-plan/overview",
-        ),
-        (f"zhipu-intl-codingplan", f"https://docs.z.ai/devpack/overview"),
-    ],
-)
-def test_zhipu_coding_plan_media_stays_unknown(provider_id, url, tmp_path):
-    """The baseline must not borrow direct API media capabilities."""
+@pytest.mark.parametrize(f"provider_id", [f"zhipu-cn", f"zhipu-intl"])
+def test_zhipu_coding_plan_baseline_only_lists_supported_models(
+    provider_id,
+    tmp_path,
+):
+    """Keep chat API capabilities separate from the subscription."""
     registry = ExpectedCapabilityRegistry(
         ota_path=tmp_path / f"ota.json",
         local_path=tmp_path / f"local.json",
     )
-    model_id = f"glm-5v-turbo"
-    expected = registry.get_expected(provider_id, model_id)
-    assert expected is not None
-    assert expected.expected_image is None
-    assert expected.expected_video is None
-    assert expected.doc_url == url
-    provider = ProviderManager().get_provider(provider_id)
-    model = provider.resolve_model_info(model_id)
-    for field in (f"supports_image", f"supports_video"):
-        assert getattr(model, field) is None
-        origin = model.capability_provenance[field]
-        assert origin[f"source"] == f"unknown"
-        assert origin[f"reference"] == url
+    expected = registry.get_all_for_provider(f"{provider_id}-codingplan")
+    assert {cap.model_id for cap in expected} == {
+        f"glm-5.4",
+        f"glm-5.3",
+        f"glm-5.3-flash",
+    }
+    direct = registry.get_expected(provider_id, f"glm-5v-turbo")
+    assert direct is not None
+    assert direct.expected_image is True
+    assert direct.expected_video is True
 
 
 def test_packaged_media_references(tmp_path):
@@ -163,6 +154,15 @@ def test_packaged_media_references(tmp_path):
         ),
         (f"minimax", f"MiniMax-M3"): (
             f"https://platform.minimax.io/docs/guides/text-models-matrix"
+        ),
+        (f"deepseek", f"deepseek-flash"): (
+            f"https://api-docs.deepseek.com/quick_start/pricing/"
+        ),
+        (f"gemini", f"gemma-4-31b-it"): (
+            f"https://gemma.ai/models/gemma-4/model-card/"
+        ),
+        (f"gemini", f"gemma-4-26b-a4b-it"): (
+            f"https://gemma.ai/models/gemma-4/model-card/"
         ),
     }
     for (provider_id, model_id), url in references.items():

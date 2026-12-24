@@ -57,7 +57,7 @@ def test_mimo_models_list() -> None:
         f"mimo-v2.6-flash",
         f"mimo-v2.6-pro-ultraspeed",
     ]
-    assert [m.id for m in MIMO_TOKENPLAN_MODELS] == expected
+    assert [m.id for m in MIMO_TOKENPLAN_MODELS] == expected[:-1]
     assert [m.id for m in MIMO_MODELS] == expected
 
 
@@ -87,6 +87,7 @@ def test_mimo_models_attributes() -> None:
         )
         for model in MIMO_MODELS
     } == expected
+    expected.pop(f"mimo-v2.6-pro-ultraspeed")
     assert {
         model.id: (
             model.supports_image,
@@ -135,7 +136,7 @@ def test_mimo_has_expected_models(isolated_secret_dir) -> None:
     assert provider_standard is not None
     assert provider.has_model(f"mimo-v2.6-pro")
     assert provider.has_model(f"mimo-v2.6-flash")
-    assert provider.has_model(f"mimo-v2.6-pro-ultraspeed")
+    assert not provider.has_model(f"mimo-v2.6-pro-ultraspeed")
     assert not provider.has_model(f"mimo-v2.5-pro")
     assert not provider.has_model(f"mimo-v2.5")
     assert provider_standard.has_model(f"mimo-v2.6-pro")
@@ -175,7 +176,6 @@ def test_mimo_tokenplan_upgrade_preserves_active_selection(
         "defaults": [
             f"mimo-v2.6-pro",
             f"mimo-v2.6-flash",
-            f"mimo-v2.6-pro-ultraspeed",
         ],
         "extra_models": [old.id] if explicit_model else [],
         "old_model_configured": explicit_model,

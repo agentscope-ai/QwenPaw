@@ -74,8 +74,8 @@
         },
         "thinking_control": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking",
-          "updated_at": "2026-12-21"
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+          "updated_at": "2026-12-24"
         },
         "billing": {
           "source": "documentation",
@@ -3799,37 +3799,44 @@
         "max_input_length": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-24"
+          "updated_at": "2026-12-24",
+          "note": "The launch record (https://help.aliyun.com/zh/model-studio/newly-released-models) confirms that Prime shares the base model capabilities and limits; the linked model card provides the specification."
         },
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-24"
+          "updated_at": "2026-12-24",
+          "note": "The launch record (https://help.aliyun.com/zh/model-studio/newly-released-models) confirms that Prime shares the base model capabilities and limits; the linked model card provides the specification."
         },
         "max_output_length": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-24"
+          "updated_at": "2026-12-24",
+          "note": "The launch record (https://help.aliyun.com/zh/model-studio/newly-released-models) confirms that Prime shares the base model capabilities and limits; the linked model card provides the specification."
         },
         "supports_image": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-24"
+          "updated_at": "2026-12-24",
+          "note": "The launch record (https://help.aliyun.com/zh/model-studio/newly-released-models) confirms that Prime shares the base model capabilities and limits; the linked model card provides the specification."
         },
         "supports_video": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-24"
+          "updated_at": "2026-12-24",
+          "note": "The launch record (https://help.aliyun.com/zh/model-studio/newly-released-models) confirms that Prime shares the base model capabilities and limits; the linked model card provides the specification."
         },
         "supports_audio": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-24"
+          "updated_at": "2026-12-24",
+          "note": "The launch record (https://help.aliyun.com/zh/model-studio/newly-released-models) confirms that Prime shares the base model capabilities and limits; the linked model card provides the specification."
         },
         "supports_tool_calling": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-24"
+          "updated_at": "2026-12-24",
+          "note": "The launch record (https://help.aliyun.com/zh/model-studio/newly-released-models) confirms that Prime shares the base model capabilities and limits; the linked model card provides the specification."
         }
       },
       "input_token_limit": 1048576,

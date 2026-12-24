@@ -868,6 +868,17 @@
           "reference": "https://aistudio.google.com/docs/pricing#gemma-4",
           "updated_at": "2026-12-23",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://gemma.ai/models/gemma-4/model-card/",
+          "updated_at": "2026-12-24",
+          "note": "The model card lists a 256K model context window."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://gemma.ai/models/gemma-4/model-card/",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -895,6 +906,17 @@
           "reference": "https://aistudio.google.com/docs/pricing#gemma-4",
           "updated_at": "2026-12-23",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://gemma.ai/models/gemma-4/model-card/",
+          "updated_at": "2026-12-24",
+          "note": "The model card lists a 256K model context window."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://gemma.ai/models/gemma-4/model-card/",
+          "updated_at": "2026-12-24"
         }
       }
     },

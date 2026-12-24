@@ -24,7 +24,7 @@
     },
     "modelscope": {
       "path": "providers/modelscope.json",
-      "sha256": "fa8f97ac59b23838f6f4e6a7bf7fdd218f43f56c8a120511222dc0bc0b2c2c66",
+      "sha256": "ed351b5e2656c0a0fc02195c20a57f0559e947a0f49e98c9cb8717ce4ca4d1c6",
       "api_urls": [
         "https://api-inference.modelscope.cn/v1"
       ],
@@ -63,7 +63,11 @@
             "released_at": "2026-12-04",
             "capability_provenance": {
               "billing": {
-                "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+                "source": "documentation",
+                "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+                "updated_at": "2026-12-24",
+                "note": "The inference service overview does not establish unconditional zero-cost billing for this hosted model.",
+                "status": "unknown"
               },
               "max_output_length": {
                 "source": "documentation",
@@ -130,7 +134,11 @@
             "released_at": "2026-12-14",
             "capability_provenance": {
               "billing": {
-                "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+                "source": "documentation",
+                "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+                "updated_at": "2026-12-24",
+                "note": "The inference service overview does not establish unconditional zero-cost billing for this hosted model.",
+                "status": "unknown"
               },
               "max_output_length": {
                 "source": "documentation",
@@ -196,7 +204,11 @@
             "released_at": "2026-08-27",
             "capability_provenance": {
               "billing": {
-                "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+                "source": "documentation",
+                "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+                "updated_at": "2026-12-24",
+                "note": "The inference service overview does not establish unconditional zero-cost billing for this hosted model.",
+                "status": "unknown"
               },
               "max_output_length": {
                 "source": "documentation",
@@ -262,7 +274,11 @@
             "released_at": "2026-06-16",
             "capability_provenance": {
               "billing": {
-                "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+                "source": "documentation",
+                "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+                "updated_at": "2026-12-24",
+                "note": "The inference service overview does not establish unconditional zero-cost billing for this hosted model.",
+                "status": "unknown"
               },
               "max_output_length": {
                 "source": "documentation",
@@ -313,7 +329,7 @@
     },
     "dashscope": {
       "path": "providers/dashscope.json",
-      "sha256": "f763b8cc90f722437b8296e933276e5c447390394592d9ac2a4a4e1e2051d2e7",
+      "sha256": "71801e6fd5261d7fccd171dfc298b89e03dfd59400582411ac39ab995df4b769",
       "api_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
       ],
@@ -460,8 +476,8 @@
               },
               "thinking_control": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking",
-                "updated_at": "2026-12-21"
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+                "updated_at": "2026-12-24"
               },
               "billing": {
                 "source": "documentation",
@@ -2500,7 +2516,7 @@
     },
     "aliyun-tokenplan": {
       "path": "providers/aliyun-tokenplan.json",
-      "sha256": "cc2fc465093811ab22f42c954594d3ac5f7124bfc20060ad4f04024fe308f285",
+      "sha256": "77deafb2f8ddae661a268502356752ff39a873b4138a80e7612321257c318f89",
       "api_urls": [
         "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
       ],
@@ -2513,6 +2529,7 @@
         "template_owner": false,
         "default_model_ids": [
           "qwen4-max",
+          "qwen4-35b-a3b",
           "auto",
           "qwen3.8-max",
           "qwen3.8-flash",
@@ -2574,8 +2591,8 @@
               },
               "thinking_control": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking",
-                "updated_at": "2026-12-21"
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
+                "updated_at": "2026-12-24"
               },
               "billing": {
                 "source": "documentation",
@@ -2619,6 +2636,54 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
                 "updated_at": "2026-12-22"
+              }
+            }
+          },
+          {
+            "id": "qwen4-35b-a3b",
+            "name": "Qwen4 35B-A3B",
+            "max_input_length": 1000000,
+            "supports_image": true,
+            "probe_source": "documentation",
+            "billing": "paid",
+            "is_free": false,
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "model_card": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-24",
+                "note": "The model is available in both Personal and Team Token Plans."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+                "updated_at": "2026-12-24",
+                "note": "The model card lists approximate, mode-dependent input limits.",
+                "status": "unknown"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+                "updated_at": "2026-12-24",
+                "note": "The model card lists approximate, mode-dependent output limits.",
+                "status": "unknown"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwenpaw",
+                "updated_at": "2026-12-24"
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-24",
+                "note": "Usage is deducted from paid subscription credits."
               }
             }
           },
@@ -3653,7 +3718,7 @@
     },
     "aliyun-tokenplan-intl": {
       "path": "providers/aliyun-tokenplan-intl.json",
-      "sha256": "8167a29cb87a6048d0fa7df6611262b9b18be869ba695c26b21adfe501a42f72",
+      "sha256": "d3c011763849013435dbe34b661011195607d7e1eda902c4f03219d6b5a8b83f",
       "api_urls": [
         "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
       ],
@@ -3666,6 +3731,7 @@
         "template_owner": false,
         "default_model_ids": [
           "qwen4-max",
+          "qwen4-35b-a3b",
           "auto",
           "qwen3.8-max",
           "qwen3.8-flash",
@@ -3727,8 +3793,8 @@
               },
               "thinking_control": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking",
-                "updated_at": "2026-12-21"
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+                "updated_at": "2026-12-24"
               },
               "billing": {
                 "source": "documentation",
@@ -3772,6 +3838,54 @@
                 "source": "documentation",
                 "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
                 "updated_at": "2026-12-22"
+              }
+            }
+          },
+          {
+            "id": "qwen4-35b-a3b",
+            "name": "Qwen4 35B-A3B",
+            "max_input_length": 1000000,
+            "supports_image": true,
+            "probe_source": "documentation",
+            "billing": "paid",
+            "is_free": false,
+            "billing_source": "catalog",
+            "capability_provenance": {
+              "model_card": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-24",
+                "note": "The model is available in both Personal and Team Token Plans."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-35b-a3b",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-35b-a3b",
+                "updated_at": "2026-12-24",
+                "note": "The model card lists approximate, mode-dependent input limits.",
+                "status": "unknown"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-35b-a3b",
+                "updated_at": "2026-12-24",
+                "note": "The model card lists approximate, mode-dependent output limits.",
+                "status": "unknown"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwenpaw",
+                "updated_at": "2026-12-24"
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+                "updated_at": "2026-12-24",
+                "note": "Usage is deducted from paid subscription credits."
               }
             }
           },
@@ -5603,7 +5717,7 @@
     },
     "kilo": {
       "path": "providers/kilo.json",
-      "sha256": "57cd9f47901eadc0f54a97ff3f7ef20fa0df4768b404d98bb09efa5ce3aaea93",
+      "sha256": "f9369c4045251cbe4a87aa92d4f9df551e6f1b674358a4879c9441064e1041d5",
       "api_urls": [
         "https://api.kilo.ai/api/gateway"
       ],
@@ -5892,7 +6006,7 @@
             "supports_audio": false,
             "supports_tool_calling": true,
             "max_input_length": 1000000,
-            "max_output_length": 65536,
+            "max_output_length": 65000,
             "max_output_length_source": "catalog",
             "released_at": "2026-08-11",
             "probe_source": "documentation",
@@ -5925,7 +6039,8 @@
               "max_output_length": {
                 "source": "documentation",
                 "reference": "https://api.kilo.ai/api/gateway/models",
-                "updated_at": "2026-12-24"
+                "updated_at": "2026-12-24",
+                "note": "The gateway limit is listed in top_provider.max_completion_tokens."
               },
               "supports_image": {
                 "source": "documentation",
@@ -6333,7 +6448,7 @@
     },
     "openai": {
       "path": "providers/openai.json",
-      "sha256": "44eb8c51215a9789b2bb36b40bf7d3134129bbdd37c687263efc593642e499ff",
+      "sha256": "52775dfd3e9700c1b30368a04fa5fb677f66e310949e0df230ceb54977384706",
       "api_urls": [
         "https://api.openai.com/v1"
       ],
@@ -7201,7 +7316,7 @@
               "pricing": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/pricing",
-                "updated_at": "2026-10-26",
+                "updated_at": "2026-12-24",
                 "note": "USD per token. Standard processing; excludes tools, regional premiums and subscription usage.",
                 "context_threshold": 272000,
                 "long_context_input_multiplier": 2,
@@ -7226,9 +7341,9 @@
               "wire": "native"
             },
             "pricing": {
-              "prompt": "0.000004",
-              "completion": "0.00002",
-              "input_cache_read": "0.0000004"
+              "prompt": "0.000005",
+              "completion": "0.00003",
+              "input_cache_read": "0.0000005"
             },
             "billing_checked_at": "2026-10-26"
           },
@@ -7950,7 +8065,7 @@
               "pricing": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/pricing",
-                "updated_at": "2026-10-26",
+                "updated_at": "2026-12-24",
                 "note": "USD per token. Standard processing; excludes tools, regional premiums and subscription usage.",
                 "context_threshold": 272000,
                 "long_context_input_multiplier": 2,
@@ -7975,9 +8090,9 @@
               "wire": "native"
             },
             "pricing": {
-              "prompt": "0.000004",
-              "completion": "0.00002",
-              "input_cache_read": "0.0000004"
+              "prompt": "0.000005",
+              "completion": "0.00003",
+              "input_cache_read": "0.0000005"
             },
             "billing_checked_at": "2026-10-26"
           },
@@ -8194,7 +8309,7 @@
     },
     "openai-response": {
       "path": "providers/openai-response.json",
-      "sha256": "fd90018e0eb7d29ebb438572e0e61429e7f8750e9eb4b6595c7bae8b2ee319b9",
+      "sha256": "0c9a6df0d22f229b7dd3f6cd617a397117ea85b40a4792c4d3611562f8d1a51e",
       "api_urls": [
         "https://api.openai.com/v1"
       ],
@@ -8408,8 +8523,8 @@
               },
               "thinking_control": {
                 "source": "documentation",
-                "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
-                "updated_at": "2026-12-21"
+                "reference": "https://developers.openai.com/api/docs/guides/deployment-checklist",
+                "updated_at": "2026-12-24"
               },
               "pricing": {
                 "source": "documentation",
@@ -8512,8 +8627,8 @@
               },
               "thinking_control": {
                 "source": "documentation",
-                "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
-                "updated_at": "2026-12-21"
+                "reference": "https://developers.openai.com/api/docs/guides/deployment-checklist",
+                "updated_at": "2026-12-24"
               },
               "pricing": {
                 "source": "documentation",
@@ -9024,7 +9139,7 @@
               "pricing": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/pricing",
-                "updated_at": "2026-10-26",
+                "updated_at": "2026-12-24",
                 "note": "USD per token. Standard processing; excludes tools, regional premiums and subscription usage.",
                 "context_threshold": 272000,
                 "long_context_input_multiplier": 2,
@@ -9049,9 +9164,9 @@
               "wire": "native"
             },
             "pricing": {
-              "prompt": "0.000004",
-              "completion": "0.00002",
-              "input_cache_read": "0.0000004"
+              "prompt": "0.000005",
+              "completion": "0.00003",
+              "input_cache_read": "0.0000005"
             },
             "billing_checked_at": "2026-10-26"
           },
@@ -9759,7 +9874,7 @@
               "pricing": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/pricing",
-                "updated_at": "2026-10-26",
+                "updated_at": "2026-12-24",
                 "note": "USD per token. Standard processing; excludes tools, regional premiums and subscription usage.",
                 "context_threshold": 272000,
                 "long_context_input_multiplier": 2,
@@ -9784,9 +9899,9 @@
               "wire": "native"
             },
             "pricing": {
-              "prompt": "0.000004",
-              "completion": "0.00002",
-              "input_cache_read": "0.0000004"
+              "prompt": "0.000005",
+              "completion": "0.00003",
+              "input_cache_read": "0.0000005"
             },
             "billing_checked_at": "2026-10-26"
           },
@@ -10825,7 +10940,7 @@
     },
     "gemini": {
       "path": "providers/gemini.json",
-      "sha256": "7273c431695d1e78485aba7aa452f5f6e408f21a8e7b1048da08b012eb39dcaf",
+      "sha256": "373545bcb74ec389161ac4dc6f2602195fb1593f0ff4ebeb3316d90df1fd4f74",
       "api_urls": [
         "https://generativelanguage.googleapis.com",
         "https://generativelanguage.googleapis.com/v1beta"
@@ -13650,7 +13765,7 @@
     },
     "zhipu-cn-codingplan": {
       "path": "providers/zhipu-cn-codingplan.json",
-      "sha256": "9403fc6b18b156e84e17b8c1eca4ef4bc901c52f039de3304eee12f26f197cc0",
+      "sha256": "5e196f141795991d59f89bf5b85a843a5f9d1dcdc46f27c9d5b825c1c554ecea",
       "api_urls": [
         "https://open.bigmodel.cn/api/coding/paas/v4"
       ],
@@ -14309,7 +14424,7 @@
     },
     "zhipu-intl-codingplan": {
       "path": "providers/zhipu-intl-codingplan.json",
-      "sha256": "62b9504b68ec4065dca82633803de6fdefb9b323ee44b82c90ed76834f89c67e",
+      "sha256": "535d1d1f7c6f1a5366f552705d1846beff4076a151bfb1a0a5667a280a7e847b",
       "api_urls": [
         "https://api.z.ai/api/coding/paas/v4"
       ],
@@ -17235,7 +17350,7 @@
     },
     "mimo-tokenplan": {
       "path": "providers/mimo-tokenplan.json",
-      "sha256": "a61a6546a20867825fa7e142f7b0ee35c724f1abf2bd32d1627c3ed00175811b",
+      "sha256": "d90eeb18a78132e78e8dea12c22f593c9905107e30663a4a06777256d99e2f78",
       "api_urls": [
         "https://token-plan-cn.xiaomimimo.com/v1"
       ],
@@ -17248,8 +17363,7 @@
         "template_owner": false,
         "default_model_ids": [
           "mimo-v2.6-pro",
-          "mimo-v2.6-flash",
-          "mimo-v2.6-pro-ultraspeed"
+          "mimo-v2.6-flash"
         ],
         "models": [
           {
@@ -17294,72 +17408,6 @@
                 "source": "documentation",
                 "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-flash",
                 "updated_at": "2026-10-26"
-              }
-            },
-            "released_at": "2026-09-22"
-          },
-          {
-            "id": "mimo-v2.6-pro-ultraspeed",
-            "name": "MiMo V2.6 Pro UltraSpeed",
-            "max_input_length": 1048576,
-            "max_output_length": 131072,
-            "max_output_length_source": "catalog",
-            "supports_tool_calling": true,
-            "supports_image": true,
-            "supports_audio": true,
-            "supports_video": true,
-            "probe_source": "documentation",
-            "billing": "paid",
-            "is_free": false,
-            "billing_source": "catalog",
-            "capability_provenance": {
-              "model_card": {
-                "source": "documentation",
-                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
-                "updated_at": "2026-12-21"
-              },
-              "supports_image": {
-                "source": "documentation",
-                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
-                "updated_at": "2026-12-23"
-              },
-              "supports_video": {
-                "source": "documentation",
-                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
-                "updated_at": "2026-12-23"
-              },
-              "supports_audio": {
-                "source": "documentation",
-                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
-                "updated_at": "2026-12-23"
-              },
-              "supports_tool_calling": {
-                "source": "documentation",
-                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
-                "updated_at": "2026-12-23"
-              },
-              "max_output_length": {
-                "source": "documentation",
-                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
-                "updated_at": "2026-12-23"
-              },
-              "max_input_length": {
-                "source": "documentation",
-                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
-                "updated_at": "2026-12-24"
-              },
-              "input_token_limit": {
-                "source": "documentation",
-                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
-                "updated_at": "2026-12-24",
-                "status": "unknown",
-                "note": "The model specification lists a context window without a separate input limit."
-              },
-              "billing": {
-                "source": "documentation",
-                "reference": "https://mimo.mi.com/docs/price/token-plan",
-                "updated_at": "2026-12-24",
-                "note": "Token Plan charges usage in subscription credits."
               }
             },
             "released_at": "2026-09-22"

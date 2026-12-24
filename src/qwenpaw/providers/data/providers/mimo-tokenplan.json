@@ -6,8 +6,7 @@
   "template_owner": false,
   "default_model_ids": [
     "mimo-v2.6-pro",
-    "mimo-v2.6-flash",
-    "mimo-v2.6-pro-ultraspeed"
+    "mimo-v2.6-flash"
   ],
   "models": [
     {
@@ -58,7 +57,7 @@
     },
     {
       "id": "mimo-v2.6-pro-ultraspeed",
-      "name": "MiMo V2.6 Pro UltraSpeed",
+      "name": "MiMo V2.6 Pro UltraSpeed (Pro/Max)",
       "max_input_length": 1048576,
       "max_output_length": 131072,
       "max_output_length_source": "catalog",
@@ -115,9 +114,9 @@
         },
         "billing": {
           "source": "documentation",
-          "reference": "https://mimo.mi.com/docs/price/token-plan",
+          "reference": "https://mimo.mi.com/docs/zh-CN/price/token-plan",
           "updated_at": "2026-12-24",
-          "note": "Token Plan charges usage in subscription credits."
+          "note": "Pro and Max Token Plans charge UltraSpeed usage in subscription credits."
         }
       },
       "released_at": "2026-09-22"

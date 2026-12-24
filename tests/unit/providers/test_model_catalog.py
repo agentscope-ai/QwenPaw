@@ -48,7 +48,7 @@ def test_packaged_catalog_snapshot() -> None:
     catalog = model_catalog.load_model_catalog()
 
     assert len(catalog) == 31
-    assert sum(len(models) for models in catalog.values()) == 244
+    assert sum(len(models) for models in catalog.values()) == 245
     restricted = {f"glm-5.3", f"kimi-k2.8-preview", f"deepseek-v4-flash"}
     for provider_id, path in (
         (f"volcengine-cn-agentplan", f"plan"),
@@ -86,19 +86,20 @@ def test_packaged_catalog_snapshot() -> None:
     ]
     assert catalog[f"minimax-cn"][0].supports_image is True
     assert catalog[f"minimax-cn"][0].supports_video is True
-    tokenplan_ids = [model.id for model in catalog[f"aliyun-tokenplan"]]
-    assert len(tokenplan_ids) == 16
-    assert tokenplan_ids[0] == f"qwen4-max"
-    assert {
-        f"qwen4-max",
-        f"auto",
-        f"glm-5.4",
-        f"deepseek-v4.1-flash-1214",
-    } <= set(tokenplan_ids)
-    assert f"qwen4-35b-a3b" not in tokenplan_ids
-    assert f"kimi-k3.1-pro" not in tokenplan_ids
-    assert f"qwen-image-2.0" not in tokenplan_ids
-    assert f"qwen3.8-max-preview" not in tokenplan_ids
+    for key in (f"aliyun-tokenplan", f"aliyun-tokenplan-intl"):
+        tokenplan_ids = [model.id for model in catalog[key]]
+        assert len(tokenplan_ids) == 17
+        assert tokenplan_ids[0] == f"qwen4-max"
+        assert {
+            f"qwen4-max",
+            f"qwen4-35b-a3b",
+            f"auto",
+            f"glm-5.4",
+            f"deepseek-v4.1-flash-1214",
+        } <= set(tokenplan_ids)
+        assert f"kimi-k3.1-pro" not in tokenplan_ids
+        assert f"qwen-image-2.0" not in tokenplan_ids
+        assert f"qwen3.8-max-preview" not in tokenplan_ids
     recommended = {
         (provider_id, model.id)
         for provider_id, models in catalog.items()
@@ -119,6 +120,13 @@ def test_packaged_catalog_snapshot() -> None:
     }
     chat = {model.id: model for model in catalog[f"openai"]}
     responses = {model.id: model for model in catalog[f"openai-response"]}
+    for channel in (chat, responses):
+        for model_id in (f"gpt-5.6-sol", f"gpt-5.6"):
+            assert channel[model_id].pricing == {
+                f"prompt": f"0.000005",
+                f"completion": f"0.00003",
+                f"input_cache_read": f"0.0000005",
+            }
     sol = responses[f"gpt-6.2-sol"]
     assert sol.max_input_length == 1_050_000
     assert sol.input_token_limit == 922_000
@@ -1075,7 +1083,6 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
     """Catalog specs must match official declarations and keep unknown."""
     manager = ProviderManager()
 
-    # Aliyun Token Plan: 16 Personal+Team defaults, 8 Team-only in shard pool.
     tokenplan = manager.get_provider(f"aliyun-tokenplan")
     assert tokenplan is not None
     tp_pool = {
@@ -1085,9 +1092,9 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
             tokenplan.base_url,
         )
     }
-    assert len(tp_pool) == 24
+    assert len(tp_pool) == 25
     assert f"kimi-k3.1-pro" in tp_pool
-    assert f"qwen4-35b-a3b" not in tp_pool
+    assert f"qwen4-35b-a3b" in tp_pool
     assert f"deepseek-v4-flash" not in tp_pool
     q4 = tokenplan.resolve_model_info(f"qwen4-max")
     assert q4.input_token_limit == 983_616
@@ -1106,11 +1113,34 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
     tp_intl_glm54 = tp_intl.resolve_model_info(f"glm-5.4")
     assert tp_intl_glm54.max_input_length == 1_048_576
     assert tp_intl_glm54.supports_video is True
+    for plan in (tokenplan, tp_intl):
+        model = plan.resolve_model_info(f"qwen4-35b-a3b")
+        assert model.max_input_length == 1_000_000
+        assert model.input_token_limit is None
+        assert model.max_output_length is None
     auto = tokenplan.resolve_model_info(f"auto")
     assert auto.supports_image is False
     assert auto.supports_video is False
     assert auto.max_output_length is None
     assert auto.context_length_source == f"default"
+
+    for key in (f"zhipu-cn-codingplan", f"zhipu-intl-codingplan"):
+        plan = manager.get_provider(key)
+        assert plan is not None
+        assert {m.id for m in provider_catalog_models(key, plan.base_url)} == {
+            f"glm-5.4",
+            f"glm-5.3",
+            f"glm-5.3-flash",
+        }
+
+    mimo_plan = manager.get_provider(f"mimo-tokenplan")
+    assert mimo_plan is not None
+    speed = f"mimo-v2.6-pro-ultraspeed"
+    assert not mimo_plan.has_model(speed)
+    mimo_pool = provider_catalog_models(mimo_plan.id, mimo_plan.base_url)
+    assert next(m for m in mimo_pool if m.id == speed).name.endswith(
+        f" (Pro/Max)",
+    )
 
     # DashScope: qwen4-max thinking defaults; qwen4-35b-a3b unknown bounds;
     # kimi-k3.1-pro official limits; deepseek-v4-pro-0813 official 1M window.
@@ -1180,6 +1210,8 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
     assert f"scaledown/toolcall-fast:free" not in {m.id for m in kilo_pool}
     assert all(m.is_free and m.billing == f"free" for m in kilo_pool)
     assert not kilo.has_model(f"google/lyria-4")
+    lightning = kilo.resolve_model_info(f"nvidia/nemotron-3.5-lightning:free")
+    assert lightning.max_output_length == 65_000
     or_free = kilo.resolve_model_info(f"openrouter/free")
     assert or_free.effective_max_input_length == 200_000
     assert or_free.input_token_limit is None

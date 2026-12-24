@@ -32,7 +32,11 @@
       "released_at": "2026-12-04",
       "capability_provenance": {
         "billing": {
-          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "note": "The inference service overview does not establish unconditional zero-cost billing for this hosted model.",
+          "status": "unknown"
         },
         "max_output_length": {
           "source": "documentation",
@@ -99,7 +103,11 @@
       "released_at": "2026-12-14",
       "capability_provenance": {
         "billing": {
-          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "note": "The inference service overview does not establish unconditional zero-cost billing for this hosted model.",
+          "status": "unknown"
         },
         "max_output_length": {
           "source": "documentation",
@@ -165,7 +173,11 @@
       "released_at": "2026-08-27",
       "capability_provenance": {
         "billing": {
-          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "note": "The inference service overview does not establish unconditional zero-cost billing for this hosted model.",
+          "status": "unknown"
         },
         "max_output_length": {
           "source": "documentation",
@@ -231,7 +243,11 @@
       "released_at": "2026-06-16",
       "capability_provenance": {
         "billing": {
-          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "note": "The inference service overview does not establish unconditional zero-cost billing for this hosted model.",
+          "status": "unknown"
         },
         "max_output_length": {
           "source": "documentation",
@@ -294,7 +310,11 @@
       "billing": "unknown",
       "capability_provenance": {
         "billing": {
-          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "note": "The inference service overview does not establish unconditional zero-cost billing for this hosted model.",
+          "status": "unknown"
         },
         "max_output_length": {
           "source": "documentation",
@@ -354,7 +374,11 @@
       "billing": "unknown",
       "capability_provenance": {
         "billing": {
-          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "note": "The inference service overview does not establish unconditional zero-cost billing for this hosted model.",
+          "status": "unknown"
         },
         "max_output_length": {
           "source": "documentation",
@@ -411,7 +435,11 @@
       "billing": "unknown",
       "capability_provenance": {
         "billing": {
-          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "note": "The inference service overview does not establish unconditional zero-cost billing for this hosted model.",
+          "status": "unknown"
         },
         "max_output_length": {
           "source": "documentation",
@@ -468,7 +496,11 @@
       "billing": "unknown",
       "capability_provenance": {
         "billing": {
-          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "note": "The inference service overview does not establish unconditional zero-cost billing for this hosted model.",
+          "status": "unknown"
         },
         "max_output_length": {
           "source": "documentation",
@@ -525,7 +557,11 @@
       "billing": "unknown",
       "capability_provenance": {
         "billing": {
-          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "note": "The inference service overview does not establish unconditional zero-cost billing for this hosted model.",
+          "status": "unknown"
         },
         "max_output_length": {
           "source": "documentation",
@@ -582,7 +618,11 @@
       "billing": "unknown",
       "capability_provenance": {
         "billing": {
-          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "note": "The inference service overview does not establish unconditional zero-cost billing for this hosted model.",
+          "status": "unknown"
         },
         "max_output_length": {
           "source": "documentation",
@@ -639,7 +679,11 @@
       "billing": "unknown",
       "capability_provenance": {
         "billing": {
-          "note": "ModelScope API-Inference provides a daily free quota rather than unconditional zero-cost billing; billing is kept unknown."
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "note": "The inference service overview does not establish unconditional zero-cost billing for this hosted model.",
+          "status": "unknown"
         },
         "max_output_length": {
           "source": "documentation",
