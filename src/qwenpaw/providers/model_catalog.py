@@ -662,6 +662,8 @@ def update_model_metadata(timeout: float = 10) -> None:
             if not fields:
                 continue
             provenance = _apply_documented_provenance(baseline_model, fields)
+            if not fields:
+                continue
             try:
                 model = ModelInfo(
                     id=model_id,

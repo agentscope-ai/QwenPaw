@@ -937,10 +937,17 @@ def test_update_model_metadata_preserves_cache_when_all_remote_fields_invalid(
     expired = time.time() - (model_catalog.METADATA_REFRESH_INTERVAL + 60)
     os.utime(cache_path, (expired, expired))
 
-    # Every remote field is invalid (including empty/unknown modality lists),
-    # while the IDs match packaged cards carrying documentation-backed fields.
+    # No usable fields remain after validation and documentation filtering.
     bad_payload = json.dumps(
         {
+            f"volcengine-coding-plan": {
+                f"models": {
+                    f"ark-code-latest": {
+                        f"limit": {f"context": 100_000, f"output": 4_000},
+                        f"tool_call": True,
+                    },
+                },
+            },
             f"anthropic": {
                 f"models": {
                     f"claude-opus-5-5": {
@@ -1198,6 +1205,8 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
     # ModelScope: daily free quota keeps billing unknown.
     modelscope = manager.get_provider(f"modelscope")
     assert modelscope is not None
+    qwen4 = modelscope.resolve_model_info(f"Qwen/Qwen4-35B-A3B")
+    assert qwen4.effective_max_input_length == 1_048_576
     for model in modelscope.models:
         resolved = modelscope.resolve_model_info(model.id)
         assert resolved.billing == f"unknown"

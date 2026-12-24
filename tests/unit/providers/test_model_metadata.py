@@ -646,6 +646,37 @@ def test_dashscope_direct_provider_references():
             assert origin[f"reference"] == url
 
 
+def test_dashscope_flash_and_prime_provenance():
+    """Only pin limits and capabilities documented for the exact model."""
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        (f"dashscope",),
+    )
+    models = {m.id: m for m in catalog.providers[f"dashscope"].models}
+    base = f"https://help.aliyun.com/zh/model-studio"
+    flash = models[f"deepseek-v4.1-flash"].capability_provenance
+    for field in (f"max_input_length", f"max_output_length"):
+        assert flash[field][f"source"] == f"documentation"
+        assert flash[field][f"reference"] == f"{base}/deepseek-v4-1-flash"
+
+    older = models[f"deepseek-v4-flash-0731"].capability_provenance
+    assert f"max_input_length" not in older
+    assert older[f"max_output_length"][f"source"] == f"documentation"
+    assert older[f"max_output_length"][f"reference"] == f"{base}/deepseek-api"
+
+    prime = models[f"kimi-k3.1-pro-prime"]
+    for field in (
+        f"max_input_length",
+        f"max_output_length",
+        f"supports_image",
+        f"supports_video",
+        f"supports_audio",
+        f"supports_tool_calling",
+    ):
+        assert field in prime.model_fields_set
+        assert field not in prime.capability_provenance
+
+
 def test_dashscope_kimi_medium_effort():
     """DashScope's own deployment accepts medium without adaptation."""
     provider = ProviderManager().get_provider(f"dashscope")

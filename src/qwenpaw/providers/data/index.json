@@ -24,7 +24,7 @@
     },
     "modelscope": {
       "path": "providers/modelscope.json",
-      "sha256": "e6108ce69ca091807f4bb17656af0931a7af8782189a192876c7ad7ca2c51e11",
+      "sha256": "9f2eb64df3f407e2a300c3388d6e13f279845e2d9c56d517d9deb85bc37865d5",
       "api_urls": [
         "https://api-inference.modelscope.cn/v1"
       ],
@@ -55,7 +55,7 @@
             "availability_status": "unverified",
             "availability_retryable": true,
             "config_overrides": [],
-            "max_input_length": 1000000,
+            "max_input_length": 1048576,
             "max_input_length_configured": false,
             "generate_kwargs": {},
             "relay_reasoning": true,
@@ -176,7 +176,7 @@
     },
     "dashscope": {
       "path": "providers/dashscope.json",
-      "sha256": "dd8766bbceda93fbdc377e1affc5147f8a69a0e211f456df7e151cc51220a140",
+      "sha256": "4613c93f46726844307966655a8c0224c2ae841d99e3b894b47ef07220f21ff4",
       "api_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
       ],

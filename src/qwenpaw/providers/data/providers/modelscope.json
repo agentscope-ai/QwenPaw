@@ -24,7 +24,7 @@
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 1000000,
+      "max_input_length": 1048576,
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,

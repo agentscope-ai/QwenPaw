@@ -3063,11 +3063,6 @@
           "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
           "updated_at": "2026-09-20"
         },
-        "max_input_length": {
-          "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
-          "updated_at": "2026-12-21"
-        },
         "max_output_length": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
@@ -3104,13 +3099,13 @@
         },
         "max_input_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
-          "updated_at": "2026-12-21"
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
-          "updated_at": "2026-12-21"
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
         }
       },
       "max_input_length": 1000000,
@@ -3466,39 +3461,7 @@
       "is_free": false,
       "billing_source": "catalog",
       "relay_reasoning": false,
-      "released_at": "2026-10-23",
-      "capability_provenance": {
-        "max_input_length": {
-          "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
-        },
-        "max_output_length": {
-          "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
-        },
-        "supports_image": {
-          "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
-        },
-        "supports_video": {
-          "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
-        },
-        "supports_audio": {
-          "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
-        },
-        "supports_tool_calling": {
-          "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
-          "updated_at": "2026-12-22"
-        }
-      }
+      "released_at": "2026-10-23"
     }
   ],
   "template_families": [
