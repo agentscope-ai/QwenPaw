@@ -102,13 +102,16 @@ describe("plugin theme tokens override the user preset", () => {
     const uninstall = installThemeTokenSync();
     chatExtensions.setThemeTokens("demo-theme", {
       surface: { light: "#123456", dark: "#0a0a0a" },
+      radius: { light: "7px", dark: "9px" },
     });
     expect(computed("surface")).toBe("#0a0a0a");
+    expect(computed("radius")).toBe("9px");
 
     // Runtime teardown disposes every registration the plugin owns.
     chatExtensions.disposeAll("demo-theme");
     expect(styleEl()).toBeNull();
     expect(computed("surface")).toBe("#101010");
+    expect(computed("radius")).toBe("");
 
     root().classList.remove("dark-mode");
     expect(computed("surface")).toBe("#101010");

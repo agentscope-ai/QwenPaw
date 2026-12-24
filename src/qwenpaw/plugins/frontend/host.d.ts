@@ -129,6 +129,16 @@ export interface ComposerSnapshot {
  *
  * The first six shipped with the original slice. The semantic colour roles
  * below them require `sdk.version >= 1.2.0` and the `themeTokens` capability.
+ * The shape / depth / focus roles at the end require `sdk.version >= 1.3.0`
+ * and the `themeShapeTokens` capability; values are validated against the
+ * role kind (colour, length or box-shadow) and may not contain declaration
+ * separators. `focus-ring-width` accepts px values only and must be at least
+ * `2px`; `focus-ring-offset` accepts lengths without percentages. Shadow roles
+ * accept no `var()` references; `var(--app-<role>)` is accepted only by colour
+ * roles and must name a colour role without forming a reference cycle,
+ * including across stacked plugin overrides. A plugin overriding the focus
+ * ring should keep at least a 3:1 contrast against adjacent colours in both
+ * schemes.
  */
 export type ThemeTokenKey =
   | "bg"
@@ -168,7 +178,23 @@ export type ThemeTokenKey =
   | "error-text"
   | "info-bg"
   | "info-border"
-  | "info-text";
+  | "info-text"
+  // Shape / depth / focus — requires sdk.version >= 1.3.0, themeShapeTokens.
+  | "radius"
+  | "radius-card"
+  | "radius-panel"
+  | "focus-ring"
+  | "focus-ring-width"
+  | "focus-ring-offset"
+  | "shadow-sm"
+  | "shadow-md"
+  | "shadow-panel"
+  | "scrollbar-thumb"
+  | "scrollbar-thumb-hover"
+  | "fill"
+  | "fill-subtle"
+  | "fill-faint"
+  | "fill-strong";
 
 /** Both schemes are required, so a theme can never leave one unreadable. */
 export interface ThemeTokenValue {

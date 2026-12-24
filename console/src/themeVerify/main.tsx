@@ -52,6 +52,13 @@ const SWATCH_TOKENS = [
   "success-bg",
   "warning-border",
   "info-text",
+  "focus-ring",
+  "scrollbar-thumb",
+  "scrollbar-thumb-hover",
+  "fill",
+  "fill-subtle",
+  "fill-faint",
+  "fill-strong",
 ];
 
 function readComputed(selector: string): Record<string, string> {
@@ -62,6 +69,10 @@ function readComputed(selector: string): Record<string, string> {
     backgroundColor: style.backgroundColor,
     color: style.color,
     borderTopColor: style.borderTopColor,
+    borderTopLeftRadius: style.borderTopLeftRadius,
+    boxShadow: style.boxShadow,
+    outlineWidth: style.outlineWidth,
+    outlineOffset: style.outlineOffset,
   };
 }
 
@@ -83,13 +94,34 @@ async function installProbeCatalog(): Promise<void> {
       return Promise.resolve(
         new Response(
           JSON.stringify(
-            ["probe", "p-lower", "p-upper"].map((id) => ({
+            [
+              {
+                id: "probe",
+                sdk_version: "1.3.0",
+                sdk_capabilities: ["themeTokens", "themeShapeTokens"],
+              },
+              {
+                id: "p-lower",
+                sdk_version: "1.3.0",
+                sdk_capabilities: ["themeTokens", "themeShapeTokens"],
+              },
+              {
+                id: "p-upper",
+                sdk_version: "1.3.0",
+                sdk_capabilities: ["themeTokens", "themeShapeTokens"],
+              },
+              {
+                id: "probe-legacy",
+                sdk_version: "1.2.0",
+                sdk_capabilities: ["themeTokens"],
+              },
+            ].map(({ id, sdk_version, sdk_capabilities }) => ({
               id,
               name: id,
               plugin_type: "app",
               frontend_entry: "dist/index.js",
-              sdk_version: "1.2.0",
-              sdk_capabilities: ["themeTokens"],
+              sdk_version,
+              sdk_capabilities,
             })),
           ),
           { status: 200, headers: { "Content-Type": "application/json" } },
@@ -138,6 +170,46 @@ async function bootstrap(): Promise<void> {
     swatch.textContent = token;
     document.body.appendChild(swatch);
   }
+
+  // Shape / depth / focus roles feed properties other than a background, so
+  // each gets an element that consumes its token through the property it
+  // actually controls.
+  const addStyleProbe = (id: string, styles: Record<string, string>) => {
+    const element = document.createElement("div");
+    element.id = id;
+    element.textContent = id;
+    for (const [property, value] of Object.entries(styles)) {
+      (element.style as unknown as Record<string, string>)[property] = value;
+    }
+    document.body.appendChild(element);
+  };
+  addStyleProbe("probe-role-radius", {
+    borderRadius: "var(--app-radius)",
+  });
+  addStyleProbe("probe-role-radius-card", {
+    borderRadius: "var(--app-radius-card)",
+  });
+  addStyleProbe("probe-role-radius-panel", {
+    borderRadius: "var(--app-radius-panel)",
+  });
+  addStyleProbe("probe-role-focus-ring-width", {
+    outlineStyle: "solid",
+    outlineWidth: "var(--app-focus-ring-width)",
+  });
+  addStyleProbe("probe-role-focus-ring-offset", {
+    outlineStyle: "solid",
+    outlineWidth: "2px",
+    outlineOffset: "var(--app-focus-ring-offset)",
+  });
+  addStyleProbe("probe-role-shadow-sm", {
+    boxShadow: "var(--app-shadow-sm)",
+  });
+  addStyleProbe("probe-role-shadow-md", {
+    boxShadow: "var(--app-shadow-md)",
+  });
+  addStyleProbe("probe-role-shadow-panel", {
+    boxShadow: "var(--app-shadow-panel)",
+  });
 
   const handles = new Map<string, { dispose: () => void }>();
 

@@ -284,12 +284,155 @@ describe("window.QwenPaw.chat.theme / sender", () => {
     ).toThrow(/must provide both "light" and "dark"/);
   });
 
-  it("disposeAll(pluginId) clears theme tokens too", () => {
-    window.QwenPaw.chat!.theme.overrideTokens("p1", {
-      bg: { light: "#fff", dark: "#000" },
+  it("requires themeShapeTokens for the shape roles and accepts them when declared", () => {
+    const shapeRoles: ThemeTokenOverrides = {
+      radius: { light: "8px", dark: "12px" },
+      "radius-card": { light: "12px", dark: "16px" },
+      "radius-panel": { light: "16px", dark: "20px" },
+      "focus-ring-width": { light: "2px", dark: "3px" },
+      "focus-ring-offset": { light: "2px", dark: "2px" },
+      "focus-ring": { light: "#2563eb", dark: "var(--app-accent)" },
+      "shadow-sm": { light: "0 1px 2px rgba(0,0,0,0.2)", dark: "none" },
+      "shadow-md": {
+        light: "0 2px 8px rgba(0,0,0,0.2)",
+        dark: "inset 0 0 0 2px #fff",
+      },
+      "shadow-panel": { light: "none", dark: "0 4px 16px rgba(0,0,0,0.4)" },
+      "scrollbar-thumb": { light: "rgba(0,0,0,0.2)", dark: "#333333" },
+      "scrollbar-thumb-hover": { light: "rgba(0,0,0,0.4)", dark: "#555555" },
+      fill: { light: "currentColor", dark: "#ffffff" },
+      "fill-subtle": {
+        light: "rgba(0,0,0,0.05)",
+        dark: "rgba(255,255,255,0.1)",
+      },
+      "fill-faint": {
+        light: "rgba(0,0,0,0.03)",
+        dark: "rgba(255,255,255,0.06)",
+      },
+      "fill-strong": {
+        light: "rgba(0,0,0,0.2)",
+        dark: "rgba(255,255,255,0.4)",
+      },
+    };
+    setPluginSdkDeclaration("p-old", {
+      version: "1.2.0",
+      capabilities: ["themeTokens"],
     });
-    window.QwenPaw.chat!.disposeAll("p1");
-    expect(chatExtensions.getThemeTokenSnapshot().bg).toBeUndefined();
+    expect(() =>
+      window.QwenPaw.chat!.theme.overrideTokens("p-old", {
+        radius: { light: "8px", dark: "8px" },
+      }),
+    ).toThrow(/themeShapeTokens/);
+
+    setPluginSdkDeclaration("p-shape", {
+      version: "1.3.0",
+      capabilities: ["themeShapeTokens"],
+    });
+    const d = window.QwenPaw.chat!.theme.overrideTokens("p-shape", shapeRoles);
+    const snap = chatExtensions.getThemeTokenSnapshot();
+    expect(Object.keys(snap)).toHaveLength(Object.keys(shapeRoles).length);
+    expect(snap.radius?.value.light).toBe("8px");
+    expect(snap["focus-ring"]?.value.dark).toBe("var(--app-accent)");
+    d.dispose();
+  });
+
+  it.each([
+    ["radius", "12", /non-negative length/],
+    ["radius", "-4px", /non-negative length/],
+    ["radius", "4px; color: red", /not allowed in a declaration/],
+    ["focus-ring", "var(--app-shadow-sm)", /must be a colour/],
+    ["focus-ring", "not a colour", /must be a colour/],
+    ["focus-ring-width", "1px", /at least 2px/],
+    ["focus-ring-width", "1rem", /px length/],
+    ["shadow-sm", "0", /2 to 4 length values/],
+    ["shadow-md", "0 1px 2px 3px 4px #000", /2 to 4 length values/],
+  ])("rejects an invalid shape value for %s (%s)", (role, value, pattern) => {
+    setPluginSdkDeclaration("p-shape", {
+      version: "1.3.0",
+      capabilities: ["themeShapeTokens"],
+    });
+    expect(() =>
+      window.QwenPaw.chat!.theme.overrideTokens("p-shape", {
+        [role]: { light: value, dark: value },
+      } as ThemeTokenOverrides),
+    ).toThrow(pattern);
+  });
+
+  it("stores shape values trimmed and rejects a mixed batch atomically", () => {
+    setPluginSdkDeclaration("p-shape", {
+      version: "1.3.0",
+      capabilities: ["themeShapeTokens"],
+    });
+    window.QwenPaw.chat!.theme.overrideTokens("p-shape", {
+      radius: { light: " 8px ", dark: " 12px " },
+      "shadow-sm": { light: " none ", dark: " 0 1px 2px #000 " },
+    });
+    const snap = chatExtensions.getThemeTokenSnapshot();
+    expect(snap.radius?.value.light).toBe("8px");
+    expect(snap.radius?.value.dark).toBe("12px");
+    expect(snap["shadow-sm"]?.value.light).toBe("none");
+
+    window.QwenPaw.chat!.disposeAll("p-shape");
+    expect(chatExtensions.getThemeTokenSnapshot()).toEqual({});
+
+    expect(() =>
+      window.QwenPaw.chat!.theme.overrideTokens("p-shape", {
+        bg: { light: "#123456", dark: "#654321" },
+        radius: { light: "8px", dark: "not-a-length" },
+      }),
+    ).toThrow(/non-negative length/);
+    expect(chatExtensions.getThemeTokenSnapshot()).toEqual({});
+  });
+
+  it("rejects circular var() references within one registration", () => {
+    setPluginSdkDeclaration("p-shape", {
+      version: "1.3.0",
+      capabilities: ["themeShapeTokens"],
+    });
+    expect(() =>
+      window.QwenPaw.chat!.theme.overrideTokens("p-shape", {
+        fill: { light: "var(--app-focus-ring)", dark: "var(--app-focus-ring)" },
+        "focus-ring": { light: "var(--app-fill)", dark: "var(--app-fill)" },
+      }),
+    ).toThrow(/circular var\(\) reference/);
+    expect(chatExtensions.getThemeTokenSnapshot()).toEqual({});
+  });
+
+  it("rejects a circular reference formed across stacked plugin overrides", () => {
+    setPluginSdkDeclaration("p-one", {
+      version: "1.3.0",
+      capabilities: ["themeShapeTokens"],
+    });
+    setPluginSdkDeclaration("p-two", {
+      version: "1.3.0",
+      capabilities: ["themeShapeTokens"],
+    });
+    window.QwenPaw.chat!.theme.overrideTokens("p-one", {
+      "focus-ring": { light: "var(--app-fill)", dark: "var(--app-fill)" },
+    });
+    expect(() =>
+      window.QwenPaw.chat!.theme.overrideTokens("p-two", {
+        fill: { light: "var(--app-focus-ring)", dark: "var(--app-focus-ring)" },
+      }),
+    ).toThrow(/circular var\(\) reference/);
+    const snap = chatExtensions.getThemeTokenSnapshot();
+    expect(snap["focus-ring"]?.pluginId).toBe("p-one");
+    expect(snap.fill).toBeUndefined();
+  });
+
+  it("disposeAll(pluginId) clears theme tokens too", () => {
+    setPluginSdkDeclaration("p-shape", {
+      version: "1.3.0",
+      capabilities: ["themeShapeTokens"],
+    });
+    window.QwenPaw.chat!.theme.overrideTokens("p-shape", {
+      bg: { light: "#fff", dark: "#000" },
+      radius: { light: "8px", dark: "12px" },
+    });
+    window.QwenPaw.chat!.disposeAll("p-shape");
+    const snap = chatExtensions.getThemeTokenSnapshot();
+    expect(snap.bg).toBeUndefined();
+    expect(snap.radius).toBeUndefined();
   });
 
   it("sender.set(partial) writes placeholder and disclaimer", () => {
