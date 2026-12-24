@@ -241,6 +241,20 @@ def test_derive_notify_policy_from_trusted_context():
     )
     assert (
         derive(
+            {"meta": {"request_context": {"_caller_is_subagent": True}}},
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_NONE
+    )
+    assert (
+        derive(
+            {"meta": {"request_context": {"_caller_is_subagent": "true"}}},
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_USER
+    )
+    assert (
+        derive(
             {"meta": {"request_context": {"_background_task_id": "task-bg"}}},
             parent_task_id=None,
         )
@@ -293,6 +307,29 @@ def test_submit_subagent_worker_ignores_request_body_notify_policy(
                 "_spawn_subagent": True,
                 "parent_session_id": "console:default",
                 "root_session_id": "console:default",
+            },
+        ),
+    )
+    assert response.status_code == 200, response.text
+    task_id = response.json()["task_id"]
+
+    record = asyncio.run(task_store.get_task(task_id))
+    assert record is not None
+    assert record["notify_policy"] == task_store.NOTIFY_POLICY_NONE
+
+
+def test_submit_subagent_caller_does_not_notify(
+    client: TestClient,
+    console_workspace,
+):
+    """A task submitted from a foreground subagent's turn cannot wake it."""
+    response = client.post(
+        "/api/console/chat/task",
+        json=_chat_task_body(
+            notify_policy=task_store.NOTIFY_POLICY_USER,
+            request_context={
+                "_caller_is_subagent": True,
+                "root_agent_id": "default",
             },
         ),
     )

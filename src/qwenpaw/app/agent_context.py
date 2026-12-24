@@ -59,6 +59,14 @@ _current_task_id: ContextVar[Optional[str]] = ContextVar(
     default=None,
 )
 
+# Whether the current turn is running for a subagent rather than directly
+# for a user. Inter-agent submissions inherit this marker so tasks they
+# create are not mistaken for top-level user submissions.
+_current_is_subagent: ContextVar[bool] = ContextVar(
+    "current_is_subagent",
+    default=False,
+)
+
 
 async def get_agent_for_request(
     request: Request,
@@ -419,3 +427,13 @@ def set_current_task_id(task_id: Optional[str]) -> None:
 def get_current_task_id() -> Optional[str]:
     """Return the background task id owning the current turn, if any."""
     return _current_task_id.get()
+
+
+def set_current_is_subagent(value: bool) -> None:
+    """Set whether the current turn is running for a subagent."""
+    _current_is_subagent.set(bool(value))
+
+
+def is_current_subagent() -> bool:
+    """Return whether the current turn is running for a subagent."""
+    return _current_is_subagent.get()

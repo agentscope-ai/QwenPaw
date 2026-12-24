@@ -43,3 +43,33 @@ def test_current_task_id_contextvar_round_trip():
         assert agent_context.get_current_task_id() is None
     finally:
         agent_context.set_current_task_id(None)
+
+
+@pytest.mark.parametrize(
+    ("request_context", "expected"),
+    [
+        (None, False),
+        ([], False),
+        ({}, False),
+        ({"_spawn_subagent": False}, False),
+        ({"_spawn_subagent": True}, True),
+        ({"_caller_is_subagent": True}, True),
+        ({"_caller_is_subagent": "true"}, False),
+    ],
+)
+def test_is_subagent_turn_detects_spawned_and_inherited_identity(
+    request_context,
+    expected,
+):
+    assert cvh._is_subagent_turn(request_context) is expected
+
+
+def test_current_is_subagent_contextvar_round_trip():
+    try:
+        agent_context.set_current_is_subagent(True)
+        assert agent_context.is_current_subagent() is True
+
+        agent_context.set_current_is_subagent(False)
+        assert agent_context.is_current_subagent() is False
+    finally:
+        agent_context.set_current_is_subagent(False)

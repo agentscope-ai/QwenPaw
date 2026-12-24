@@ -315,6 +315,13 @@ def build_agent_chat_request(
         },
     }
 
+    from ...app.agent_context import is_current_subagent
+
+    if is_current_subagent():
+        # Preserve the caller's subagent identity across inter-agent
+        # requests without opting the child into spawn-specific routing.
+        request_payload["request_context"]["_caller_is_subagent"] = True
+
     # Add root_session_id as top-level field for approval routing
     if root_session_id:
         request_payload["root_session_id"] = root_session_id

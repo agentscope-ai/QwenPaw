@@ -50,6 +50,21 @@ def _background_task_id(request_context: Any) -> Optional[str]:
     return task_id.strip() or None
 
 
+def _is_subagent_turn(request_context: Any) -> bool:
+    """Return whether this request was started for a subagent.
+
+    ``spawn_subagent`` marks its requests with ``_spawn_subagent``. Nested
+    inter-agent calls from that turn preserve the distinction with
+    ``_caller_is_subagent`` without changing spawn-specific routing.
+    """
+    if not isinstance(request_context, dict):
+        return False
+    return (
+        request_context.get("_spawn_subagent") is True
+        or request_context.get("_caller_is_subagent") is True
+    )
+
+
 @dataclass(frozen=True)
 class _ResolvedTurn:
     """What one turn's project-dir resolution produced."""
@@ -85,6 +100,7 @@ class ContextVarsSetupHook(LifecycleHook):
             set_current_approval_route,
             set_current_channel,
             set_current_root_session_id,
+            set_current_is_subagent,
             set_current_session_id as _set_app_session_id,
             set_current_task_id,
             set_current_user_id,
@@ -106,6 +122,7 @@ class ContextVarsSetupHook(LifecycleHook):
         # A background task exposes its own task id so nested tool
         # submissions can attach themselves to the right parent.
         set_current_task_id(_background_task_id(request_context))
+        set_current_is_subagent(_is_subagent_turn(request_context))
         if isinstance(request_context, dict) and request_context.get(
             "_spawn_subagent",
         ):

@@ -2423,9 +2423,15 @@ def _patch_caller(
     task_id: str | None = None,
     user_id: str | None = None,
     channel: str | None = None,
+    is_subagent: bool = False,
 ):
     from qwenpaw.app import agent_context
 
+    monkeypatch.setattr(
+        agent_context,
+        "is_current_subagent",
+        lambda: is_subagent,
+    )
     monkeypatch.setattr(
         agent_context,
         "get_current_root_session_id",
@@ -2731,6 +2737,50 @@ async def test_submit_to_agent_sends_ownership_and_parent(monkeypatch):
     assert payload["caller_session_id"] == "leaf-session"
     assert payload["caller_agent_id"] == "bot-a"
     assert payload["parent_task_id"] == "task-parent"
+
+
+async def test_foreground_subagent_submit_preserves_subagent_identity(
+    monkeypatch,
+):
+    """A foreground subagent's task must not be treated as user-initiated."""
+    _patch_caller(monkeypatch, is_subagent=True)
+    captured: dict = {}
+
+    def fake_submit(_base, payload, _agent, _timeout, task_timeout=None):
+        captured["payload"] = payload
+        return {"task_id": "task-child", "timeout": 3600}
+
+    monkeypatch.setattr(
+        agent_management,
+        "submit_agent_chat_task",
+        fake_submit,
+    )
+    monkeypatch.setattr(
+        agent_management,
+        "agent_exists",
+        lambda *_a, **_k: True,
+    )
+
+    await agent_management.submit_to_agent(to_agent="worker", text="go")
+
+    payload = captured["payload"]
+    assert "parent_task_id" not in payload
+    assert payload["request_context"]["_caller_is_subagent"] is True
+    assert "_spawn_subagent" not in payload["request_context"]
+
+
+async def test_build_agent_chat_request_does_not_mark_user_caller_subagent(
+    monkeypatch,
+):
+    _patch_caller(monkeypatch, is_subagent=False)
+
+    _, payload, _ = agent_management.build_agent_chat_request(
+        "worker",
+        "go",
+        from_agent="bot-a",
+    )
+
+    assert "_caller_is_subagent" not in payload["request_context"]
 
 
 async def test_spawn_subagent_background_sends_ownership(monkeypatch):
