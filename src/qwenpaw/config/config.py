@@ -38,6 +38,7 @@ from qwenpaw.exceptions import (
 
 from .history_path import normalize_history_db_filename
 from .timezone import detect_system_timezone
+from .channel_normalizers import NORMALIZER_MARKER, strip_trailing_slash
 from ..constant import (
     HEARTBEAT_DEFAULT_EVERY,
     HEARTBEAT_DEFAULT_TARGET,
@@ -399,6 +400,8 @@ class DiscordConfig(BaseChannelConfig):
 
 
 class DingTalkConfig(BaseChannelConfig):
+    model_config = ConfigDict(extra="allow")
+
     client_id: str = ""
     client_secret: str = ""
     message_type: str = "markdown"
@@ -426,13 +429,18 @@ class FeishuConfig(BaseChannelConfig):
     if False (default), each member gets an independent session.
     """
 
+    model_config = ConfigDict(extra="allow")
+
     app_id: str = ""
     app_secret: str = ""
     encrypt_key: str = ""
     verification_token: str = ""
     media_dir: Optional[str] = None
     # "feishu" / "lark", or a full http(s) base URL for custom gateways.
-    domain: str = "feishu"
+    domain: str = Field(
+        default="feishu",
+        json_schema_extra={"pattern": "^(feishu$|lark$|https?://)"},
+    )
 
     @field_validator("domain")
     @classmethod
@@ -445,6 +453,7 @@ class FeishuConfig(BaseChannelConfig):
 
     streaming_enabled: bool = False
     share_session_in_group: bool = False
+    ignore_mention_all: bool = False
     # Auto-collapse the reasoning panel once a stream finishes. The panel is
     # always collapsible by hand; this only controls the automatic collapse.
     auto_collapse_thinking: bool = False
@@ -454,6 +463,7 @@ class QQConfig(BaseChannelConfig):
     app_id: str = ""
     client_secret: str = ""
     markdown_enabled: bool = True
+    streaming_enabled: bool = False
     max_reconnect_attempts: int = 100
     ack_message: str = ""
 
@@ -544,12 +554,13 @@ class WecomConfig(BaseChannelConfig):
 class MatrixConfig(BaseChannelConfig):
     """Matrix channel configuration."""
 
-    homeserver: str = ""
-
-    @field_validator("homeserver")
-    @classmethod
-    def strip_trailing_slash(cls, v: str) -> str:
-        return v.rstrip("/")
+    homeserver: str = Field(
+        default="",
+        json_schema_extra={NORMALIZER_MARKER: "strip_trailing_slash"},
+    )
+    strip_trailing_slash = field_validator("homeserver", mode="after")(
+        strip_trailing_slash,
+    )
 
     user_id: str = ""
     access_token: str = ""
@@ -626,6 +637,7 @@ class XiaoYiConfig(BaseChannelConfig):
     # Custom WS gateway (empty = official endpoints); disables backup.
     ws_url: str = ""
     task_timeout_ms: int = 3600000  # 1 hour task timeout
+    streaming_enabled: bool = False
 
 
 class YuanbaoConfig(BaseChannelConfig):
@@ -649,7 +661,7 @@ class WeChatConfig(BaseChannelConfig):
 
     bot_token:              Bearer token obtained after QR code login.
     bot_token_file:         Path to persist/load the bot_token
-                            (default ~/.qwenpaw/wechat_bot_token).
+                            (default <workspace>/wechat/wechat_bot_token).
     base_url:               iLink API base URL (leave empty to use default).
     media_dir:              Local directory for downloaded media files.
     message_merge_enabled:  When True, merge multiple outgoing text messages
@@ -742,6 +754,8 @@ class ChannelConfig(BaseModel):
 class LastApiConfig(BaseModel):
     host: Optional[str] = None
     port: Optional[int] = None
+    # None denotes older records; an empty string is an observed root mount.
+    base_path: Optional[str] = None
 
 
 class ActiveHoursConfig(BaseModel):
@@ -1060,6 +1074,17 @@ class ReMeLightMemoryConfig(BaseModel):
         default_factory=RerankerConfig,
     )
 
+    memory_model: ModelSlotConfig | None = Field(
+        default=None,
+        description=(
+            "Optional model slot for memory-writing LLM jobs (auto-memory, "
+            "auto-dream, Daily Paper, Auto Fin). Accepts an object with "
+            "provider_id/model, or a bare model-name string that inherits "
+            "the main model's provider. Object form is canonical. When "
+            "unset, the agent's main model is used."
+        ),
+    )
+
     needs_reindex: bool = Field(
         default=False,
         description=(
@@ -1080,6 +1105,14 @@ class ReMeLightMemoryConfig(BaseModel):
         default=True,
         description="Whether to expose the memory_search tool to the agent",
     )
+
+    @field_validator("memory_model", mode="before")
+    @classmethod
+    def parse_memory_model_slot(cls, value: Any) -> Any:
+        """Accept object slots or bare model-name strings."""
+        if isinstance(value, str):
+            return ModelSlotConfig(model=value.strip())
+        return value
 
     @field_validator("dream_cron", "daily_paper_cron", "auto_fin_cron")
     @classmethod
@@ -1237,9 +1270,9 @@ class ScrollContextConfig(BaseModel):
     """Scroll (retrieval-driven) context manager configuration.
 
     Only consulted when ``LightContextConfig.strategy == "scroll"``. The
-    durable history uses ``db_filename`` (relative to the workspace unless
-    absolute). Evicted turns fold into an in-context eviction index,
-    recallable from the sandboxed ``recall_history_python`` REPL.
+    durable recall projection lives in each conversation database. Evicted
+    turns fold into an in-context eviction index, recallable from the
+    sandboxed ``recall_history_python`` REPL.
     """
 
     model_config = ConfigDict(extra="ignore")
@@ -1247,7 +1280,7 @@ class ScrollContextConfig(BaseModel):
     db_filename: str = Field(
         default="history.db",
         description=(
-            f"SQLite history path, absolute or relative to the workspace."
+            "Legacy history SQLite path used only as a migration source."
         ),
     )
 
@@ -1273,6 +1306,17 @@ class ScrollContextConfig(BaseModel):
         ge=1,
         description=(
             "Per-call timeout for the recall_history_python REPL tool."
+        ),
+    )
+
+    summary_timeout_seconds: float = Field(
+        default=300.0,
+        gt=0,
+        allow_inf_nan=False,
+        description=(
+            "Total continuation-summary timeout in seconds, including input "
+            "preparation, generation, validation and one quality retry. "
+            "Increase for slow reasoning models or long conversations."
         ),
     )
 
@@ -1303,11 +1347,11 @@ class ScrollContextConfig(BaseModel):
         default=False,
         description=(
             "Also archive evicted turns to legacy ``dialog/{date}.jsonl`` "
-            "files. Off by default: under scroll the durable ``history.db`` "
-            "is already the full record, so dialog files are a redundant "
-            "opt-in for external consumers (analytics, backup). When on, "
-            "dialog is written on every eviction AND on /clear, /new, "
-            "/compact; when off, scroll never writes dialog anywhere."
+            "files. Off by default: the conversation database is already "
+            "the full record, so dialog files are a redundant opt-in for "
+            "external consumers. When on, dialog is written on every "
+            "eviction AND on /clear, /new, /compact; when off, scroll never "
+            "writes dialog anywhere."
         ),
     )
 
@@ -1355,8 +1399,8 @@ class LightContextConfig(BaseModel):
         default="scroll",
         description=(
             "Context management strategy. 'native' = AgentScope compression; "
-            "'scroll' = retrieval-driven history.db + eviction index with a "
-            "sandboxed recall_history_python recall REPL (the default)."
+            "'scroll' = retrieval-driven per-conversation recall projection "
+            "plus an eviction index and sandboxed recall REPL (the default)."
         ),
     )
 
@@ -1541,6 +1585,7 @@ class RubricGateConfig(BaseModel):
             "early stop on text-only responses"
         ),
     )
+    use_decision_model: bool = False
     prompt: str = Field(
         default=(
             "You did not call any tool in the "
@@ -2457,6 +2502,7 @@ class AgentProfileConfig(BaseModel):
     """
 
     _source_digest: bytes | None = PrivateAttr(default=None)
+    _active_model_source: str | None = PrivateAttr(default=None)
 
     def source_digest(self) -> bytes | None:
         """Return the content version captured when this model was loaded."""
@@ -2465,6 +2511,22 @@ class AgentProfileConfig(BaseModel):
     def record_source_digest(self, digest: bytes) -> None:
         """Record the content version represented by this model."""
         self._source_digest = digest
+
+    def active_model_source(self) -> str | None:
+        """Return the runtime selection source for ``active_model``."""
+        return self._active_model_source
+
+    def record_active_model_source(self, source: str | None) -> None:
+        """Record whether ``active_model`` came from session/request scope."""
+        self._active_model_source = source
+
+    @property
+    def uses_scroll_history(self) -> bool:
+        """Whether this runtime writes through to durable Scroll history."""
+        return (
+            self.backend == "qwenpaw"
+            and self.running.light_context_config.strategy == "scroll"
+        )
 
     id: str = Field(..., description="Unique agent ID")
     name: str = Field(..., description="Human-readable agent name")
@@ -2660,11 +2722,7 @@ class AgentsConfig(BaseModel):
         ),
     )
 
-    transcription_provider_type: Literal[
-        "disabled",
-        "whisper_api",
-        "local_whisper",
-    ] = Field(
+    transcription_provider_type: str = Field(
         default="disabled",
         description=(
             "Transcription backend. "
@@ -3419,10 +3477,25 @@ class ThemeConfig(BaseModel):
         return value
 
 
+class ChannelPluginState(BaseModel):
+    """Host distribution intent, never runtime ownership or credentials."""
+
+    version: int = 0
+    preset: Literal["light", "channels-full"] = "light"
+    legacy_pending: list[str] = Field(default_factory=list)
+    legacy_captured: list[str] = Field(default_factory=list)
+    uninstalled: list[str] = Field(default_factory=list)
+
+
 class Config(BaseModel):
     """Root config (config.json)."""
 
     channels: ChannelConfig = ChannelConfig()
+    channel_plugin_state: ChannelPluginState = Field(
+        default_factory=ChannelPluginState,
+    )
+    channel_send_timeouts: Dict[str, float] = Field(default_factory=dict)
+
     mcp: MCPConfig = MCPConfig()
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
     last_api: LastApiConfig = LastApiConfig()
@@ -3443,6 +3516,7 @@ class Config(BaseModel):
         description="Plugin configurations. Key is plugin_id, "
         "value is plugin-specific config dict.",
     )
+    local_model_plugin_migrated: bool = False
     skill_paths: List[str] = Field(
         default_factory=list,
         description="Additional read-only skill pool roots, scanned after "
@@ -3450,6 +3524,13 @@ class Config(BaseModel):
         "Skills found here are read-only (no edit/create); they can be "
         "listed, downloaded to a workspace, and deleted.",
     )
+
+    @field_validator("channel_send_timeouts", mode="before")
+    @classmethod
+    def _validate_channel_send_timeouts(cls, value):
+        from ..channel_protocol.outbound_budget import validate_send_timeouts
+
+        return validate_send_timeouts(value)
 
 
 ChannelConfigUnion = Union[
@@ -3743,15 +3824,14 @@ def load_agent_config(  # pylint: disable=too-many-branches,too-many-statements
         save_agent_config(agent_id, fallback_config)
         return fallback_config
 
-    try:
-        current_fingerprint = _agent_config_fingerprint(agent_config_path)
-    except OSError as exc:
-        raise ConfigurationException(
-            config_key="agent",
-            message=f"Agent '{agent_id}' config is temporarily unavailable",
-        ) from exc
-
     with _agent_config_lock:
+        try:
+            current_fingerprint = _agent_config_fingerprint(agent_config_path)
+        except OSError as exc:
+            raise ConfigurationException(
+                config_key="agent",
+                message=f"Agent '{agent_id}' config is temporarily unavailable",
+            ) from exc
         cached_entry = _agent_config_cache.get(agent_id)
         if (
             isinstance(cached_entry, _AgentConfigCacheEntry)
@@ -3999,7 +4079,17 @@ def save_agent_config(  # pylint: disable=too-many-branches,too-many-statements
 
             payload = candidate.model_dump(exclude_none=True)
             saved_digest = _json_payload_digest(payload)
-            write_json_atomic(agent_config_path, payload)
+            if not candidate.uses_scroll_history:
+                from ..agents.context.scroll.sync import (
+                    invalidate_agent_migration,
+                )
+
+                invalidate_agent_migration(workspace_dir)
+            write_json_atomic(
+                agent_config_path,
+                payload,
+                retry_windows_replace=True,
+            )
             candidate.record_source_digest(saved_digest)
             agent_config.record_source_digest(saved_digest)
             try:

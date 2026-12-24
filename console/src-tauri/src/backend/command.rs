@@ -10,7 +10,7 @@ use tauri::Manager;
 
 /// Builds the command used to start the Python backend sidecar.
 #[cfg(debug_assertions)]
-pub(super) fn create(_app: &tauri::AppHandle) -> Result<Command, String> {
+pub(super) fn create(app: &tauri::AppHandle) -> Result<Command, String> {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let source_path = repo_root.join("src");
     let mut command = if command_exists("uv") {
@@ -46,6 +46,7 @@ pub(super) fn create(_app: &tauri::AppHandle) -> Result<Command, String> {
         "QWENPAW_CORS_ORIGINS",
         format!("{origins},http://localhost:5173,http://127.0.0.1:5173"),
     );
+    command.envs(crate::runtime_env::collect(app));
     Ok(command)
 }
 
@@ -103,6 +104,7 @@ pub(super) fn create(app: &tauri::AppHandle) -> Result<Command, String> {
     } else {
         log::warn!("[backend] bundled node runtime not found");
     }
+    command.envs(crate::runtime_env::collect(app));
     Ok(command)
 }
 
@@ -172,6 +174,32 @@ fn path_with_backend_dir(backend_dir: &Path) -> Result<String, String> {
     let mut paths = vec![backend_dir.to_path_buf()];
     if let Some(existing) = std::env::var_os(path_env_key()) {
         paths.extend(std::env::split_paths(&existing));
+    }
+
+    // Desktop launchers can omit package manager directories. Inherited tools take priority.
+    let fallbacks = [
+        #[cfg(target_os = "macos")]
+        Some(PathBuf::from("/opt/homebrew/bin")),
+        #[cfg(unix)]
+        Some(PathBuf::from("/usr/local/bin")),
+        #[cfg(windows)]
+        std::env::var_os("ProgramFiles").map(|root| PathBuf::from(root).join(r"WinGet\Links")),
+        #[cfg(windows)]
+        dirs::data_local_dir().map(|root| root.join(r"Microsoft\WinGet\Links")),
+    ];
+    for dir in fallbacks.into_iter().flatten() {
+        // An optional directory must be representable as one absolute PATH entry.
+        let Some(value) = dir.to_str() else { continue };
+        if !dir.is_absolute() || value.contains(if cfg!(windows) { ';' } else { ':' }) {
+            continue;
+        }
+        let present = paths.iter().any(|path| {
+            path == &dir
+                || (cfg!(windows) && path.as_os_str().eq_ignore_ascii_case(dir.as_os_str()))
+        });
+        if !present && dir.is_dir() {
+            paths.push(dir);
+        }
     }
 
     std::env::join_paths(paths)

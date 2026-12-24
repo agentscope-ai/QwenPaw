@@ -115,14 +115,14 @@ def _base_config() -> dict[str, Any]:
             "reindex": {
                 "backend": "base",
                 "description": (
-                    "rebuild all, BM25, or embedding search indexes"
+                    "rebuild all, BM25, embedding, or tag search indexes"
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "scope": {
                             "type": "string",
-                            "enum": ["all", "bm25", "embedding"],
+                            "enum": ["all", "bm25", "embedding", "tag"],
                             "default": "all",
                         },
                     },
@@ -509,6 +509,14 @@ def _base_config() -> dict[str, Any]:
                 "parameters": {
                     "type": "object",
                     "properties": {
+                        "order_by": {
+                            "type": "string",
+                            "enum": ["tag", "file_count"],
+                        },
+                        "order": {
+                            "type": "string",
+                            "enum": ["asc", "desc"],
+                        },
                         "page": {"type": "integer", "minimum": 1},
                         "page_size": {
                             "type": "integer",

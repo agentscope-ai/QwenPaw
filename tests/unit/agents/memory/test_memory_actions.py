@@ -3,6 +3,7 @@
 """Tests for optional memory actions exposed by ReMe."""
 
 from contextlib import asynccontextmanager
+import asyncio
 import shlex
 from types import MethodType, SimpleNamespace
 from unittest.mock import AsyncMock
@@ -11,9 +12,11 @@ import pytest
 from reme.config import parse_kwargs
 
 from qwenpaw.agents.memory.reme_light_memory_manager import (
+    MemoryReindexConflictError,
     ReMeLightMemoryManager,
     _validate_reme_action_kwargs,
 )
+from qwenpaw.agents.memory.reme_tags import TagIndexUnavailableError
 
 
 def _job(*, parameters=None, enable_serve=True):
@@ -50,8 +53,114 @@ async def test_list_actions_only_exposes_servable_jobs() -> None:
 
     actions = await manager.list_actions()
 
-    assert set(actions) == {"status", "undo_reindex"}
+    assert set(actions) == {"status", "undo_reindex", "list_tag_files"}
     assert actions["status"]["description"] == "test action"
+
+
+@pytest.fixture
+def list_tags_manager():
+    manager = _manager_with_jobs(
+        {
+            "list_tags": _job(
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "page": {"type": "integer"},
+                        "page_size": {"type": "integer"},
+                    },
+                },
+            ),
+        },
+    )
+    index = SimpleNamespace(is_healthy=True)
+    manager._reme.context.components = {
+        "file_store": {
+            "default": SimpleNamespace(require_tag_index=lambda: index),
+        },
+    }
+    return manager, index
+
+
+@pytest.mark.asyncio
+async def test_list_tags_raises_the_tag_index_error_before_the_job(
+    list_tags_manager,
+):
+    """The list entry point must fail like the file entry point.
+
+    ReMe 0.4.2.0 raises a plain RuntimeError from its tag index, so mocking
+    TagIndexUnavailableError at the route hid the fact that /memory/tags never
+    produced it.  Check the real manager path.
+    """
+    manager, index = list_tags_manager
+    index.is_healthy = False
+
+    with pytest.raises(TagIndexUnavailableError):
+        await manager.run_action("list_tags", page=1, page_size=50)
+    manager._run_reme_job.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_list_tags_maps_a_late_unhealthy_index_to_the_tag_error(
+    list_tags_manager,
+):
+    manager, index = list_tags_manager
+
+    async def fail_job(*args, **kwargs):
+        del args, kwargs
+        index.is_healthy = False
+        raise RuntimeError("tag index is unavailable")
+
+    manager._run_reme_job = AsyncMock(side_effect=fail_job)
+
+    with pytest.raises(TagIndexUnavailableError):
+        await manager.run_action("list_tags", page=1, page_size=50)
+
+
+@pytest.mark.asyncio
+async def test_list_tags_maps_a_failed_job_response_when_index_is_unhealthy(
+    list_tags_manager,
+):
+    manager, index = list_tags_manager
+
+    async def fail_job(*args, **kwargs):
+        del args, kwargs
+        index.is_healthy = False
+        return SimpleNamespace(
+            success=False,
+            answer="RuntimeError: tag index is unavailable",
+            metadata={},
+        )
+
+    manager._run_reme_job = AsyncMock(side_effect=fail_job)
+
+    with pytest.raises(TagIndexUnavailableError):
+        await manager.run_action("list_tags", page=1, page_size=50)
+
+
+@pytest.mark.asyncio
+async def test_list_tags_keeps_an_unrelated_failed_job_response(
+    list_tags_manager,
+):
+    manager, _ = list_tags_manager
+    failed = SimpleNamespace(success=False, answer="disk full", metadata={})
+    manager._run_reme_job = AsyncMock(return_value=failed)
+
+    result = await manager.run_action("list_tags", page=1, page_size=50)
+
+    assert result is failed
+
+
+@pytest.mark.asyncio
+async def test_tag_file_action_validates_pagination_before_reading_index():
+    manager = _manager_with_jobs({})
+    for kwargs in [
+        {"tag": "赵六", "page": 0},
+        {"tag": "赵六", "page_size": 101},
+        {"tag": ""},
+    ]:
+        with pytest.raises(ValueError):
+            await manager.run_action("list_tag_files", **kwargs)
+    manager._run_reme_job.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -252,3 +361,185 @@ async def test_run_action_routes_host_managed_embedding_actions() -> None:
     assert restored.answer == {"model_name": "indexed"}
     embedding.rebuild_index.assert_awaited_once_with("embedding")
     embedding.undo_reindex.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_host_maintenance_conflict_does_not_wait_for_lease() -> None:
+    manager = _manager_with_jobs(
+        {
+            "reindex": _job(
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "scope": {
+                            "type": "string",
+                            "enum": ["all", "bm25", "embedding", "tag"],
+                        },
+                    },
+                },
+            ),
+        },
+    )
+    lease_entered = asyncio.Event()
+    release_lease = asyncio.Event()
+    lease_calls = 0
+
+    @asynccontextmanager
+    async def lease():
+        nonlocal lease_calls
+        lease_calls += 1
+        if lease_calls == 1:
+            lease_entered.set()
+            await release_lease.wait()
+        yield
+
+    manager._reme_job_lease = lease
+    embedding = SimpleNamespace(
+        rebuild_index=AsyncMock(
+            return_value=SimpleNamespace(success=True, answer="rebuilt"),
+        ),
+        undo_reindex=AsyncMock(return_value={"model_name": "indexed"}),
+    )
+    manager._embedding_service = lambda: embedding
+
+    first = asyncio.create_task(manager.run_action("reindex", scope="all"))
+    await lease_entered.wait()
+    with pytest.raises(MemoryReindexConflictError):
+        await asyncio.wait_for(
+            manager.run_action("reindex", scope="tag"),
+            timeout=0.05,
+        )
+
+    release_lease.set()
+    completed = await first
+    assert completed.answer == "rebuilt"
+    embedding.rebuild_index.assert_awaited_once_with("all")
+
+
+@pytest.mark.asyncio
+async def test_host_maintenance_rejects_concurrent_reindex_and_undo() -> None:
+    manager = _manager_with_jobs(
+        {
+            "reindex": _job(
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "scope": {
+                            "type": "string",
+                            "enum": ["all", "bm25", "embedding", "tag"],
+                        },
+                    },
+                },
+            ),
+        },
+    )
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def rebuild(scope):
+        started.set()
+        await release.wait()
+        return SimpleNamespace(success=True, answer=scope)
+
+    embedding = SimpleNamespace(
+        rebuild_index=AsyncMock(side_effect=rebuild),
+        undo_reindex=AsyncMock(return_value={"model_name": "indexed"}),
+    )
+    manager._embedding_service = lambda: embedding
+
+    first = asyncio.create_task(manager.run_action("reindex", scope="tag"))
+    await started.wait()
+
+    with pytest.raises(MemoryReindexConflictError):
+        await asyncio.wait_for(
+            manager.run_action("reindex", scope="embedding"),
+            timeout=0.05,
+        )
+    with pytest.raises(MemoryReindexConflictError):
+        await asyncio.wait_for(
+            manager.run_action("undo_reindex"),
+            timeout=0.05,
+        )
+    assert manager.is_reindexing is True
+    embedding.rebuild_index.assert_awaited_once_with("tag")
+    embedding.undo_reindex.assert_not_awaited()
+
+    release.set()
+    completed = await first
+    assert completed.answer == "tag"
+    assert manager.is_reindexing is False
+
+    restored = await manager.run_action("undo_reindex")
+    assert restored.success is True
+    embedding.undo_reindex.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_reindex_guard_rejects_active_state() -> None:
+    manager = _manager_with_jobs({})
+    manager._reindex_active = True
+
+    with pytest.raises(MemoryReindexConflictError) as exc_info:
+        async with manager._reindex_maintenance_guard():
+            pass
+
+    assert str(exc_info.value) == (
+        "Memory index maintenance is already running"
+    )
+    assert manager._reindex_active is True
+
+
+@pytest.mark.asyncio
+async def test_reindex_guard_releases_active_on_exit() -> None:
+    manager = _manager_with_jobs({})
+    manager._reindex_active = False
+
+    async with manager._reindex_maintenance_guard():
+        assert manager._reindex_active is True
+
+    assert manager._reindex_active is False
+
+
+@pytest.mark.asyncio
+async def test_host_maintenance_releases_guard_after_cancellation() -> None:
+    manager = _manager_with_jobs(
+        {
+            "reindex": _job(
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "scope": {
+                            "type": "string",
+                            "enum": ["all", "bm25", "embedding", "tag"],
+                        },
+                    },
+                },
+            ),
+        },
+    )
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def rebuild(scope):
+        started.set()
+        await release.wait()
+        return SimpleNamespace(success=True, answer=scope)
+
+    embedding = SimpleNamespace(
+        rebuild_index=AsyncMock(side_effect=rebuild),
+        undo_reindex=AsyncMock(return_value={"model_name": "indexed"}),
+    )
+    manager._embedding_service = lambda: embedding
+
+    first = asyncio.create_task(manager.run_action("reindex", scope="tag"))
+    await started.wait()
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert manager.is_reindexing is False
+
+    embedding.rebuild_index = AsyncMock(
+        return_value=SimpleNamespace(success=True, answer="retried"),
+    )
+    retried = await manager.run_action("reindex", scope="tag")
+    assert retried.answer == "retried"

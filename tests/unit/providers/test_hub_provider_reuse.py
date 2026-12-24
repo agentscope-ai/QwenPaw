@@ -8,6 +8,7 @@ import pytest
 from qwenpaw.hub.model_service.api_models import ConnectionBody
 from qwenpaw.hub.model_service.provider_setup import (
     connection_provider,
+    provider_headers,
     provider_presets,
     supported_presets,
 )
@@ -73,6 +74,13 @@ def test_presets_publish_their_implementation_protocol():
     assert presets[f"deepseek"][f"protocol"] == f"chat"
 
 
+@pytest.mark.parametrize(f"provider_id", list(supported_presets()))
+def test_every_builtin_preset_provides_transport_headers(provider_id):
+    """The gateway merges these headers for every presets-based connection."""
+    headers = provider_headers({f"provider_id": provider_id})
+    assert isinstance(headers, dict)
+
+
 def test_unknown_builtin_does_not_fall_back_to_custom_provider():
     with pytest.raises(KeyError):
         connection_provider(
@@ -120,7 +128,11 @@ def test_hub_publishes_only_modalities_supported_by_its_wire_bridge():
             f"MiniMax-M2.7",
             f"https://api.minimax.io/anthropic/v1/messages",
         ),
-        (f"opencode", f"union-alpha", f"https://opencode.ai/zen/v1/messages"),
+        (
+            f"opencode",
+            f"claude-fable-5-2",
+            f"https://opencode.ai/zen/v1/messages",
+        ),
         (f"opencode", f"gpt-5.6-sol", f"https://opencode.ai/zen/v1/responses"),
     ],
 )

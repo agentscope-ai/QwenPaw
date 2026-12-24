@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 # flake8: noqa: E501
 # pylint: disable=line-too-long
-import os
 from codecs import BOM_UTF8
 from io import FileIO
 from pathlib import Path
@@ -12,8 +11,10 @@ from agentscope.tool import ToolChunk
 
 from .utils import (
     build_truncation_metadata,
-    truncate_text_output,
+    read_file_native_with_encoding,
     read_file_safe,
+    replace_text_preserving_newlines,
+    truncate_text_output,
     DEFAULT_MAX_BYTES,
     TRUNCATION_METADATA_KEY,
 )
@@ -28,27 +29,9 @@ from ...utils.io_utils import (
     run_sync_io,
     write_text_atomic_async,
 )
+from ...utils.media_paths import path_to_file_url as _path_to_file_url
 
 _USER_FILE_MODE = 0o644
-
-
-def _path_to_file_url(path: str) -> str:
-    """Convert a local file path to a ``file://`` URL.
-
-    Does NOT percent-encode non-ASCII characters because agentscope's
-    DashScope formatter extracts the local path from the URL without
-    ``unquote()``, causing ``FileNotFoundError`` for files with
-    non-ASCII names (e.g. Chinese characters).
-    """
-    abs_path = os.path.abspath(path)
-    if os.name == "nt":
-        abs_path = abs_path.replace("\\", "/")
-
-    if os.name == "nt":
-        if abs_path.startswith("//"):
-            return f"file:{abs_path}"
-        return f"file:///{abs_path}"
-    return f"file://{abs_path}"
 
 
 def _effective_project_roots() -> list[Path]:
@@ -398,11 +381,25 @@ async def edit_file(
 
     async with get_path_lock(resolved_path):
         try:
-            encoding = await run_sync_io(
-                _get_encoding_for_file,
+            original, encoding, lossy = await read_file_native_with_encoding(
                 resolved_path,
             )
-            content = await read_file_safe(resolved_path)
+            if lossy:
+                return ToolChunk(
+                    is_last=True,
+                    state=ToolResultState.ERROR,
+                    content=[
+                        TextBlock(
+                            type="text",
+                            text=(
+                                "Error: Refusing to edit "
+                                f"{resolved_path} because it could not "
+                                "be decoded strictly. Writing the file "
+                                "back would replace unread bytes."
+                            ),
+                        ),
+                    ],
+                )
         except FileNotFoundError:
             return ToolChunk(
                 is_last=True,
@@ -443,20 +440,29 @@ async def edit_file(
                 ],
             )
 
-        if old_text not in content:
-            return ToolChunk(
-                is_last=True,
-                state=ToolResultState.ERROR,
-                content=[
-                    TextBlock(
-                        type="text",
-                        text=f"Error: The text to replace was not found in {file_path}.",
-                    ),
-                ],
-            )
-
         try:
-            new_content = content.replace(old_text, new_text)
+            # Match and per-line newline preservation are CPU-heavy.
+            # write_text_atomic_async already runs through run_sync_io.
+            new_content = await run_sync_io(
+                replace_text_preserving_newlines,
+                original,
+                old_text,
+                new_text,
+            )
+            if new_content is None:
+                return ToolChunk(
+                    is_last=True,
+                    state=ToolResultState.ERROR,
+                    content=[
+                        TextBlock(
+                            type="text",
+                            text=(
+                                "Error: The text to replace was "
+                                f"not found in {file_path}."
+                            ),
+                        ),
+                    ],
+                )
             await write_text_atomic_async(
                 resolved_path,
                 new_content,

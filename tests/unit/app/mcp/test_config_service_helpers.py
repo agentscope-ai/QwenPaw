@@ -15,7 +15,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 from qwenpaw.app.mcp import config_service as cs
-from qwenpaw.app.mcp.schemas import MCPAccessPolicy, MCPClientInfo
+from qwenpaw.app.mcp.schemas import (
+    MCPAccessPolicy,
+    MCPClientCreateRequest,
+    MCPClientInfo,
+    MCPClientUpdateRequest,
+)
+from pydantic import ValidationError
+from fastapi import HTTPException
 from qwenpaw.drivers.constants import (
     CAPABILITY_KIND_TOOL,
     POLICY_EFFECT_ALLOW,
@@ -285,3 +292,73 @@ class TestMcpAccessPolicyFromCard:
         result = cs.mcp_access_policy_from_card(card)
         assert len(result.tool_overrides) == 1
         assert result.tool_overrides[0].tool_name == "search"
+
+
+@pytest.mark.parametrize(
+    ("update", "expected"),
+    [
+        ({"name": "Renamed"}, "legacy"),
+        ({"url": "https://old.example:443/another"}, "legacy"),
+        ({"url": "http://old.example/mcp"}, "auto"),
+        ({"url": "https://old.example:444/mcp"}, "auto"),
+        ({"url": "https://new-user@old.example/mcp"}, "auto"),
+        ({"url": "https://old.example:99999/mcp"}, "auto"),
+        ({"url": "https://old.example:bad/mcp"}, "auto"),
+        ({"url": "https://new.example/mcp"}, "auto"),
+        (
+            {"url": "https://new.example/mcp", "protocol_mode": "legacy"},
+            "legacy",
+        ),
+        ({"transport": "sse"}, "auto"),
+        ({"transport": "stdio", "command": "python"}, "auto"),
+        ({"protocol_mode": "auto"}, "auto"),
+    ],
+)
+def test_merge_mcp_protocol_mode(update, expected):
+    source = MCPClientInfo(
+        key="known",
+        name="Known legacy",
+        enabled=False,
+        transport="streamable_http",
+        url="https://OLD.example/mcp",
+        protocol_mode="legacy",
+    )
+    merged = cs.merge_update_with_existing(
+        source,
+        MCPClientUpdateRequest(**update),
+    )
+    assert merged.protocol_mode == expected
+
+
+@pytest.mark.parametrize("mode", [True, False, 1, "invalid", "Legacy"])
+def test_mcp_rejects_invalid_protocol_mode(mode):
+    with pytest.raises(ValidationError):
+        MCPClientCreateRequest(
+            name="Bad",
+            transport="streamable_http",
+            protocol_mode=mode,
+        )
+    with pytest.raises(ValidationError):
+        MCPClientUpdateRequest(protocol_mode=mode)
+
+
+@pytest.mark.parametrize("transport", ["sse", "stdio"])
+def test_mcp_rejects_legacy_on_incompatible_transport(transport):
+    with pytest.raises(ValidationError, match="streamable_http"):
+        MCPClientCreateRequest(
+            name="Bad",
+            transport=transport,
+            protocol_mode="legacy",
+        )
+    source = MCPClientInfo(
+        key="known",
+        name="Known",
+        enabled=False,
+        transport=transport,
+    )
+    with pytest.raises(HTTPException, match="streamable_http") as exc:
+        cs.merge_update_with_existing(
+            source,
+            MCPClientUpdateRequest(protocol_mode="legacy"),
+        )
+    assert exc.value.status_code == 422

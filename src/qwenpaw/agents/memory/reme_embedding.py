@@ -31,6 +31,10 @@ class EmbeddingReindexUnavailableError(ValueError):
     """An embedding rebuild was requested without an enabled provider."""
 
 
+class MemoryReindexConflictError(RuntimeError):
+    """Another memory index rebuild or rollback is already in progress."""
+
+
 class ReMeEmbedding:
     """Coordinate embedding state against a manager-owned ReMe runtime."""
 
@@ -109,15 +113,10 @@ class ReMeEmbedding:
 
     async def rebuild_index(self, scope: str = "all") -> Any:
         """Rebuild selected indexes while preserving host/runtime gates."""
-        if scope not in {"all", "bm25", "embedding"}:
+        if scope not in {"all", "bm25", "embedding", "tag"}:
             raise ValueError("Unsupported reindex scope")
-        if self.runtime.is_reindexing:
-            raise RuntimeError("Memory index rebuild is already running")
         rebuilds_embedding = scope in {"all", "embedding"}
-        async with (
-            self.runtime._reindex_lock,
-            self.runtime._exclusive_reme_lifecycle("reindex"),
-        ):
+        async with self.runtime._exclusive_reme_lifecycle("reindex"):
             reme = self.runtime._reme
             if reme is None or not getattr(reme, "is_started", False):
                 return None
@@ -237,13 +236,8 @@ class ReMeEmbedding:
 
     async def undo_reindex(self) -> EmbeddingModelConfig:
         """Restore indexed config, rolling runtime back if loading fails."""
-        if self.runtime.is_reindexing:
-            raise RuntimeError("Memory index rebuild is already running")
-        async with (
-            self.runtime._reindex_lock,
-            self.runtime._exclusive_reme_lifecycle(
-                "embedding-undo",
-            ),
+        async with self.runtime._exclusive_reme_lifecycle(
+            "embedding-undo",
         ):
             return await run_async_to_completion(self._undo_reindex_unlocked())
 

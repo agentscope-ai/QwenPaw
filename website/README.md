@@ -1,6 +1,8 @@
 # QwenPaw Website
 
-Static site (Vite + React) for the QwenPaw product. Built output is served with a minimal Node server that supports SPA fallback (e.g. direct access to `/docs/channels`).
+Static marketing/docs site for QwenPaw, built with **Next.js (App Router) + static export** and styled with **Tailwind CSS v4**. The production build emits a fully prerendered `out/` directory that is deployed to **GitHub Pages** (custom domain `qwenpaw.agentscope.io`).
+
+Every route is prerendered to real HTML at build time (docs/blog markdown is read from disk), so search engines can crawl the content directly. English is the prerendered/canonical locale; 中文 is switched client-side at runtime.
 
 ## Prerequisites
 
@@ -23,7 +25,7 @@ pnpm run dev
 npm run dev
 ```
 
-Dev server runs at `http://localhost:5173` (or the next free port).
+The `predev` hook first regenerates `public/evaluation/data/index.json` and `public/search-index.json`, then `next dev` starts at `http://localhost:3000`.
 
 ## Build
 
@@ -33,78 +35,38 @@ pnpm run build
 npm run build
 ```
 
-Output is in `dist/`.
+`prebuild` regenerates the evaluation + search indexes, then `next build` statically exports the site. **Output is in `out/`.**
 
-## Preview (local only)
+## Preview the export locally
 
-- **Vite preview** (quick local check):
-  `pnpm run preview`
-
-- **Production-style server** (same as prod, no PM2):
-  `pnpm run preview:prod`
-  Serves `dist/` at `http://localhost:8088` with SPA fallback.
-
-## Production with PM2
-
-Use PM2 to run the preview server in production: auto-restart on crash, logs, and easy start/stop.
-
-### 1. Install PM2 globally (one-time)
+`out/` is plain static files — serve it with any static file server, e.g.:
 
 ```bash
-npm install -g pm2
+npx serve out
 ```
 
-If the script runs without global PM2, it will try to install it automatically.
+## Deployment
 
-### 2. Build and start
+Deployment to GitHub Pages is automated by `.github/workflows/deploy-website.yml`, which builds the site and publishes `website/out/` (CNAME `qwenpaw.agentscope.io`). Next.js also emits `out/404.html` (from `src/app/not-found.tsx`), which GitHub Pages serves for unknown paths.
 
-```bash
-cd website
-pnpm run build
-pm2 start ecosystem.config.cjs
-```
+## Environment variables
 
-Or from repo root (install + build + PM2 start/reload):
+Supabase-backed blog engagement reads build-time public env vars (see `.env`):
 
-```bash
-bash scripts/website_build.sh
-```
+- `NEXT_PUBLIC_SUPABASE_URL`
+- `NEXT_PUBLIC_SUPABASE_ANON_KEY`
 
-Or use the helper script (installs PM2 if missing, then starts):
+These are optional; blog view/like counts are simply disabled when unset.
 
-```bash
-bash scripts/start.sh
-```
+`NEXT_PUBLIC_BASE_PATH` (legacy name `VITE_BASE_PATH`) is optional too: set it to
+serve the export from a subdirectory such as `/preview/`. It feeds both Next's
+`basePath` and the runtime asset prefix in `src/lib/base-path.ts`.
 
-Default port: **8088**. Override with `PORT=3000 pm2 start ecosystem.config.cjs` or by editing `ecosystem.config.cjs`.
+## Project layout
 
-### 3. PM2 commands
-
-| Command                                        | Description                               |
-| ---------------------------------------------- | ----------------------------------------- |
-| `pm2 status`                                   | List apps and status                      |
-| `pm2 logs qwenpaw-website`                     | Stream stdout/stderr logs                 |
-| `pm2 restart qwenpaw-website`                  | Restart the app                           |
-| `pm2 reload ecosystem.config.cjs --update-env` | Reload with latest config (zero-downtime) |
-| `pm2 stop qwenpaw-website`                     | Stop the app                              |
-| `pm2 delete qwenpaw-website`                   | Remove from PM2 (stop + delete)           |
-
-### 4. After code/build changes
-
-Rebuild then reload so PM2 serves the new `dist/`:
-
-```bash
-pnpm run build
-pm2 reload ecosystem.config.cjs --update-env
-```
-
-Or from repo root:
-
-```bash
-bash scripts/website_build.sh
-```
-
-## Config
-
-- **Port**: Set in `ecosystem.config.cjs` (`env.PORT` / `args`) or env `PORT`. Default `8088`.
-- **App name**: `qwenpaw-website` in `ecosystem.config.cjs` (used in `pm2 logs/restart`).
+- `src/app/` — App Router routes (`blog/`, `docs/`, `downloads/`, `evaluation/`, `release-notes/`, `usage-policy/`), root `layout.tsx`, `not-found.tsx`, `sitemap.ts`, `robots.ts`. There are no route groups: whether a route shows the site footer is decided by `src/components/SiteFooter.tsx`.
+- `src/views/` — page bodies (Home, Docs, Blog, Evaluation, Downloads, ReleaseNotes, UsagePolicy) rendered by the app routes.
+- `src/components/` — shared UI components.
+- `src/lib/content.ts` — server-only build-time content readers (markdown/JSON from disk).
+- `src/i18n/` — i18next resources + client-side language switching.
+- `public/` — static assets, `docs/` and `blog/` markdown, evaluation data, fonts.

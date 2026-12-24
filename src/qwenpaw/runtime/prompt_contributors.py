@@ -265,7 +265,11 @@ class MultimodalHintContributor(SyncPromptContributor):
     def contribute_sync(self, ctx: "HookContext") -> str | None:
         from ..agents.prompt import build_multimodal_hint
 
-        hint = build_multimodal_hint()
+        extras = getattr(ctx, "extras", None) or {}
+        hint = build_multimodal_hint(
+            extras.get("agent_config"),
+            model_info=extras.get(f"active_model_info"),
+        )
         return hint or None
 
 

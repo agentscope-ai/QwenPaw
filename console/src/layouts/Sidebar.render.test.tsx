@@ -17,7 +17,11 @@ import {
 import { act, screen, fireEvent, waitFor } from "@testing-library/react";
 import React from "react";
 import { renderWithProviders } from "@/test/common_setup";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
+import {
+  sessionSwitch,
+  useSessionSwitchStore,
+} from "../stores/sessionSwitchStore";
 
 // ---- Hoisted mocks ---------------------------------------------------------
 
@@ -37,6 +41,14 @@ const mocks = vi.hoisted(() => ({
   getInboxEvents: vi.fn(),
   getPushMessages: vi.fn(),
   sessionList: [] as unknown[],
+  isSessionSwitching: false,
+  getEffectiveSessionId: vi.fn(
+    (id: string, realId?: string | null) =>
+      realId ?? (id.startsWith("real-") ? id : `real-${id}`),
+  ),
+  startNewSwitch: vi.fn(() => new AbortController()),
+  preloadSession: vi.fn().mockResolvedValue({ realId: "real-s-1" }),
+  finishSessionSwitch: vi.fn(),
   updateProfile: vi.fn().mockResolvedValue({}),
   changePassword: vi.fn().mockResolvedValue({}),
   restartRuntime: vi.fn().mockResolvedValue({}),
@@ -136,7 +148,8 @@ vi.mock("../api", () => ({
   },
 }));
 
-vi.mock("../api/config", () => ({
+vi.mock("../api/config", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/config")>()),
   clearAuthToken: vi.fn(),
 }));
 
@@ -159,11 +172,22 @@ vi.mock("../api/modules/hub", () => ({
 vi.mock("../pages/Chat/sessionApi", () => ({
   default: {
     getSessionList: () => Promise.resolve(mocks.sessionList),
-    getEffectiveSessionId: (id: string) => `real-${id}`,
+    getActiveOwner: () => ({ agentId: "agent-1", generation: 1 }),
+    isActiveOwner: () => true,
+    get isSessionSwitching() {
+      return mocks.isSessionSwitching;
+    },
+    getEffectiveSessionId: (...args: [string, string?]) =>
+      mocks.getEffectiveSessionId(...args),
+    startNewSwitch: () => mocks.startNewSwitch(),
+    preloadSession: (...args: unknown[]) => mocks.preloadSession(...args),
+    finishSessionSwitch: (...args: unknown[]) =>
+      mocks.finishSessionSwitch(...args),
   },
 }));
 
 vi.mock("../stores/sessionListStore", () => ({
+  useSessionListStore: { getState: () => ({ sessions: mocks.sessionList }) },
   syncSessionsGlobal: vi.fn(),
 }));
 
@@ -199,6 +223,9 @@ vi.mock("./SidebarSessionList", () => ({
       </button>
       <button data-testid="sl-click" onClick={() => onSessionClick?.("s-1")}>
         open
+      </button>
+      <button data-testid="sl-other" onClick={() => onSessionClick?.("s-2")}>
+        other
       </button>
     </div>
   ),
@@ -279,6 +306,15 @@ function LocationProbe() {
       {location.pathname}
       {location.search}
     </div>
+  );
+}
+
+function HistoryBackProbe() {
+  const navigate = useNavigate();
+  return (
+    <button type="button" onClick={() => navigate(-1)}>
+      Browser back
+    </button>
   );
 }
 
@@ -403,7 +439,7 @@ describe("Sidebar", () => {
   it("shows a local identity capsule when authentication is disabled", () => {
     renderWithProviders(<Sidebar selectedKey="core.chat" />);
     const label = screen.getByText("sidebar.localWorkspace");
-    expect(label.closest("button")).toHaveAttribute("aria-haspopup", "menu");
+    expect(label.closest("button")).toHaveAttribute("aria-haspopup", "dialog");
     expect(screen.getByText("sidebar.localMode")).toBeInTheDocument();
   });
 
@@ -430,6 +466,11 @@ describe("Sidebar", () => {
       pending_approvals: [],
     });
     mocks.sessionList = [];
+    mocks.isSessionSwitching = false;
+    mocks.getEffectiveSessionId.mockClear();
+    mocks.startNewSwitch.mockClear();
+    mocks.preloadSession.mockReset().mockResolvedValue({ realId: "real-s-1" });
+    mocks.finishSessionSwitch.mockClear();
     mocks.updateProfile.mockClear().mockResolvedValue({});
     mocks.changePassword.mockClear().mockResolvedValue({});
     mocks.restartRuntime.mockClear().mockResolvedValue({});
@@ -620,14 +661,6 @@ describe("Sidebar", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("navigates to the chat path from the sticky chat button", async () => {
-    renderSidebar();
-    fireEvent.click(screen.getByRole("button", { name: "New task" }));
-    await waitFor(() => {
-      expect(screen.getByTestId("probe-path").textContent).toContain("/chat");
-    });
-  });
-
   it("distinguishes full settings navigation from quick settings", async () => {
     renderSidebar();
 
@@ -635,7 +668,7 @@ describe("Sidebar", () => {
       await screen.findByRole("button", { name: "More settings" }),
     ).toBeVisible();
     const quickSettings = screen.getByRole("button", { name: "Settings" });
-    expect(quickSettings).toHaveAttribute("aria-haspopup", "menu");
+    expect(quickSettings).toHaveAttribute("aria-haspopup", "dialog");
     expect(quickSettings).toHaveAttribute("aria-expanded", "false");
 
     fireEvent.click(quickSettings);
@@ -644,14 +677,171 @@ describe("Sidebar", () => {
   });
 
   it("handles session clicks by navigating to the resolved session path", async () => {
+    mocks.preloadSession.mockResolvedValueOnce({ realId: "uuid-1" });
     renderSidebar();
     const openBtn = await screen.findByTestId("sl-click");
     fireEvent.click(openBtn);
+    expect(mocks.startNewSwitch).toHaveBeenCalled();
+    expect(mocks.preloadSession).toHaveBeenCalledWith(
+      "s-1",
+      expect.any(AbortSignal),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("probe-path").textContent).toContain("uuid-1");
+    });
+    expect(mocks.getEffectiveSessionId).toHaveBeenCalledWith("s-1", "uuid-1");
+    expect(mocks.finishSessionSwitch).toHaveBeenCalled();
+  });
+
+  it("cancels a handed-off switch when browser back returns to its source", async () => {
+    renderWithProviders(
+      <>
+        <Sidebar selectedKey="core.chat" />
+        <LocationProbe />
+        <HistoryBackProbe />
+      </>,
+      { initialEntries: ["/chat/a"] },
+    );
+
+    fireEvent.click(await screen.findByTestId("sl-click"));
+    await waitFor(() => {
+      expect(screen.getByTestId("probe-path")).toHaveTextContent(
+        "/chat/real-s-1",
+      );
+      expect(useSessionSwitchStore.getState().intent?.phase).toBe("handoff");
+    });
+    const handedOffIntent = useSessionSwitchStore.getState().intent!;
+
+    fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("probe-path")).toHaveTextContent("/chat/a");
+      expect(useSessionSwitchStore.getState().intent).toBeNull();
+    });
+    expect(handedOffIntent.controller.signal.aborted).toBe(true);
+    expect(sessionSwitch.canSubmit()).toBe(true);
+
+    fireEvent.click(screen.getByTestId("sl-click"));
+    await waitFor(() => {
+      expect(mocks.preloadSession).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId("probe-path")).toHaveTextContent(
+        "/chat/real-s-1",
+      );
+    });
+  });
+
+  it("clears the sidebar switch on an identity abort without navigating", async () => {
+    mocks.preloadSession.mockRejectedValueOnce(
+      new DOMException("Identity changed", "AbortError"),
+    );
+    const onDone = vi.fn();
+    window.addEventListener("qwenpaw:sidebar-switch-done", onDone);
+    renderSidebar();
+    const pathBefore = screen.getByTestId("probe-path").textContent;
+    fireEvent.click(await screen.findByTestId("sl-click"));
+
+    await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
+    expect(screen.getByTestId("probe-path").textContent).toBe(pathBefore);
+    expect(mocks.finishSessionSwitch).toHaveBeenCalledOnce();
+    window.removeEventListener("qwenpaw:sidebar-switch-done", onDone);
+  });
+
+  it("快速接管先清理提交意图时仍释放当前预加载的轮询锁", async () => {
+    const unsubscribe = useSessionSwitchStore.subscribe(({ intent }) => {
+      if (intent?.phase === "handoff") sessionSwitch.complete(intent.requestId);
+    });
+    try {
+      renderSidebar();
+      fireEvent.click(await screen.findByTestId("sl-click"));
+      await waitFor(() =>
+        expect(screen.getByTestId("probe-path").textContent).toContain(
+          "real-s-1",
+        ),
+      );
+      expect(mocks.finishSessionSwitch).toHaveBeenCalledOnce();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("从非聊天页打开会话时也保留可见的目标提示", async () => {
+    mocks.sessionList = [{ id: "s-1", name: "Target B" }];
+    mocks.preloadSession.mockReturnValueOnce(new Promise(() => {}));
+    renderWithProviders(<Sidebar selectedKey="core.workspace" />, {
+      initialEntries: ["/workspace"],
+    });
+    fireEvent.click(await screen.findByTestId("sl-click"));
+    expect(screen.getByRole("status")).toHaveTextContent("Target B");
+  });
+
+  it("重复点击同一待打开目标不重启预加载", async () => {
+    mocks.preloadSession.mockReturnValueOnce(new Promise(() => {}));
+    renderSidebar();
+    const button = await screen.findByTestId("sl-click");
+    fireEvent.click(button);
+    const intent = useSessionSwitchStore.getState().intent;
+    fireEvent.click(button);
+    expect(mocks.preloadSession).toHaveBeenCalledTimes(1);
+    expect(useSessionSwitchStore.getState().intent).toBe(intent);
+  });
+
+  it.each([false, true])(
+    "改选后旧请求晚到不覆盖新目标，拒绝=%s",
+    async (reject) => {
+      let settle!: (value: { realId: string }) => void;
+      let fail!: (error: Error) => void;
+      mocks.preloadSession.mockReturnValueOnce(
+        new Promise((resolve, reject) => {
+          settle = resolve;
+          fail = reject;
+        }),
+      );
+      mocks.preloadSession.mockReturnValueOnce(new Promise(() => {}));
+      renderSidebar();
+      fireEvent.click(await screen.findByTestId("sl-click"));
+      const first = useSessionSwitchStore.getState().intent!;
+      fireEvent.click(screen.getByTestId("sl-other"));
+      const second = useSessionSwitchStore.getState().intent;
+      await act(async () => {
+        if (reject) fail(new Error("late"));
+        else settle({ realId: "real-s-1" });
+      });
+      expect(first.controller.signal.aborted).toBe(true);
+      expect(useSessionSwitchStore.getState().intent).toBe(second);
+      expect(sessionSwitch.canSubmit()).toBe(false);
+      expect(mocks.finishSessionSwitch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("卸载侧栏会取消预加载并保留已离开的导航", async () => {
+    let finish!: (value: { realId: string }) => void;
+    mocks.preloadSession.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const view = renderSidebar();
+    fireEvent.click(await screen.findByTestId("sl-click"));
+    const intent = useSessionSwitchStore.getState().intent!;
+    view.unmount();
+    expect(intent.controller.signal.aborted).toBe(true);
+    expect(sessionSwitch.canSubmit()).toBe(true);
+    await act(async () => finish({ realId: "real-s-1" }));
+    expect(mocks.finishSessionSwitch).toHaveBeenCalledOnce();
+  });
+
+  it("navigates to the effective id when preload fails", async () => {
+    mocks.preloadSession.mockRejectedValueOnce(new Error("Preload failed"));
+    renderSidebar();
+    fireEvent.click(await screen.findByTestId("sl-click"));
+
     await waitFor(() => {
       expect(screen.getByTestId("probe-path").textContent).toContain(
         "real-s-1",
       );
     });
+    expect(mocks.getEffectiveSessionId).toHaveBeenCalledWith("s-1");
+    expect(mocks.finishSessionSwitch).toHaveBeenCalledOnce();
   });
 
   it("dispatches the new-chat flow from the session list", async () => {
@@ -666,6 +856,44 @@ describe("Sidebar", () => {
     fireEvent.click(btns[0]);
     expect(fired).toBe(true);
     window.removeEventListener("qwenpaw:sidebar-new-chat", listener);
+  });
+
+  it("cancels an in-flight sidebar switch before opening a new task", async () => {
+    const controller = new AbortController();
+    let completePreload!: (value: { realId: string }) => void;
+    const pending = new Promise<{ realId: string }>((resolve) => {
+      completePreload = resolve;
+    });
+    mocks.startNewSwitch.mockReturnValueOnce(controller);
+    mocks.preloadSession.mockReturnValueOnce(pending);
+    mocks.finishSessionSwitch.mockImplementationOnce(() => {
+      controller.abort();
+      mocks.isSessionSwitching = false;
+    });
+    const onDone = vi.fn();
+    window.addEventListener("qwenpaw:sidebar-switch-done", onDone);
+    renderWithProviders(
+      <>
+        <Sidebar selectedKey="core.workspace" />
+        <LocationProbe />
+      </>,
+      { initialEntries: ["/workspace"] },
+    );
+
+    fireEvent.click(await screen.findByTestId("sl-click"));
+    mocks.isSessionSwitching = true;
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    expect(controller.signal.aborted).toBe(true);
+    expect(onDone).toHaveBeenCalledOnce();
+    expect(screen.getByTestId("probe-path").textContent).toBe("/chat");
+
+    await act(async () => {
+      completePreload({ realId: "old-session" });
+      await pending;
+    });
+    expect(screen.getByTestId("probe-path").textContent).toBe("/chat");
+    window.removeEventListener("qwenpaw:sidebar-switch-done", onDone);
+    sessionStorage.removeItem("qwenpaw_pending_new_chat");
   });
 
   it("collapses into the icon nav and expands back", async () => {
@@ -806,21 +1034,14 @@ describe("Sidebar", () => {
     expect(screen.queryByText("Cloud dashboard")).not.toBeInTheDocument();
   });
 
-  it("shows the unified panel with the session list", async () => {
-    renderSidebar();
-    await waitFor(() => {
-      expect(screen.getAllByTestId("session-list").length).toBeGreaterThan(0);
-    });
-  });
-
   it("opens the account modal when auth is enabled and warns on empty update", async () => {
     mocks.authStatus = { enabled: true, mode: "normal" };
     renderSidebar();
     await openAccountModal();
     // Modal form renders; submit with only the current password filled
-    const inputs = screen.getByRole("dialog").querySelectorAll("input");
-    // currentPassword is the first input
-    fireEvent.change(inputs[0], { target: { value: "current-pw" } });
+    fireEvent.change(screen.getByLabelText("account.currentPassword"), {
+      target: { value: "current-pw" },
+    });
     const submitBtn = screen.getByText("account.save");
     fireEvent.click(submitBtn);
     await waitFor(() => {
@@ -914,13 +1135,31 @@ describe("Sidebar", () => {
     );
   });
 
+  it("returns focus to the quick settings trigger on Escape", async () => {
+    mocks.renderActualSettingsPanel = true;
+    renderSidebar();
+    const trigger = await screen.findByRole("button", {
+      name: "Settings",
+    });
+    fireEvent.click(trigger);
+
+    const panel = await screen.findByRole("dialog", { name: "Settings" });
+    fireEvent.keyDown(panel, { key: "Escape" });
+
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger).toHaveFocus();
+  });
+
   it("flags a whitespace-only new password", async () => {
     mocks.authStatus = { enabled: true, mode: "normal" };
     renderSidebar();
     await openAccountModal();
-    const inputs = screen.getByRole("dialog").querySelectorAll("input");
-    fireEvent.change(inputs[0], { target: { value: "current-pw" } });
-    fireEvent.change(inputs[2], { target: { value: "   " } });
+    fireEvent.change(screen.getByLabelText("account.currentPassword"), {
+      target: { value: "current-pw" },
+    });
+    fireEvent.change(screen.getByLabelText("account.newPassword"), {
+      target: { value: "   " },
+    });
     fireEvent.click(screen.getByText("account.save"));
     // newPassword present but empty → early error, no API call
     await waitFor(() => {
@@ -933,9 +1172,12 @@ describe("Sidebar", () => {
     mocks.updateProfile.mockRejectedValue(new Error("password is incorrect"));
     renderSidebar();
     await openAccountModal();
-    const inputs = screen.getByRole("dialog").querySelectorAll("input");
-    fireEvent.change(inputs[0], { target: { value: "current-pw" } });
-    fireEvent.change(inputs[1], { target: { value: "new-user" } });
+    fireEvent.change(screen.getByLabelText("account.currentPassword"), {
+      target: { value: "current-pw" },
+    });
+    fireEvent.change(screen.getByLabelText("account.newUsername"), {
+      target: { value: "new-user" },
+    });
     fireEvent.click(screen.getByText("account.save"));
     await waitFor(() => {
       expect(mocks.updateProfile).toHaveBeenCalledWith(
@@ -995,6 +1237,35 @@ describe("Sidebar", () => {
       });
     });
     expect(mocks.getPushMessages).not.toHaveBeenCalled();
+  });
+
+  it("slows inbox polling and refreshes when the tab becomes visible", async () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const view = renderSidebar();
+    try {
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(mocks.getInboxEvents).toHaveBeenCalledTimes(1);
+
+      await act(() => vi.advanceTimersByTimeAsync(14999));
+      expect(mocks.getInboxEvents).toHaveBeenCalledTimes(1);
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(mocks.getInboxEvents).toHaveBeenCalledTimes(2);
+
+      hidden.mockReturnValue(true);
+      await act(() => vi.advanceTimersByTimeAsync(30000));
+      expect(mocks.getInboxEvents).toHaveBeenCalledTimes(2);
+
+      hidden.mockReturnValue(false);
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(mocks.getInboxEvents).toHaveBeenCalledTimes(3);
+    } finally {
+      view.unmount();
+      hidden.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it.each([

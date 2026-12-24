@@ -4,6 +4,7 @@
 from typing import List
 
 from .anthropic_provider import AnthropicProvider
+from .chatgpt_provider import ChatGPTProvider
 from .dashscope_provider import DashScopeProvider
 from .gemini_provider import GeminiProvider
 from .lmstudio_provider import LMStudioProvider
@@ -26,10 +27,9 @@ from .services.kimi import KimiProvider
 from .services.zhipu import ZhipuProvider
 from .services.siliconflow import SiliconFlowProvider
 from .services.volcengine import VolcengineProvider
-from .services.aliyun import AliyunPlanProvider
+from .services.aliyun import AliyunPlanProvider, AliyunTokenPlanProvider
 from .services.minimax import MiniMaxProvider
 from .services.azure import AzureOpenAIProvider
-from .services.qwenpaw import QwenPawProvider
 from .services.mimo_plan import MiMoPlanProvider
 from .provider_discovery_policy import apply_discovery_policy
 
@@ -144,7 +144,7 @@ PROVIDER_ALIYUN_CODINGPLAN_INTL = AliyunPlanProvider(
     provider_variant="coding_plan_intl",
 )
 
-PROVIDER_ALIYUN_TOKENPLAN = AliyunPlanProvider(
+PROVIDER_ALIYUN_TOKENPLAN = AliyunTokenPlanProvider(
     id="aliyun-tokenplan",
     name="Aliyun Token Plan",
     base_url=(
@@ -225,13 +225,6 @@ PROVIDER_ZHIPU_INTL_CODINGPLAN = ZhipuProvider(
     provider_variant="coding_plan_intl",
 )
 
-PROVIDER_QWENPAW = QwenPawProvider(
-    id="qwenpaw-local",
-    name="QwenPaw Local",
-    is_local=True,
-    require_api_key=False,
-)
-
 PROVIDER_AGENTSCOPE_PLATFORM = AgentScopePlatformProvider(
     id=f"agentscope-platform",
     name=f"AgentScope Platform",
@@ -251,6 +244,19 @@ PROVIDER_OPENAI = OpenAIProvider(
     provider_variant=f"chat_completions",
     support_model_discovery=True,
     freeze_url=True,
+)
+
+PROVIDER_CHATGPT = ChatGPTProvider(
+    id=f"openai-chatgpt",
+    name=f"ChatGPT Subscription",
+    base_url=f"https://api.openai.com/v1",
+    chat_model=f"OpenAIResponseModel",
+    require_api_key=False,
+    merge_with_catalog=False,
+    freeze_url=True,
+    provider_group=f"openai",
+    provider_group_name=f"OpenAI",
+    provider_variant=f"chatgpt",
 )
 
 PROVIDER_OPENAI_RESPONSE = OpenAIResponseProvider(
@@ -317,7 +323,7 @@ PROVIDER_MINIMAX = MiniMaxProvider(
 PROVIDER_MINIMAX_CN = MiniMaxProvider(
     id="minimax-cn",
     name="MiniMax (China)",
-    base_url="https://api.minimaxi.com/anthropic",
+    base_url="https://api.minimax.cn/anthropic",
     models=_models("minimax-cn"),
     chat_model="AnthropicChatModel",
     freeze_url=True,
@@ -439,6 +445,7 @@ PROVIDER_SILICONFLOW_CN = SiliconFlowProvider(
     name="SiliconFlow (China)",
     base_url="https://api.siliconflow.cn/v1",
     api_key_prefix="sk-",
+    api_key_prefixes=["pk-", "sk-"],
     models=[],
     freeze_url=True,
     require_api_key=True,
@@ -453,6 +460,7 @@ PROVIDER_SILICONFLOW_INTL = SiliconFlowProvider(
     name="SiliconFlow (International)",
     base_url="https://api.siliconflow.com/v1",
     api_key_prefix="sk-",
+    api_key_prefixes=["pk-", "sk-"],
     models=[],
     freeze_url=True,
     require_api_key=True,
@@ -531,7 +539,6 @@ PROVIDER_MIMO = MiMoProvider(
 
 BUILTIN_PROVIDERS: tuple[Provider, ...] = (
     PROVIDER_TYPESAFE,
-    PROVIDER_QWENPAW,
     PROVIDER_OLLAMA,
     PROVIDER_LMSTUDIO,
     PROVIDER_OPENROUTER,
@@ -546,6 +553,7 @@ BUILTIN_PROVIDERS: tuple[Provider, ...] = (
     PROVIDER_KILO,
     PROVIDER_OPENAI,
     PROVIDER_OPENAI_RESPONSE,
+    PROVIDER_CHATGPT,
     PROVIDER_AZURE_OPENAI,
     PROVIDER_ANTHROPIC,
     PROVIDER_GEMINI,
@@ -571,7 +579,7 @@ BUILTIN_PROVIDERS: tuple[Provider, ...] = (
 BUILTIN_PROVIDER_CATALOG_KEYS = {
     provider.id: provider.id
     for provider in BUILTIN_PROVIDERS
-    if not provider.is_local
+    if not provider.is_local and provider.id != f"openai-chatgpt"
 }
 
 
@@ -623,7 +631,6 @@ __all__ = [
     "PROVIDER_AGENTSCOPE_PLATFORM",
     "PROVIDER_OPENAI_RESPONSE",
     "PROVIDER_OPENROUTER",
-    "PROVIDER_QWENPAW",
     "PROVIDER_SILICONFLOW_CN",
     "PROVIDER_SILICONFLOW_INTL",
     "PROVIDER_VOLCENGINE_CN",

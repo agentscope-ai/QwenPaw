@@ -10,9 +10,21 @@ import {
   Popconfirm,
   Divider,
 } from "antd";
-import { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import {
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useCallback,
+  useRef,
+} from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { createPortal } from "react-dom";
+import switchStyles from "../pages/Chat/components/ChatSessionTransition.module.less";
 import { useTranslation } from "react-i18next";
+import { accessMode } from "../features/platform-access/mode";
+import { usePlatformIdentity } from "../features/platform-access/usePlatformIdentity";
+import { useWebWorkspace } from "../features/platform-web/client";
 import {
   Check,
   Grid2X2,
@@ -43,12 +55,14 @@ import SidebarSettingsPanel from "./SidebarSettingsPanel";
 import { clearAuthToken, getApiToken } from "../api/config";
 import { authApi } from "../api/modules/auth";
 import api from "../api";
-import {
-  syncSessionsGlobal,
-  type ExtendedSession,
-} from "../stores/sessionListStore";
 import { useSidebarStore } from "../stores/sidebarStore";
-import { buildChatPath } from "../utils/sessionRoute";
+import { useSessionListStore } from "../stores/sessionListStore";
+import { buildChatPath, getSessionIdFromPath } from "../utils/sessionRoute";
+import {
+  sessionSwitch,
+  useSessionSwitchStore,
+  type SessionSwitchIntent,
+} from "../stores/sessionSwitchStore";
 import { addRouterBasename, getOsRootHref } from "../utils/navigationMode";
 import { openExternalLink } from "../utils/openExternalLink";
 import {
@@ -65,7 +79,10 @@ import { useMenuItems, useRoutes } from "../plugins/registry/hooks";
 import { Slot } from "../plugins/registry/Slot";
 import { flattenMenu } from "./registry/adapter";
 import type { FlatMenuEntry } from "./registry/adapter";
-import { filterMenuForAgentCapabilities } from "./registry/capabilities";
+import {
+  filterMenuForAgentCapabilities,
+  getAgentMenuCapabilities,
+} from "./registry/capabilities";
 import {
   filterSidebarMenuItems,
   orderSidebarEntries,
@@ -106,7 +123,7 @@ function readLastOpenToolsMode(): number {
     return 1;
   }
 }
-const INBOX_BADGE_POLLING_MS = 6000;
+const INBOX_BADGE_POLLING_MS = 15000;
 // ── Types ─────────────────────────────────────────────────────────────────
 
 interface SidebarProps {
@@ -124,6 +141,8 @@ export default function Sidebar({
   const navigate = useNavigate();
   const location = useLocation();
   const { t, i18n } = useTranslation();
+  const language = i18n.resolvedLanguage ?? i18n.language;
+  const { account: cloudAccount, target: webTarget } = useWebWorkspace();
   const localAvatar = useLocalAvatar((state) =>
     state.selected ? state.images[state.selected] : undefined,
   );
@@ -143,17 +162,18 @@ export default function Sidebar({
     window.addEventListener("qwenpaw:auth-changed", reload);
     return () => window.removeEventListener("qwenpaw:auth-changed", reload);
   }, []);
-  const language = i18n.resolvedLanguage ?? i18n.language;
   const { message } = useAppMessage();
   const { isDark } = useTheme();
   const [authEnabled, setAuthEnabled] = useState(false);
   const [hubAdmin, setHubAdmin] = useState(false);
   const [hubUsername, setHubUsername] = useState("");
   const [authUsername, setAuthUsername] = useState("");
+  usePlatformIdentity({ hubMode, localAccount: hubUsername || authUsername });
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [accountLoading, setAccountLoading] = useState(false);
   const [runtimeRestarting, setRuntimeRestarting] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsTriggerRef = useRef<HTMLButtonElement>(null);
   const [historyPopoverOpen, setHistoryPopoverOpen] = useState(false);
   const [agentPopoverOpen, setAgentPopoverOpen] = useState(false);
   const [version, setVersion] = useState("");
@@ -218,16 +238,7 @@ export default function Sidebar({
     [agents],
   );
   const backendCapabilities = useMemo(
-    () =>
-      currentAgent
-        ? {
-            ...currentAgent.backend_capabilities,
-            workspace_ui:
-              currentAgent.backend === "qwenpaw"
-                ? currentAgent.backend_capabilities?.workspace_ui ?? true
-                : false,
-          }
-        : undefined,
+    () => getAgentMenuCapabilities(currentAgent),
     [currentAgent],
   );
 
@@ -305,6 +316,7 @@ export default function Sidebar({
   }, []);
 
   useEffect(() => {
+    if (accessMode !== "local") return;
     authApi
       .getStatus()
       .then(async (res) => {
@@ -368,14 +380,16 @@ export default function Sidebar({
 
   useEffect(() => {
     let inFlight = false;
+    let cancelled = false;
     const loadUnreadState = async () => {
-      if (inFlight) return;
+      if (inFlight || document.hidden) return;
       inFlight = true;
       try {
         const inboxRes = await api.getInboxEvents({
           unread_only: true,
           limit: 1,
         });
+        if (cancelled) return;
         const hasUnreadEvents = (inboxRes?.events?.length || 0) > 0;
         setUnreadCount(
           inboxRes?.unread_count ??
@@ -392,33 +406,14 @@ export default function Sidebar({
     const timer = window.setInterval(() => {
       void loadUnreadState();
     }, INBOX_BADGE_POLLING_MS);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  // ── Pre-fetch sessions on mount ───────────────────────────────────────────
-  // On mobile the sidebar starts collapsed so SidebarSessionList is unmounted
-  // and never fetches.  When the user expands the sidebar the list mounts fresh
-  // but the Zustand store may still be empty (ChatSessionInitializer may not
-  // have synced yet).  Proactively fetch sessions into the store so the data
-  // is ready the moment the user expands.  Fire on mount regardless of
-  // sidebar is expanded.
-  // Uses sessionApi.getSessionList() instead of raw api.listChats() to ensure
-  // the same data processing pipeline (dedup, realId, generating state) as
-  // the shared conversation-history list.
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const list = await sessionApi.getSessionList();
-        if (!cancelled && list.length > 0) {
-          syncSessionsGlobal(list as ExtendedSession[]);
-        }
-      } catch {
-        // Best-effort: let SidebarSessionList retry on its own.
-      }
-    })();
+    const onVisibility = () => {
+      if (!document.hidden) void loadUnreadState();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
 
@@ -475,6 +470,34 @@ export default function Sidebar({
     language,
   ]);
 
+  const pendingSwitch = useSessionSwitchStore((state) => state.intent);
+  const sidebarSwitchRef = useRef<SessionSwitchIntent | null>(null);
+  const cancelSidebarSwitch = useCallback(() => {
+    const intent = sidebarSwitchRef.current;
+    if (!intent || !sessionSwitch.isCurrent(intent.requestId)) return;
+    sessionSwitch.cancel(intent.requestId);
+    sessionApi.finishSessionSwitch(intent.controller);
+    window.dispatchEvent(new CustomEvent("qwenpaw:sidebar-switch-done"));
+    sidebarSwitchRef.current = null;
+  }, []);
+
+  useLayoutEffect(() => {
+    const intent = useSessionSwitchStore.getState().intent;
+    if (!intent) return;
+    const routeId = getSessionIdFromPath(location.pathname);
+    if (intent.phase === "handoff") {
+      if (
+        routeId &&
+        sessionApi.getEffectiveSessionId(routeId) === intent.targetId
+      )
+        return;
+    } else if (intent.sourcePath === location.pathname) {
+      return;
+    }
+    cancelSidebarSwitch();
+  }, [location.pathname, cancelSidebarSwitch]);
+  useEffect(() => cancelSidebarSwitch, [cancelSidebarSwitch]);
+
   // ── Handlers ──────────────────────────────────────────────────────────────
 
   /**
@@ -493,6 +516,11 @@ export default function Sidebar({
    * navigate to /chat without a session id. The first send creates the session.
    */
   const handleNewChat = useCallback(() => {
+    cancelSidebarSwitch();
+    if (sessionApi.isSessionSwitching) {
+      sessionApi.finishSessionSwitch();
+      window.dispatchEvent(new CustomEvent("qwenpaw:sidebar-switch-done"));
+    }
     const onChatPage = location.pathname.startsWith("/chat");
     if (onChatPage) {
       window.dispatchEvent(new CustomEvent("qwenpaw:sidebar-new-chat"));
@@ -500,7 +528,7 @@ export default function Sidebar({
       sessionStorage.setItem("qwenpaw_pending_new_chat", "1");
       navigate("/chat");
     }
-  }, [location.pathname, navigate]);
+  }, [location.pathname, navigate, cancelSidebarSwitch]);
 
   const handleOpenSettings = useCallback(() => {
     navigate("/settings/general", {
@@ -527,17 +555,80 @@ export default function Sidebar({
     );
   }, []);
 
-  /**
-   * Session click: navigate directly without relying on ChatSessionInitializer.
-   * Resolve realId (backend UUID) to avoid exposing local timestamp in URL.
-   */
+  /** Preload the selected session while sidebar polling is paused. */
   const handleSidebarSessionClick = useCallback(
     (sessionId: string) => {
-      const effectiveId = sessionApi.getEffectiveSessionId(sessionId);
-      const targetPath = buildChatPath(effectiveId);
-      navigate(targetPath);
+      const targetId = sessionApi.getEffectiveSessionId(sessionId);
+      const currentId = getSessionIdFromPath(location.pathname);
+      if (
+        currentId &&
+        sessionApi.getEffectiveSessionId(currentId) === targetId
+      ) {
+        cancelSidebarSwitch();
+        return;
+      }
+      const pending = useSessionSwitchStore.getState().intent;
+      if (
+        pending?.targetId === targetId &&
+        sessionApi.isActiveOwner(pending.owner)
+      )
+        return;
+      const controller = sessionApi.startNewSwitch();
+      const intent = sessionSwitch.begin({
+        owner: sessionApi.getActiveOwner(),
+        sourcePath: location.pathname,
+        targetId,
+        targetName:
+          useSessionListStore
+            .getState()
+            .sessions.find(
+              (item) => item.id === sessionId || item.realId === targetId,
+            )?.name || t("chat.newChat"),
+        controller,
+      });
+      sidebarSwitchRef.current = intent;
+      const ownsRequest = () =>
+        sessionSwitch.isCurrent(intent.requestId) &&
+        sessionApi.isActiveOwner(intent.owner);
+      const navigateToTarget = (id: string) => {
+        sessionSwitch.handoff(intent.requestId, id);
+        navigate(buildChatPath(id));
+      };
+      void sessionApi
+        .preloadSession(sessionId, controller.signal)
+        .then(({ realId }) => {
+          if (!ownsRequest()) return;
+          if (controller.signal.aborted) {
+            cancelSidebarSwitch();
+            return;
+          }
+          navigateToTarget(sessionApi.getEffectiveSessionId(sessionId, realId));
+        })
+        .catch((error: unknown) => {
+          if (!ownsRequest()) return;
+          if (
+            controller.signal.aborted ||
+            (error instanceof DOMException && error.name === "AbortError")
+          ) {
+            cancelSidebarSwitch();
+            return;
+          }
+          navigateToTarget(sessionApi.getEffectiveSessionId(sessionId));
+        })
+        .finally(() => {
+          // SDK 可能先完成接管；轮询锁仍由本次预加载独立释放。
+          if (
+            sidebarSwitchRef.current?.requestId === intent.requestId &&
+            sessionApi.isActiveOwner(intent.owner)
+          ) {
+            sessionApi.finishSessionSwitch(controller);
+            window.dispatchEvent(
+              new CustomEvent("qwenpaw:sidebar-switch-done"),
+            );
+          }
+        });
     },
-    [navigate],
+    [navigate, location.pathname, cancelSidebarSwitch, t],
   );
 
   const handleUpdateProfile = async (values: {
@@ -730,6 +821,14 @@ export default function Sidebar({
           isDark ? ` ${styles.siderDark}` : ""
         }${!collapsed ? ` ${styles.siderExpanded}` : ""}`}
       >
+        {pendingSwitch &&
+          !isChatActive &&
+          createPortal(
+            <div className={switchStyles.outsideChat} role="status">
+              {t("chat.openingConversationShort")} {pendingSwitch.targetName}
+            </div>,
+            document.body,
+          )}
         <AppBrand
           hidden={collapsed}
           version={version}
@@ -1056,23 +1155,36 @@ export default function Sidebar({
             classNames={{ root: styles.quickSettingsPopover }}
             destroyOnHidden
             content={
-              <SidebarSettingsPanel
-                version={version}
-                onClose={() => setSettingsOpen(false)}
-                onOpenDesktopMode={handleOpenDesktopMode}
-                onOpenSettings={handleOpenSettings}
-                authEnabled={authEnabled}
-                onOpenAccount={handleOpenAccount}
-                onLogout={handleLogout}
-              />
+              <div
+                role="dialog"
+                aria-label={t("sidebar.quickMenu.settings", "Settings")}
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape") return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setSettingsOpen(false);
+                  settingsTriggerRef.current?.focus();
+                }}
+              >
+                <SidebarSettingsPanel
+                  version={version}
+                  onClose={() => setSettingsOpen(false)}
+                  onOpenDesktopMode={handleOpenDesktopMode}
+                  onOpenSettings={handleOpenSettings}
+                  authEnabled={authEnabled}
+                  onOpenAccount={handleOpenAccount}
+                  onLogout={handleLogout}
+                />
+              </div>
             }
           >
             <button
+              ref={settingsTriggerRef}
               type="button"
               data-press
               title={t("sidebar.quickMenu.settings", "Settings")}
               aria-label={t("sidebar.quickMenu.settings", "Settings")}
-              aria-haspopup="menu"
+              aria-haspopup="dialog"
               aria-expanded={settingsOpen}
               className={collapsed ? styles.collapseToggle : skin.identity}
             >
@@ -1085,14 +1197,17 @@ export default function Sidebar({
                   </span>
                   <span className={skin.identityText}>
                     <strong>
-                      {authUsername || t("sidebar.localWorkspace")}
+                      {webTarget?.name ||
+                        authUsername ||
+                        t("sidebar.localWorkspace")}
                     </strong>
                     <small>
-                      {hubUsername
-                        ? "QwenPaw Hub"
-                        : authEnabled
-                        ? t("sidebar.consoleAccount")
-                        : t("sidebar.localMode")}
+                      {cloudAccount?.display_name ||
+                        (hubUsername
+                          ? "QwenPaw Hub"
+                          : authEnabled
+                          ? t("sidebar.consoleAccount")
+                          : t("sidebar.localMode"))}
                     </small>
                   </span>
                   <SlidersHorizontal size={17} />

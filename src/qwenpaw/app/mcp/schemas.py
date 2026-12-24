@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class MCPClientOAuthStatus(BaseModel):
@@ -16,6 +16,7 @@ class MCPClientOAuthStatus(BaseModel):
     expires_at: float = 0.0
     scope: str = ""
     client_id: str = ""
+    can_revoke: bool = False
 
 
 class MCPAccessSummary(BaseModel):
@@ -32,9 +33,22 @@ class MCPClientInfo(BaseModel):
     name: str = Field(..., description="Client display name")
     description: str = Field(default="", description="Client description")
     enabled: bool = Field(..., description="Whether the client is enabled")
+    connection_status: Literal[
+        "disabled",
+        "inactive",
+        "connecting",
+        "active",
+        "failed",
+    ] = "inactive"
+    connection_error: str | None = None
     transport: Literal["stdio", "streamable_http", "sse"] = Field(
         ...,
         description="MCP transport type",
+    )
+    protocol_mode: Optional[Literal["auto", "legacy"]] = Field(
+        default="auto",
+        description="Streamable HTTP protocol mode. Null indicates an invalid "
+        "saved DriverCard that needs an explicit correction.",
     )
     url: str = Field(
         default="",
@@ -95,6 +109,11 @@ class MCPClientCreateRequest(BaseModel):
         default="stdio",
         description="MCP transport type",
     )
+    protocol_mode: Literal["auto", "legacy"] = Field(
+        default="auto",
+        description="Streamable HTTP protocol mode. Legacy explicitly uses "
+        "the initialize handshake without a modern discover probe.",
+    )
     url: str = Field(
         default="",
         description="Remote MCP endpoint URL (for HTTP/SSE transports)",
@@ -132,6 +151,15 @@ class MCPClientCreateRequest(BaseModel):
         "None means load all tools.",
     )
 
+    @model_validator(mode="after")
+    def check_protocol_mode(self) -> MCPClientCreateRequest:
+        if (
+            self.protocol_mode == "legacy"
+            and self.transport != "streamable_http"
+        ):
+            raise ValueError("protocol_mode legacy requires streamable_http")
+        return self
+
 
 class MCPClientUpdateRequest(BaseModel):
     """Request body for updating an MCP client (all fields optional)."""
@@ -145,6 +173,10 @@ class MCPClientUpdateRequest(BaseModel):
     transport: Optional[Literal["stdio", "streamable_http", "sse"]] = Field(
         None,
         description="MCP transport type",
+    )
+    protocol_mode: Optional[Literal["auto", "legacy"]] = Field(
+        default=None,
+        description="Streamable HTTP mode; auto restores the default.",
     )
     url: Optional[str] = Field(
         None,

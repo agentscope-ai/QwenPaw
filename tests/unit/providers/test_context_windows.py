@@ -26,6 +26,8 @@ from qwenpaw.providers.provider import ModelInfo, Provider
     ("model_id", "expected"),
     [
         # Qwen family, including the specific over the generic.
+        (f"qwen4-max", 1_000_000),
+        (f"qwen4-35b-a3b", 1_000_000),
         ("qwen-long", 10_000_000),
         ("qwen3.7-max", 1_000_000),
         ("qwen3.7-plus-2026-01-01", 1_000_000),
@@ -53,13 +55,36 @@ from qwenpaw.providers.provider import ModelInfo, Provider
         ("gemini-1.5-pro", 2_097_152),
         ("gemini-2.5-flash", 1_048_576),
         ("kimi-k2-thinking", 262_144),
+        (f"glm-5.4", 1_000_000),
+        (f"glm-5.4-flash", 1_000_000),
+        (f"glm-5.3", 1_000_000),
+        (f"glm-5.3-flash", 1_000_000),
+        (f"tokenplan/glm-5.3", 1_000_000),
         ("glm-5.2", 1_000_000),
         ("GLM-5.2[1m]", 1_000_000),
         ("zhipu/glm-5.2", 1_000_000),
-        # MiniMax: M3 is a 1M-context flagship; the M2.7 series is 204.8k.
+        (f"glm-5.1", 200_000),
+        (f"glm-5", 200_000),
+        (f"glm-5-turbo", 200_000),
+        (f"glm-5v-turbo", 200_000),
+        (f"glm-4.7", 200_000),
+        (f"glm-4.7-flash", 200_000),
+        (f"glm-4.6v", 128_000),
+        (f"glm-4.6", 200_000),
+        (f"glm-4.5v", 64_000),
+        # MiniMax: M3/M4 are 1M-context flagships; the M2.7 series is 204.8k.
+        (f"MiniMax-M4", 1_000_000),
         ("MiniMax-M3", 1_000_000),
         ("MiniMax-M2.7", 204_800),
         ("MiniMax-M2.7-highspeed", 204_800),
+        # New 1M families: GPT-6, DeepSeek exact API models, Doubao-Seed, MiMo.
+        (f"gpt-6.3-astra", 1_050_000),
+        (f"gpt-6.2-sol", 1_050_000),
+        (f"deepseek-v4-pro", 1_048_576),
+        (f"deepseek-flash", 1_048_576),
+        (f"doubao-seed-2-2-turbo-261215", 1_048_576),
+        (f"doubao-seed-evolving", 1_048_576),
+        (f"mimo-v2.6-pro", 1_048_576),
     ],
 )
 def test_known_windows(model_id: str, expected: int):
@@ -140,6 +165,13 @@ def test_resolve_unknown_model_uses_default():
 def test_unknown_model_returns_none():
     assert known_context_size("totally-unknown-model") is None
     assert known_context_size("") is None
+    assert known_context_size(f"glm-4.5") is None
+    assert known_context_size(f"glm-4.5-air") is None
+    assert known_context_size(f"deepseek-v4.1-flash-1214") is None
+    assert known_context_size(f"deepseek-v4-pro-0813") is None
+    assert known_context_size(f"deepseek-flash-unknown") is None
+    assert known_context_size(f"qwen4-not-released") is None
+    assert known_context_size(f"gpt-6-unknown") is None
 
 
 def test_short_patterns_require_a_word_boundary():
@@ -369,6 +401,35 @@ def test_ollama_explicit_config_still_wins():
         ],
     )
     assert provider.get_context_size("qwen3-coder:30b") == 32_768
+
+
+def test_ollama_uses_auto_detected_num_ctx():
+    """Auto-detected num_ctx must drive compaction, not the 128k default."""
+    provider = _make_ollama(
+        models=[
+            ModelInfo(
+                id="qwen3-coder:30b",
+                name="qwen3-coder",
+                max_input_length_auto_detected=8_192,
+            ),
+        ],
+    )
+    assert provider.get_context_size("qwen3-coder:30b") == 8_192
+
+
+def test_ollama_explicit_config_beats_auto_detected():
+    provider = _make_ollama(
+        models=[
+            ModelInfo(
+                id="qwen3-coder:30b",
+                name="qwen3-coder",
+                max_input_length=16_384,
+                max_input_length_configured=True,
+                max_input_length_auto_detected=8_192,
+            ),
+        ],
+    )
+    assert provider.get_context_size("qwen3-coder:30b") == 16_384
 
 
 # -- OpenRouter: the API's context_length is authoritative --------------------

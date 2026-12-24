@@ -239,10 +239,10 @@ def test_update_reports_up_to_date(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "base_url",
+    "service_url",
     ["http://127.0.0.1:8088", "http://example.com:8088"],
 )
-def test_probe_service_ignores_proxy_env(monkeypatch, base_url) -> None:
+def test_probe_service_ignores_proxy_env(monkeypatch, service_url) -> None:
     captured = {}
     real_client = httpx.Client
 
@@ -256,10 +256,10 @@ def test_probe_service_ignores_proxy_env(monkeypatch, base_url) -> None:
         )
 
     monkeypatch.setattr(httpx, "Client", create_client)
-    result = _probe_service(base_url)
+    result = _probe_service(service_url)
 
     assert result.is_running is True
-    assert result.base_url == base_url
+    assert result.base_url == service_url
     assert result.version == "1.2.3"
     assert captured["trust_env"] is False
 
@@ -280,7 +280,11 @@ def test_probe_service_returns_not_running_on_http_error(monkeypatch) -> None:
 def test_detect_running_service_handles_wildcard_host(monkeypatch) -> None:
     from qwenpaw.cli import update_cmd as update_cmd_module
 
-    monkeypatch.setattr(update_cmd_module, "read_last_api", lambda: None)
+    monkeypatch.setattr(
+        update_cmd_module,
+        "read_last_api_record",
+        lambda: None,
+    )
     monkeypatch.setattr(
         update_cmd_module,
         "_probe_service",
@@ -292,7 +296,7 @@ def test_detect_running_service_handles_wildcard_host(monkeypatch) -> None:
     monkeypatch.setattr(
         update_cmd_module,
         "_detect_running_service_from_processes",
-        lambda _hosts: RunningServiceInfo(is_running=False),
+        lambda _hosts, _record: RunningServiceInfo(is_running=False),
     )
 
     result = _detect_running_service("0.0.0.0", 9090)
@@ -301,12 +305,63 @@ def test_detect_running_service_handles_wildcard_host(monkeypatch) -> None:
     assert result.base_url == "http://127.0.0.1:9090"
 
 
+def test_detect_running_service_includes_runtime_base_path(
+    monkeypatch,
+) -> None:
+    from qwenpaw.cli import update_cmd as update_cmd_module
+
+    monkeypatch.setenv("QWENPAW_BASE_PATH", "/app")
+    monkeypatch.setattr(
+        update_cmd_module,
+        "read_last_api_record",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        update_cmd_module,
+        "_probe_service",
+        lambda base_url: RunningServiceInfo(
+            is_running=True,
+            base_url=base_url,
+        ),
+    )
+
+    result = _detect_running_service("127.0.0.1", 9090)
+
+    assert result.base_url == "http://127.0.0.1:9090/app"
+
+
+def test_detect_running_service_uses_matching_recorded_mount(monkeypatch):
+    from qwenpaw.cli import update_cmd as module
+    from qwenpaw.config.utils import LastApiEndpoint
+
+    monkeypatch.setenv("QWENPAW_BASE_PATH", "/client")
+    monkeypatch.setattr(
+        module,
+        "read_last_api_record",
+        lambda: LastApiEndpoint("127.0.0.1", 9090, "/running"),
+    )
+    monkeypatch.setattr(
+        module,
+        "_probe_service",
+        lambda url: RunningServiceInfo(
+            is_running=url == "http://127.0.0.1:9090/running",
+            base_url=url,
+        ),
+    )
+
+    assert _detect_running_service(None, None).is_running
+
+
 def test_detect_running_service_falls_back_to_process_ports(
     monkeypatch,
 ) -> None:
     from qwenpaw.cli import update_cmd as update_cmd_module
 
-    monkeypatch.setattr(update_cmd_module, "read_last_api", lambda: None)
+    monkeypatch.setattr(
+        update_cmd_module,
+        "read_last_api_record",
+        lambda: None,
+    )
     monkeypatch.setattr(
         update_cmd_module,
         "_probe_service",
@@ -315,7 +370,7 @@ def test_detect_running_service_falls_back_to_process_ports(
     monkeypatch.setattr(
         update_cmd_module,
         "_detect_running_service_from_processes",
-        lambda hosts: RunningServiceInfo(
+        lambda hosts, _record: RunningServiceInfo(
             is_running=True,
             base_url=f"http://{hosts[0]}:8088",
         ),
@@ -884,6 +939,7 @@ def _write_plan(
     command: list[str],
     current_version: str = "1.0.0",
     latest_version: str = "9.9.9",
+    prepare_channels_command: list[str] | None = None,
 ) -> None:
     plan = {
         "current_version": current_version,
@@ -892,6 +948,8 @@ def _write_plan(
         "command": command,
         "install": {},
     }
+    if prepare_channels_command is not None:
+        plan["prepare_channels_command"] = prepare_channels_command
     plan_path.write_text(json.dumps(plan), encoding="utf-8")
 
 
@@ -984,3 +1042,99 @@ def test_update_worker_rejects_unsafe_installer(
     assert run_update_worker(plan_path) == 1
     assert not plan_path.exists()
     assert "Unsafe installer" in capsys.readouterr().out
+
+
+def test_update_worker_rejects_missing_pip_before_starting(
+    monkeypatch,
+    tmp_path,
+    capsys,
+):
+    plan_path = tmp_path / "plan.json"
+    _write_plan(
+        plan_path,
+        command=["python", "-m", "pip", "install", "qwenpaw"],
+    )
+    monkeypatch.setattr("qwenpaw.cli.update_cmd.require_pip", lambda _: False)
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Missing pip must not start an update")
+
+    monkeypatch.setattr("qwenpaw.cli.update_cmd.subprocess.Popen", unexpected)
+    assert run_update_worker(plan_path) == 1
+    assert not plan_path.exists()
+    assert "pip is missing" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "prepare",
+    [
+        ["prepare-python", "-m", "pip", "install", "channel-sdk"],
+        ["uv", "pip", "install", "channel-sdk"],
+    ],
+)
+def test_update_worker_preflights_the_entire_command_chain(
+    monkeypatch,
+    tmp_path,
+    capsys,
+    prepare,
+):
+    """A bad later installer must not leave an already-upgraded host."""
+    plan_path = tmp_path / "plan.json"
+    _write_plan(
+        plan_path,
+        command=["host-python", "-m", "pip", "install", "qwenpaw"],
+        prepare_channels_command=prepare,
+    )
+    checked = []
+
+    def check_pip(python):
+        checked.append(python)
+        if python == "prepare-python":
+            raise RuntimeError("Unsafe later installer")
+        return True
+
+    def check_uv(uv):
+        checked.append(uv)
+        raise RuntimeError("Unsafe later installer")
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("All commands must pass preflight before the first starts")
+
+    monkeypatch.setattr("qwenpaw.cli.update_cmd.require_pip", check_pip)
+    monkeypatch.setattr("qwenpaw.cli.update_cmd.require_uv", check_uv)
+    monkeypatch.setattr("qwenpaw.cli.update_cmd.subprocess.Popen", unexpected)
+    assert run_update_worker(plan_path) == 1
+    assert checked == ["host-python", prepare[0]]
+    assert not plan_path.exists()
+    assert "Unsafe later installer" in capsys.readouterr().out
+
+
+def test_update_worker_runs_upgrade_before_channel_preparation(
+    tmp_path,
+    capsys,
+):
+    marker = tmp_path / "order.txt"
+    plan_path = tmp_path / "plan.json"
+    upgrade = [
+        sys.executable,
+        "-c",
+        "from pathlib import Path; import sys; "
+        "Path(sys.argv[1]).write_text('upgrade\\n'); print('upgraded')",
+        str(marker),
+    ]
+    prepare = [
+        sys.executable,
+        "-c",
+        "from pathlib import Path; import sys; p=Path(sys.argv[1]); "
+        "assert p.read_text() == 'upgrade\\n'; "
+        "p.write_text(p.read_text() + 'prepare\\n'); print('prepared')",
+        str(marker),
+    ]
+    _write_plan(plan_path, command=upgrade, prepare_channels_command=prepare)
+
+    assert run_update_worker(plan_path) == 0
+    assert marker.read_text() == "upgrade\nprepare\n"
+    assert not plan_path.exists()
+    output = capsys.readouterr().out
+    assert output.index("upgraded") < output.index("prepared")
+    assert "Update completed successfully" in output

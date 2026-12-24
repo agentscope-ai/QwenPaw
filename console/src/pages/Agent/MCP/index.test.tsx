@@ -1,3 +1,8 @@
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import * as React from "react";
+import { Alert } from "antd";
+import { Button } from "@agentscope-ai/design";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -81,6 +86,22 @@ vi.mock("antd", () => ({
   }) => <>{items.find((item) => item.key === activeKey)?.children}</>,
 }));
 vi.mock("./useMCP", () => ({ useMCP: mocks.useMCP }));
+vi.mock("./useMCPPlugin", () => ({
+  useMCPPlugin: () => ({
+    state: {
+      status: "active",
+      installed: true,
+      version: "1.0.1",
+      update: { version: "1.0.2", source: "bundled:qwenpaw-mcp" },
+      update_diagnostics: ["version_check_unavailable"],
+      diagnostics: [],
+    },
+    busy: false,
+    error: "",
+    activate: vi.fn(),
+    refresh: vi.fn(),
+  }),
+}));
 vi.mock("@/components/PageHeader", () => ({
   PageHeader: ({
     current,
@@ -134,7 +155,11 @@ vi.mock("./components", () => ({
   ),
 }));
 
-import MCPPage from ".";
+import MCPPageBase from ".";
+
+function MCPPage() {
+  return <MCPPageBase managementAvailable managementMounted />;
+}
 
 const client: MCPClientInfo = {
   key: "client-1",
@@ -297,6 +322,66 @@ describe("MCPPage load recovery", () => {
         name: "Agent B Client",
         url: "https://agent-b.example/mcp",
       }),
+    );
+  });
+});
+
+describe("MCP plugin integration", () => {
+  it("only adds a retry action when workspace admission fails", async () => {
+    const user = userEvent.setup();
+    const wrap = vi.fn();
+    const fetch = vi.fn().mockResolvedValueOnce({ ok: false });
+    let agentId = "agent-a";
+    const sdk = {
+      host: {
+        React,
+        antd: { Alert, Button },
+        fetch,
+        useLocale: () => "en",
+        useSelectedAgent: () => ({ id: agentId }),
+      },
+      route: { wrap },
+    };
+    // Exercise the shipped bundle against an isolated host registry.
+    const entry = readFileSync(
+      "../plugins/protocol/mcp/frontend/dist/index.js",
+      "utf8",
+    );
+    runInNewContext(entry, { window: { QwenPaw: sdk }, AbortController });
+    expect(wrap).toHaveBeenCalledWith(
+      "qwenpaw-mcp",
+      "core.mcp",
+      expect.any(Function),
+    );
+    const Wrapped = wrap.mock.calls[0][2](MCPPageBase);
+    mocks.useMCP.mockReturnValue(state());
+    const view = render(<Wrapped />);
+    const create = screen.getByRole("button", { name: "mcp.create" });
+    expect(create).toBeDisabled();
+    expect(await screen.findByText(/temporarily unavailable/)).toBeVisible();
+
+    const response = {
+      ok: true,
+      json: async () => ({
+        workspace_id: "agent-a",
+        plugin_id: "qwenpaw-mcp",
+      }),
+    };
+    fetch.mockResolvedValue(response);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(create).toBeEnabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getAllByRole("button")).toEqual([create]);
+    expect(screen.queryByText("MCP plugin")).toBeNull();
+    expect(screen.queryByText("mcp.plugin.version")).toBeNull();
+
+    agentId = "agent-b";
+    view.rerender(<Wrapped />);
+    expect(create).toBeDisabled();
+    expect(await screen.findByText("MCP workspace changed")).toBeVisible();
+    expect(fetch.mock.calls[2][0]).toBe(
+      "/qwenpaw-mcp/management?agent_id=agent-b",
     );
   });
 });

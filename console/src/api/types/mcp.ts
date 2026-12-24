@@ -3,6 +3,7 @@
  */
 
 export interface MCPClientOAuthStatus {
+  can_revoke?: boolean;
   /** Whether a valid access token is present */
   authorized: boolean;
   /** Unix timestamp when the access token expires (0 = unknown) */
@@ -29,8 +30,17 @@ export interface MCPClientInfo {
   description: string;
   /** Whether the client is enabled */
   enabled: boolean;
+  connection_status?:
+    | "disabled"
+    | "inactive"
+    | "connecting"
+    | "active"
+    | "failed";
+  connection_error?: string | null;
   /** MCP transport type */
   transport: "stdio" | "streamable_http" | "sse";
+  /** Configured protocol mode; null means an invalid saved DriverCard. */
+  protocol_mode?: "auto" | "legacy" | null;
   /** Remote MCP endpoint URL for HTTP/SSE transport */
   url: string;
   /** HTTP headers for remote transport */
@@ -81,6 +91,7 @@ export interface MCPOAuthStatusResponse {
   authorized: boolean;
   expires_at: number;
   scope: string;
+  attempt_status?: "pending" | "succeeded" | "failed" | "expired";
 }
 
 export interface MCPClientCreateRequest {
@@ -96,6 +107,7 @@ export interface MCPClientCreateRequest {
     enabled?: boolean;
     /** MCP transport type */
     transport?: "stdio" | "streamable_http" | "sse";
+    protocol_mode?: "auto" | "legacy";
     /** Remote MCP endpoint URL for HTTP/SSE transport */
     url?: string;
     /** HTTP headers for remote transport */
@@ -199,6 +211,7 @@ export interface MCPClientUpdateRequest {
   enabled?: boolean;
   /** MCP transport type */
   transport?: "stdio" | "streamable_http" | "sse";
+  protocol_mode?: "auto" | "legacy";
   /** Remote MCP endpoint URL for HTTP/SSE transport */
   url?: string;
   /** HTTP headers for remote transport */

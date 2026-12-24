@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Compatibility shims for agentscope 1.x APIs.
+"""Compatibility for AgentScope message APIs and HTTPX proxy discovery.
 
-Remaining contents:
+- HTTPX IPv6 proxy matching for SDK-created clients.
 - ``Msg.to_dict`` / ``Msg.from_dict`` / ``Msg.timestamp`` monkey-patches
   (session files on disk still use the 1.x shape, and a couple of call
   sites — e.g. ``/load_history`` — read them via ``Msg.from_dict``).
@@ -50,3 +50,17 @@ def _install_msg_dict_shim() -> None:
 
 
 _install_msg_dict_shim()
+
+
+def _install_httpx_proxy_pattern() -> None:
+    # Both HTTPX client types construct environment mounts with this class.
+    # SDK-owned clients must see the same rules as clients QwenPaw creates.
+    try:
+        from httpx import _client
+        from .httpx_proxy import IPv6ProxyPattern
+    except ImportError:
+        return
+    _client.URLPattern = IPv6ProxyPattern
+
+
+_install_httpx_proxy_pattern()

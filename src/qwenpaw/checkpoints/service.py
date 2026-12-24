@@ -8,7 +8,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import sqlite3
+import tempfile
+import threading
 import time
 import weakref
 from dataclasses import dataclass
@@ -20,6 +24,8 @@ from .policy import (
     DEFAULT_AUTO_DEBOUNCE_SECONDS,
     DEFAULT_GC_KEEP_COUNT,
     DEFAULT_GC_KEEP_DAYS,
+    DEFAULT_GC_PACK_THREADS,
+    DEFAULT_GC_PACK_WINDOW_MEMORY_MB,
     DEFAULT_MEMORY_QUIESCE_TIMEOUT,
     DEFAULT_PRE_RESTORE_RETENTION_DAYS,
     DEFAULT_QUERY_PREVIEW_CHARS,
@@ -36,6 +42,7 @@ from .policy import (
     ref_session_key,
     sanitize_ref_component,
     session_key,
+    session_snapshot_path,
 )
 from .models import (
     CheckpointEntry,
@@ -79,8 +86,10 @@ class CheckpointService:
         self._workspace_fallback = None
         self.query_gate = asyncio.Event()
         self.query_gate.set()
+        self._query_waiters: set[asyncio.Task] = set()
         self.lock = asyncio.Lock()
         self.maintenance_lock = asyncio.Lock()
+        self._compaction: threading.Thread | None = None
         self._restores = RestoreService(self)
 
     @property
@@ -326,6 +335,11 @@ class CheckpointService:
         """Create a snapshot and return its complete internal result."""
         if kind not in {"auto", "snap", "pre-restore"}:
             raise ValueError(f"Unsupported checkpoint kind: {kind}")
+        await self.ensure_session_migrated(
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+        )
         async with self.maintenance_lock:
             async with self.lock:
                 result = await run_sync_io(
@@ -357,6 +371,27 @@ class CheckpointService:
             user_id=user_id,
             session_id=session_id,
         )
+        conversation_path = session_snapshot_path(
+            channel=channel,
+            user_id=user_id,
+            session_id=session_id,
+        )
+        self._ensure_checkpoint_session(
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+        )
+        runtime = self._runtime_snapshot(
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+        )
+        conversation_blob = self._session_database_snapshot(
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+        )
+        virtual_files = {conversation_path: conversation_blob}
         parent_commit = self.session_head(key)
         now_ms = int(time.time() * 1000)
         if kind == "auto":
@@ -381,16 +416,18 @@ class CheckpointService:
                 ref = f"refs/pre-restore/{now_ms}-{key}"
             subject = f"pre-restore {key} {now_ms}"
 
-        tree = tree_override or self.repository.write_workspace_tree()
+        tree = (
+            self.repository.add_virtual_files_to_tree(
+                tree_override,
+                virtual_files,
+            )
+            if tree_override
+            else self.repository.write_workspace_tree(virtual_files)
+        )
         body = message.strip() if message else subject
         query = query_override
         if query is None:
-            query = latest_user_query(
-                self.repository.workspace_dir,
-                session_id=session_id,
-                user_id=user_id,
-                channel=channel,
-            )
+            query = latest_user_query(runtime.state if runtime else {})
         metadata = encode_metadata(
             query,
             channel=channel,
@@ -413,6 +450,216 @@ class CheckpointService:
             timestamp_ms=now_ms,
         )
 
+    def _ensure_checkpoint_session(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+    ) -> None:
+        store, owned = self._transcript_store()
+        try:
+            if not store.has_session(
+                session_id=session_id,
+                user_id=user_id,
+                channel=channel,
+            ):
+                store.ensure_empty_session_database(
+                    session_id=session_id,
+                    user_id=user_id,
+                    channel=channel,
+                )
+        except (
+            KeyError,
+            OSError,
+            RuntimeError,
+            sqlite3.Error,
+            ValueError,
+        ) as exc:
+            raise CheckpointError(
+                "Conversation runtime state does not exist",
+            ) from exc
+        finally:
+            if owned:
+                store.close()
+
+    def _runtime_snapshot(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+    ):
+        store, owned = self._transcript_store()
+        try:
+            snapshot = store.read_runtime_state(
+                session_id=session_id,
+                user_id=user_id,
+                channel=channel,
+            )
+            native_binding = (
+                store.read_provider_state(
+                    session_id=session_id,
+                    user_id=user_id,
+                    channel=channel,
+                )["binding"]
+                if snapshot is None
+                else None
+            )
+            empty_session = (
+                store.is_empty_session(
+                    session_id=session_id,
+                    user_id=user_id,
+                    channel=channel,
+                )
+                if snapshot is None and not native_binding
+                else False
+            )
+        finally:
+            if owned:
+                store.close()
+        if snapshot is None and not native_binding and not empty_session:
+            raise CheckpointError(
+                "Conversation runtime state does not exist",
+            )
+        return snapshot
+
+    async def ensure_session_migrated(self, **identity) -> None:
+        """Migrate a legacy conversation before checkpoint operations."""
+        session = getattr(self.workspace, "session", None)
+        migrate = getattr(session, "ensure_legacy_migrated", None)
+        if migrate is not None:
+            await migrate(**identity)
+
+    def _session_database_snapshot(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+    ) -> bytes:
+        store, owned = self._transcript_store()
+        try:
+            return store.export_session_database(
+                session_id=session_id,
+                user_id=user_id,
+                channel=channel,
+            )
+        except (KeyError, OSError, sqlite3.Error, ValueError) as exc:
+            raise CheckpointError(
+                "Conversation database snapshot failed",
+            ) from exc
+        finally:
+            if owned:
+                store.close()
+
+    def restore_session_database(
+        self,
+        blob: bytes,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+    ) -> None:
+        """Restore one checkpoint database into the live session."""
+        store, owned = self._transcript_store()
+        try:
+            store.restore_session_database(
+                blob,
+                session_id=session_id,
+                user_id=user_id,
+                channel=channel,
+            )
+        except (KeyError, OSError, sqlite3.Error, ValueError) as exc:
+            raise CheckpointError(
+                "Checkpoint session database is invalid",
+            ) from exc
+        finally:
+            if owned:
+                store.close()
+
+    def restore_legacy_session_state(
+        self,
+        blob: bytes,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+    ) -> None:
+        """Convert one legacy JSON checkpoint and restore it as a database."""
+        from ..app.chats.session import _legacy_current_usage
+        from ..app.chats.transcript import TranscriptStore
+        from ..app.chats.utils import session_state_to_messages
+
+        try:
+            state = json.loads(blob.decode("utf-8", errors="surrogatepass"))
+            if not isinstance(state, dict):
+                raise ValueError("session state must be an object")
+            messages = session_state_to_messages(state)
+            catalog, owned = self._transcript_store()
+            try:
+                storage_id = catalog.storage_id_for(
+                    session_id=session_id,
+                    user_id=user_id,
+                    channel=channel,
+                )
+            finally:
+                if owned:
+                    catalog.close()
+            with tempfile.TemporaryDirectory() as directory:
+                snapshot = TranscriptStore(
+                    Path(directory) / "session.db",
+                    storage_id=storage_id,
+                )
+                try:
+                    snapshot.import_legacy_messages(
+                        session_id=session_id,
+                        user_id=user_id,
+                        channel=channel,
+                        messages=messages,
+                    )
+                    snapshot.write_runtime_state(
+                        session_id=session_id,
+                        user_id=user_id,
+                        channel=channel,
+                        state=state,
+                        current_usage=_legacy_current_usage(state),
+                        migration_anchor=True,
+                    )
+                    database = snapshot.export_database(
+                        session_id=session_id,
+                        user_id=user_id,
+                        channel=channel,
+                    )
+                finally:
+                    snapshot.close()
+            self.restore_session_database(
+                database,
+                session_id=session_id,
+                user_id=user_id,
+                channel=channel,
+            )
+        except (
+            KeyError,
+            OSError,
+            UnicodeError,
+            json.JSONDecodeError,
+            sqlite3.Error,
+            ValueError,
+        ) as exc:
+            raise CheckpointError(
+                "Legacy checkpoint session state is invalid",
+            ) from exc
+
+    def _transcript_store(self):
+        workspace = self.workspace
+        store = getattr(workspace, "transcript_store", None)
+        if store is not None:
+            return store, False
+        from ..app.chats.transcript_catalog import TranscriptCatalog
+
+        return TranscriptCatalog(self.workspace_dir), True
+
     # -- reset ------------------------------------------------------------
 
     async def reset(self) -> None:
@@ -426,6 +673,8 @@ class CheckpointService:
                 self.query_gate.set()
 
     def _reset_unlocked(self) -> None:
+        if self._compacting:
+            raise CheckpointError("Checkpoint compaction is still running")
         self.repository.reset()
         self.policy.reload(force=True)
 
@@ -855,7 +1104,7 @@ class CheckpointService:
         keep_days: int | None = None,
         pre_restore_days: int | None = None,
     ) -> GcResult:
-        """Delete collectible auto/pre-restore refs and run git gc."""
+        """Delete eligible refs and schedule Git maintenance when needed."""
         async with self.maintenance_lock:
             async with self.lock:
                 return await run_sync_io(
@@ -870,6 +1119,50 @@ class CheckpointService:
                     keep_days,
                     pre_restore_days,
                 )
+
+    @property
+    def _compacting(self) -> bool:
+        return self._compaction is not None and self._compaction.is_alive()
+
+    def _gc_command(self) -> tuple[str, ...]:
+        threads = self.policy.number(
+            "gc",
+            "pack_threads",
+            DEFAULT_GC_PACK_THREADS,
+            minimum=1,
+            maximum=64,
+        )
+        memory_mb = self.policy.number(
+            "gc",
+            "pack_window_memory_mb",
+            DEFAULT_GC_PACK_WINDOW_MEMORY_MB,
+            minimum=1,
+            maximum=4096,
+        )
+        # Let Git parse size suffixes. Zero means auto threads or no limit.
+        args = []
+        for key, limit, value in (
+            ("pack.threads", threads, str(threads)),
+            ("pack.windowMemory", memory_mb * 1024**2, f"{memory_mb}m"),
+        ):
+            current = self.repository.run_git(
+                "config",
+                "--type=int",
+                "--default=0",
+                "--get",
+                key,
+            )
+            if not 0 < int(current) <= limit:
+                args.extend(("-c", f"{key}={value}"))
+        return (*args, "gc")
+
+    def _compact_repository(self, *command: str) -> None:
+        # Full GC can take minutes. Keep Git's prune grace period so that
+        # snapshots can safely write new objects while it runs.
+        try:
+            self.repository.run_git(*command, timeout=None)
+        except (CheckpointError, OSError):
+            logger.exception("Checkpoint repository compaction failed")
 
     @staticmethod
     def _kept_auto_refs_by_session(
@@ -984,6 +1277,10 @@ class CheckpointService:
             else:
                 keep_refs.append(ref)
 
+        # Validate before deleting refs or starting the background worker.
+        command: tuple[str, ...] = ()
+        if not dry_run and (compact or delete_refs) and not self._compacting:
+            command = self._gc_command()
         if not dry_run and delete_refs:
             commits_by_ref = {
                 record.ref: record.commit for record in scoped_records
@@ -996,7 +1293,17 @@ class CheckpointService:
                 "--stdin",
                 input_text=commands,
             )
-            self.repository.run_git("gc", "--auto")
+        if command:
+            if compact:
+                # Unlike --auto, an explicit GC does not detach on its own.
+                self._compaction = threading.Thread(
+                    target=self._compact_repository,
+                    args=command,
+                    daemon=True,
+                )
+                self._compaction.start()
+            else:
+                self.repository.run_git(*command, "--auto")
         return GcResult(
             deleted_refs=tuple(delete_refs),
             kept_refs=tuple(keep_refs),

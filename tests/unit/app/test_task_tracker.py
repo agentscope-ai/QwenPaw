@@ -12,16 +12,18 @@ Covers:
 - wait_all_done() returns True when idle, False on timeout
 - global status counters update via run lifecycle
 """
+
 # pylint: disable=protected-access,redefined-outer-name,unused-argument
 from __future__ import annotations
 
 import asyncio
 import json
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from qwenpaw.app.replay_store import RECONNECT_REQUIRED_SSE
 from qwenpaw.app.task_tracker import TaskTracker
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -48,6 +50,32 @@ def _make_stream(events: list[str]):
 # ---------------------------------------------------------------------------
 # get_status / has_active_tasks / list_active_tasks
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_background_task_tracks_until_completion_and_detaches():
+    tracker = TaskTracker()
+    release = asyncio.Event()
+    start = Mock(side_effect=lambda: asyncio.create_task(release.wait()))
+    task = tracker.start_background_task("workflow:report", start)
+    try:
+        assert await tracker.snapshot_active_tasks() == {
+            "workflow:report": task,
+        }
+        assert await tracker.has_active_tasks_excluding(task) is False
+        with pytest.raises(ValueError, match="already tracked"):
+            tracker.start_background_task("workflow:report", start)
+        start.assert_called_once_with()
+        queue = await tracker.attach("workflow:report")
+        release.set()
+        await task
+        assert await tracker.snapshot_active_tasks() == {}
+        assert tracker._runs == {}
+        assert await queue.get() is not None  # Replay boundary.
+        assert await queue.get() is None
+    finally:
+        release.set()
+        await task
 
 
 @pytest.mark.asyncio
@@ -126,9 +154,31 @@ async def test_attach_or_start_streams_events_and_marks_completion():
     assert [a, b] == events
     assert sentinel is None
 
-    # After completion the tracker cleans up the run.
+    # Completion is idle immediately, while terminal replay remains available
+    # for a reconnect that started from a concurrent history request.
     assert await tracker.get_status("run-1") == "idle"
-    assert "run-1" not in tracker._runs
+    replay = await tracker.attach("run-1")
+    assert replay is not None
+    assert await _drain(replay, 4) == [
+        *events,
+        'data: {"type": "replay_end"}\n\n',
+        None,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_completed_replay_can_expire_immediately():
+    tracker = TaskTracker(reconnect_grace_seconds=0)
+
+    queue, _ = await tracker.attach_or_start(
+        "run-expire",
+        payload=None,
+        stream_fn=_make_stream(["data: done\n\n"]),
+    )
+    assert await _drain(queue, 2) == ["data: done\n\n", None]
+
+    assert await tracker.attach("run-expire") is None
+    assert "run-expire" not in tracker._runs
 
 
 @pytest.mark.asyncio
@@ -140,17 +190,115 @@ async def test_attach_or_start_reports_completion_before_becoming_idle():
         completions.append((run_key, finished_at))
         assert await tracker.get_status(run_key) == "running"
 
+    event = {f"object": f"response", f"status": f"completed"}
+    terminal = f"data: {json.dumps(event)}\n\n"
     queue, _ = await tracker.attach_or_start(
         "run-with-callback",
         payload=None,
-        stream_fn=_make_stream([]),
+        stream_fn=_make_stream([terminal]),
         on_finished=on_finished,
     )
+    assert await asyncio.wait_for(queue.get(), timeout=1) == terminal
     assert await asyncio.wait_for(queue.get(), timeout=1) is None
 
     assert len(completions) == 1
     assert completions[0][0] == "run-with-callback"
     assert await tracker.get_status("run-with-callback") == "idle"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (f"event", f"expected"),
+    [
+        ({f"object": f"response", f"status": f"completed"}, 1),
+        ({f"object": f"message", f"status": f"completed"}, 0),
+        ({f"object": f"response", f"status": f"failed"}, 0),
+        ({f"object": f"response", f"status": f"canceled"}, 0),
+        ({f"object": f"response", f"status": f"in_progress"}, 0),
+        (
+            {
+                f"object": f"response",
+                f"status": f"completed",
+                f"error": {f"message": f"model failed"},
+            },
+            0,
+        ),
+    ],
+)
+async def test_completion_callback_requires_successful_response(
+    event,
+    expected,
+):
+    tracker = TaskTracker()
+    callback = AsyncMock()
+    queue, _ = await tracker.attach_or_start(
+        f"completion-test",
+        payload=None,
+        stream_fn=_make_stream([f"data: {json.dumps(event)}\n\n"]),
+        on_finished=callback,
+    )
+    async for _ in tracker.stream_from_queue(queue, f"completion-test"):
+        pass
+
+    assert callback.await_count == expected
+    assert await tracker.get_status(f"completion-test") == f"idle"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(f"cancel", [False, True])
+async def test_failed_or_canceled_producer_does_not_mark_completion(cancel):
+    tracker = TaskTracker()
+    callback = AsyncMock()
+
+    async def stream(_payload):
+        event = {f"object": f"response", f"status": f"completed"}
+        yield f"data: {json.dumps(event)}\n\n"
+        if cancel:
+            raise asyncio.CancelledError()
+        raise RuntimeError(f"stream failed")
+
+    queue, _ = await tracker.attach_or_start(
+        f"interrupted-test",
+        payload=None,
+        stream_fn=stream,
+        on_finished=callback,
+    )
+    async for _ in tracker.stream_from_queue(queue, f"interrupted-test"):
+        pass
+
+    callback.assert_not_awaited()
+    assert await tracker.get_status(f"interrupted-test") == f"idle"
+
+
+@pytest.mark.asyncio
+async def test_client_disconnect_waits_for_actual_background_completion():
+    tracker = TaskTracker()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    finished = asyncio.Event()
+    callback = AsyncMock(side_effect=lambda *_: finished.set())
+
+    async def stream(_payload):
+        started.set()
+        await release.wait()
+        event = {f"object": f"response", f"status": f"completed"}
+        yield f"data: {json.dumps(event)}\n\n"
+
+    queue, _ = await tracker.attach_or_start(
+        f"detached-completion",
+        payload=None,
+        stream_fn=stream,
+        on_finished=callback,
+    )
+    await asyncio.wait_for(started.wait(), timeout=1)
+    await tracker.detach_subscriber(f"detached-completion", queue)
+    callback.assert_not_awaited()
+    assert await tracker.get_status(f"detached-completion") == f"running"
+
+    release.set()
+    await asyncio.wait_for(finished.wait(), timeout=1)
+    callback.assert_awaited_once()
+    assert await tracker.get_status(f"detached-completion") == f"idle"
 
 
 @pytest.mark.asyncio
@@ -238,6 +386,278 @@ async def test_request_stop_cancels_live_run():
     await asyncio.sleep(0.05)
 
     assert await tracker.get_status("run-cancel") == "idle"
+
+
+@pytest.mark.asyncio
+async def test_user_run_preempts_preemptible_notification_run():
+    tracker = TaskTracker()
+    started = asyncio.Event()
+    cancel_reasons = []
+
+    async def notification_stream(_payload):
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError as exc:
+            cancel_reasons.append(exc.args)
+            raise
+        yield "never"
+
+    async def user_stream(_payload):
+        await asyncio.sleep(0)
+        yield "data: user\n\n"
+
+    notification_queue, is_new = await tracker.attach_or_start(
+        "run-preempt",
+        payload=None,
+        stream_fn=notification_stream,
+        preemptible=True,
+    )
+    assert is_new is True
+    await asyncio.wait_for(started.wait(), timeout=1)
+
+    user_queue, is_new_user = await tracker.attach_or_start(
+        "run-preempt",
+        payload=None,
+        stream_fn=user_stream,
+        preempt_notification=True,
+    )
+
+    assert is_new_user is True
+    assert cancel_reasons == [("preempted_by_user",)]
+    assert notification_queue.preempted is True
+    assert await asyncio.wait_for(notification_queue.get(), timeout=1) is None
+    assert (
+        await asyncio.wait_for(user_queue.get(), timeout=1) == "data: user\n\n"
+    )
+    assert await asyncio.wait_for(user_queue.get(), timeout=1) is None
+    assert await tracker.get_status("run-preempt") == "idle"
+
+
+@pytest.mark.asyncio
+async def test_user_run_does_not_preempt_normal_run():
+    tracker = TaskTracker()
+    started = asyncio.Event()
+    cancel_reasons = []
+
+    async def normal_stream(_payload):
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError as exc:
+            cancel_reasons.append(exc.args)
+            raise
+        yield "never"
+
+    queue, is_new = await tracker.attach_or_start(
+        "run-normal",
+        payload=None,
+        stream_fn=normal_stream,
+    )
+    assert is_new is True
+    await asyncio.wait_for(started.wait(), timeout=1)
+
+    other_queue, other_new = await tracker.attach_or_start(
+        "run-normal",
+        payload=None,
+        stream_fn=_make_stream(["data: other\n\n"]),
+        preempt_notification=True,
+    )
+
+    assert other_new is False
+    assert queue.preempted is False
+    assert other_queue.preempted is False
+    assert cancel_reasons == []
+
+    await tracker.request_stop("run-normal")
+    assert await tracker.get_status("run-normal") == "idle"
+
+
+@pytest.mark.asyncio
+async def test_preemptible_run_requires_user_preempt_flag():
+    tracker = TaskTracker()
+    started = asyncio.Event()
+    cancel_reasons = []
+
+    async def notification_stream(_payload):
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError as exc:
+            cancel_reasons.append(exc.args)
+            raise
+        yield "never"
+
+    queue, is_new = await tracker.attach_or_start(
+        "run-notify-safe",
+        payload=None,
+        stream_fn=notification_stream,
+        preemptible=True,
+    )
+    assert is_new is True
+    await asyncio.wait_for(started.wait(), timeout=1)
+
+    _other_queue, other_new = await tracker.attach_or_start(
+        "run-notify-safe",
+        payload=None,
+        stream_fn=_make_stream(["data: other\n\n"]),
+        preemptible=True,
+    )
+
+    assert other_new is False
+    assert queue.preempted is False
+    assert cancel_reasons == []
+
+    await tracker.request_stop("run-notify-safe")
+    assert await tracker.get_status("run-notify-safe") == "idle"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_user_runs_only_one_preempts_notification():
+    tracker = TaskTracker()
+    started = asyncio.Event()
+
+    async def notification_stream(_payload):
+        started.set()
+        await asyncio.sleep(60)
+        yield "never"
+
+    async def user_stream(payload):
+        await asyncio.sleep(0)
+        yield f"data: {payload}\n\n"
+
+    await tracker.attach_or_start(
+        "run-concurrent-preempt",
+        payload=None,
+        stream_fn=notification_stream,
+        preemptible=True,
+    )
+    await asyncio.wait_for(started.wait(), timeout=1)
+
+    results = await asyncio.gather(
+        tracker.attach_or_start(
+            "run-concurrent-preempt",
+            payload="first",
+            stream_fn=user_stream,
+            preempt_notification=True,
+        ),
+        tracker.attach_or_start(
+            "run-concurrent-preempt",
+            payload="second",
+            stream_fn=user_stream,
+            preempt_notification=True,
+        ),
+    )
+
+    assert [is_new for _, is_new in results].count(True) == 1
+    assert [is_new for _, is_new in results].count(False) == 1
+    for queue, _ in results:
+        while True:
+            item = await asyncio.wait_for(queue.get(), timeout=1)
+            if item is None:
+                break
+    assert await tracker.get_status("run-concurrent-preempt") == "idle"
+
+
+@pytest.mark.asyncio
+async def test_user_run_waits_for_finishing_notification_run():
+    tracker = TaskTracker()
+    callback_started = asyncio.Event()
+    callback_release = asyncio.Event()
+
+    async def on_finished(_run_key, _finished_at):
+        callback_started.set()
+        await callback_release.wait()
+
+    terminal = (
+        "data: "
+        + json.dumps({"object": "response", "status": "completed"})
+        + "\n\n"
+    )
+    notification_queue, _ = await tracker.attach_or_start(
+        "run-finishing",
+        payload=None,
+        stream_fn=_make_stream([terminal]),
+        on_finished=on_finished,
+        preemptible=True,
+    )
+    await asyncio.wait_for(callback_started.wait(), timeout=1)
+
+    user_task = asyncio.create_task(
+        tracker.attach_or_start(
+            "run-finishing",
+            payload=None,
+            stream_fn=_make_stream(["data: user\n\n"]),
+            preempt_notification=True,
+        ),
+    )
+    try:
+        await asyncio.sleep(0)
+        assert not user_task.done()
+        assert notification_queue.preempted is False
+
+        callback_release.set()
+        user_queue, is_new = await asyncio.wait_for(user_task, timeout=1)
+    finally:
+        callback_release.set()
+        if not user_task.done():
+            user_task.cancel()
+        await asyncio.gather(user_task, return_exceptions=True)
+
+    assert is_new is True
+    assert notification_queue.preempted is False
+    assert (
+        await asyncio.wait_for(notification_queue.get(), timeout=1) == terminal
+    )
+    assert await asyncio.wait_for(notification_queue.get(), timeout=1) is None
+    assert (
+        await asyncio.wait_for(user_queue.get(), timeout=1) == "data: user\n\n"
+    )
+    assert await asyncio.wait_for(user_queue.get(), timeout=1) is None
+    assert await tracker.get_status("run-finishing") == "idle"
+
+
+@pytest.mark.asyncio
+async def test_preemptible_run_is_sticky_after_completed_response():
+    tracker = TaskTracker()
+    response_seen = asyncio.Event()
+    release = asyncio.Event()
+
+    async def late_cleanup_stream(_payload):
+        yield (
+            "data: "
+            + json.dumps({"object": "response", "status": "completed"})
+            + "\n\n"
+        )
+        response_seen.set()
+        await release.wait()
+
+    terminal_queue, is_new = await tracker.attach_or_start(
+        "run-completed",
+        payload=None,
+        stream_fn=late_cleanup_stream,
+        preemptible=True,
+    )
+    assert is_new is True
+    await asyncio.wait_for(response_seen.wait(), timeout=1)
+    # Let the producer process the terminal event before the next request.
+    await asyncio.sleep(0)
+
+    _other_queue, other_new = await tracker.attach_or_start(
+        "run-completed",
+        payload=None,
+        stream_fn=_make_stream(["data: other\n\n"]),
+        preempt_notification=True,
+    )
+
+    assert other_new is False
+    assert terminal_queue.preempted is False
+    release.set()
+    while True:
+        item = await asyncio.wait_for(terminal_queue.get(), timeout=1)
+        if item is None:
+            break
+    assert await tracker.get_status("run-completed") == "idle"
 
 
 @pytest.mark.asyncio
@@ -337,9 +757,173 @@ async def test_stream_from_queue_yields_until_sentinel_and_detaches():
     assert await tracker.get_status("run-stream") == "idle"
 
 
+@pytest.mark.parametrize("owns_run", [False, True])
+async def test_cancel_stream_only_stops_owned_producer_after_cleanup(owns_run):
+    tracker = TaskTracker()
+    started, release, cleaning, finish, interrupted = (
+        asyncio.Event() for _ in range(5)
+    )
+    cancelled = []
+
+    async def producer(_payload):
+        started.set()
+        try:
+            await release.wait()
+            yield "done"
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+        finally:
+            cleaning.set()
+            try:
+                await finish.wait()
+            except asyncio.CancelledError:
+                interrupted.set()
+                raise
+
+    queue, _ = await tracker.attach_or_start("owned", None, producer)
+    task = tracker._runs["owned"].task
+
+    async def consume():
+        options = {"cancel_run": True} if owns_run else {}
+        async for _ in tracker.stream_from_queue(queue, "owned", **options):
+            pass
+
+    consumer = asyncio.create_task(consume())
+    await asyncio.wait_for(started.wait(), 1)
+    await asyncio.sleep(0)
+    consumer.cancel()
+    try:
+        if owns_run:
+            await asyncio.wait_for(cleaning.wait(), 1)
+            consumer.cancel()
+            done, _ = await asyncio.wait({consumer}, timeout=0.01)
+            assert not done and not interrupted.is_set()
+        else:
+            await consumer
+            assert not consumer.cancelled()
+            assert not task.done() and not task.cancelling()
+            assert not cleaning.is_set()
+            assert queue not in tracker._runs["owned"].queues
+        release.set()
+        finish.set()
+        if owns_run:
+            with pytest.raises(asyncio.CancelledError):
+                await consumer
+        await asyncio.gather(task, return_exceptions=True)
+        assert cancelled == ([True] if owns_run else [])
+        assert task.done()
+        assert not interrupted.is_set()
+        assert await tracker.get_status("owned") == "idle"
+    finally:
+        release.set()
+        finish.set()
+        await asyncio.gather(consumer, task, return_exceptions=True)
+
+
+async def test_owned_stream_cancellation_never_stops_successor_run(
+    monkeypatch,
+):
+    tracker = TaskTracker()
+    release_old, release_new, reading, release_read = (
+        asyncio.Event() for _ in range(4)
+    )
+
+    async def producer(release):
+        await release.wait()
+        yield "done"
+
+    queue, _ = await tracker.attach_or_start("same-key", release_old, producer)
+    old_task = tracker._runs["same-key"].task
+    get = queue.get
+
+    async def held_get():
+        reading.set()
+        await release_read.wait()
+        return await get()
+
+    monkeypatch.setattr(queue, "get", held_get)
+
+    async def consume():
+        async for _ in tracker.stream_from_queue(
+            queue,
+            "same-key",
+            cancel_run=True,
+        ):
+            pass
+
+    consumer = asyncio.create_task(consume())
+    await asyncio.wait_for(reading.wait(), 1)
+    release_old.set()
+    await old_task
+    _, is_new = await tracker.attach_or_start(
+        "same-key",
+        release_new,
+        producer,
+    )
+    assert is_new
+    successor = tracker._runs["same-key"].task
+    try:
+        consumer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await consumer
+        assert not successor.done() and not successor.cancelling()
+    finally:
+        release_read.set()
+        release_new.set()
+        await asyncio.gather(consumer, successor, return_exceptions=True)
+
+
 # ---------------------------------------------------------------------------
 # wait_all_done: timeout behaviour
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_channel_handoff_excludes_only_transferable_runs_from_drain():
+    tracker = TaskTracker()
+    owner, other_owner = object(), object()
+    release = asyncio.Event()
+
+    async def stream(_):
+        await release.wait()
+        yield "data: done\n\n"
+
+    try:
+        for key, run_owner, channel, transferable in (
+            ("cron", owner, "wechat", True),
+            ("inbound", owner, "wechat", False),
+            ("other-owner", other_owner, "wechat", False),
+            ("other-channel", owner, "console", False),
+        ):
+            await tracker.attach_or_start(
+                key,
+                None,
+                stream,
+                owner=run_owner,
+                channel_id=channel,
+                channel_handoff_safe=transferable,
+            )
+        assert set(
+            await tracker.snapshot_active_tasks(
+                owner=owner,
+                channel_id="wechat",
+            ),
+        ) == {"cron", "inbound"}
+        assert set(
+            await tracker.snapshot_active_tasks(
+                owner=owner,
+                channel_id="wechat",
+                channel_handoff=True,
+            ),
+        ) == {"inbound"}
+        assert await tracker.get_status("cron") == "running"
+        assert await tracker.request_stop("cron")
+        assert await tracker.get_status("cron") == "idle"
+        assert await tracker.get_status("inbound") == "running"
+    finally:
+        release.set()
+        await tracker.wait_all_done(1)
 
 
 @pytest.mark.asyncio
@@ -564,3 +1148,21 @@ async def test_attach_appends_replay_end_marker_after_buffer():
     # The original (non-reconnect) subscriber never sees the marker.
     rest_a = await _drain(queue_a, 3)
     assert rest_a == ["data: first\n\n", "data: second\n\n", None]
+
+
+@pytest.mark.asyncio
+async def test_slow_subscriber_is_bounded_and_told_to_reconnect():
+    """A stalled client cannot retain an unbounded live event backlog."""
+    tracker = TaskTracker(subscriber_queue_max=2)
+    events = [f"data: {index}\n\n" for index in range(3)]
+
+    queue, _ = await tracker.attach_or_start(
+        "run-slow",
+        payload=None,
+        stream_fn=_make_stream(events),
+    )
+    while await tracker.get_status("run-slow") == "running":
+        await asyncio.sleep(0)
+
+    assert queue.maxsize == 2
+    assert await _drain(queue, 2) == [RECONNECT_REQUIRED_SSE, None]

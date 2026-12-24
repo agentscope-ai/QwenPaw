@@ -1,3 +1,5 @@
+import type { ModelSlotConfig } from "./provider";
+
 export interface AgentRequest {
   input: unknown;
   session_id?: string | null;
@@ -107,6 +109,7 @@ export interface ReMeLightMemoryConfig {
   auto_memory_search_config: AutoMemorySearchConfig;
   embedding_model_config: EmbeddingModelConfig;
   reranker_config: RerankerConfig;
+  memory_model?: ModelSlotConfig | null;
 }
 
 export interface RerankerConfig {
@@ -143,6 +146,7 @@ export interface IterationGateConfig {
 
 export interface RubricGateConfig {
   enabled: boolean;
+  use_decision_model?: boolean;
   prompt: string;
   max_interventions: number;
   in_loop_modes: boolean;

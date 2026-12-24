@@ -11,6 +11,7 @@ from starlette.middleware.base import (
     RequestResponseEndpoint,
 )
 from starlette.responses import Response
+from starlette.routing import get_route_path
 
 
 class AgentContextMiddleware(BaseHTTPMiddleware):
@@ -29,7 +30,7 @@ class AgentContextMiddleware(BaseHTTPMiddleware):
         agent_id = None
 
         # Priority 1: Extract agentId from path: /api/agents/{agentId}/...
-        path_parts = request.url.path.split("/")
+        path_parts = get_route_path(request.scope).split("/")
         if len(path_parts) >= 4 and path_parts[1] == "api":
             if path_parts[2] == "agents":
                 agent_id = path_parts[3]
@@ -76,6 +77,7 @@ def create_agent_scoped_router() -> APIRouter:
     from .config import router as config_router
     from .mcp import router as mcp_router
     from .mcp_oauth import router as mcp_oauth_router
+    from .mcp_plugin import router as mcp_plugin_router
     from .workspace import router as workspace_router
     from ..crons.api import router as cron_router
     from ..chats.api import router as chats_router
@@ -101,6 +103,7 @@ def create_agent_scoped_router() -> APIRouter:
     router.include_router(cron_router)
     router.include_router(mcp_oauth_router)
     router.include_router(mcp_router)
+    router.include_router(mcp_plugin_router)
     router.include_router(skills_router)
     router.include_router(tools_router)
     router.include_router(workspace_router)

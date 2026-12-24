@@ -8,7 +8,7 @@ import asyncio
 
 import pytest
 
-from qwenpaw.plugins import PluginBusyError
+from qwenpaw.plugins import PluginBusyError, activity
 from qwenpaw.plugins.testing import PluginTestHost
 from .test_sdk_channel_routing_contract import (
     CHANNEL,
@@ -16,6 +16,8 @@ from .test_sdk_channel_routing_contract import (
     setup,
     wait_for,
 )
+
+from .timing import WAIT_TIMEOUT
 
 
 async def test_host_close_during_model_run_finishes_queue_consumer(
@@ -52,13 +54,18 @@ async def test_repeated_cancellation_preserves_queued_terminal_callback(
         ctx.storage.write_json("callback-fault.json", "gate")
         await host.receive_channel(CHANNEL, incoming("hold-first", "one"))
         try:
-            async with asyncio.timeout(8):
+            async with asyncio.timeout(WAIT_TIMEOUT):
                 while not ctx.storage.read_json("model.json", []):
                     await asyncio.sleep(0.01)
             tracker = (await host._workspace("test")).task_tracker
             tasks = await tracker.snapshot_active_tasks()
-            assert len(tasks) == 1
-            producer = next(iter(tasks.values()))
+            producers = {
+                key: task
+                for key, task in tasks.items()
+                if not key.startswith("session:")
+            }
+            assert len(producers) == 1
+            producer = next(iter(producers.values()))
             producer.cancel()
             await wait_for(
                 lambda: bool(ctx.storage.read_json("model-finished.json", [])),
@@ -87,9 +94,15 @@ async def test_repeated_cancellation_preserves_queued_terminal_callback(
         await host.stop_channel(CHANNEL)
 
 
+@pytest.mark.parametrize(
+    f"message,status",
+    [(f"ordinary", f"completed"), (f"empty-output", f"failed")],
+)
 async def test_stop_retains_terminal_task_queued_before_callback_admission(
     tmp_path,
     monkeypatch,
+    message,
+    status,
 ):
     # Keep this ownership/cleanup scenario and its assertions together.
     # pylint: disable=too-many-statements
@@ -143,8 +156,8 @@ async def test_stop_retains_terminal_task_queued_before_callback_admission(
             "_before_consume_process",
             remember_request,
         )
-        await host.receive_channel(CHANNEL, incoming("empty-output", "queued"))
-        await asyncio.wait_for(queued.wait(), 5)
+        await host.receive_channel(CHANNEL, incoming(message, f"queued"))
+        await asyncio.wait_for(queued.wait(), WAIT_TIMEOUT)
         assert len(notifications) == 2
         stopping = asyncio.create_task(host.stop_channel(CHANNEL))
         try:
@@ -153,7 +166,7 @@ async def test_stop_retains_terminal_task_queued_before_callback_admission(
                 "Pending terminal must retain the actual run state "
                 "until delivery finishes"
             )
-            await asyncio.wait_for(channel._end_run(requests[0]), 1)
+            await asyncio.wait_for(channel._end_run(requests[0]), WAIT_TIMEOUT)
             assert (
                 len(notifications) == 2
             ), "Repeated end must not enqueue a duplicate terminal"
@@ -168,11 +181,11 @@ async def test_stop_retains_terminal_task_queued_before_callback_admission(
             ] == ["start"]
         finally:
             release.set()
-            await asyncio.wait_for(stopping, 7)
+            await asyncio.wait_for(stopping, WAIT_TIMEOUT)
         assert not cancelled
         events = ctx.storage.read_json("events.json")
         assert [event["phase"] for event in events] == ["start", "end"]
-        assert events[-1]["status"] == "completed"
+        assert events[-1][f"status"] == status
         assert events[0]["run_id"] == events[1]["run_id"]
 
         assert channel._run_states == {}
@@ -222,9 +235,9 @@ async def test_host_close_retains_native_tracker_completion_callback(
         )
         await host.receive_channel(
             CHANNEL,
-            incoming("empty-output", "native-tail"),
+            incoming(f"ordinary", f"native-tail"),
         )
-        await asyncio.wait_for(entered.wait(), 5)
+        await asyncio.wait_for(entered.wait(), WAIT_TIMEOUT)
         native = callback_tasks[0]
         active = await workspace.task_tracker.snapshot_active_tasks(
             owner=workspace,
@@ -235,7 +248,10 @@ async def test_host_close_retains_native_tracker_completion_callback(
         try:
             if timeout_then_retry:
                 with pytest.raises(SDKError):
-                    await asyncio.wait_for(asyncio.shield(closing), 7)
+                    await asyncio.wait_for(
+                        asyncio.shield(closing),
+                        WAIT_TIMEOUT,
+                    )
             else:
                 await asyncio.sleep(0.05)
                 assert not closing.done(), (
@@ -250,7 +266,7 @@ async def test_host_close_retains_native_tracker_completion_callback(
                     pass
         finally:
             release.set()
-            await asyncio.wait_for(asyncio.shield(native), 5)
+            await asyncio.wait_for(asyncio.shield(native), WAIT_TIMEOUT)
             await asyncio.gather(closing, return_exceptions=True)
             await host.close()
         assert finished.is_set() and native.done()
@@ -354,16 +370,12 @@ async def test_channel_stop_closes_actual_overflow_stream_before_owner_exit(
     tmp_path,
     monkeypatch,
     boundary,
-    request,
 ):
     # Keep this ownership/cleanup scenario and its assertions together.
     # pylint: disable=too-many-statements
     from qwenpaw.agents import react_agent
     from .sdk_author_fixture import make_plugin
     from .test_sdk_channel_routing_contract import SOURCE
-
-    if boundary == "blocked-close":
-        request.getfixturevalue("short_interrupt_timeout")
 
     streams = []
     closing, release, closed = (
@@ -463,12 +475,15 @@ async def test_channel_stop_closes_actual_overflow_stream_before_owner_exit(
             assert len(streams) == 1
             assert streams[0].ag_frame is not None
             if boundary == "blocked-close":
-                with pytest.raises(PluginBusyError):
-                    await host.reload(
-                        "extension-contract",
-                        interrupt_tasks=True,
-                    )
-                assert closing.is_set() and not closed.is_set()
+                with monkeypatch.context() as patch:
+                    patch.setattr(activity, "INTERRUPT_TIMEOUT_SECONDS", 0.2)
+                    with pytest.raises(PluginBusyError):
+                        await host.reload(
+                            "extension-contract",
+                            interrupt_tasks=True,
+                        )
+                await asyncio.wait_for(closing.wait(), timeout=5)
+                assert not closed.is_set()
                 assert (
                     host.resource_snapshot("extension-contract")[
                         "active_calls"

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -159,5 +159,61 @@ describe("ApprovalQueueOverlay", () => {
     expect(
       screen.getByRole("button", { name: "Resolve Second approval" }),
     ).toBeTruthy();
+  });
+
+  it("keeps each approval's submission state while switching approvals", async () => {
+    const user = userEvent.setup();
+
+    function StatefulCard({ label }: { label: string }) {
+      const [submitted, setSubmitted] = useState(false);
+      return (
+        <button
+          type="button"
+          disabled={submitted}
+          onClick={() => setSubmitted(true)}
+        >
+          {submitted ? `Submitted ${label}` : `Resolve ${label}`}
+        </button>
+      );
+    }
+
+    render(
+      <ApprovalQueueOverlay
+        items={requests}
+        renderItem={(item) => <StatefulCard label={item.label} />}
+      />,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "Resolve First approval" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Next approval" }));
+    expect(
+      screen.getByRole("button", { name: "Resolve Second approval" }),
+    ).toBeEnabled();
+
+    await user.click(screen.getByRole("button", { name: "Previous approval" }));
+    expect(
+      screen.getByRole("button", { name: "Submitted First approval" }),
+    ).toBeDisabled();
+  });
+
+  it("selects and focuses the approval targeted by a notification", async () => {
+    render(
+      <ApprovalQueueOverlay
+        items={requests}
+        focusedRequestId="second"
+        focusKey="notification-1"
+        renderItem={(item) => <span>{item.label}</span>}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Second approval")).toBeVisible();
+      expect(screen.getByText("First approval")).not.toBeVisible();
+      expect(
+        document.querySelector('[data-approval-id="second"]'),
+      ).toHaveFocus();
+    });
   });
 });
