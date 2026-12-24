@@ -313,7 +313,7 @@
     },
     "dashscope": {
       "path": "providers/dashscope.json",
-      "sha256": "3ce76315a993088764075eca7f569341ad50c033350697c006e6d992c021f560",
+      "sha256": "f763b8cc90f722437b8296e933276e5c447390394592d9ac2a4a4e1e2051d2e7",
       "api_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
       ],
@@ -4806,7 +4806,7 @@
     },
     "opencode": {
       "path": "providers/opencode.json",
-      "sha256": "5b577b27d2f122a7b73a7f7887656c6a8e90c27f78df3dc54ddabc88538cccac",
+      "sha256": "ba320d6f2c0d240d64193aea75b77f6c72b1e5e28471c31327d497807a95c07f",
       "api_urls": [
         "https://opencode.ai/zen/v1"
       ],
@@ -6333,7 +6333,7 @@
     },
     "openai": {
       "path": "providers/openai.json",
-      "sha256": "b5ae742fb950b03028807d5a437829b4ff14ca58725d25a3b8213ae46aad7e3e",
+      "sha256": "44eb8c51215a9789b2bb36b40bf7d3134129bbdd37c687263efc593642e499ff",
       "api_urls": [
         "https://api.openai.com/v1"
       ],
@@ -6422,8 +6422,7 @@
                 "low",
                 "medium",
                 "high",
-                "xhigh",
-                "max"
+                "xhigh"
               ],
               "supports_off": false,
               "wire": "native"
@@ -6476,8 +6475,8 @@
               },
               "thinking_control": {
                 "source": "documentation",
-                "reference": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
-                "updated_at": "2026-12-21"
+                "reference": "https://developers.openai.com/api/docs/guides/reasoning",
+                "updated_at": "2026-12-24"
               },
               "pricing": {
                 "source": "documentation",
@@ -10826,7 +10825,7 @@
     },
     "gemini": {
       "path": "providers/gemini.json",
-      "sha256": "5d4415a1bf71d52da0e14aae039932b333412ebf1c87d71c4d5413a531581812",
+      "sha256": "7273c431695d1e78485aba7aa452f5f6e408f21a8e7b1048da08b012eb39dcaf",
       "api_urls": [
         "https://generativelanguage.googleapis.com",
         "https://generativelanguage.googleapis.com/v1beta"
@@ -11323,10 +11322,18 @@
                 "source": "documentation",
                 "reference": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
                 "updated_at": "2026-12-24"
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/pricing#gemini-3.6-flash",
+                "updated_at": "2026-12-24"
               }
             },
             "input_token_limit": 1048576,
-            "input_token_limit_source": "catalog"
+            "input_token_limit_source": "catalog",
+            "billing": "paid",
+            "is_free": false,
+            "billing_source": "catalog"
           },
           {
             "id": "gemini-3.5-flash-lite",
@@ -11518,10 +11525,18 @@
                 "source": "documentation",
                 "reference": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
                 "updated_at": "2026-12-24"
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/pricing#gemini-3.1-flash-lite",
+                "updated_at": "2026-12-24"
               }
             },
             "input_token_limit": 1048576,
-            "input_token_limit_source": "catalog"
+            "input_token_limit_source": "catalog",
+            "billing": "paid",
+            "is_free": false,
+            "billing_source": "catalog"
           }
         ]
       },
@@ -11914,7 +11929,7 @@
     },
     "kimi-codingplan": {
       "path": "providers/kimi-codingplan.json",
-      "sha256": "0a137dd77d50f265c967fd90e22f93054b62387edeb4de139cc9969365c865e9",
+      "sha256": "6497e3404ccff338ec637627b1f85669cc9ae7d4588d644f6998aa119c086474",
       "api_urls": [
         "https://api.kimi.com/coding/v1"
       ],
@@ -11994,6 +12009,11 @@
                 "updated_at": "2026-12-24",
                 "status": "unknown",
                 "note": "The model specification lists a context window without a separate input limit."
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-24"
               }
             },
             "released_at": "2026-10-23"
@@ -12060,6 +12080,11 @@
                 "updated_at": "2026-12-24",
                 "status": "unknown",
                 "note": "The model specification lists a context window without a separate input limit."
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-24"
               }
             },
             "released_at": "2026-10-23"
@@ -12228,7 +12253,7 @@
     },
     "minimax-cn": {
       "path": "providers/minimax-cn.json",
-      "sha256": "75ee289a2a5882dffbe70985a0bcfbcd079769e80d4b1ee7155c79c351da4fd0",
+      "sha256": "c4ab68b775ce1686afcfd5f4e08797f50e2d386ea8fdbf098a1fc86adc1c9be7",
       "api_urls": [
         "https://api.minimax.cn/anthropic",
         "https://api.minimaxi.com/anthropic",
@@ -12543,6 +12568,11 @@
                 "updated_at": "2026-12-24",
                 "status": "unknown",
                 "note": "The model specification lists a context window without a separate input limit."
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/pricing/overview",
+                "updated_at": "2026-12-24"
               }
             },
             "released_at": "2026-10-19",
@@ -12631,7 +12661,7 @@
     },
     "minimax": {
       "path": "providers/minimax.json",
-      "sha256": "a71c7d1e0dcc26cae84c63d2460274de758845397dbaf70dcea0ce4c367c31c5",
+      "sha256": "f793202786b9615548220907aca36779fcccd0fd9dfadc4f58e10f4d1986e0a1",
       "api_urls": [
         "https://api.minimax.io/anthropic",
         "https://api.minimax.io/anthropic/v1"
@@ -12950,6 +12980,11 @@
                 "updated_at": "2026-12-24",
                 "status": "unknown",
                 "note": "The model specification lists a context window without a separate input limit."
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/pricing/overview",
+                "updated_at": "2026-12-24"
               }
             },
             "released_at": "2026-10-19",
@@ -13038,7 +13073,7 @@
     },
     "zhipu-cn": {
       "path": "providers/zhipu-cn.json",
-      "sha256": "b9a94c6e6e98a13ed83f4fa173ee85eca5a26b2a85c741cd77effcc096e55aab",
+      "sha256": "b1a1a1b145244465213039fd3a64d816a397f7b4445c7d76ee31e7b37c375683",
       "api_urls": [
         "https://open.bigmodel.cn/api/paas/v4"
       ],
@@ -13241,6 +13276,11 @@
                 "updated_at": "2026-12-24",
                 "status": "unknown",
                 "note": "The model specification lists a context window without a separate input limit."
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/start/pricing",
+                "updated_at": "2026-12-24"
               }
             },
             "thinking_control": {
@@ -13748,7 +13788,7 @@
     },
     "zhipu-intl": {
       "path": "providers/zhipu-intl.json",
-      "sha256": "85ac889d9ec684a9924aef363eb9ecf554cdfcb5f515c24bec0c5513379a67d6",
+      "sha256": "37b4c3d710df3d7d7341954465bff0da97680e220ee88ec900946e7c90a3830b",
       "api_urls": [
         "https://api.z.ai/api/paas/v4"
       ],
@@ -13931,6 +13971,11 @@
                 "updated_at": "2026-12-24",
                 "status": "unknown",
                 "note": "The model specification lists a context window without a separate input limit."
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/overview/pricing",
+                "updated_at": "2026-12-24"
               }
             },
             "thinking_control": {
@@ -14426,7 +14471,7 @@
     },
     "siliconflow-intl": {
       "path": "providers/siliconflow-intl.json",
-      "sha256": "7e46c5906347ab58130e7b7596f9c7e4fb55c5da6cee1ec80f1a0f25cb653dbc",
+      "sha256": "69c18893dd76638f9733807018790a92c794e7320197b8bd549e237d8d55c03a",
       "api_urls": [
         "https://api.siliconflow.com/v1"
       ],

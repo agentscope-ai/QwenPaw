@@ -306,6 +306,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://platform.minimax.cn/docs/pricing/overview",
+          "updated_at": "2026-12-24"
         }
       },
       "released_at": "2026-10-19",

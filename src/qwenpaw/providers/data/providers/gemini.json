@@ -460,10 +460,18 @@
           "source": "documentation",
           "reference": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
           "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/pricing#gemini-3.6-flash",
+          "updated_at": "2026-12-24"
         }
       },
       "input_token_limit": 1048576,
-      "input_token_limit_source": "catalog"
+      "input_token_limit_source": "catalog",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog"
     },
     {
       "id": "gemini-3.5-flash-lite",
@@ -655,10 +663,18 @@
           "source": "documentation",
           "reference": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
           "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/pricing#gemini-3.1-flash-lite",
+          "updated_at": "2026-12-24"
         }
       },
       "input_token_limit": 1048576,
-      "input_token_limit_source": "catalog"
+      "input_token_limit_source": "catalog",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog"
     },
     {
       "id": "deep-research-max-preview-04-2026",

@@ -127,8 +127,18 @@ def test_packaged_catalog_snapshot() -> None:
     assert sol.supports_video is False
     assert sol.supports_tool_calling is True
     assert chat[f"gpt-6.2-sol"].supports_tool_calling is False
-    assert chat[f"gpt-6.3-astra"].supports_audio is False
-    assert responses[f"gpt-6.3-astra"].supports_audio is True
+    astra_chat = chat[f"gpt-6.3-astra"]
+    astra_responses = responses[f"gpt-6.3-astra"]
+    assert astra_chat.supports_audio is False
+    assert astra_responses.supports_audio is True
+    chat_efforts = [f"low", f"medium", f"high", f"xhigh"]
+    assert astra_chat.thinking_control.efforts == chat_efforts
+    assert astra_responses.thinking_control.efforts == [*chat_efforts, f"max"]
+    origin = astra_chat.capability_provenance[f"thinking_control"]
+    assert origin[f"source"] == f"documentation"
+    assert origin[f"reference"] == (
+        f"https://developers.openai.com/api/docs/guides/reasoning"
+    )
     assert responses[f"gpt-6.1-terra"].thinking_control.supports_off is True
     for provider_id, expected in (
         (f"openai", False),

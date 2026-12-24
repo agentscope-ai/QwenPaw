@@ -176,6 +176,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/overview/pricing",
+          "updated_at": "2026-12-24"
         }
       },
       "thinking_control": {
@@ -607,6 +612,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/overview/pricing",
+          "updated_at": "2026-12-24"
         }
       },
       "thinking_control": {

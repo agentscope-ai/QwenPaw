@@ -410,6 +410,18 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/qwen3-5-27b",
           "updated_at": "2026-12-24"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-5-27b",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-5-27b",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },
@@ -618,6 +630,18 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/qwen3-5-35b-a3b",
           "updated_at": "2026-12-24"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-5-35b-a3b",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-5-35b-a3b",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },

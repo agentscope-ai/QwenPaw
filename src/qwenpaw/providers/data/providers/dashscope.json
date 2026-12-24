@@ -3178,6 +3178,11 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
           "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         }
       },
       "max_output_length": 393216,
@@ -3188,7 +3193,10 @@
       "supports_audio": false,
       "supports_tool_calling": true,
       "input_token_limit": 1000000,
-      "input_token_limit_source": "catalog"
+      "input_token_limit_source": "catalog",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog"
     },
     {
       "id": "deepseek-v4-flash-0731",
@@ -3234,6 +3242,11 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
           "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         }
       },
       "max_input_length": 1000000,
@@ -3241,7 +3254,10 @@
       "max_output_length_source": "catalog",
       "input_token_limit": 1000000,
       "input_token_limit_source": "catalog",
-      "supports_tool_calling": true
+      "supports_tool_calling": true,
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog"
     },
     {
       "id": "deepseek-v4.1-flash",
@@ -3301,6 +3317,11 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
           "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         }
       },
       "max_input_length": 1000000,
@@ -3311,7 +3332,10 @@
       "supports_audio": false,
       "supports_tool_calling": true,
       "input_token_limit": 1000000,
-      "input_token_limit_source": "catalog"
+      "input_token_limit_source": "catalog",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog"
     },
     {
       "id": "MiniMax/MiniMax-M3",

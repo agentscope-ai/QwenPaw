@@ -50,8 +50,7 @@
           "low",
           "medium",
           "high",
-          "xhigh",
-          "max"
+          "xhigh"
         ],
         "supports_off": false,
         "wire": "native"
@@ -104,8 +103,8 @@
         },
         "thinking_control": {
           "source": "documentation",
-          "reference": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
-          "updated_at": "2026-12-21"
+          "reference": "https://developers.openai.com/api/docs/guides/reasoning",
+          "updated_at": "2026-12-24"
         },
         "pricing": {
           "source": "documentation",

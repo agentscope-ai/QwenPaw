@@ -784,30 +784,64 @@ def test_paid_model_billing_uses_channel_references():
     """Cite the service that actually charges for the model."""
     speed = f"mimo-v2.6-pro-ultraspeed"
     cases = {
-        f"siliconflow-intl": (
-            f"deepseek-ai/DeepSeek-V3.1-Terminus",
-            f"https://www.siliconflow.com/models/deepseek-v3-1-terminus",
+        (f"siliconflow-intl", f"deepseek-ai/DeepSeek-V3.1-Terminus"): (
+            f"https://www.siliconflow.com/models/deepseek-v3-1-terminus"
         ),
-        f"mimo": (speed, f"https://mimo.mi.com/models/en-US/{speed}"),
-        f"mimo-tokenplan": (
+        (f"mimo", speed): f"https://mimo.mi.com/models/en-US/{speed}",
+        (
+            f"mimo-tokenplan",
             speed,
-            f"https://mimo.mi.com/docs/price/token-plan",
-        ),
-        f"volcengine-cn-agentplan": (
-            f"doubao-seed-2.1-lite",
+        ): f"https://mimo.mi.com/docs/price/token-plan",
+        (f"volcengine-cn-agentplan", f"doubao-seed-2.1-lite"): (
             f"https://docs.volcengine.com/docs/ark/"
-            f"agent-plan-personal-afp-credits-billing-rules?lang=zh",
+            f"agent-plan-personal-afp-credits-billing-rules?lang=zh"
+        ),
+        (f"minimax", f"MiniMax-M3.1-Flash"): (
+            f"https://platform.minimax.io/docs/pricing/overview"
+        ),
+        (f"minimax-cn", f"MiniMax-M3.1-Flash"): (
+            f"https://platform.minimax.cn/docs/pricing/overview"
         ),
     }
+    for model_id in (f"gemini-3.6-flash", f"gemini-3.1-flash-lite"):
+        cases[
+            (f"gemini", model_id)
+        ] = f"https://aistudio.google.com/docs/pricing#{model_id}"
+    glm_ids = (f"glm-5.3-flashx", f"glm-5.3-flashx-legal")
+    for key, model_ids, url in (
+        (
+            f"dashscope",
+            (
+                f"deepseek-v4-pro-0813",
+                f"deepseek-v4-flash-0731",
+                f"deepseek-v4.1-flash",
+            ),
+            f"https://help.aliyun.com/zh/model-studio/model-pricing",
+        ),
+        (
+            f"kimi-codingplan",
+            (f"k3.1-pro", f"k3.1-pro-highspeed"),
+            f"https://www.kimi.com/code/docs/en/kimi-code/models.html",
+        ),
+        (
+            f"zhipu-cn",
+            glm_ids,
+            f"https://docs.bigmodel.cn/cn/guide/start/pricing",
+        ),
+        (f"zhipu-intl", glm_ids, f"https://docs.z.ai/guides/overview/pricing"),
+    ):
+        for model_id in model_ids:
+            cases[(key, model_id)] = url
     catalog = model_catalog._read_document(
         model_catalog.PACKAGED_CATALOG_PATH,
-        tuple(cases),
+        tuple(dict.fromkeys(key for key, _ in cases)),
     )
-    for key, (model_id, url) in cases.items():
+    for (key, model_id), url in cases.items():
         model = next(
             m for m in catalog.providers[key].models if m.id == model_id
         )
         assert model.billing == f"paid"
+        assert model.is_free is False
         origin = model.capability_provenance[f"billing"]
         assert origin[f"source"] == f"documentation"
         assert origin[f"reference"] == url
@@ -950,13 +984,20 @@ def test_siliconflow_intl_output_limits():
     for model_id, limit in limits.items():
         model = models[model_id]
         assert model.max_output_length == limit
-        if model_id.startswith(f"Qwen/Qwen3.5-"):
-            assert model.supports_image is True
         origin = model.capability_provenance[f"max_output_length"]
         slug = model_id.split(f"/")[-1].lower().replace(f".", f"-")
         assert origin[f"source"] == f"documentation"
         url = f"https://www.siliconflow.com/models/{slug}"
         assert origin[f"reference"] == url
+        if model_id.startswith(f"Qwen/Qwen3.5-"):
+            assert model.supports_image is True
+            assert model.max_input_length == 262_144
+            assert model.input_token_limit is None
+            for field in (f"max_input_length", f"input_token_limit"):
+                origin = model.capability_provenance[field]
+                assert origin[f"source"] == f"documentation"
+                assert origin[f"reference"] == url
+            assert origin[f"status"] == f"unknown"
 
 
 @pytest.mark.parametrize(
@@ -1029,6 +1070,17 @@ def test_paid_zen_model_provenance():
             origin = models[model_id].capability_provenance[field]
             assert origin[f"source"] == f"documentation"
             assert origin[f"reference"] == url
+    for model_id in (
+        f"amazon-ergo-1.0",
+        f"claude-fable-5-2",
+        f"qwen3.8-omni-flash",
+    ):
+        model = models[model_id]
+        origin = model.capability_provenance[f"input_token_limit"]
+        assert model.input_token_limit is None
+        assert origin[f"status"] == f"unknown"
+        assert origin[f"source"] == f"documentation"
+        assert origin[f"reference"] == url
 
 
 def test_modelscope_provenance():
