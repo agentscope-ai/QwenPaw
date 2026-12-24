@@ -301,7 +301,7 @@ def build_agent_chat_request(
         session_id,
     )
     final_text = ensure_agent_identity_prefix(text, caller_agent_id)
-    request_payload = {
+    request_payload: Dict[str, Any] = {
         "session_id": final_session_id,
         "user_id": caller_agent_id,
         "input": [
