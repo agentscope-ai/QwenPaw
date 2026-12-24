@@ -184,4 +184,5 @@ class OpenAIRuntimeProviderConfig:
             support_connection_check=False,
             support_model_discovery=False,
             is_custom=True,
+            ephemeral=True,
         )

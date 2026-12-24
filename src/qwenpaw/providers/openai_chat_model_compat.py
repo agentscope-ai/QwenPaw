@@ -917,20 +917,32 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
         compatibility endpoint may reject a parameter from another dialect,
         so sending both known disable shapes is not a safe fallback.
         """
-        if not call_kwargs.pop("disable_thinking", False):
+        if not call_kwargs.pop(f"disable_thinking", False):
             return
         translated = dict(self._disable_thinking_kwargs)
         # This is an internal signal, never an OpenAI SDK parameter.  Keep
         # the boundary defensive even if a provider supplies it by mistake.
-        translated.pop("disable_thinking", None)
-        translated_body = translated.pop("extra_body", None)
+        translated.pop(f"disable_thinking", None)
+        if not translated:
+            return
+        call_kwargs.pop(f"reasoning_effort", None)
+        call_kwargs.pop(f"thinking_budget", None)
+        translated_body = translated.pop(f"extra_body", None)
         call_kwargs.update(translated)
         if not translated_body:
+            existing_body = call_kwargs.get(f"extra_body")
+            if isinstance(existing_body, dict):
+                cleaned = dict(existing_body)
+                cleaned.pop(f"reasoning_effort", None)
+                cleaned.pop(f"thinking_budget", None)
+                call_kwargs[f"extra_body"] = cleaned
             return
-        body = dict(getattr(self, "extra_body", None) or {})
-        body.update(call_kwargs.get("extra_body") or {})
+        body = dict(getattr(self, f"extra_body", None) or {})
+        body.update(call_kwargs.get(f"extra_body") or {})
+        body.pop(f"reasoning_effort", None)
+        body.pop(f"thinking_budget", None)
         body.update(translated_body)
-        call_kwargs["extra_body"] = body
+        call_kwargs[f"extra_body"] = body
 
     def _format_tools(
         self,
