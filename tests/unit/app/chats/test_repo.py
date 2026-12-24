@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -97,6 +99,95 @@ async def test_load_persists_storage_id_for_existing_chat(
     repo.path.write_text(json.dumps(persisted), encoding="utf-8")
     reloaded = await repo.load()
     assert reloaded.chats[0].storage_id == loaded.chats[0].storage_id
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows sharing errors")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovery", [False, True])
+async def test_chat_writes_retry_transient_windows_sharing_errors(
+    repo: JsonChatRepository,
+    monkeypatch: pytest.MonkeyPatch,
+    recovery: bool,
+):
+    # A legacy record without storage_id triggers the load-time rewrite.
+    repo.path.write_text(
+        json.dumps(
+            {"version": 1, "chats": [{"session_id": "s", "user_id": "u"}]},
+        ),
+        encoding="utf-8",
+    )
+    real_replace = os.replace
+    attempts = []
+
+    def transient_replace(source, target):
+        attempts.append((source, target))
+        if len(attempts) == 1:
+            raise PermissionError(13, "sharing violation", str(target), 32)
+        return real_replace(source, target)
+
+    monkeypatch.setattr(os, "replace", transient_replace)
+    if recovery:
+        await repo.load()
+    else:
+        await repo.save(ChatsFile(version=1, chats=[]))
+
+    assert len(attempts) == 2
+    assert json.loads(repo.path.read_text(encoding="utf-8"))["version"] == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows file handles")
+@pytest.mark.asyncio
+async def test_save_retries_real_windows_file_sharing_violation(
+    repo: JsonChatRepository,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import ctypes
+    from ctypes import wintypes
+
+    repo.path.write_text('{"version": 1, "chats": []}', encoding="utf-8")
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel.CreateFileW(
+        str(repo.path),
+        0x80000000,
+        3,
+        None,
+        3,
+        0,
+        None,
+    )
+    assert handle != wintypes.HANDLE(-1).value
+    real_replace = os.replace
+    errors = []
+
+    def release_after_first_denied_replace(source, target):
+        nonlocal handle
+        try:
+            return real_replace(source, target)
+        except PermissionError as exc:
+            errors.append(exc.winerror)
+            assert kernel.CloseHandle(handle)
+            handle = None
+            raise
+
+    monkeypatch.setattr(os, "replace", release_after_first_denied_replace)
+    try:
+        await repo.save(ChatsFile(version=1, chats=[]))
+    finally:
+        if handle is not None:
+            kernel.CloseHandle(handle)
+    assert errors and errors[0] in (5, 32, 33)
+    assert json.loads(repo.path.read_text(encoding="utf-8"))["chats"] == []
 
 
 # ---------------------------------------------------------------------------
