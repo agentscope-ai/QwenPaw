@@ -1335,16 +1335,7 @@
       "supports_tool_calling": true,
       "supports_audio": false,
       "released_at": "2026-10-23",
-      "thinking_control": {
-        "kind": "effort",
-        "efforts": [
-          "low",
-          "high",
-          "max"
-        ],
-        "supports_off": false,
-        "wire": "native"
-      },
+      "thinking_control": null,
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
@@ -1397,6 +1388,13 @@
           "source": "documentation",
           "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k3-1-pro",
           "updated_at": "2026-12-22"
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Token Plan Team does not specify the reasoning effort levels or whether thinking can be disabled for this model."
         }
       }
     },

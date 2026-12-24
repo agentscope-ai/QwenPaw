@@ -2395,7 +2395,7 @@
       "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": true,
-      "supports_audio": true,
+      "supports_audio": null,
       "supports_video": false,
       "billing": "paid",
       "is_free": false,
@@ -2428,8 +2428,10 @@
         },
         "supports_audio": {
           "source": "documentation",
-          "reference": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
-          "updated_at": "2026-12-22"
+          "reference": "https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "OpenAI does not specify audio input for this healthcare configuration."
         },
         "supports_tool_calling": {
           "source": "documentation",

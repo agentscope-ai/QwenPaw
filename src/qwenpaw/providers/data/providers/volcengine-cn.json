@@ -193,7 +193,9 @@
       "released_at": "2026-12-14",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
         },
         "model_card": {
           "source": "documentation",
@@ -1020,7 +1022,9 @@
       "released_at": "2026-10-17",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
         },
         "model_card": {
           "source": "documentation",

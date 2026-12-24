@@ -42,7 +42,10 @@
       "released_at": "2026-11-17",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24",
+          "note": "This model is sold directly by Azure; pricing is deployment-dependent."
         },
         "model_card": {
           "source": "documentation",
@@ -112,7 +115,10 @@
       "released_at": "2026-09-04",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24",
+          "note": "This model is sold directly by Azure; pricing is deployment-dependent."
         },
         "model_card": {
           "source": "documentation",
@@ -182,7 +188,10 @@
       "released_at": "2026-09-22",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24",
+          "note": "This model is sold directly by Azure; pricing is deployment-dependent."
         },
         "model_card": {
           "source": "documentation",
@@ -252,7 +261,10 @@
       "released_at": "2026-07-09",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24",
+          "note": "This model is sold directly by Azure; pricing is deployment-dependent."
         },
         "model_card": {
           "source": "documentation",
@@ -322,7 +334,10 @@
       "released_at": "2026-03-05",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24",
+          "note": "This model is sold directly by Azure; pricing is deployment-dependent."
         },
         "model_card": {
           "source": "documentation",
@@ -391,7 +406,10 @@
       "released_at": "2026-03-17",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24",
+          "note": "This model is sold directly by Azure; pricing is deployment-dependent."
         },
         "model_card": {
           "source": "documentation",
@@ -460,7 +478,10 @@
       "released_at": "2026-03-17",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24",
+          "note": "This model is sold directly by Azure; pricing is deployment-dependent."
         },
         "model_card": {
           "source": "documentation",
@@ -529,7 +550,10 @@
       "released_at": "2025-12-11",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24",
+          "note": "This model is sold directly by Azure; pricing is deployment-dependent."
         },
         "model_card": {
           "source": "documentation",

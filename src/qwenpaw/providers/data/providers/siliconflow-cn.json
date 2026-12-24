@@ -876,8 +876,8 @@
       "max_input_length": 1048576,
       "supports_tool_calling": true,
       "supports_image": true,
-      "supports_audio": false,
-      "supports_video": false,
+      "supports_audio": null,
+      "supports_video": null,
       "released_at": "2026-08-26",
       "is_free": false,
       "billing": "paid",
@@ -915,6 +915,20 @@
           "source": "documentation",
           "reference": "https://siliconflow.cn/pricing",
           "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/zai-org%2FGLM-5.3-Flash",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The hosted API specification does not declare video input for this model."
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/zai-org%2FGLM-5.3-Flash",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The hosted API specification does not declare audio input for this model."
         }
       }
     },
@@ -924,8 +938,8 @@
       "max_input_length": 1048576,
       "supports_tool_calling": true,
       "supports_image": false,
-      "supports_audio": false,
-      "supports_video": false,
+      "supports_audio": null,
+      "supports_video": null,
       "released_at": "2026-08-14",
       "is_free": false,
       "billing": "paid",
@@ -963,6 +977,20 @@
           "source": "documentation",
           "reference": "https://siliconflow.cn/pricing",
           "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/zai-org%2FGLM-5.3",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The hosted API specification does not declare video input for this model."
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/zai-org%2FGLM-5.3",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The hosted API specification does not declare audio input for this model."
         }
       }
     },
@@ -972,8 +1000,8 @@
       "max_input_length": 262144,
       "supports_tool_calling": true,
       "supports_image": true,
-      "supports_audio": false,
-      "supports_video": false,
+      "supports_audio": null,
+      "supports_video": null,
       "released_at": "2026-06-12",
       "is_free": false,
       "billing": "paid",
@@ -1011,6 +1039,20 @@
           "source": "documentation",
           "reference": "https://siliconflow.cn/pricing",
           "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/moonshotai%2FKimi-K2.7-Code",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The hosted API specification does not declare video input for this model."
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/moonshotai%2FKimi-K2.7-Code",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The hosted API specification does not declare audio input for this model."
         }
       }
     },
@@ -1020,8 +1062,8 @@
       "max_input_length": 1048576,
       "supports_tool_calling": true,
       "supports_image": true,
-      "supports_audio": false,
-      "supports_video": false,
+      "supports_audio": null,
+      "supports_video": null,
       "released_at": "2026-09-10",
       "is_free": false,
       "billing": "paid",
@@ -1059,6 +1101,20 @@
           "source": "documentation",
           "reference": "https://siliconflow.cn/pricing",
           "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/deepseek-ai%2FDeepSeek-V4.1-Flash",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The hosted API specification does not declare video input for this model."
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/deepseek-ai%2FDeepSeek-V4.1-Flash",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The hosted API specification does not declare audio input for this model."
         }
       }
     },
@@ -1068,8 +1124,8 @@
       "max_input_length": 1048576,
       "supports_tool_calling": true,
       "supports_image": false,
-      "supports_audio": false,
-      "supports_video": false,
+      "supports_audio": null,
+      "supports_video": null,
       "released_at": "2026-06-30",
       "is_free": false,
       "billing": "paid",
@@ -1107,6 +1163,20 @@
           "source": "documentation",
           "reference": "https://siliconflow.cn/pricing",
           "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/meituan-longcat%2FLongCat-2.0",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The hosted API specification does not declare video input for this model."
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/meituan-longcat%2FLongCat-2.0",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The hosted API specification does not declare audio input for this model."
         }
       }
     },
@@ -1116,8 +1186,8 @@
       "max_input_length": 262144,
       "supports_tool_calling": true,
       "supports_image": true,
-      "supports_audio": false,
-      "supports_video": false,
+      "supports_audio": null,
+      "supports_video": null,
       "released_at": "2026-04-22",
       "is_free": false,
       "billing": "paid",
@@ -1155,6 +1225,20 @@
           "source": "documentation",
           "reference": "https://siliconflow.cn/pricing",
           "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/Qwen%2FQwen3.6-27B",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The hosted API specification does not declare video input for this model."
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/Qwen%2FQwen3.6-27B",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The hosted API specification does not declare audio input for this model."
         }
       }
     },
@@ -1164,8 +1248,8 @@
       "max_input_length": 262144,
       "supports_tool_calling": true,
       "supports_image": true,
-      "supports_audio": false,
-      "supports_video": false,
+      "supports_audio": null,
+      "supports_video": null,
       "released_at": "2026-08-14",
       "is_free": false,
       "billing": "paid",
@@ -1203,6 +1287,20 @@
           "source": "documentation",
           "reference": "https://siliconflow.cn/pricing",
           "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/Qwen%2FQwen3.8-27B",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The hosted API specification does not declare video input for this model."
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/Qwen%2FQwen3.8-27B",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The hosted API specification does not declare audio input for this model."
         }
       }
     }

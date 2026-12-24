@@ -777,6 +777,39 @@ def test_free_model_billing_references():
             assert origin[f"reference"] == url
 
 
+def test_paid_model_billing_uses_channel_references():
+    """Cite the service that actually charges for the model."""
+    speed = f"mimo-v2.6-pro-ultraspeed"
+    cases = {
+        f"siliconflow-intl": (
+            f"deepseek-ai/DeepSeek-V3.1-Terminus",
+            f"https://www.siliconflow.com/models/deepseek-v3-1-terminus",
+        ),
+        f"mimo": (speed, f"https://mimo.mi.com/models/en-US/{speed}"),
+        f"mimo-tokenplan": (
+            speed,
+            f"https://mimo.mi.com/docs/price/token-plan",
+        ),
+        f"volcengine-cn-agentplan": (
+            f"doubao-seed-2.1-lite",
+            f"https://docs.volcengine.com/docs/ark/"
+            f"agent-plan-personal-afp-credits-billing-rules?lang=zh",
+        ),
+    }
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        tuple(cases),
+    )
+    for key, (model_id, url) in cases.items():
+        model = next(
+            m for m in catalog.providers[key].models if m.id == model_id
+        )
+        assert model.billing == f"paid"
+        origin = model.capability_provenance[f"billing"]
+        assert origin[f"source"] == f"documentation"
+        assert origin[f"reference"] == url
+
+
 def test_agent_plan_capability_references():
     """The plan table lists audio input only for Mini among these models."""
     key = f"volcengine-cn-agentplan"
@@ -794,6 +827,11 @@ def test_agent_plan_capability_references():
     ):
         model = models[model_id]
         assert model.supports_audio is (model_id == f"doubao-seed-2.0-mini")
+        assert model.supports_tool_calling is None
+        assert (
+            model.capability_provenance[f"supports_tool_calling"][f"status"]
+            == f"unknown"
+        )
         for field in (
             f"max_input_length",
             f"max_output_length",
@@ -867,10 +905,13 @@ def test_siliconflow_model_references():
                 assert model.max_input_length == window
                 slug = model_id.split(f"/")[-1].lower().replace(f".", f"-")
                 url = f"https://www.siliconflow.com/models/{slug}"
-            for field in fields:
+            for field in (*fields, f"supports_audio", f"supports_video"):
                 origin = provenance[field]
                 assert origin[f"source"] == f"documentation"
                 assert origin[f"reference"] == url
+            for field in (f"supports_audio", f"supports_video"):
+                assert getattr(model, field) is None
+                assert provenance[field][f"status"] == f"unknown"
 
 
 def test_siliconflow_intl_output_limits():
@@ -1154,6 +1195,13 @@ def test_thinking_control_references():
             origin = model.capability_provenance[f"thinking_control"]
             assert origin[f"source"] == f"documentation"
             assert origin[f"reference"] == url
+        if key.startswith(f"aliyun-tokenplan"):
+            model = models[f"kimi-k3.1-pro"]
+            origin = model.capability_provenance[f"thinking_control"]
+            assert model.thinking_control is None
+            assert origin[f"source"] == f"documentation"
+            assert origin[f"status"] == f"unknown"
+            assert origin[f"reference"].endswith(f"/token-plan-team-overview")
 
 
 def test_openai_healthcare_responses_only():
@@ -1187,6 +1235,13 @@ def test_openai_healthcare_responses_only():
             origin = model.capability_provenance[field]
             assert origin[f"source"] == f"documentation"
             assert origin[f"reference"] == url
+    astra = responses[f"gpt-6.3-astra-healthcare"]
+    audio = astra.capability_provenance[f"supports_audio"]
+    assert astra.supports_audio is None
+    assert audio[f"source"] == f"documentation"
+    assert audio[f"status"] == f"unknown"
+    assert audio[f"reference"] == sources[f"model_card"]
+    assert responses[f"gpt-6.3-astra"].supports_audio is True
 
 
 def test_openai_undeclared_input_limits():
@@ -1627,10 +1682,9 @@ def test_remote_update_preserves_documented_capabilities_consistency(
     model_catalog.update_model_metadata()
 
     after = collect_snapshots()
-    # The Coding Plan table covers limits and modalities only.
     expected = before.copy()
-    for model_id in (f"glm-5.3", f"glm-5.4"):
-        key = (f"volcengine-cn-codingplan", model_id)
-        assert before[key][-1] is True
-        expected[key] = (*before[key][:-1], False)
+    legacy = (f"volcengine-cn-codingplan", f"glm-5.3")
+    assert before[legacy][-1] is True
+    expected[legacy] = (*before[legacy][:-1], False)
+    assert before[(f"volcengine-cn-codingplan", f"glm-5.4")][-1] is None
     assert after == expected

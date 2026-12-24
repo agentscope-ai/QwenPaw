@@ -2487,7 +2487,7 @@
     },
     "aliyun-tokenplan": {
       "path": "providers/aliyun-tokenplan.json",
-      "sha256": "4a8db99b53f288caa602a9ec0147876116c8f2ee054769e3dffabbff83888462",
+      "sha256": "820d8675ab6f3a8383b03eee02e3c2c16e10c699195396556220370aaeec9cd0",
       "api_urls": [
         "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
       ],
@@ -3640,7 +3640,7 @@
     },
     "aliyun-tokenplan-intl": {
       "path": "providers/aliyun-tokenplan-intl.json",
-      "sha256": "26ef94c7d932501933b777286c62d9b7be0babc3ff9da58044983179182a68da",
+      "sha256": "a2cd492bd69b3a39b5ac991bc79473720eaf9f103e337a30d2d30a5625ffc21b",
       "api_urls": [
         "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
       ],
@@ -8182,7 +8182,7 @@
     },
     "openai-response": {
       "path": "providers/openai-response.json",
-      "sha256": "4e0f1d2bb5b841cba28e255c483c32cf5581fc67c6aa67b3347fe1e574731ae6",
+      "sha256": "fd90018e0eb7d29ebb438572e0e61429e7f8750e9eb4b6595c7bae8b2ee319b9",
       "api_urls": [
         "https://api.openai.com/v1"
       ],
@@ -9990,7 +9990,7 @@
     },
     "azure-openai": {
       "path": "providers/azure-openai.json",
-      "sha256": "c78fa697852b13993313053f800de37a020585a243339bd79c12576148ccb5c7",
+      "sha256": "3fc058bfe7f9462f47bdd5e9591349ae64d7f48c3cdd02f23fa0a7bdf5837e29",
       "api_urls": [],
       "templates": [],
       "defaults": {
@@ -10037,7 +10037,10 @@
             "released_at": "2026-11-17",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24",
+                "note": "This model is sold directly by Azure; pricing is deployment-dependent."
               },
               "model_card": {
                 "source": "documentation",
@@ -10107,7 +10110,10 @@
             "released_at": "2026-09-04",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24",
+                "note": "This model is sold directly by Azure; pricing is deployment-dependent."
               },
               "model_card": {
                 "source": "documentation",
@@ -10177,7 +10183,10 @@
             "released_at": "2026-09-22",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24",
+                "note": "This model is sold directly by Azure; pricing is deployment-dependent."
               },
               "model_card": {
                 "source": "documentation",
@@ -10247,7 +10256,10 @@
             "released_at": "2026-07-09",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24",
+                "note": "This model is sold directly by Azure; pricing is deployment-dependent."
               },
               "model_card": {
                 "source": "documentation",
@@ -10317,7 +10329,10 @@
             "released_at": "2026-03-05",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24",
+                "note": "This model is sold directly by Azure; pricing is deployment-dependent."
               },
               "model_card": {
                 "source": "documentation",
@@ -10386,7 +10401,10 @@
             "released_at": "2026-03-17",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24",
+                "note": "This model is sold directly by Azure; pricing is deployment-dependent."
               },
               "model_card": {
                 "source": "documentation",
@@ -10455,7 +10473,10 @@
             "released_at": "2026-03-17",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24",
+                "note": "This model is sold directly by Azure; pricing is deployment-dependent."
               },
               "model_card": {
                 "source": "documentation",
@@ -10524,7 +10545,10 @@
             "released_at": "2025-12-11",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24",
+                "note": "This model is sold directly by Azure; pricing is deployment-dependent."
               },
               "model_card": {
                 "source": "documentation",
@@ -10789,7 +10813,7 @@
     },
     "gemini": {
       "path": "providers/gemini.json",
-      "sha256": "468190cae96afaec7651b45353dbaa30788d2a2f0dac3b8fdb9aed69b2e96207",
+      "sha256": "5d4415a1bf71d52da0e14aae039932b333412ebf1c87d71c4d5413a531581812",
       "api_urls": [
         "https://generativelanguage.googleapis.com",
         "https://generativelanguage.googleapis.com/v1beta"
@@ -10920,6 +10944,11 @@
                 "updated_at": "2026-12-24",
                 "status": "unknown",
                 "note": "Input and output share a unified context window."
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/pricing",
+                "updated_at": "2026-12-24"
               }
             }
           },
@@ -10998,6 +11027,11 @@
                 "updated_at": "2026-12-24",
                 "status": "unknown",
                 "note": "Input and output share a unified context window."
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/pricing",
+                "updated_at": "2026-12-24"
               }
             }
           },
@@ -11077,6 +11111,11 @@
                 "updated_at": "2026-12-24",
                 "status": "unknown",
                 "note": "Input and output share a unified context window."
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/pricing",
+                "updated_at": "2026-12-24"
               }
             }
           },
@@ -11157,6 +11196,11 @@
                 "updated_at": "2026-12-24",
                 "status": "unknown",
                 "note": "Input and output share a unified context window."
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/pricing",
+                "updated_at": "2026-12-24"
               }
             }
           },
@@ -11208,6 +11252,11 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+                "updated_at": "2026-12-24"
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/pricing",
                 "updated_at": "2026-12-24"
               }
             },
@@ -11314,6 +11363,11 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+                "updated_at": "2026-12-24"
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/pricing",
                 "updated_at": "2026-12-24"
               }
             },
@@ -11847,7 +11901,7 @@
     },
     "kimi-codingplan": {
       "path": "providers/kimi-codingplan.json",
-      "sha256": "e46bf388b91ecb6a85f56c688f3681ba9eb8ebf4ed7110cea61c5cff664c5e21",
+      "sha256": "0a137dd77d50f265c967fd90e22f93054b62387edeb4de139cc9969365c865e9",
       "api_urls": [
         "https://api.kimi.com/coding/v1"
       ],
@@ -12056,10 +12110,23 @@
                 "updated_at": "2026-12-24",
                 "status": "unknown",
                 "note": "The model specification lists a context window without a separate input limit."
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-24",
+                "note": "The Kimi Code model table lists image and video as the multimodal inputs."
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model table does not specify function calling for this model."
               }
             },
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "released_at": "2026-09-11",
             "thinking_control": {
               "kind": "effort",
@@ -12076,7 +12143,7 @@
             "id": "kimi-for-coding-highspeed",
             "name": "Kimi for Coding Highspeed",
             "max_input_length": 262144,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "supports_image": true,
             "supports_audio": false,
             "supports_video": true,
@@ -12093,7 +12160,10 @@
                 "note": "Backed by K2.7 Code Highspeed (up to 262,144 context; adjustable thinking effort not supported). Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
               },
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-24",
+                "note": "Kimi Code plan documentation lists this model for paid eligible tiers and states its quota usage."
               },
               "max_output_length": {
                 "source": "documentation",
@@ -12123,6 +12193,19 @@
                 "updated_at": "2026-12-24",
                 "status": "unknown",
                 "note": "The model specification lists a context window without a separate input limit."
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-24",
+                "note": "The Kimi Code model table lists image and video as the multimodal inputs."
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model table does not specify function calling for this model."
               }
             }
           }
@@ -12132,7 +12215,7 @@
     },
     "minimax-cn": {
       "path": "providers/minimax-cn.json",
-      "sha256": "12a85bcded887233f0d85ef0b47b75c7947c7aec6d59edff5ae461bf864ce7a3",
+      "sha256": "75ee289a2a5882dffbe70985a0bcfbcd079769e80d4b1ee7155c79c351da4fd0",
       "api_urls": [
         "https://api.minimax.cn/anthropic",
         "https://api.minimaxi.com/anthropic",
@@ -12195,7 +12278,9 @@
                 "updated_at": "2026-12-21"
               },
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/pricing/overview",
+                "updated_at": "2026-12-24"
               },
               "max_input_length": {
                 "source": "documentation",
@@ -12276,7 +12361,9 @@
                 "updated_at": "2026-12-21"
               },
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/pricing/overview",
+                "updated_at": "2026-12-24"
               },
               "max_input_length": {
                 "source": "documentation",
@@ -12339,7 +12426,9 @@
                 "updated_at": "2026-12-21"
               },
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/pricing/overview",
+                "updated_at": "2026-12-24"
               },
               "max_input_length": {
                 "source": "documentation",
@@ -12529,7 +12618,7 @@
     },
     "minimax": {
       "path": "providers/minimax.json",
-      "sha256": "a2c53cab4d37dc1367e8c7abdc1d72a99063b06806fa208743e5ee6376ef01a9",
+      "sha256": "a71c7d1e0dcc26cae84c63d2460274de758845397dbaf70dcea0ce4c367c31c5",
       "api_urls": [
         "https://api.minimax.io/anthropic",
         "https://api.minimax.io/anthropic/v1"
@@ -12596,7 +12685,9 @@
                 "updated_at": "2026-12-21"
               },
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/pricing/overview",
+                "updated_at": "2026-12-24"
               },
               "max_input_length": {
                 "source": "documentation",
@@ -12677,7 +12768,9 @@
                 "updated_at": "2026-12-21"
               },
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/pricing/overview",
+                "updated_at": "2026-12-24"
               },
               "max_input_length": {
                 "source": "documentation",
@@ -12740,7 +12833,9 @@
                 "updated_at": "2026-12-21"
               },
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/pricing/overview",
+                "updated_at": "2026-12-24"
               },
               "max_input_length": {
                 "source": "documentation",
@@ -13501,7 +13596,7 @@
     },
     "zhipu-cn-codingplan": {
       "path": "providers/zhipu-cn-codingplan.json",
-      "sha256": "1ab2e574852cc120be32b9369fc49ae637f35d789f8c14340545657d3ddf9244",
+      "sha256": "cb4b32be82cd0d0bd6a4e68b33500dc3a30bdac89268ed74dd7eba806612c82e",
       "api_urls": [
         "https://open.bigmodel.cn/api/coding/paas/v4"
       ],
@@ -14155,7 +14250,7 @@
     },
     "zhipu-intl-codingplan": {
       "path": "providers/zhipu-intl-codingplan.json",
-      "sha256": "1d509ff8c633ccace67c0516b525ac0182776bbb53e435713272231af5b96f05",
+      "sha256": "80fd0b2d9b19a46191021b22c8c71843686a4e162741163ca734790bffade457",
       "api_urls": [
         "https://api.z.ai/api/coding/paas/v4"
       ],
@@ -14293,7 +14388,7 @@
     },
     "siliconflow-cn": {
       "path": "providers/siliconflow-cn.json",
-      "sha256": "7d50f1de710c355f1e807dec25e26bf29aaddf65a0c5524cc480352df5ecc440",
+      "sha256": "6d46e64121681aede2a13bc2838a50261840f9e04035fc42778376625a89da12",
       "api_urls": [
         "https://api.siliconflow.cn/v1"
       ],
@@ -14317,7 +14412,7 @@
     },
     "siliconflow-intl": {
       "path": "providers/siliconflow-intl.json",
-      "sha256": "f850708cc77bebebe23ccbbd3185d2e390a77f224c43e206fde42b67e646fc19",
+      "sha256": "7e46c5906347ab58130e7b7596f9c7e4fb55c5da6cee1ec80f1a0f25cb653dbc",
       "api_urls": [
         "https://api.siliconflow.com/v1"
       ],
@@ -14335,7 +14430,7 @@
     },
     "volcengine-cn": {
       "path": "providers/volcengine-cn.json",
-      "sha256": "8e64ca4f6c13a33eb1dfb3f0068cbd7e43fdd4dd9254c56d76604cbba44ac640",
+      "sha256": "494b325c540b021604021f12a12cf163bcb4cd7088ffd674063de2a35a759146",
       "api_urls": [
         "https://ark.cn-beijing.volces.com/api/v3"
       ],
@@ -14535,7 +14630,9 @@
             "released_at": "2026-12-14",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/deepseek-v4-1-flash",
+                "updated_at": "2026-12-24"
               },
               "model_card": {
                 "source": "documentation",
@@ -15200,7 +15297,7 @@
     },
     "volcengine-cn-codingplan": {
       "path": "providers/volcengine-cn-codingplan.json",
-      "sha256": "665d393426506f421ca9a0caf2cf80b085c5773ff14a8a53ac4ba7090cd2109d",
+      "sha256": "95a73a9388e9b6a24b41968840e02e3e21bd4f1b1346250c5e111961f5d49cbb",
       "api_urls": [
         "https://ark.cn-beijing.volces.com/api/coding/v3"
       ],
@@ -15370,7 +15467,7 @@
             "supports_image": true,
             "supports_video": true,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -15388,7 +15485,10 @@
             "released_at": "2026-06-23",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -15426,6 +15526,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           },
@@ -15435,7 +15542,7 @@
             "supports_image": true,
             "supports_video": true,
             "supports_audio": true,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -15453,7 +15560,10 @@
             "released_at": "2026-09-15",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -15491,6 +15601,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           },
@@ -15500,7 +15617,7 @@
             "supports_image": true,
             "supports_video": true,
             "supports_audio": true,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -15518,7 +15635,10 @@
             "released_at": "2026-02-14",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -15556,6 +15676,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           },
@@ -15565,7 +15692,7 @@
             "supports_image": true,
             "supports_video": true,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -15583,7 +15710,10 @@
             "released_at": "2026-12-14",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -15621,6 +15751,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           },
@@ -15630,7 +15767,7 @@
             "supports_image": true,
             "supports_video": true,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -15648,7 +15785,10 @@
             "released_at": "2026-12-14",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -15686,6 +15826,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           },
@@ -15695,7 +15842,7 @@
             "supports_image": true,
             "supports_video": true,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -15713,7 +15860,10 @@
             "released_at": "2026-10-17",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -15751,6 +15901,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           },
@@ -15819,7 +15976,7 @@
             "supports_image": true,
             "supports_video": true,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -15837,7 +15994,10 @@
             "released_at": "2026-11-23",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -15875,6 +16035,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           },
@@ -15884,7 +16051,7 @@
             "max_input_length": 1048576,
             "max_output_length": 131072,
             "max_output_length_source": "catalog",
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "supports_image": true,
             "supports_audio": false,
             "supports_video": true,
@@ -15925,6 +16092,19 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           },
@@ -15934,7 +16114,7 @@
             "supports_image": true,
             "supports_video": true,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -15952,7 +16132,10 @@
             "released_at": "2026-10-23",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -15990,6 +16173,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-22"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/coding-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           }
@@ -15999,7 +16189,7 @@
     },
     "volcengine-cn-agentplan": {
       "path": "providers/volcengine-cn-agentplan.json",
-      "sha256": "9b416b8876d4122419a5c83efaefa07ad064e7a8093ae4fdbb1578a03542509c",
+      "sha256": "fef993b9eea6028bf9f888a863d930cb7e3dd7a74dbfdd8f00f57a373d8cf3e1",
       "api_urls": [
         "https://ark.cn-beijing.volces.com/api/plan/v3"
       ],
@@ -16157,9 +16347,16 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             },
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "supports_audio": false,
             "max_output_length_source": "catalog",
             "released_at": "2026-06-23"
@@ -16170,7 +16367,7 @@
             "supports_image": true,
             "supports_video": true,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -16188,7 +16385,10 @@
             "released_at": "2026-06-23",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-afp-credits-billing-rules?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -16226,6 +16426,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           },
@@ -16235,7 +16442,7 @@
             "supports_image": true,
             "supports_video": true,
             "supports_audio": true,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -16253,7 +16460,10 @@
             "released_at": "2026-09-15",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-afp-credits-billing-rules?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -16291,6 +16501,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           },
@@ -16346,9 +16563,16 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             },
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "supports_audio": true,
             "max_output_length_source": "catalog",
             "released_at": "2026-02-14"
@@ -16359,7 +16583,7 @@
             "supports_image": true,
             "supports_video": true,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -16377,7 +16601,10 @@
             "released_at": "2026-12-14",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-afp-credits-billing-rules?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -16415,6 +16642,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           },
@@ -16424,7 +16658,7 @@
             "supports_image": true,
             "supports_video": true,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -16442,7 +16676,10 @@
             "released_at": "2026-12-14",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-afp-credits-billing-rules?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -16480,6 +16717,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           },
@@ -16489,7 +16733,7 @@
             "supports_image": true,
             "supports_video": true,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -16507,7 +16751,10 @@
             "released_at": "2026-10-17",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-afp-credits-billing-rules?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -16545,6 +16792,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           },
@@ -16600,9 +16854,16 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             },
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "supports_audio": false,
             "max_output_length_source": "catalog",
             "released_at": "2026-08-13"
@@ -16613,7 +16874,7 @@
             "supports_image": true,
             "supports_video": true,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -16631,7 +16892,10 @@
             "released_at": "2026-11-23",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-afp-credits-billing-rules?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -16669,6 +16933,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           },
@@ -16678,7 +16949,7 @@
             "supports_image": true,
             "supports_video": true,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -16696,7 +16967,10 @@
             "released_at": "2026-08-26",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-afp-credits-billing-rules?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -16734,6 +17008,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             },
             "ranking_id": "z-ai/glm-5.3-flash"
@@ -16744,7 +17025,7 @@
             "supports_image": true,
             "supports_video": true,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -16762,7 +17043,10 @@
             "released_at": "2026-10-23",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-afp-credits-billing-rules?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -16800,6 +17084,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-23"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           },
@@ -16809,7 +17100,7 @@
             "supports_image": true,
             "supports_video": false,
             "supports_audio": false,
-            "supports_tool_calling": true,
+            "supports_tool_calling": null,
             "probe_source": "documentation",
             "is_free": false,
             "source": "builtin",
@@ -16827,7 +17118,10 @@
             "released_at": "2026-12-03",
             "capability_provenance": {
               "billing": {
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-afp-credits-billing-rules?lang=zh",
+                "updated_at": "2026-12-24",
+                "note": "Usage is covered by a paid subscription quota, not direct API pricing."
               },
               "model_card": {
                 "source": "documentation",
@@ -16866,6 +17160,13 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The plan lists this model but does not specify function calling for it."
               }
             }
           }
@@ -16875,7 +17176,7 @@
     },
     "mimo-tokenplan": {
       "path": "providers/mimo-tokenplan.json",
-      "sha256": "bc3fa50308545a5ed9d8c35feb834dfefdb61c64a630a435bb5106ca60855dde",
+      "sha256": "a61a6546a20867825fa7e142f7b0ee35c724f1abf2bd32d1627c3ed00175811b",
       "api_urls": [
         "https://token-plan-cn.xiaomimimo.com/v1"
       ],
@@ -16994,6 +17295,12 @@
                 "updated_at": "2026-12-24",
                 "status": "unknown",
                 "note": "The model specification lists a context window without a separate input limit."
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://mimo.mi.com/docs/price/token-plan",
+                "updated_at": "2026-12-24",
+                "note": "Token Plan charges usage in subscription credits."
               }
             },
             "released_at": "2026-09-22"
@@ -17004,7 +17311,7 @@
     },
     "mimo": {
       "path": "providers/mimo.json",
-      "sha256": "b2ad05cd6301a98f491a37d4289b34123529cc0f3f57124cce9ca7256e61b240",
+      "sha256": "3403b742e8187a9b62ee662c40920c4f37865671ec421ae8f2995710f8c178e4",
       "api_urls": [
         "https://api.xiaomimimo.com/v1"
       ],
@@ -17127,6 +17434,11 @@
                 "updated_at": "2026-12-24",
                 "status": "unknown",
                 "note": "The model specification lists a context window without a separate input limit."
+              },
+              "billing": {
+                "source": "documentation",
+                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+                "updated_at": "2026-12-24"
               }
             },
             "released_at": "2026-09-22"

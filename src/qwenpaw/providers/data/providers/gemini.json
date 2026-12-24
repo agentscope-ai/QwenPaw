@@ -94,6 +94,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "Input and output share a unified context window."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -172,6 +177,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "Input and output share a unified context window."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -251,6 +261,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "Input and output share a unified context window."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -331,6 +346,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "Input and output share a unified context window."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -382,6 +402,11 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/pricing",
           "updated_at": "2026-12-24"
         }
       },
@@ -488,6 +513,11 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/pricing",
           "updated_at": "2026-12-24"
         }
       },

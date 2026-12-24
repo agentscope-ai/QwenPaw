@@ -112,6 +112,12 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://mimo.mi.com/docs/price/token-plan",
+          "updated_at": "2026-12-24",
+          "note": "Token Plan charges usage in subscription credits."
         }
       },
       "released_at": "2026-09-22"

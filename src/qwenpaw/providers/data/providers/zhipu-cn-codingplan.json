@@ -175,8 +175,6 @@
       },
       "max_output_length": 131072,
       "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_audio": false,
       "released_at": "2026-01-19"
     },
     {
@@ -205,8 +203,6 @@
       },
       "max_output_length": 131072,
       "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_audio": false,
       "released_at": "2026-02-12"
     },
     {
@@ -235,8 +231,6 @@
       },
       "max_output_length": 131072,
       "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_audio": false,
       "released_at": "2026-06-13"
     },
     {
@@ -265,8 +259,6 @@
       },
       "max_output_length": 131072,
       "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_audio": false,
       "released_at": "2026-04-07"
     },
     {
@@ -295,15 +287,13 @@
       },
       "max_output_length": 131072,
       "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_audio": false,
       "released_at": "2026-03-16"
     },
     {
       "id": "glm-5v-turbo",
       "name": "glm-5v-turbo",
       "supports_image": true,
-      "supports_video": true,
+      "supports_video": false,
       "probe_source": "documentation",
       "is_free": false,
       "source": "builtin",
@@ -325,8 +315,6 @@
       },
       "max_output_length": 131072,
       "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_audio": false,
       "released_at": "2026-04-01"
     },
     {

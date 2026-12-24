@@ -54,7 +54,9 @@
           "updated_at": "2026-12-21"
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://platform.minimax.cn/docs/pricing/overview",
+          "updated_at": "2026-12-24"
         },
         "max_input_length": {
           "source": "documentation",
@@ -135,7 +137,9 @@
           "updated_at": "2026-12-21"
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://platform.minimax.cn/docs/pricing/overview",
+          "updated_at": "2026-12-24"
         },
         "max_input_length": {
           "source": "documentation",
@@ -198,7 +202,9 @@
           "updated_at": "2026-12-21"
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://platform.minimax.cn/docs/pricing/overview",
+          "updated_at": "2026-12-24"
         },
         "max_input_length": {
           "source": "documentation",
