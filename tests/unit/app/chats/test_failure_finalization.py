@@ -63,7 +63,12 @@ async def test_workspace_failure_keeps_terminal_and_releases_ownership(
     monkeypatch.setattr(
         workspace_module,
         "load_agent_config_async",
-        AsyncMock(return_value=SimpleNamespace(backend="qwenpaw")),
+        AsyncMock(
+            return_value=SimpleNamespace(
+                backend="qwenpaw",
+                session_persistence=True,
+            ),
+        ),
     )
     original = TranscriptStore.commit_turn
 

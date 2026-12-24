@@ -22,7 +22,7 @@ from agentscope.state import AgentState
 from qwenpaw.agents.memory.proactive import proactive_utils as pu
 from qwenpaw.app.chats.session import DatabaseSession
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
-from qwenpaw.runtime._state_utils import StateProxy
+from qwenpaw.services.session_state import StateProxy
 
 # ---------------------------------------------------------------------------
 # ensure_tz_aware

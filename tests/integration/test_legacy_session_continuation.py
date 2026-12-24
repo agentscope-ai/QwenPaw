@@ -21,7 +21,11 @@ from qwenpaw.app.chats.session import DatabaseSession, SafeJSONSession
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
 from qwenpaw.config.config import AgentProfileConfig
-from qwenpaw.hooks.session.session_hook import SessionLoadHook, SessionSaveHook
+from qwenpaw.hooks.session.session_hook import (
+    SessionPrepareHook,
+    SessionSaveHook,
+)
+from qwenpaw.services.session_state import load_session_state
 from qwenpaw.runtime.envelope import Envelope
 from qwenpaw.runtime.executor import AgentExecutor
 from qwenpaw.schemas import AgentRequest, Message, TextContent
@@ -307,7 +311,9 @@ async def run_path(root, snapshot, scenario, migrated):
         )
         manager = None
         try:
-            await SessionLoadHook().run(ctx)
+            ctx.agent_config = SimpleNamespace(session_persistence=True)
+            ctx.session_state = await load_session_state(ctx, ctx.agent_config)
+            await SessionPrepareHook().run(ctx)
             history = None
             if scenario == "compressed_scroll":
                 path = (

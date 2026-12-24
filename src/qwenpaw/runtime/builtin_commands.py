@@ -20,7 +20,7 @@ from .._session_signals import (
     TRANSCRIPT_RECORDING_READY_KEY,
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
 )
-from ._state_utils import StateProxy
+from ..services.session_state import StateProxy
 from .slash_command_registry import CommandSpec, FallbackHandler
 
 if TYPE_CHECKING:

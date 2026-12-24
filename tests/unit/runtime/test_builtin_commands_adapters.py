@@ -28,7 +28,7 @@ from qwenpaw.config.config import AgentProfileConfig
 from qwenpaw.constant import DEBUG_HISTORY_FILE
 
 from qwenpaw.runtime import builtin_commands as bc
-from qwenpaw.runtime._state_utils import StateProxy
+from qwenpaw.services.session_state import StateProxy
 from qwenpaw.security.tool_guard.approval import ApprovalDecision
 
 

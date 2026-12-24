@@ -18,12 +18,14 @@ from qwenpaw.app.chats.manager import ChatManager
 from qwenpaw.app.chats.models import ChatSpec
 from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
+from qwenpaw.config.runtime import RuntimeParameters
 from qwenpaw.exceptions import ProviderError
 from qwenpaw.providers import hub_managed
 from qwenpaw.providers.provider import ModelInfo
 from qwenpaw.providers.provider_manager import ProviderManager
 from qwenpaw.runtime import builtin_commands
 from qwenpaw.runtime.builder import AgentBuilder
+from qwenpaw.services.session_config import resolve_runtime_parameters
 
 
 @pytest.fixture
@@ -267,10 +269,6 @@ async def test_builder_incomplete_override_keeps_valid_agent_model(
         extras={},
     )
     monkeypatch.setattr(
-        f"qwenpaw.config.config.load_agent_config",
-        lambda _: config,
-    )
-    monkeypatch.setattr(
         ProviderManager,
         f"get_instance",
         lambda: SimpleNamespace(get_active_model=lambda: None),
@@ -280,6 +278,9 @@ async def test_builder_incomplete_override_keeps_valid_agent_model(
         lambda _ws: (_ for _ in ()).throw(_StopAfterPrecheck()),
     )
 
+    with RuntimeParameters(profile=config).scope():
+        ctx.parameters, _ = await resolve_runtime_parameters(ctx)
+    ctx.agent_config = ctx.parameters.config
     with pytest.raises(_StopAfterPrecheck):
         await AgentBuilder().build(ctx)
 
@@ -326,10 +327,6 @@ async def test_builder_global_model_fallback_offloads_manager_init(
         )
 
     monkeypatch.setattr(
-        f"qwenpaw.config.config.load_agent_config",
-        lambda _: config,
-    )
-    monkeypatch.setattr(
         ProviderManager,
         f"get_instance",
         record_get_instance,
@@ -339,6 +336,9 @@ async def test_builder_global_model_fallback_offloads_manager_init(
         lambda _ws: (_ for _ in ()).throw(_StopAfterPrecheck()),
     )
 
+    with RuntimeParameters(profile=config).scope():
+        ctx.parameters, _ = await resolve_runtime_parameters(ctx)
+    ctx.agent_config = ctx.parameters.config
     with pytest.raises(_StopAfterPrecheck):
         await AgentBuilder().build(ctx)
 
