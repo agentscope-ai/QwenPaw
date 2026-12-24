@@ -10,6 +10,7 @@
     "glm-5.3-flash",
     "glm-5.3-flashx",
     "glm-4.7-flash",
+    "glm-4.6v-flash",
     "glm-5",
     "glm-5.2",
     "glm-5.1",
@@ -138,6 +139,48 @@
           "source": "documentation",
           "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
           "updated_at": "2026-10-26"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/overview/pricing",
+          "updated_at": "2026-12-24"
         }
       },
       "thinking_control": {
@@ -149,7 +192,8 @@
         ],
         "supports_off": false,
         "wire": "compat_effort"
-      }
+      },
+      "released_at": "2026-09-18"
     },
     {
       "id": "glm-4.7-flash",
@@ -174,8 +218,53 @@
       "released_at": "2026-01-19",
       "capability_provenance": {
         "billing": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/overview/pricing",
+          "updated_at": "2026-12-23",
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/llm/glm-4.7",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/llm/glm-4.7",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/llm/glm-4.7",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/llm/glm-4.7",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/llm/glm-4.7",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/llm/glm-4.7",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/llm/glm-4.7",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
+      },
+      "billing_source": "catalog",
+      "pricing": {
+        "prompt": "0",
+        "completion": "0"
       }
     },
     {
@@ -290,7 +379,7 @@
       "id": "glm-5v-turbo",
       "name": "glm-5v-turbo",
       "supports_image": true,
-      "supports_video": false,
+      "supports_video": true,
       "probe_source": "documentation",
       "is_free": false,
       "source": "builtin",
@@ -310,6 +399,43 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
+          "updated_at": "2026-12-23"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },
@@ -371,7 +497,22 @@
       "supports_image": false,
       "supports_audio": false,
       "supports_video": false,
-      "released_at": "2025-07-28"
+      "released_at": "2025-07-28",
+      "is_free": true,
+      "billing": "free",
+      "billing_source": "catalog",
+      "pricing": {
+        "prompt": "0",
+        "completion": "0"
+      },
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/overview/pricing",
+          "updated_at": "2026-12-23",
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        }
+      }
     },
     {
       "id": "glm-4.5",
@@ -434,6 +575,48 @@
           "source": "documentation",
           "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
           "updated_at": "2026-10-26"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/overview/pricing",
+          "updated_at": "2026-12-24"
         }
       },
       "thinking_control": {
@@ -445,6 +628,72 @@
         ],
         "supports_off": false,
         "wire": "compat_effort"
+      },
+      "released_at": "2026-11-02"
+    },
+    {
+      "id": "glm-4.6v-flash",
+      "name": "GLM-4.6V-Flash",
+      "max_input_length": 128000,
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": true,
+      "billing": "free",
+      "is_free": true,
+      "billing_source": "catalog",
+      "released_at": "2025-12-08",
+      "pricing": {
+        "prompt": "0",
+        "completion": "0"
+      },
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-4.6v",
+          "updated_at": "2026-12-21",
+          "note": "Official documentation declares GLM-4.6V-Flash as free with 128K context and vision/video/tool support; maximum output length is not specified and left unknown."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-4.6v",
+          "updated_at": "2026-12-21",
+          "note": "Official documentation declares 128K (128,000) context window."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-4.6v",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Official documentation does not specify a maximum output length."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-4.6v",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-4.6v",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-4.6v",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-4.6v",
+          "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/guides/vlm/glm-4.6v",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
+        }
       }
     }
   ]
