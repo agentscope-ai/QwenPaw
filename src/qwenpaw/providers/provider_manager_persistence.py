@@ -9,7 +9,7 @@ import logging
 import os
 import tempfile
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, Literal
+from typing import Any, Awaitable, Callable, Dict, Iterator, Literal
 
 from ..config.config import ModelSlotConfig, ModelType
 from ..exceptions import ProviderError
@@ -191,6 +191,7 @@ class ProviderManagerPersistenceMixin(
             asyncio.Lock(),
         )
         async with lock:
+            revision = self._provider_revision(provider_id)
             provider = await run_sync_io(self.get_provider, provider_id)
             if provider is None:
                 return None
@@ -208,6 +209,7 @@ class ProviderManagerPersistenceMixin(
                     installed = await self._commit_ephemeral_provider_snapshot(
                         provider_id,
                         snapshot,
+                        expected_revision=revision,
                     )
                     if installed:
                         self._bump_provider_revision(provider_id)
@@ -519,22 +521,31 @@ class ProviderManagerPersistenceMixin(
         )
         rebuilt.ephemeral = True
         self.custom_providers[provider_id] = rebuilt
+        # The saved default belongs to the model overridden by ACP.
+        for model_type in self._invalid_default_types(provider_id, rebuilt):
+            self.default_models[model_type] = None
         return current, True
 
     async def _commit_ephemeral_provider_snapshot(
         self,
         provider_id: str,
         snapshot: Provider,
+        *,
+        expected_revision: int | None = None,
     ) -> bool:
         """Rebuild off-loop, then verify session and swap on the event loop."""
+        if expected_revision is None:
+            expected_revision = self._provider_revision(provider_id)
         rebuilt = await run_sync_io(snapshot.configuration_snapshot)
+        # A synchronous update can replace the provider in the same session.
+        if self._provider_revision(provider_id) != expected_revision:
+            return False
         current, installed = self._swap_ephemeral_provider_snapshot(
             provider_id,
             rebuilt,
         )
         if not installed:
             return False
-        await self.clear_invalid_default_models(provider_id, rebuilt)
         if current is not None:
             try:
                 await current.close()
@@ -1067,11 +1078,11 @@ class ProviderManagerPersistenceMixin(
         apply_custom_discovery_policy(provider)
         return provider
 
-    async def clear_invalid_default_models(
+    def _invalid_default_types(
         self,
         provider_id: str,
         provider: Provider | None,
-    ) -> None:
+    ) -> Iterator[ModelType]:
         for model_type, slot in self.default_models.items():
             if (
                 slot is None
@@ -1085,10 +1096,18 @@ class ProviderManagerPersistenceMixin(
                 or not model
                 or model.model_type != model_type
             ):
-                await self.clear_active_model_async(
-                    provider_id,
-                    model_type=model_type,
-                )
+                yield model_type
+
+    async def clear_invalid_default_models(
+        self,
+        provider_id: str,
+        provider: Provider | None,
+    ) -> None:
+        for model_type in self._invalid_default_types(provider_id, provider):
+            await self.clear_active_model_async(
+                provider_id,
+                model_type=model_type,
+            )
 
     def _default_model_path(self, model_type: ModelType) -> Path:
         filename = (

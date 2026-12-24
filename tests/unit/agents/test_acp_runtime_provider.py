@@ -516,6 +516,82 @@ async def test_ephemeral_provider_probe_never_persists_and_reinstalls(
     agent._remove_runtime_provider()
 
 
+@pytest.mark.parametrize(f"use_async", [True, False])
+async def test_disable_ephemeral_provider_preserves_saved_default(use_async):
+    """Disabling the ACP override must not remove the saved chat model."""
+    manager = ProviderManager.get_instance()
+    saved = ModelSlotConfig(provider_id=f"openai", model=f"gpt-4o")
+    manager.save_active_model(saved)
+    manager.active_model = saved
+    agent = QwenPawACPAgent(agent_id=f"default", runtime_provider=_config())
+    await agent._install_runtime_provider()
+
+    provider_id = RUNTIME_OPENAI_PROVIDER_ID
+    config = {f"enabled": False}
+    if use_async:
+        assert await manager.update_provider_async(provider_id, config)
+    else:
+        assert manager.update_provider(provider_id, config)
+    assert manager.active_model is None
+    assert manager.load_active_model() == saved
+
+    agent._remove_runtime_provider()
+    assert manager.active_model == saved
+    assert manager.load_active_model() == saved
+
+
+async def test_ephemeral_probe_does_not_revert_sync_update(monkeypatch):
+    """A sync update during a probe must win within the same ACP session."""
+    agent = QwenPawACPAgent(agent_id=f"default", runtime_provider=_config())
+    await agent._install_runtime_provider()
+    manager = ProviderManager.get_instance()
+    provider_id = RUNTIME_OPENAI_PROVIDER_ID
+    assert await manager.update_provider_async(
+        provider_id,
+        {f"generate_kwargs": {f"temperature": 0.3}},
+    )
+    provider = manager.get_provider(provider_id)
+    probe_started = asyncio.Event()
+    release_probe = asyncio.Event()
+
+    async def slow_probe(candidate, model_id, image_only=False):
+        del model_id, image_only
+        assert candidate.generate_kwargs[f"temperature"] == 0.3
+        probe_started.set()
+        await release_probe.wait()
+        return ProbeResult(
+            supports_image=False,
+            supports_video=None,
+            image_message=f"no image",
+            video_message=f"skipped",
+        )
+
+    monkeypatch.setattr(type(provider), f"probe_model_multimodal", slow_probe)
+    task = asyncio.create_task(
+        manager.probe_model_multimodal(
+            provider_id,
+            f"policy",
+            image_only=True,
+        ),
+    )
+    try:
+        await asyncio.wait_for(probe_started.wait(), timeout=2.0)
+        assert manager.update_provider(
+            provider_id,
+            {f"generate_kwargs": {f"temperature": 0.5}},
+        )
+        revision = manager._provider_revision(provider_id)
+    finally:
+        release_probe.set()
+        await asyncio.wait_for(task, timeout=2.0)
+
+    live = manager.get_provider(provider_id)
+    assert live.generate_kwargs[f"temperature"] == 0.5
+    assert live.models[0].supports_image is None
+    assert manager._provider_revision(provider_id) == revision
+    agent._remove_runtime_provider()
+
+
 async def test_ephemeral_probe_after_unregister_does_not_resurrect_provider(
     isolated_secret_dir,
     monkeypatch,
