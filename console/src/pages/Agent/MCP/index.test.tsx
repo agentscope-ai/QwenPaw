@@ -83,7 +83,7 @@ vi.mock("antd", () => ({
 vi.mock("./useMCP", () => ({ useMCP: mocks.useMCP }));
 vi.mock("./useMCPPlugin", () => ({
   useMCPPlugin: () => ({
-    state: { status: "active", diagnostics: [] },
+    state: { status: "active", diagnostics: [], version: "1.0.0" },
     busy: false,
     error: "",
     activate: vi.fn(),
@@ -94,12 +94,15 @@ vi.mock("@/components/PageHeader", () => ({
   PageHeader: ({
     current,
     extra,
+    subRow,
   }: {
     current: string;
     extra?: React.ReactNode;
+    subRow?: React.ReactNode;
   }) => (
     <header>
       <h1>{current}</h1>
+      {subRow}
       {extra}
     </header>
   ),
@@ -187,6 +190,25 @@ describe("MCPPage load recovery", () => {
     mocks.refreshClients.mockResolvedValue(undefined);
     mocks.createClient.mockResolvedValue(true);
     mocks.latestSubmit = null;
+  });
+
+  it("places plugin management and version in the page header", () => {
+    mocks.useMCP.mockReturnValue(state());
+    render(
+      <MCPPageBase
+        managementAvailable
+        managementMounted
+        managementActions={<button>Disable plugin</button>}
+      />,
+    );
+    const header = screen.getByRole("banner");
+    expect(
+      within(header).getByRole("button", { name: "Disable plugin" }),
+    ).toBeInTheDocument();
+    expect(within(header).getByText("mcp.plugin.version")).toBeInTheDocument();
+    expect(
+      within(header).getByRole("button", { name: "mcp.create" }),
+    ).toBeInTheDocument();
   });
 
   it.each([

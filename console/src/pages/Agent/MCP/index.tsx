@@ -1,6 +1,12 @@
 import { Cascade } from "@/components/interaction/Cascade";
 import { SharedModal as Modal } from "@/components/interaction/SharedModal";
-import { useState, useCallback, useLayoutEffect, useRef } from "react";
+import {
+  useState,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+} from "react";
 import { Button, Empty, Input, Select } from "@agentscope-ai/design";
 import { Tabs, Alert, Segmented } from "antd";
 import InlineHelp from "@/components/InlineHelp";
@@ -93,9 +99,11 @@ const defaultForm = {
 function MCPPage({
   managementAvailable = false,
   managementMounted = false,
+  managementActions,
 }: {
   managementAvailable?: boolean;
   managementMounted?: boolean;
+  managementActions?: ReactNode;
 }) {
   const { t } = useTranslation();
   const plugin = useMCPPlugin(managementMounted);
@@ -343,23 +351,29 @@ function MCPPage({
     <div className={styles.mcpPage}>
       <PageHeader
         current={t("mcp.title")}
-        extra={
-          ready ? (
-            <Button
-              disabled={readOnly}
-              type="primary"
-              icon={<Plus size={14} />}
-              onClick={() => setCreateModalOpen(true)}
-            >
-              {t("mcp.create")}
-            </Button>
+        subRow={
+          plugin.state?.version ? (
+            <div className={styles.pluginVersion}>
+              {t("mcp.plugin.version", { version: plugin.state.version })}
+            </div>
           ) : undefined
         }
+        extra={
+          <div className={styles.headerActions}>
+            {managementActions}
+            {ready && (
+              <Button
+                disabled={readOnly}
+                type="primary"
+                icon={<Plus size={14} />}
+                onClick={() => setCreateModalOpen(true)}
+              >
+                {t("mcp.create")}
+              </Button>
+            )}
+          </div>
+        }
       />
-
-      {plugin.state?.version && (
-        <div>{t("mcp.plugin.version", { version: plugin.state.version })}</div>
-      )}
       {plugin.state?.update && (
         <Alert
           type="info"

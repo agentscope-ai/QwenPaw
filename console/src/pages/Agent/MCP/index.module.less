@@ -8,6 +8,19 @@
   height: 100%;
 }
 
+.headerActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.pluginVersion {
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-caption);
+}
+
 .mcpSections {
   display: flex;
   min-width: 0;
@@ -1098,7 +1111,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
-  margin: 0 16px 24px;
+  margin: 16px 24px 24px;
   > :first-child {
     flex: 0 1 360px;
     min-width: 0;
@@ -1110,7 +1123,7 @@
 }
 @media (max-width: 600px) {
   .collectionToolbar {
-    margin-inline: 0;
+    margin-inline: 16px;
 
     > :first-child {
       flex-basis: 100%;
