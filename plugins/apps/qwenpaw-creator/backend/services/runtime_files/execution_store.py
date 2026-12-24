@@ -18,6 +18,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+import json
 import logging
 import os
 from pathlib import Path
@@ -323,6 +324,11 @@ class ProjectExecutionStore:
             created = staging_store.create(candidate)
             final_dir.parent.mkdir(parents=True, exist_ok=True)
             os.rename(staging_dir, final_dir)
+            self._index_add(
+                self._runtime_root(project_id) / "runs",
+                ".run-index.json",
+                run_id,
+            )
             return created.value
 
     create_run = create_specialist_run
@@ -361,6 +367,9 @@ class ProjectExecutionStore:
                 )
             records: list[SpecialistRunRecord] = []
             for child in root.iterdir():
+                # Dot-prefixed entries are Creator-owned index/temp files.
+                if child.name.startswith("."):
+                    continue
                 if is_link_path(child) or not child.is_dir():
                     raise UnsafeExecutionPath(
                         "Runtime runs directory contains an unsafe entry",
@@ -725,6 +734,11 @@ class ProjectExecutionStore:
                     candidate.run_id,
                     candidate.status.value,
                 )
+                self._index_add(
+                    self._runtime_root(project_id) / "tasks",
+                    ".task-index.json",
+                    task_id,
+                )
                 return created.value
             existing = store.read()
             self._assert_task_identity(existing, project_id, task_id)
@@ -774,6 +788,9 @@ class ProjectExecutionStore:
                 )
             records: list[TaskRecord] = []
             for child in root.iterdir():
+                # Dot-prefixed entries are Creator-owned index/temp files.
+                if child.name.startswith("."):
+                    continue
                 if is_link_path(child) or not child.is_dir():
                     raise UnsafeExecutionPath(
                         "Runtime tasks directory contains an unsafe entry",
@@ -796,6 +813,393 @@ class ProjectExecutionStore:
                 key=lambda item: item.updated_at,
                 reverse=True,
             )
+
+    def list_active_tasks(self, project_id: str) -> list[TaskRecord]:
+        """Non-terminal Task heads via a lazily-built active index.
+
+        Recovery only cares about QUEUED/RUNNING Tasks, yet listing every Task
+        head to find the handful in flight cost minutes on network storage.
+        The index caches non-terminal ids plus the directory count; a mismatch
+        (a Task created or removed since) falls back to the full listing and
+        rebuilds it.  A stale index can only over-include (one harmless extra
+        read); the one regression edge (FAILED -> QUEUED reopen) is re-added
+        by ``_index_reactivate`` at transition time, so an in-flight Task is
+        never missed.  Order is not guaranteed (sorted by id, not newest-first).
+        """
+
+        project_id = self._safe(project_id, "project_id")
+        self._require_project(project_id)
+        root = self._runtime_root(project_id) / "tasks"
+        if not root.exists():
+            return []
+        names = self._list_child_dirs(root, "tasks")
+        stored = self._read_active_index(root, ".task-index.json")
+        if (
+            stored is not None
+            and stored["directory_count"] == len(names)
+            and set(stored["active"]) <= set(names)
+        ):
+            selected = list(stored["active"])
+        else:
+            all_records = self.list_tasks(project_id)
+            active = tuple(
+                sorted(
+                    record.task_id
+                    for record in all_records
+                    if record.status not in TERMINAL_TASK_STATUSES
+                ),
+            )
+            # Re-check the directory count right before publishing: a create
+            # racing this lock-free fallback would otherwise freeze a stale
+            # count and degrade every later boot to a full scan.
+            if len(self._list_child_dirs(root, "tasks")) == len(names):
+                self._write_active_index(
+                    root, ".task-index.json", len(names), active,
+                )
+            return [
+                record
+                for record in all_records
+                if record.status not in TERMINAL_TASK_STATUSES
+            ]
+        records: list[TaskRecord] = []
+        for task_id in selected:
+            record = self._task_store(project_id, task_id).read_or_none()
+            if record is None:
+                continue
+            if record.status not in TERMINAL_TASK_STATUSES:
+                records.append(record)
+        return records
+
+    def list_active_specialist_runs(self, project_id: str) -> list:
+        """Non-terminal SpecialistRun heads via the same lazy active index.
+
+        Order is not guaranteed (sorted by id, not newest-first).
+        """
+
+        project_id = self._safe(project_id, "project_id")
+        self._require_project(project_id)
+        root = self._runtime_root(project_id) / "runs"
+        if not root.exists():
+            return []
+        names = self._list_child_dirs(root, "runs")
+        stored = self._read_active_index(root, ".run-index.json")
+        if (
+            stored is not None
+            and stored["directory_count"] == len(names)
+            and set(stored["active"]) <= set(names)
+        ):
+            selected = list(stored["active"])
+        else:
+            all_records = self.list_specialist_runs(project_id)
+            active = tuple(
+                sorted(
+                    record.run_id
+                    for record in all_records
+                    if record.status not in TERMINAL_SPECIALIST_STATUSES
+                ),
+            )
+            if len(self._list_child_dirs(root, "runs")) == len(names):
+                self._write_active_index(
+                    root, ".run-index.json", len(names), active,
+                )
+            return [
+                record
+                for record in all_records
+                if record.status not in TERMINAL_SPECIALIST_STATUSES
+            ]
+        records = []
+        for run_id in selected:
+            record = self._run_store(project_id, run_id).read_or_none()
+            if record is None:
+                continue
+            if record.status not in TERMINAL_SPECIALIST_STATUSES:
+                records.append(record)
+        return records
+
+    @staticmethod
+    def _list_child_dirs(root: Path, label: str) -> tuple[str, ...]:
+        names = []
+        for child in root.iterdir():
+            if child.name.startswith("."):
+                continue
+            if is_link_path(child) or not child.is_dir():
+                raise UnsafeExecutionPath(
+                    f"Runtime {label} directory contains an unsafe entry",
+                )
+            names.append(child.name)
+        return tuple(sorted(names))
+
+    @staticmethod
+    def _read_active_index(root: Path, name: str) -> dict | None:
+        try:
+            raw = json.loads((root / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(raw, dict) or raw.get("version") != 1:
+            return None
+        count = raw.get("directory_count")
+        active = raw.get("active")
+        if not isinstance(count, int) or not isinstance(active, list):
+            return None
+        return {
+            "directory_count": count,
+            "active": tuple(str(item) for item in active),
+        }
+
+    @staticmethod
+    def _write_active_index(
+        root: Path,
+        name: str,
+        count: int,
+        active: tuple[str, ...],
+    ) -> None:
+        payload = json.dumps(
+            {"version": 1, "directory_count": count, "active": sorted(active)},
+        )
+        target = root / name
+        temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        try:
+            temporary.write_text(payload, encoding="utf-8")
+            os.replace(temporary, target)
+        except OSError:
+            logger.warning(
+                "could not refresh active index %s",
+                target,
+                exc_info=True,
+            )
+
+    def _index_add(self, root: Path, index_name: str, entry_id: str) -> None:
+        """Record a newly published directory as active in the lazy index.
+
+        Only bumps an existing index; a missing index is left for the next
+        full scan to build, so creation never pays a directory walk.  Callers
+        hold the project lock, keeping count and active set consistent.
+        """
+
+        stored = self._read_active_index(root, index_name)
+        if stored is None:
+            return
+        active = set(stored["active"])
+        active.add(entry_id)
+        self._write_active_index(
+            root,
+            index_name,
+            stored["directory_count"] + 1,
+            tuple(active),
+        )
+
+    def _index_mark_terminal(
+        self,
+        root: Path,
+        index_name: str,
+        entry_id: str,
+    ) -> None:
+        """Drop an entry from the index's active set once it is terminal."""
+
+        stored = self._read_active_index(root, index_name)
+        if stored is None or entry_id not in stored["active"]:
+            return
+        active = set(stored["active"])
+        active.discard(entry_id)
+        self._write_active_index(
+            root,
+            index_name,
+            stored["directory_count"],
+            tuple(active),
+        )
+
+    def _index_reactivate(
+        self,
+        root: Path,
+        index_name: str,
+        entry_id: str,
+    ) -> None:
+        """Put a reopened Task (FAILED -> QUEUED) back into the active set.
+
+        Reopen reuses the existing directory, so ``directory_count`` is left
+        untouched; only the active set gains the id again.
+        """
+
+        stored = self._read_active_index(root, index_name)
+        if stored is None or entry_id in stored["active"]:
+            return
+        active = set(stored["active"])
+        active.add(entry_id)
+        self._write_active_index(
+            root,
+            index_name,
+            stored["directory_count"],
+            tuple(active),
+        )
+
+    _ALIGN_QUEUE_NAME = ".terminal-align-queue.json"
+    _R2V_ALIGN_QUEUE_NAME = ".r2v-terminal-align-queue.json"
+    _ALIGN_QUEUE_MAX = 512
+
+    def _align_queue_path(
+        self,
+        project_id: str,
+        queue_name: str | None = None,
+    ) -> Path:
+        return self._runtime_root(project_id) / (
+            queue_name or self._ALIGN_QUEUE_NAME
+        )
+
+    def _write_align_queue(
+        self,
+        project_id: str,
+        ids: set[str],
+        queue_name: str | None = None,
+    ) -> None:
+        path = self._align_queue_path(project_id, queue_name)
+        payload = json.dumps({"task_ids": sorted(ids)})
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        try:
+            temporary.write_text(payload, encoding="utf-8")
+            os.replace(temporary, path)
+        except OSError:
+            logger.warning(
+                "could not write terminal align queue for %s",
+                project_id,
+                exc_info=True,
+            )
+
+    def note_terminal_task_for_run_align(
+        self,
+        project_id: str,
+        task_id: str,
+    ) -> None:
+        """Queue a Task that just turned terminal so boot aligns only these.
+
+        ``reconcile_terminal_task_runs`` used to re-scan every Task of every
+        Project at boot just to find the few whose Run lagged behind.  Queuing
+        at transition time turns that full scan into a drain of this small
+        set; a missing queue falls back to one full scan.
+        """
+
+        for queue_name in (
+            self._ALIGN_QUEUE_NAME,
+            self._R2V_ALIGN_QUEUE_NAME,
+        ):
+            path = self._align_queue_path(project_id, queue_name)
+            ids: set[str] = set()
+            try:
+                if path.exists():
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict) and isinstance(
+                        raw.get("task_ids"),
+                        list,
+                    ):
+                        ids = {str(item) for item in raw["task_ids"]}
+            except (OSError, ValueError):
+                ids = set()
+            ids.add(task_id)
+            if len(ids) > self._ALIGN_QUEUE_MAX:
+                # Unbounded growth would make every enqueue an O(n) rewrite
+                # under the project lock; dropping the queue is safe because
+                # a missing queue falls back to one full scan at boot.
+                path.unlink(missing_ok=True)
+                continue
+            self._write_align_queue(project_id, ids, queue_name)
+
+    def drain_terminal_align_queue(
+        self,
+        project_id: str,
+        queue_name: str | None = None,
+    ) -> list[str] | None:
+        """Return queued Task ids without clearing; ``None`` when absent.
+
+        The caller removes the ids it actually handled via
+        ``remove_from_terminal_align_queue``, so failures stay queued for the
+        next boot (at-least-once) instead of being dropped with the file.
+        """
+
+        path = self._align_queue_path(project_id, queue_name)
+        if not path.exists():
+            return None
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            ids = raw.get("task_ids") if isinstance(raw, dict) else None
+            if not isinstance(ids, list):
+                return None
+            return [str(item) for item in ids]
+        except (OSError, ValueError):
+            return None
+
+    def drain_r2v_terminal_align_queue(
+        self,
+        project_id: str,
+    ) -> list[str] | None:
+        """Read the R2V-specific align queue, separate from reconcile's."""
+
+        return self.drain_terminal_align_queue(
+            project_id,
+            self._R2V_ALIGN_QUEUE_NAME,
+        )
+
+    def remove_from_r2v_terminal_align_queue(
+        self,
+        project_id: str,
+        handled: Sequence[str],
+    ) -> None:
+        """Drop handled ids from the R2V align queue."""
+
+        self.remove_from_terminal_align_queue(
+            project_id,
+            handled,
+            self._R2V_ALIGN_QUEUE_NAME,
+        )
+
+    def remove_from_terminal_align_queue(
+        self,
+        project_id: str,
+        handled: Sequence[str],
+        queue_name: str | None = None,
+    ) -> None:
+        """Drop successfully handled ids, keeping failures for the next boot.
+
+        Preserves at-least-once semantics: an id whose alignment failed stays
+        queued (or the queue stays absent and the next boot full-scans).
+        """
+
+        path = self._align_queue_path(project_id, queue_name)
+        if not path.exists():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            ids = raw.get("task_ids") if isinstance(raw, dict) else None
+            if not isinstance(ids, list):
+                return
+            handled_set = set(handled)
+            remaining = [str(i) for i in ids if str(i) not in handled_set]
+        except (OSError, ValueError):
+            return
+        if remaining:
+            self._write_align_queue(project_id, set(remaining), queue_name)
+        else:
+            path.unlink(missing_ok=True)
+
+    def reset_terminal_align_queue(
+        self,
+        project_id: str,
+        queue_name: str | None = None,
+    ) -> None:
+        """Create an empty queue after a fallback full scan.
+
+        The empty file is the "already full-scanned once" marker: without it
+        a steady-state boot (no new terminal transitions) would see a missing
+        queue forever and fall back to the full scan every time.
+        """
+
+        self._write_align_queue(project_id, set(), queue_name)
+
+    def reset_r2v_terminal_align_queue(self, project_id: str) -> None:
+        """Create the empty R2V align queue after its fallback full scan."""
+
+        self.reset_terminal_align_queue(
+            project_id,
+            self._R2V_ALIGN_QUEUE_NAME,
+        )
 
     def transition_task(
         self,
@@ -1488,11 +1892,18 @@ class ProjectExecutionStore:
         )
         candidate = SpecialistRunRecord.model_validate(dumped)
         checksum = expected_checksum or snapshot.checksum
-        return (
+        result = (
             self._run_store(project_id, run_id)
             .compare_and_swap(expected_checksum=checksum, value=candidate)
             .value
         )
+        if target in TERMINAL_SPECIALIST_STATUSES:
+            self._index_mark_terminal(
+                self._runtime_root(project_id) / "runs",
+                ".run-index.json",
+                run_id,
+            )
+        return result
 
     def _transition_task_unlocked(
         self,
@@ -1535,11 +1946,25 @@ class ProjectExecutionStore:
         )
         candidate = TaskRecord.model_validate(dumped)
         checksum = expected_checksum or snapshot.checksum
-        result = (
-            self._task_store(project_id, task_id)
-            .compare_and_swap(expected_checksum=checksum, value=candidate)
-            .value
-        )
+        result = self._task_store(project_id, task_id).compare_and_swap(
+            expected_checksum=checksum,
+            value=candidate,
+        ).value
+        if target in TERMINAL_TASK_STATUSES:
+            self._index_mark_terminal(
+                self._runtime_root(project_id) / "tasks",
+                ".task-index.json",
+                task_id,
+            )
+            self.note_terminal_task_for_run_align(project_id, task_id)
+        else:
+            # A FAILED Task may reopen as QUEUED on an authorized retry; the
+            # active index must regain it or list_active_tasks misses it.
+            self._index_reactivate(
+                self._runtime_root(project_id) / "tasks",
+                ".task-index.json",
+                task_id,
+            )
         logger.info(
             "task transition: project=%s task=%s kind=%s run=%s %s -> %s",
             _log_safe(project_id),

@@ -3806,7 +3806,7 @@ class FileR2VExecutionService:
         closed; the caller retries once the in-flight render settles.
         """
 
-        for task in self.executions.list_tasks(project_id):
+        for task in self.executions.list_active_tasks(project_id):
             if (
                 task.kind is not TaskKind.R2V_GENERATION
                 or task.status in _TERMINAL_TASKS
@@ -6848,7 +6848,7 @@ class FileR2VExecutionService:
     async def recover_all(self) -> int:
         recovered = 0
         for project_id in self.services.projects.discover_project_ids():
-            for run in self.executions.list_specialist_runs(project_id):
+            for run in self.executions.list_active_specialist_runs(project_id):
                 if (
                     run.role is SpecialistRole.R2V_GENERATION_DIRECTOR
                     and run.metadata.get("commandType")
@@ -6867,28 +6867,49 @@ class FileR2VExecutionService:
                             project_id,
                             run.run_id,
                         )
-            for task in self.executions.list_tasks(project_id):
-                if task.kind is not TaskKind.R2V_GENERATION:
-                    continue
-                try:
-                    if task.status in _TERMINAL_TASKS:
-                        aligned = await self._align_state_to_terminal_task(
-                            task,
-                        )
-                        if not aligned:
-                            self._schedule_terminal_recovery(
-                                project_id,
-                                task.task_id,
-                            )
-                        continue
-                    if task.status in {TaskStatus.QUEUED, TaskStatus.RUNNING}:
-                        run = self.executions.get_run(
+            queued_terminal = self.executions.drain_r2v_terminal_align_queue(
+                project_id,
+            )
+            handled_ids: list[str] = []
+            if queued_terminal is None:
+                # Legacy boot without a queue: one full scan so pre-existing
+                # terminal Tasks still get their r2v state aligned, then seed
+                # an empty queue so steady-state boots stay incremental.
+                terminal_tasks = [
+                    task
+                    for task in self.executions.list_tasks(project_id)
+                    if task.kind is TaskKind.R2V_GENERATION
+                    and task.status in _TERMINAL_TASKS
+                ]
+                self.executions.reset_r2v_terminal_align_queue(project_id)
+            else:
+                terminal_tasks = []
+                for queued_id in queued_terminal:
+                    try:
+                        queued_task = self.executions.get_task(
                             project_id,
-                            str(task.run_id),
+                            queued_id,
                         )
-                        if await self._ensure_state_for_task(run, task):
-                            self.start_task(project_id, task.task_id)
-                            recovered += 1
+                    except Exception:  # noqa: BLE001 - retry next boot
+                        continue
+                    if (
+                        queued_task.kind is TaskKind.R2V_GENERATION
+                        and queued_task.status in _TERMINAL_TASKS
+                    ):
+                        terminal_tasks.append(queued_task)
+                    else:
+                        handled_ids.append(queued_id)
+            for task in terminal_tasks:
+                try:
+                    aligned = await self._align_state_to_terminal_task(
+                        task,
+                    )
+                    if not aligned:
+                        self._schedule_terminal_recovery(
+                            project_id,
+                            task.task_id,
+                        )
+                    handled_ids.append(task.task_id)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -6899,11 +6920,40 @@ class FileR2VExecutionService:
                         project_id,
                         task.task_id,
                     )
-                    if task.status in _TERMINAL_TASKS:
-                        self._schedule_terminal_recovery(
-                            project_id,
-                            task.task_id,
-                        )
+                    self._schedule_terminal_recovery(
+                        project_id,
+                        task.task_id,
+                    )
+                    handled_ids.append(task.task_id)
+            if queued_terminal is not None and handled_ids:
+                self.executions.remove_from_r2v_terminal_align_queue(
+                    project_id,
+                    handled_ids,
+                )
+            for task in self.executions.list_active_tasks(project_id):
+                if task.kind is not TaskKind.R2V_GENERATION:
+                    continue
+                if task.status not in {
+                    TaskStatus.QUEUED,
+                    TaskStatus.RUNNING,
+                }:
+                    continue
+                try:
+                    run = self.executions.get_run(
+                        project_id,
+                        str(task.run_id),
+                    )
+                    if await self._ensure_state_for_task(run, task):
+                        self.start_task(project_id, task.task_id)
+                        recovered += 1
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception(
+                        "R2V startup recovery isolated failure for %s/%s",
+                        project_id,
+                        task.task_id,
+                    )
         await asyncio.to_thread(
             reconcile_terminal_task_runs,
             self.services.root,
@@ -6985,7 +7035,7 @@ async def recover_interrupted_image_tasks(
     executions = worker.executions
     recovered = 0
     for project_id in services.projects.discover_project_ids():
-        for task in executions.list_tasks(project_id):
+        for task in executions.list_active_tasks(project_id):
             if (
                 task.kind is not TaskKind.IMAGE_GENERATION
                 or task.status
@@ -7115,6 +7165,9 @@ async def start_file_media_execution_services(
 ) -> FileR2VExecutionService:
     """Start recovery/supervision for R2V and fail-close one-shot images."""
 
+    import time as _time
+
+    _step_start = _time.monotonic()
     root = services.root.resolve()
     with _registry_lock:
         current = _registry.get(root)
@@ -7135,7 +7188,17 @@ async def start_file_media_execution_services(
             raise RuntimeError(
                 "R2V execution service already uses another provider",
             )
+    logger.info(
+        "media startup step service_construct: %.1fs",
+        _time.monotonic() - _step_start,
+    )
+    _step_start = _time.monotonic()
     await recover_interrupted_image_tasks(services)
+    logger.info(
+        "media startup step image_recover: %.1fs",
+        _time.monotonic() - _step_start,
+    )
+    _step_start = _time.monotonic()
     from .local_execution import recover_file_local_media_project
     from services.project_files.store import ProjectIntegrityError
 
@@ -7150,13 +7213,27 @@ async def start_file_media_execution_services(
                 "skipping local media recovery for corrupt Project %s",
                 project_id,
             )
+    logger.info(
+        "media startup step local_media_recover: %.1fs",
+        _time.monotonic() - _step_start,
+    )
+    _step_start = _time.monotonic()
     project_ids = services.projects.discover_project_ids()
     await asyncio.to_thread(
         reconcile_terminal_task_runs,
         services.root,
         project_ids,
     )
+    logger.info(
+        "media startup step reconcile_terminal: %.1fs",
+        _time.monotonic() - _step_start,
+    )
+    _step_start = _time.monotonic()
     await current.recover_all()
+    logger.info(
+        "media startup step r2v_recover_all: %.1fs",
+        _time.monotonic() - _step_start,
+    )
     return current
 
 

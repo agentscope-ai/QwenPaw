@@ -158,17 +158,108 @@ def reconcile_terminal_task_runs(
     repaired: list[str] = []
     scanned_terminal = 0
     for project_id in normalized_projects:
-        for task in executions.list_tasks(project_id):
+        queued = executions.drain_terminal_align_queue(project_id)
+        if queued is None:
+            # Legacy or first boot without a queue: one full scan, then seed
+            # an empty queue so steady-state boots stay incremental.
+            for task in executions.list_tasks(project_id):
+                if task.status not in _TASK_TO_RUN_STATUS:
+                    continue
+                scanned_terminal += 1
+                if _transition_run_from_task(executions, task):
+                    assert task.run_id is not None
+                    repaired.append(task.run_id)
+            executions.reset_terminal_align_queue(project_id)
+            continue
+        handled: list[str] = []
+        for task_id in queued:
+            try:
+                task = executions.get_task(project_id, task_id)
+            except Exception:  # noqa: BLE001 - unreadable: retry next boot
+                continue
             if task.status not in _TASK_TO_RUN_STATUS:
+                handled.append(task_id)
                 continue
             scanned_terminal += 1
             if _transition_run_from_task(executions, task):
                 assert task.run_id is not None
                 repaired.append(task.run_id)
+            handled.append(task_id)
+        executions.remove_from_terminal_align_queue(project_id, handled)
     return TerminalTaskRunReconciliationReport(
         scanned_projects=normalized_projects,
         scanned_terminal_tasks=scanned_terminal,
         repaired_run_ids=tuple(repaired),
+    )
+
+
+def reconcile_orphaned_queued_runs(
+    data_root: str | Path,
+    project_ids: Sequence[str],
+    *,
+    now: datetime | None = None,
+    grace: timedelta = ORPHANED_QUEUED_RUN_GRACE,
+) -> OrphanedQueuedRunReport:
+    """Fail enqueued Runs no executor can ever pick up again.
+
+    A Run head is admitted before its Task.  A process that dies in that
+    window leaves a QUEUED Run with no Task behind, and only R2V video Runs
+    carry the stable identity needed to rebuild the missing Task at the next
+    boot (see the admission-gap recovery, which runs first and either rebuilds
+    or fails those).  Every other orphan would sit in the progress projection
+    as "waiting" forever: nothing alive can dispatch it, and nothing alive
+    will ever terminalize it.  CANCELLED, not FAILED: no attempt was made, so
+    nothing failed -- recovery simply stops pretending it will run.
+
+    Runs younger than ``grace`` are left alone so a restart loop cannot reap
+    an admission whose Task write is merely slow.
+    """
+
+    moment = now or datetime.now(UTC)
+    executions = ProjectExecutionStore(Path(data_root))
+    normalized_projects = tuple(sorted(dict.fromkeys(project_ids)))
+    cancelled: list[str] = []
+    for project_id in normalized_projects:
+        candidates = [
+            run
+            for run in executions.list_active_specialist_runs(project_id)
+            if run.status in _ORPHANED_QUEUED_STATUSES
+            and moment - run.updated_at >= grace
+        ]
+        if not candidates:
+            # Steady state: no orphan candidates, so never pay a full Task
+            # scan just to prove an empty claimed set.  The scan only matters
+            # once a QUEUED Run actually looks orphaned.
+            continue
+        claimed = {
+            task.run_id
+            for task in executions.list_tasks(project_id)
+            if task.run_id
+        }
+        for run in candidates:
+            if run.run_id in claimed:
+                continue
+            try:
+                executions.transition_run(
+                    project_id,
+                    run.run_id,
+                    expected_status=run.status,
+                    status=SpecialistRunStatus.CANCELLED,
+                    updates={
+                        "final_marker": "CANCELLED",
+                        "final_summary_text": (
+                            "ORPHANED_QUEUED_RUN: the process that admitted "
+                            "this Run ended before its Task existed; no "
+                            "executor can dispatch it"
+                        ),
+                    },
+                )
+            except ExecutionStateConflict:
+                continue
+            cancelled.append(run.run_id)
+    return OrphanedQueuedRunReport(
+        scanned_projects=normalized_projects,
+        cancelled_run_ids=tuple(cancelled),
     )
 
 

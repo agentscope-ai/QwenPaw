@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import sys
+import time
 from functools import partial
 from pathlib import Path
 
@@ -121,6 +122,7 @@ try:
         CreatorFileServices,
         clear_creator_file_service_registry,
         creator_file_services,
+        mark_recovery_failed,
         mark_runtime_preparing,
         preparing_file_services,
     )
@@ -236,6 +238,11 @@ _file_services: CreatorFileServices | None = None
 # A background maintenance pass has to be referenced or the loop may collect it
 # mid-sweep.
 _maintenance_task: "asyncio.Task[None] | None" = None
+
+# Boot-time Project/Review recovery runs here *after* the plugin is active, so
+# a slow tree cannot blow the host startup budget.  Referenced to keep it alive
+# and to cancel it cleanly on shutdown.
+_recovery_task: "asyncio.Task[None] | None" = None
 
 # Long enough for recovery and the first page to settle, short enough that a
 # customer's reclaimed space arrives while they are still looking at the list.
@@ -440,8 +447,8 @@ async def _elide_stored_conversations(
 
 
 @app.hook("startup", priority=90)
-async def _startup() -> None:  # pylint: disable=too-many-statements
-    global _file_services, _maintenance_task
+async def _startup() -> None:
+    global _recovery_task
     try:
         # First thing: every later await in this hook hands control back to the
         # loop, and any to_thread call made before the pool is resized queues
@@ -463,19 +470,6 @@ async def _startup() -> None:  # pylint: disable=too-many-statements
             ensure_creator_runtime_dependencies,
         )
         await asyncio.to_thread(ensure_vendor_libs)
-        # Recovery scans every Project and takes minutes on a large tree.  The
-        # event loop has to keep answering while it runs, and requests that
-        # arrive in that window get a 503 instead of queueing behind the same
-        # registry lock the recovery holds.
-        with preparing_file_services(data_root):
-            mark_runtime_preparing(True)
-            try:
-                services = await run_sync_io(creator_file_services, data_root)
-            finally:
-                mark_runtime_preparing(False)
-            await run_sync_io(recover_interrupted_source_analysis, services)
-        reset_remote_ingest_admission()
-        mem_probe.stage("runtime.prepared")
     except (CreatorDataRootError, CreatorBinaryDependencyError) as exc:
         trace_event(
             "creator.runtime.startup_failed",
@@ -492,36 +486,28 @@ async def _startup() -> None:  # pylint: disable=too-many-statements
         # 宿主 _fail_after_startup 会把 str(exc) 写进 record.diagnostics，
         # 在这里补上缺失依赖清单与修复指引，Apps 页才能直接可读。
         raise RuntimeError(_load_failure_message(exc)) from exc
-    try:
-        await start_file_media_execution_services(services)
-        await start_creator_agent_runtime(services)
-        # Observation/read workers live only in process memory: fail their
-        # orphaned QUEUED/RUNNING Tasks closed so waiters see a retryable
-        # error instead of polling a record no worker will ever finish.
-        await run_sync_io(
-            recover_interrupted_source_observations,
-            services,
-        )
-        await run_sync_io(
-            recover_interrupted_source_video_reads,
-            services,
-        )
-        recover_interrupted_source_memory(services)
-    except BaseException as exc:
-        trace_event(
-            "creator.runtime.startup_failed",
-            component="pawapp",
-            status="error",
-            attributes={
-                "errorType": type(exc).__name__,
-                "error": str(exc),
-            },
-        )
-        await _shutdown_file_runtime(services)
-        raise
-    _file_services = services
-    logger.info("QwenPaw Creator file runtime ready at %s", data_root)
-    _maintenance_task = asyncio.create_task(_run_storage_maintenance(services))
+
+    # 全量 Project/Review 恢复在慢存储上可能耗时数分钟，会顶穿宿主的
+    # REGISTER_WALL_CLOCK_SECONDS 启动预算：超时即 CancelledError -> 插件被
+    # marked FAILED -> 宿主 Unregistered all entries -> /version 变 404，部署
+    # 的就绪轮询（一直等 200）随之失败。宿主只在本 hook 返回后才把插件置为
+    # active，所以这里只保留“让 runtime 就位”的最小同步集，把恢复挪到 active
+    # 之后的后台任务：/version 立即 200 通过就绪检查，恢复期间业务 API 经
+    # project_file_services 门控返回 503，恢复完成后自动转 200。
+    # Set the gate before scheduling: between create_task and the coroutine's
+    # first scheduling the loop still serves requests, and an ungated business
+    # request would run the minute-long create() synchronously in a threadpool
+    # worker while racing the recovery for the registry lock.
+    mark_runtime_preparing(True)
+    _recovery_task = asyncio.create_task(
+        _run_deferred_recovery(data_root, dependency_status),
+    )
+    logger.info(
+        "QwenPaw Creator activated; project recovery deferred to background "
+        "at %s",
+        data_root,
+    )
+
     # Loud, not silent: explicitly set review env vars take full control
     # and the settings-center toggles are ignored — a field incident had
     # review running with the UI switched off because a stale env stayed
@@ -535,14 +521,6 @@ async def _startup() -> None:  # pylint: disable=too-many-statements
             "are ignored for these): %s",
             ", ".join(f"{k}={v}" for k, v in overrides.items()),
         )
-    trace_event(
-        "creator.runtime.started",
-        component="pawapp",
-        attributes={
-            "dataRoot": str(data_root),
-            "dependencyCount": len(dependency_status),
-        },
-    )
     logger.info(
         "QwenPaw Creator native tool status: %s",
         {
@@ -554,15 +532,6 @@ async def _startup() -> None:  # pylint: disable=too-many-statements
             for name, item in dependency_status.items()
         },
     )
-    project_errors = services.startup_recovery.integrity_errors
-    review_errors = services.startup_review_recovery.integrity_errors
-    if project_errors or review_errors:
-        logger.error(
-            "Creator startup recovery completed with %d Project and %d Review "
-            "integrity error(s); affected Projects remain fail-closed",
-            len(project_errors),
-            len(review_errors),
-        )
     configured = [
         key
         for key in (
@@ -593,13 +562,124 @@ async def _startup() -> None:  # pylint: disable=too-many-statements
         )
 
 
+async def _run_deferred_recovery(data_root: Path, dependency_status) -> None:
+    """Converge on-disk Projects *after* the plugin is already active.
+
+    Runs off the startup hook so a slow tree cannot blow the host startup
+    budget.  While it runs, ``runtime_is_preparing()`` keeps business routes
+    answering a retryable 503.  On failure the runtime is marked degraded
+    (``mark_recovery_failed``) instead of tearing the plugin down, so
+    ``/version`` stays 200 and the real cause surfaces on each business
+    request as RUNTIME_RECOVERY_FAILED rather than a silent half-boot.
+    """
+
+    global _file_services, _maintenance_task
+    mark_runtime_preparing(True)
+    step_started = time.monotonic()
+
+    def _step_done(name: str) -> None:
+        """Log one recovery step's wall-clock cost and reset the stopwatch."""
+
+        nonlocal step_started
+        elapsed = time.monotonic() - step_started
+        step_started = time.monotonic()
+        logger.info("creator recovery step %s: %.1fs", name, elapsed)
+
+    try:
+        # Recovery scans every Project and takes minutes on a large tree.  The
+        # event loop keeps answering while it runs; requests that arrive in
+        # that window get a 503 instead of queueing behind the registry lock
+        # the recovery holds.
+        with preparing_file_services(data_root):
+            services = await run_sync_io(creator_file_services, data_root)
+            _step_done("file_services(recover+review+followup)")
+            await run_sync_io(recover_interrupted_source_analysis, services)
+            _step_done("source_analysis")
+        reset_remote_ingest_admission()
+        mem_probe.stage("runtime.prepared")
+        await start_file_media_execution_services(services)
+        _step_done("media_execution_services")
+        await start_creator_agent_runtime(services)
+        _step_done("agent_runtime")
+        # Observation/read workers live only in process memory: fail their
+        # orphaned QUEUED/RUNNING Tasks closed so waiters see a retryable
+        # error instead of polling a record no worker will ever finish.
+        await run_sync_io(
+            recover_interrupted_source_observations,
+            services,
+        )
+        _step_done("source_observations")
+        await run_sync_io(
+            recover_interrupted_source_video_reads,
+            services,
+        )
+        _step_done("source_video_reads")
+        await run_sync_io(recover_interrupted_source_memory, services)
+        _step_done("source_memory_resume")
+    except asyncio.CancelledError:
+        # Shutdown raced the recovery.  preparing_file_services already dropped
+        # any partial registration; re-raise so the task ends cancelled.
+        mark_runtime_preparing(False)
+        raise
+    except BaseException as exc:  # noqa: BLE001
+        mark_runtime_preparing(False)
+        mark_recovery_failed(exc)
+        trace_event(
+            "creator.runtime.startup_failed",
+            component="pawapp",
+            status="error",
+            attributes={
+                "errorType": type(exc).__name__,
+                "error": str(exc),
+            },
+        )
+        logger.exception(
+            "QwenPaw Creator deferred recovery failed; runtime degraded",
+        )
+        # 不 re-raise：插件保持 active，/version 继续 200；业务路由经
+        # project_file_services 读到 recovery_failure() 后返回明确的
+        # RUNTIME_RECOVERY_FAILED，而不是静默坏死。
+        return
+
+    _file_services = services
+    mark_runtime_preparing(False)
+    mark_recovery_failed(None)
+    logger.info("QwenPaw Creator file runtime ready at %s", data_root)
+    _maintenance_task = asyncio.create_task(_run_storage_maintenance(services))
+    trace_event(
+        "creator.runtime.started",
+        component="pawapp",
+        attributes={
+            "dataRoot": str(data_root),
+            "dependencyCount": len(dependency_status),
+        },
+    )
+    project_errors = services.startup_recovery.integrity_errors
+    review_errors = services.startup_review_recovery.integrity_errors
+    if project_errors or review_errors:
+        logger.error(
+            "Creator startup recovery completed with %d Project and %d Review "
+            "integrity error(s); affected Projects remain fail-closed",
+            len(project_errors),
+            len(review_errors),
+        )
+
+
 @app.hook("shutdown", priority=90)
 async def _shutdown() -> None:
-    global _file_services, _maintenance_task
+    global _file_services, _maintenance_task, _recovery_task
     trace_event(
         "creator.runtime.stopping",
         component="pawapp",
     )
+    if _recovery_task is not None:
+        # Recovery may still be converging Projects; cancel it before tearing
+        # down the runtime it populates, or it would repopulate a half-stopped
+        # registry.  preparing_file_services drops any partial registration.
+        _recovery_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await _recovery_task
+        _recovery_task = None
     services = _file_services
     _file_services = None
     if _maintenance_task is not None:

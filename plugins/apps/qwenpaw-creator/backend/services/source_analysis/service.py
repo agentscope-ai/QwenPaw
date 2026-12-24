@@ -2658,7 +2658,7 @@ def recover_interrupted_source_analysis(
         # Admission writes Run then Task.  If the second atomic write was
         # interrupted, reconstruct the deterministic Task before the normal
         # fail-closed pass so the command never remains a permanent orphan.
-        for run in executions.list_specialist_runs(project_id):
+        for run in executions.list_active_specialist_runs(project_id):
             if (
                 run.role is not SpecialistRole.SOURCE_INTELLIGENCE
                 or run.status in TERMINAL_SPECIALIST_STATUSES
