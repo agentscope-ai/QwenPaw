@@ -92,7 +92,7 @@ export interface ReMeLightMemoryConfig {
   auto_dream_inbox_push_enabled: boolean;
   daily_paper_inbox_push_enabled: boolean;
   auto_fin_inbox_push_enabled: boolean;
-  auto_memory_interval: number;
+  auto_memory_interval: number | null;
   auto_memory_include_images: boolean;
   auto_memory_generate_tags: boolean;
   dream_cron_enabled: boolean;
@@ -119,6 +119,7 @@ export interface RerankerConfig {
   model_name: string;
   candidate_multiplier: number;
   timeout: number;
+  auto_verify_interval_hours: number;
 }
 
 export interface AutoTitleConfig {
@@ -218,6 +219,7 @@ export interface AgentsRunningConfig {
   memory_manager_backend: string;
   memory_backend_configs?: Record<string, Record<string, unknown>>;
   reme_light_memory_config: ReMeLightMemoryConfig;
+  reranker_config_revision?: string | null;
   approval_level?: string;
   auto_title_config: AutoTitleConfig;
 }
