@@ -37,6 +37,12 @@ from .config import (
     network_allow_is_absolute,
     report_unenforced_config,
 )
+from .resource_limits import (
+    RESOURCE_LIMIT_HINTS,
+    apply_resource_limits,
+    enforced_limit_fields,
+    explain_memory_kill,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -633,6 +639,8 @@ class LinuxSandbox:
       - config.mounts paths with declared permissions
       - allow_read_all=True → "/" readable
       - network controlled via ABI v4 (if available)
+      - max_processes / max_memory_mb applied where the host can enforce
+        them (see ``resource_limits``)
     """
 
     def __init__(self, config: SandboxConfig):
@@ -646,6 +654,7 @@ class LinuxSandbox:
             {
                 "network_allow": NETWORK_DOMAIN_HINT,
                 "network_ports": _LANDLOCK_PORT_HINT,
+                **RESOURCE_LIMIT_HINTS,
             },
         )
 
@@ -667,7 +676,7 @@ class LinuxSandbox:
             enforced.add("network_allow")
             if not self._config.network_allow:
                 enforced.add("network_ports")
-        return frozenset(enforced)
+        return frozenset(enforced) | enforced_limit_fields(self._config)
 
     @property
     def config(self) -> SandboxConfig:
@@ -744,14 +753,20 @@ class LinuxSandbox:
             if not os.path.exists(python):
                 python = "/usr/bin/python3"
 
+            command, env = apply_resource_limits(
+                self._config,
+                [python, script_path],
+                os.environ,
+            )
+
             try:
                 self._process = await asyncio.create_subprocess_exec(
-                    python,
-                    script_path,
+                    *command,
                     stdin=asyncio.subprocess.DEVNULL,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     cwd=cwd_resolved,
+                    env=env,
                     start_new_session=True,
                 )
                 stdout_bytes, stderr_bytes = await asyncio.wait_for(
@@ -771,6 +786,11 @@ class LinuxSandbox:
                     or "eacces" in stderr.lower()
                 ):
                     violation = stderr.strip()
+                stderr = explain_memory_kill(
+                    self._config,
+                    self._process.returncode,
+                    stderr,
+                )
 
                 return ExecutionResult(
                     exit_code=self._process.returncode or 0,

@@ -15,11 +15,12 @@ from pathlib import Path
 import psutil
 
 from ..utils.io_utils import run_sync_io
-from .bubblewrap_sandbox import BubblewrapSandbox
+from .bubblewrap_sandbox import BWRAP_HELPER_PROCESSES, BubblewrapSandbox
 from .config import SandboxConfig, create_sandbox
 from .linux_sandbox import LinuxSandbox, _generate_sandbox_script
 from .local_sandbox import NoneSandbox
 from .macos_sandbox import MacOSSandbox
+from .resource_limits import apply_resource_limits
 from .windows_appcontainer_sandbox import WindowsAppContainerSandbox
 from .windows_appcontainer_sandbox import WindowsSandboxProcess
 from .windows_elevated_sandbox import WindowsElevatedSandbox
@@ -89,13 +90,26 @@ class SandboxProcess:
             await asyncio.to_thread(self._start_windows, sandbox)
             return
         command = await run_sync_io(self._prepare_command, sandbox)
+        env = self.env
+        if isinstance(sandbox, (BubblewrapSandbox, LinuxSandbox)):
+            command, env = await run_sync_io(
+                apply_resource_limits,
+                sandbox.config,
+                command,
+                env,
+                helper_processes=(
+                    BWRAP_HELPER_PROCESSES
+                    if isinstance(sandbox, BubblewrapSandbox)
+                    else 0
+                ),
+            )
         self.process = await asyncio.create_subprocess_exec(
             *command,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             cwd=self.cwd,
-            env=self.env,
+            env=env,
             start_new_session=sys.platform != f"win32",
             limit=self.limit,
         )

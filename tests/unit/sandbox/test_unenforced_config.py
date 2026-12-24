@@ -3,7 +3,7 @@
 """Unit tests for unenforced-constraint reporting.
 
 Regression cover for TC-SB-05: ``SandboxConfig`` accepts constraints that
-some backends cannot apply (``max_memory_mb`` on every backend, everything
+some backends cannot apply (``max_memory_mb`` outside Linux, everything
 but the shell on ``NoneSandbox``).  Dropping them silently let an operator
 believe ``deny_paths`` protected their credentials when it did not, so each
 backend now declares what it enforces and the rest is logged.
@@ -284,8 +284,9 @@ class TestBackendDeclarations:
         )
         assert declared <= tracked
 
-    def test_no_backend_claims_the_resource_caps(self):
-        # The caps need cgroups / Job objects that nothing wires up yet.
+    def test_no_backend_always_claims_the_resource_caps(self):
+        # The Linux backends add the caps only after probing the host; no
+        # backend may declare them unconditionally.
         for declared in (
             NoneSandbox._ENFORCED_FIELDS,
             BubblewrapSandbox._ENFORCED_FIELDS,
