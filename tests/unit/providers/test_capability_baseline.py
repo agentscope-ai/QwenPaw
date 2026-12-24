@@ -120,6 +120,34 @@ def test_token_plan_kimi_media_matches_catalog(provider_id, tmp_path):
     )
 
 
+@pytest.mark.parametrize(
+    (f"provider_id", f"url"),
+    [
+        (
+            f"zhipu-cn-codingplan",
+            f"https://docs.bigmodel.cn/cn/coding-plan/overview",
+        ),
+        (f"zhipu-intl-codingplan", f"https://docs.z.ai/devpack/overview"),
+    ],
+)
+def test_zhipu_coding_plan_video_stays_unknown(provider_id, url, tmp_path):
+    """The baseline must not borrow direct API video capabilities."""
+    registry = ExpectedCapabilityRegistry(
+        ota_path=tmp_path / f"ota.json",
+        local_path=tmp_path / f"local.json",
+    )
+    model_id = f"glm-5v-turbo"
+    expected = registry.get_expected(provider_id, model_id)
+    assert expected is not None
+    assert expected.expected_image is True
+    assert expected.expected_video is None
+    assert expected.doc_url == url
+    provider = ProviderManager().get_provider(provider_id)
+    model = provider.resolve_model_info(model_id)
+    assert model.supports_video is None
+    assert model.capability_provenance[f"supports_video"][f"reference"] == url
+
+
 def test_packaged_media_references(tmp_path):
     """Media baselines cite model specifications for each channel."""
     registry = ExpectedCapabilityRegistry(
@@ -132,9 +160,6 @@ def test_packaged_media_references(tmp_path):
         ),
         (f"minimax", f"MiniMax-M3"): (
             f"https://platform.minimax.io/docs/guides/text-models-matrix"
-        ),
-        (f"zhipu-intl-codingplan", f"glm-5v-turbo"): (
-            f"https://docs.z.ai/guides/vlm/glm-5v-turbo"
         ),
     }
     for (provider_id, model_id), url in references.items():

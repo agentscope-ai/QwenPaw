@@ -1212,20 +1212,20 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
     assert gemini is not None
     assert not gemini.has_model(f"gemini-2.5-flash-lite")
 
-    # Kimi Coding Plan & Zhipu GLM-4.6V-Flash: undeclared outputs stay unknown.
     kimi_cp = manager.get_provider(f"kimi-codingplan")
     assert kimi_cp is not None
     for model in kimi_cp.models:
         assert kimi_cp.resolve_model_info(model.id).max_output_length is None
 
-    zhipu = manager.get_provider(f"zhipu-cn")
-    assert zhipu is not None
-    glm46v = model_resolution.resolve_model_info(
-        zhipu,
-        ModelInfo(id=f"glm-4.6v-flash", name=f"GLM-4.6V-Flash"),
-    )
-    assert glm46v.max_output_length is None
-    assert glm46v.is_free is True
+    for key, limit in ((f"zhipu-cn", 32_768), (f"zhipu-intl", None)):
+        zhipu = manager.get_provider(key)
+        assert zhipu is not None
+        glm46v = model_resolution.resolve_model_info(
+            zhipu,
+            ModelInfo(id=f"glm-4.6v-flash", name=f"GLM-4.6V-Flash"),
+        )
+        assert glm46v.max_output_length == limit
+        assert glm46v.is_free is True
 
     # ModelScope: daily free quota keeps billing unknown.
     modelscope = manager.get_provider(f"modelscope")

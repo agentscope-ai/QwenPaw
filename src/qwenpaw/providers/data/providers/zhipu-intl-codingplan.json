@@ -299,7 +299,7 @@
       "id": "glm-5v-turbo",
       "name": "glm-5v-turbo",
       "supports_image": true,
-      "supports_video": false,
+      "supports_video": null,
       "probe_source": "documentation",
       "is_free": false,
       "source": "builtin",
@@ -312,6 +312,13 @@
       "billing": "paid",
       "billing_source": "catalog",
       "capability_provenance": {
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.z.ai/devpack/overview",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Coding Plan documentation does not specify video input for GLM-5V-Turbo."
+        },
         "billing": {
           "source": "documentation",
           "reference": "https://docs.z.ai/devpack/overview",

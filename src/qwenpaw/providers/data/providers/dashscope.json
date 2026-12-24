@@ -970,7 +970,20 @@
       "probe_source": "documentation",
       "source": "builtin",
       "relay_reasoning": false,
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "max"
+        ],
+        "supports_off": false,
+        "wire": "native"
+      },
       "capability_provenance": {
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-api-by-moonshot-ai",
+          "updated_at": "2026-12-24"
+        },
         "max_input_length": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
@@ -3612,7 +3625,20 @@
       "is_free": false,
       "released_at": "2026-10-23",
       "probe_source": "documentation",
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "max"
+        ],
+        "supports_off": false,
+        "wire": "native"
+      },
       "capability_provenance": {
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-api-by-moonshot-ai",
+          "updated_at": "2026-12-24"
+        },
         "max_input_length": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",

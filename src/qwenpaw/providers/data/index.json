@@ -313,7 +313,7 @@
     },
     "dashscope": {
       "path": "providers/dashscope.json",
-      "sha256": "b710572fc60533f387a8a2d4a6495c24683f4a3d657cc508b0c839bb46efce83",
+      "sha256": "3ce76315a993088764075eca7f569341ad50c033350697c006e6d992c021f560",
       "api_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
       ],
@@ -1356,7 +1356,20 @@
             "probe_source": "documentation",
             "source": "builtin",
             "relay_reasoning": false,
+            "thinking_control": {
+              "kind": "effort",
+              "efforts": [
+                "max"
+              ],
+              "supports_off": false,
+              "wire": "native"
+            },
             "capability_provenance": {
+              "thinking_control": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/kimi-api-by-moonshot-ai",
+                "updated_at": "2026-12-24"
+              },
               "max_input_length": {
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
@@ -2487,7 +2500,7 @@
     },
     "aliyun-tokenplan": {
       "path": "providers/aliyun-tokenplan.json",
-      "sha256": "820d8675ab6f3a8383b03eee02e3c2c16e10c699195396556220370aaeec9cd0",
+      "sha256": "cc2fc465093811ab22f42c954594d3ac5f7124bfc20060ad4f04024fe308f285",
       "api_urls": [
         "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
       ],
@@ -3373,8 +3386,8 @@
               },
               "max_input_length": {
                 "source": "documentation",
-                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
-                "updated_at": "2026-12-22"
+                "reference": "https://help.aliyun.com/zh/model-studio/qwenpaw",
+                "updated_at": "2026-12-24"
               },
               "max_output_length": {
                 "source": "documentation",
@@ -3640,7 +3653,7 @@
     },
     "aliyun-tokenplan-intl": {
       "path": "providers/aliyun-tokenplan-intl.json",
-      "sha256": "a2cd492bd69b3a39b5ac991bc79473720eaf9f103e337a30d2d30a5625ffc21b",
+      "sha256": "8167a29cb87a6048d0fa7df6611262b9b18be869ba695c26b21adfe501a42f72",
       "api_urls": [
         "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
       ],
@@ -4526,8 +4539,8 @@
               },
               "max_input_length": {
                 "source": "documentation",
-                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-api",
-                "updated_at": "2026-12-22"
+                "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwenpaw",
+                "updated_at": "2026-12-24"
               },
               "max_output_length": {
                 "source": "documentation",
@@ -13025,7 +13038,7 @@
     },
     "zhipu-cn": {
       "path": "providers/zhipu-cn.json",
-      "sha256": "cc432e8df01d10d6fb883e2b5ed55eca4c4159de0bb7730bc4b0efd2062ef2a1",
+      "sha256": "b9a94c6e6e98a13ed83f4fa173ee85eca5a26b2a85c741cd77effcc096e55aab",
       "api_urls": [
         "https://open.bigmodel.cn/api/paas/v4"
       ],
@@ -13526,6 +13539,8 @@
             "id": "glm-4.6v-flash",
             "name": "GLM-4.6V-Flash",
             "max_input_length": 128000,
+            "max_output_length": 32768,
+            "max_output_length_source": "catalog",
             "supports_tool_calling": true,
             "supports_image": true,
             "supports_audio": false,
@@ -13543,7 +13558,7 @@
                 "source": "documentation",
                 "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.6v-flash",
                 "updated_at": "2026-12-21",
-                "note": "Official documentation declares GLM-4.6V-Flash as free with 128K context and vision/video/tool support; maximum output length is not specified and left unknown."
+                "note": "Official documentation declares GLM-4.6V-Flash as free with 128K context and vision/video/tool support."
               },
               "max_input_length": {
                 "source": "documentation",
@@ -13553,10 +13568,9 @@
               },
               "max_output_length": {
                 "source": "documentation",
-                "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.6v-flash",
-                "updated_at": "2026-12-21",
-                "status": "unknown",
-                "note": "Official documentation does not specify a maximum output length."
+                "reference": "https://docs.bigmodel.cn/cn/guide/start/concept-param",
+                "updated_at": "2026-12-24",
+                "note": "The API allows up to 32,768 output tokens; 16,384 is the default."
               },
               "supports_image": {
                 "source": "documentation",
@@ -13596,7 +13610,7 @@
     },
     "zhipu-cn-codingplan": {
       "path": "providers/zhipu-cn-codingplan.json",
-      "sha256": "cb4b32be82cd0d0bd6a4e68b33500dc3a30bdac89268ed74dd7eba806612c82e",
+      "sha256": "a83aca280372267cd71b302354bf2ed0f087dfd0b82758182b4a4fd9198413b9",
       "api_urls": [
         "https://open.bigmodel.cn/api/coding/paas/v4"
       ],
@@ -14250,7 +14264,7 @@
     },
     "zhipu-intl-codingplan": {
       "path": "providers/zhipu-intl-codingplan.json",
-      "sha256": "80fd0b2d9b19a46191021b22c8c71843686a4e162741163ca734790bffade457",
+      "sha256": "4f4d0223921022aeb9388d3a58caa7d25717c67f4dadee1edcf9fa3d30dc0135",
       "api_urls": [
         "https://api.z.ai/api/coding/paas/v4"
       ],

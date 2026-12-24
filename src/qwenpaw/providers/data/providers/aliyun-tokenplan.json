@@ -879,8 +879,8 @@
         },
         "max_input_length": {
           "source": "documentation",
-          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
-          "updated_at": "2026-12-22"
+          "reference": "https://help.aliyun.com/zh/model-studio/qwenpaw",
+          "updated_at": "2026-12-24"
         },
         "max_output_length": {
           "source": "documentation",

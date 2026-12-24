@@ -582,7 +582,10 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
         ModelInfo(id=f"glm-4.6v-flash", name=f"GLM-4.6V-Flash"),
     )
     assert glm46v.effective_max_input_length == 128_000
-    assert glm46v.max_output_length is None
+    assert glm46v.max_output_length == 32_768
+    assert glm46v.capability_provenance[f"max_output_length"][
+        f"reference"
+    ] == (f"https://docs.bigmodel.cn/cn/guide/start/concept-param")
     assert glm46v.supports_image is True
     assert glm46v.supports_video is True
     assert glm46v.supports_tool_calling is True
@@ -1165,9 +1168,12 @@ def test_thinking_control_references():
         f"/en/model-studio/deep-thinking"
     )
     kimi = f"https://www.kimi.com/code/docs/en/kimi-code/models.html"
+    moonshot = f"{studio}/kimi-api-by-moonshot-ai"
     cases = {
         f"dashscope": {
             f"glm-5.4": cn,
+            f"kimi/kimi-k3.1-pro": moonshot,
+            f"kimi/kimi-k3.1-pro-highspeed": moonshot,
             f"qwen3.8-max": f"{studio}/qwen-api-via-openai-chat-completions",
             f"qwen3.7-max": f"{studio}/qwen3-7-max",
             f"qwen3.7-plus": f"{studio}/qwen3-7-plus",
@@ -1195,6 +1201,13 @@ def test_thinking_control_references():
             origin = model.capability_provenance[f"thinking_control"]
             assert origin[f"source"] == f"documentation"
             assert origin[f"reference"] == url
+            if url == moonshot:
+                control = model.thinking_control
+                assert control is not None
+                assert control.kind == f"effort"
+                assert control.efforts == [f"max"]
+                assert control.supports_off is False
+                assert control.wire == f"native"
         if key.startswith(f"aliyun-tokenplan"):
             model = models[f"kimi-k3.1-pro"]
             origin = model.capability_provenance[f"thinking_control"]
@@ -1202,6 +1215,37 @@ def test_thinking_control_references():
             assert origin[f"source"] == f"documentation"
             assert origin[f"status"] == f"unknown"
             assert origin[f"reference"].endswith(f"/token-plan-team-overview")
+
+
+@pytest.mark.parametrize(
+    (f"provider_id", f"url"),
+    [
+        (
+            f"aliyun-tokenplan",
+            f"https://help.aliyun.com/zh/model-studio/qwenpaw",
+        ),
+        (
+            f"aliyun-tokenplan-intl",
+            f"https://docs.modelstudio.console.alibabacloud.com"
+            f"/en/model-studio/qwenpaw",
+        ),
+    ],
+)
+def test_token_plan_deepseek_0731_context_reference(provider_id, url):
+    """Use the regional Token Plan configuration for the context window."""
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        (provider_id,),
+    )
+    model = next(
+        m
+        for m in catalog.providers[provider_id].models
+        if m.id == f"deepseek-v4-flash-0731"
+    )
+    assert model.max_input_length == 1_000_000
+    origin = model.capability_provenance[f"max_input_length"]
+    assert origin[f"source"] == f"documentation"
+    assert origin[f"reference"] == url
 
 
 def test_openai_healthcare_responses_only():
