@@ -225,9 +225,9 @@
       },
       "capability_provenance": {
         "thinking_control": {
-          "source": "catalog",
+          "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
-          "updated_at": "2026-09-20"
+          "updated_at": "2026-12-24"
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -351,7 +351,7 @@
         "kind": "budget",
         "budget_min": 1,
         "budget_max": 262144,
-        "budget_default": 262144,
+        "budget_default": 131072,
         "supports_off": true,
         "wire": "compat_budget"
       }
@@ -447,14 +447,15 @@
       "thinking_control": {
         "kind": "budget",
         "budget_min": 1,
-        "budget_max": 32768,
+        "budget_max": 262144,
         "supports_off": true,
         "wire": "compat_budget"
       },
       "capability_provenance": {
         "thinking_control": {
-          "source": "catalog",
-          "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking"
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-24"
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -524,14 +525,15 @@
       "thinking_control": {
         "kind": "budget",
         "budget_min": 1,
-        "budget_max": 32768,
+        "budget_max": 262144,
         "supports_off": true,
         "wire": "compat_budget"
       },
       "capability_provenance": {
         "thinking_control": {
-          "source": "catalog",
-          "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking"
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-24"
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -696,9 +698,9 @@
       },
       "capability_provenance": {
         "thinking_control": {
-          "source": "catalog",
-          "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
-          "updated_at": "2026-09-20"
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+          "updated_at": "2026-12-24"
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -3020,9 +3022,9 @@
       ],
       "capability_provenance": {
         "thinking_control": {
-          "source": "catalog",
-          "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
-          "updated_at": "2026-09-20"
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+          "updated_at": "2026-12-24"
         },
         "max_input_length": {
           "source": "documentation",
@@ -3059,9 +3061,9 @@
       ],
       "capability_provenance": {
         "thinking_control": {
-          "source": "catalog",
-          "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
-          "updated_at": "2026-09-20"
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+          "updated_at": "2026-12-24"
         },
         "max_output_length": {
           "source": "documentation",
@@ -3093,9 +3095,9 @@
       ],
       "capability_provenance": {
         "thinking_control": {
-          "source": "catalog",
-          "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
-          "updated_at": "2026-09-20"
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+          "updated_at": "2026-12-24"
         },
         "max_input_length": {
           "source": "documentation",

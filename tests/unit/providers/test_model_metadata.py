@@ -534,7 +534,7 @@ def test_remote_update_keeps_unknown_fields_and_stricter_gateway_caps(
     assert ds_glm54.supports_tool_calling is True
     ds_q38f = dashscope.resolve_model_info(f"qwen3.8-flash")
     assert ds_q38f.input_token_limit == 983_616
-    assert ds_q38f.thinking_control.budget_default == 262_144
+    assert ds_q38f.thinking_control.budget_default == 131_072
     matches = model_metadata.model_metadata(
         dashscope.id,
         dashscope.base_url,
@@ -959,27 +959,45 @@ def test_minimax_output_limit_references():
 
 def test_thinking_control_references():
     """Thinking controls cite the provider's reasoning settings."""
-    cn = f"https://help.aliyun.com/zh/model-studio/deep-thinking"
+    studio = f"https://help.aliyun.com/zh/model-studio"
+    cn = f"{studio}/deep-thinking"
+    ds_api = f"{studio}/deepseek-api"
+    ds_guide = f"https://api-docs.deepseek.com/guides/thinking_mode/"
     intl = (
         f"https://docs.modelstudio.console.alibabacloud.com"
         f"/en/model-studio/deep-thinking"
     )
     kimi = f"https://www.kimi.com/code/docs/en/kimi-code/models.html"
     cases = {
-        f"dashscope": (f"glm-5.4", cn),
-        f"aliyun-tokenplan": (f"glm-5.4", cn),
-        f"aliyun-tokenplan-intl": (f"glm-5.4", intl),
-        f"kimi-codingplan": (f"kimi-for-coding", kimi),
+        f"dashscope": {
+            f"glm-5.4": cn,
+            f"qwen3.8-max": f"{studio}/qwen-api-via-openai-chat-completions",
+            f"qwen3.7-max": f"{studio}/qwen3-7-max",
+            f"qwen3.7-plus": f"{studio}/qwen3-7-plus",
+            f"deepseek-v4-pro": ds_api,
+            f"deepseek-v4-pro-0813": ds_api,
+            f"deepseek-v4-flash-0731": ds_api,
+            f"deepseek-v4.1-flash": ds_api,
+        },
+        f"deepseek": {
+            f"deepseek-v4-pro": ds_guide,
+            f"deepseek-flash": ds_guide,
+        },
+        f"aliyun-tokenplan": {f"glm-5.4": cn},
+        f"aliyun-tokenplan-intl": {f"glm-5.4": intl},
+        f"kimi-codingplan": {f"kimi-for-coding": kimi},
     }
     catalog = model_catalog._read_document(
         model_catalog.PACKAGED_CATALOG_PATH,
         tuple(cases),
     )
-    for key, (model_id, url) in cases.items():
+    for key, references in cases.items():
         models = {m.id: m for m in catalog.providers[key].models}
-        origin = models[model_id].capability_provenance[f"thinking_control"]
-        assert origin[f"source"] == f"documentation"
-        assert origin[f"reference"] == url
+        for model_id, url in references.items():
+            model = models[model_id]
+            origin = model.capability_provenance[f"thinking_control"]
+            assert origin[f"source"] == f"documentation"
+            assert origin[f"reference"] == url
 
 
 def test_openai_undeclared_input_limits():

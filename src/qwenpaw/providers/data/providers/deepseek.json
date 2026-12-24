@@ -51,8 +51,9 @@
           "updated_at": "2026-09-18"
         },
         "thinking_control": {
-          "source": "catalog",
-          "reference": "https://api-docs.deepseek.com/guides/thinking_mode/"
+          "source": "documentation",
+          "reference": "https://api-docs.deepseek.com/guides/thinking_mode/",
+          "updated_at": "2026-12-24"
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -114,8 +115,9 @@
           "updated_at": "2026-09-18"
         },
         "thinking_control": {
-          "source": "catalog",
-          "reference": "https://api-docs.deepseek.com/guides/thinking_mode/"
+          "source": "documentation",
+          "reference": "https://api-docs.deepseek.com/guides/thinking_mode/",
+          "updated_at": "2026-12-24"
         },
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."

@@ -176,7 +176,7 @@
     },
     "dashscope": {
       "path": "providers/dashscope.json",
-      "sha256": "4613c93f46726844307966655a8c0224c2ae841d99e3b894b47ef07220f21ff4",
+      "sha256": "9aa4296c0151b15cc9c9c2e6eb7b81a3fe501ad17001be7b610fb7638f847135",
       "api_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
       ],
@@ -474,9 +474,9 @@
             },
             "capability_provenance": {
               "thinking_control": {
-                "source": "catalog",
+                "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
-                "updated_at": "2026-09-20"
+                "updated_at": "2026-12-24"
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -600,7 +600,7 @@
               "kind": "budget",
               "budget_min": 1,
               "budget_max": 262144,
-              "budget_default": 262144,
+              "budget_default": 131072,
               "supports_off": true,
               "wire": "compat_budget"
             }
@@ -696,14 +696,15 @@
             "thinking_control": {
               "kind": "budget",
               "budget_min": 1,
-              "budget_max": 32768,
+              "budget_max": 262144,
               "supports_off": true,
               "wire": "compat_budget"
             },
             "capability_provenance": {
               "thinking_control": {
-                "source": "catalog",
-                "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking"
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+                "updated_at": "2026-12-24"
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -773,14 +774,15 @@
             "thinking_control": {
               "kind": "budget",
               "budget_min": 1,
-              "budget_max": 32768,
+              "budget_max": 262144,
               "supports_off": true,
               "wire": "compat_budget"
             },
             "capability_provenance": {
               "thinking_control": {
-                "source": "catalog",
-                "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking"
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+                "updated_at": "2026-12-24"
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -945,9 +947,9 @@
             },
             "capability_provenance": {
               "thinking_control": {
-                "source": "catalog",
-                "reference": "https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions",
-                "updated_at": "2026-09-20"
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
+                "updated_at": "2026-12-24"
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -10335,7 +10337,7 @@
     },
     "deepseek": {
       "path": "providers/deepseek.json",
-      "sha256": "589d1dd5f359cd83e29ec20407ffaafab05c35ba16b4a98cb81b5a501b6f2139",
+      "sha256": "17729ee1e8035c5acf60eeeec063345d7dbff9beab4dfa533199d24d368b379e",
       "api_urls": [
         "https://api.deepseek.com"
       ],
@@ -10396,8 +10398,9 @@
                 "updated_at": "2026-09-18"
               },
               "thinking_control": {
-                "source": "catalog",
-                "reference": "https://api-docs.deepseek.com/guides/thinking_mode/"
+                "source": "documentation",
+                "reference": "https://api-docs.deepseek.com/guides/thinking_mode/",
+                "updated_at": "2026-12-24"
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
@@ -10459,8 +10462,9 @@
                 "updated_at": "2026-09-18"
               },
               "thinking_control": {
-                "source": "catalog",
-                "reference": "https://api-docs.deepseek.com/guides/thinking_mode/"
+                "source": "documentation",
+                "reference": "https://api-docs.deepseek.com/guides/thinking_mode/",
+                "updated_at": "2026-12-24"
               },
               "billing": {
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."

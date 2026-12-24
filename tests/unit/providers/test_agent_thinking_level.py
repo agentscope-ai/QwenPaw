@@ -250,6 +250,8 @@ def test_session_override_preserves_shared_provider_kwargs():
     [
         (f"qwen3.8-max-0902", f"budget", 262144, [], True),
         (f"qwen3.8-flash", f"budget", 262144, [], True),
+        (f"qwen3.7-max", f"budget", 262144, [], True),
+        (f"qwen3.7-plus", f"budget", 262144, [], True),
         (f"deepseek-v4-flash", f"effort", None, [f"high", f"max"], True),
         (
             f"deepseek-v4.1-flash",
