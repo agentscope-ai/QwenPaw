@@ -1054,10 +1054,19 @@ class CronManager(ManagerBase):
                     spec.schedule.repeat_end_type == "count"
                     and spec.schedule.repeat_count is not None
                 ):
-                    end_date = spec.schedule.run_at + timedelta(
-                        days=spec.schedule.repeat_every_days
-                        * (spec.schedule.repeat_count - 1),
+                    tz = ZoneInfo(spec.schedule.timezone)
+                    start_dt = (
+                        spec.schedule.run_at.replace(tzinfo=tz)
+                        if spec.schedule.run_at.tzinfo is None
+                        else spec.schedule.run_at.astimezone(tz)
                     )
+                    end_date = (
+                        start_dt.astimezone(timezone.utc)
+                        + timedelta(
+                            days=spec.schedule.repeat_every_days
+                            * (spec.schedule.repeat_count - 1),
+                        )
+                    ).astimezone(tz)
                 return IntervalTrigger(
                     days=spec.schedule.repeat_every_days,
                     start_date=spec.schedule.run_at,
