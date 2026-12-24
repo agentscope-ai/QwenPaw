@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 import time
 from typing import Any, Callable, Dict, Optional
 from uuid import uuid4
@@ -2141,18 +2142,35 @@ async def _submit_background_fork(
     worktree_path: str,
     worktree_branch: str,
     fork_scope_id: str,
+    cancelled: threading.Event,
 ) -> ToolChunk:
     """Submit once and record the acknowledgement under the original scope."""
     from ..fork_project import bind_fork_task, mark_fork_failed
 
-    result = await asyncio.to_thread(
-        submit_agent_chat_task,
-        None,
-        request_payload,
-        current_agent_id,
-        int(DEFAULT_AGENT_API_TIMEOUT),
-        timeout,
-    )
+    def submit():
+        # Check inside the worker, after any wait in the executor queue.
+        # Once dispatch starts, cancellation must not discard the response.
+        if cancelled.is_set():
+            return {"error": "Background fork cancelled before dispatch"}
+        return submit_agent_chat_task(
+            None,
+            request_payload,
+            current_agent_id,
+            int(DEFAULT_AGENT_API_TIMEOUT),
+            timeout,
+        )
+
+    try:
+        result = await asyncio.to_thread(submit)
+    except httpx.HTTPStatusError as exc:
+        # The console validates parameters and parent ownership before it
+        # admits a worker. Other failures may have happened after admission.
+        status = exc.response.status_code
+        if not worktree_path or status not in (400, 403, 404):
+            raise
+        result = {
+            "error": f"Background fork submission rejected (HTTP {status})",
+        }
     text = format_background_submission_text(
         result,
         request_payload["session_id"],
@@ -2160,14 +2178,13 @@ async def _submit_background_fork(
     if not worktree_path:
         return _tool_text_response(text)
 
-    # Only an explicit refusal establishes that no worker was admitted.
-    # A transport error or missing ID does not justify retrying the POST.
+    # A skipped POST or explicit refusal means no worker was admitted.
     if result.get("error"):
         await asyncio.to_thread(
             mark_fork_failed,
             worktree_path,
             worktree_branch,
-            reason="Background fork submission rejected",
+            reason="Background fork was not submitted",
             expected_scope=fork_scope_id or None,
         )
         return _tool_text_response(text)
@@ -2303,6 +2320,7 @@ async def _spawn_forked_subagent(
     }
 
     if background:
+        cancelled = threading.Event()
         submission = _submit_background_fork(
             {**request_payload, **_task_ownership_fields()},
             current_agent_id,
@@ -2310,6 +2328,7 @@ async def _spawn_forked_subagent(
             worktree_path,
             worktree_branch,
             fork_scope_id,
+            cancelled,
         )
         if not worktree_path:
             return await submission
@@ -2320,6 +2339,7 @@ async def _spawn_forked_subagent(
         try:
             return await asyncio.shield(pending)
         except asyncio.CancelledError:
+            cancelled.set()
             _detached_fork_submissions.add(pending)
             pending.add_done_callback(_finish_detached_fork_submission)
             raise
