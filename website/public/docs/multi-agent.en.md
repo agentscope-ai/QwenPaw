@@ -714,6 +714,7 @@ QwenPaw also supports spawning ephemeral sub-tasks **within the current project*
 
 - **Ephemeral**: Subagents cannot be resumed. Each call creates a fresh session that is discarded after completion.
 - **Same Agent**: The subagent runs as the same agent (same config, persona, tools), just in a separate session.
+- **Model**: Subagents, and any subagents they spawn, use the **Sub-agent model** (`subagent_model`) if one is set. Otherwise they follow the model selected for the parent conversation or request.
 - **Always available**: `fork=True` works regardless of whether Coding Mode is enabled.
 
 ### fork=True Behavior by Environment
