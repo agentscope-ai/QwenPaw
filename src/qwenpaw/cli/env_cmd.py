@@ -62,8 +62,27 @@ def env_group() -> None:
 # ---------------------------------------------------------------
 
 
+def _mask_env_value(value: str) -> str:
+    """Mask a persisted env value for terminal display (#9435).
+
+    ``envs.json`` is encrypted at rest, but ``env list`` decrypted and
+    echoed every value verbatim, putting secrets on screen (and into
+    scrollback/session logs) for anyone glancing at the terminal. Short
+    values are fully masked; longer ones keep their last four characters
+    so the operator can still tell which credential is which.
+    """
+    if len(value) <= 8:
+        return "****"
+    return f"****{value[-4:]}"
+
+
 @env_group.command("list")
-def list_cmd() -> None:
+@click.option(
+    "--reveal",
+    is_flag=True,
+    help="Show values in plaintext instead of masked.",
+)
+def list_cmd(reveal: bool) -> None:
     """List all environment variables."""
     managed = _managed_envs()
     envs = load_envs() if managed is None else managed
@@ -73,7 +92,8 @@ def list_cmd() -> None:
     click.echo(f"\n  {'Key':<30s}  Value")
     click.echo(f"  {'─' * 56}")
     for key in sorted(envs):
-        click.echo(f"  {key:<30s}  {envs[key]}")
+        shown = envs[key] if reveal else _mask_env_value(envs[key])
+        click.echo(f"  {key:<30s}  {shown}")
     click.echo()
 
 

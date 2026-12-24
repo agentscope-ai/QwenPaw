@@ -44,14 +44,33 @@ class TestListCmd:
         ]
         assert positions == sorted(positions)
 
-    def test_shows_key_and_value_columns(self, env_file):
-        _seed(env_file, {"MY_KEY": "my-value"})
+    def test_shows_key_and_masks_value_by_default(self, env_file):
+        _seed(env_file, {"MY_KEY": "sk-abcdefghijklmnop1234"})
 
         result = CliRunner().invoke(env_mod.env_group, ["list"])
 
         assert result.exit_code == 0
         assert "MY_KEY" in result.output
-        assert "my-value" in result.output
+        # Plaintext never reaches the terminal by default (#9435).
+        assert "sk-abcdefghijklmnop1234" not in result.output
+        assert "****1234" in result.output
+
+    def test_short_values_are_fully_masked(self, env_file):
+        _seed(env_file, {"SHORT": "abc"})
+
+        result = CliRunner().invoke(env_mod.env_group, ["list"])
+
+        assert result.exit_code == 0
+        assert "abc" not in result.output
+        assert "****" in result.output
+
+    def test_reveal_flag_shows_plaintext(self, env_file):
+        _seed(env_file, {"MY_KEY": "sk-abcdefghijklmnop1234"})
+
+        result = CliRunner().invoke(env_mod.env_group, ["list", "--reveal"])
+
+        assert result.exit_code == 0
+        assert "sk-abcdefghijklmnop1234" in result.output
 
 
 class TestSetCmd:
