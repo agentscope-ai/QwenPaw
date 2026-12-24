@@ -388,6 +388,7 @@ class ProviderManager(
         provider = await run_sync_io(self.get_provider, provider_id)
         if provider is None:
             return False
+        is_ephemeral = self._is_ephemeral_provider(provider_id, provider)
         if callable(config):
             config = config(provider)
             if not config:
@@ -405,10 +406,26 @@ class ProviderManager(
         self._reset_endpoint_capability_declarations(candidate, changed_fields)
         if candidate.is_custom:
             candidate = self._provider_from_data(candidate.model_dump())
+            # Preserve runtime session identity and non-persistence marker.
+            # pylint: disable=protected-access
+            candidate._request_session = provider._request_session
+            candidate.ephemeral = provider.ephemeral or is_ephemeral
         if _CONNECTION_CONFIG_FIELDS.intersection(changed_fields):
             self._reset_model_availability(candidate)
             invalidate_api_metadata(candidate)
             candidate.models_syncing = False
+
+        if is_ephemeral:
+            candidate.ephemeral = True
+            if not self._is_current_provider(provider_id, provider, revision):
+                return False
+            installed = await self._commit_ephemeral_provider_snapshot(
+                provider_id,
+                candidate,
+            )
+            if installed and changed_fields:
+                self._bump_provider_revision(provider_id)
+            return installed
 
         provider_path = await self._provider_config_path_async(provider_id)
         await run_sync_io(
@@ -442,6 +459,60 @@ class ProviderManager(
         expected_revision: int | None = None,
     ) -> bool:
         """Update memory and disk under the shared provider path lock."""
+        current = self.get_provider(provider_id)
+        if current is not None and self._is_ephemeral_provider(
+            provider_id,
+            current,
+        ):
+            if (
+                expected_revision is not None
+                and not self._is_current_provider(
+                    provider_id,
+                    expected_provider or current,
+                    expected_revision,
+                )
+            ):
+                return False
+            candidate = current.configuration_snapshot()
+            before_update = candidate.model_dump()
+            candidate.update_config(config)
+            changed_fields = {
+                field
+                for field in config
+                if field in candidate.__class__.model_fields
+                and before_update.get(field) != getattr(candidate, field)
+            }
+            snapshot = candidate
+            self._reset_endpoint_capability_declarations(
+                candidate,
+                changed_fields,
+            )
+            if candidate.is_custom:
+                snapshot = self._provider_from_data(candidate.model_dump())
+            # pylint: disable=protected-access
+            snapshot._request_session = current._request_session
+            snapshot.ephemeral = True
+            if _CONNECTION_CONFIG_FIELDS.intersection(changed_fields):
+                self._reset_model_availability(snapshot)
+                invalidate_api_metadata(snapshot)
+                snapshot.models_syncing = False
+            retired, installed = self._swap_ephemeral_provider_snapshot(
+                provider_id,
+                snapshot,
+            )
+            if not installed:
+                return False
+            if changed_fields:
+                self._bump_provider_revision(provider_id)
+            if retired is not None:
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    asyncio.run(retired.close())
+                else:
+                    loop.create_task(retired.close())
+            return True
+
         provider_path = self._provider_config_path(provider_id)
         with get_sync_path_lock(provider_path):
             provider = self.get_provider(provider_id)

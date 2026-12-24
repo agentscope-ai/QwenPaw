@@ -759,3 +759,57 @@ async def test_ephemeral_reinstall_during_snapshot_rebuild_does_not_overwrite(
     assert live.api_key == f"replacement-secret"
     assert live.models[0].supports_image is None
     second_agent._remove_runtime_provider()
+
+
+async def test_ephemeral_provider_update_async_stays_in_memory_and_unregisters(
+    isolated_secret_dir,
+):
+    """Updating runtime-openai config must never persist or break removal."""
+    agent = QwenPawACPAgent(
+        agent_id=f"default",
+        runtime_provider=_config(),
+    )
+    await agent._install_runtime_provider()
+    manager = ProviderManager.get_instance()
+    persisted_file = manager.custom_path / f"{RUNTIME_OPENAI_PROVIDER_ID}.json"
+
+    updated_ok = await manager.update_provider_async(
+        RUNTIME_OPENAI_PROVIDER_ID,
+        {f"generate_kwargs": {f"temperature": 0.3}},
+    )
+    assert updated_ok is True
+    live = manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID)
+    assert live is not None
+    assert live.generate_kwargs[f"temperature"] == 0.3
+    assert not persisted_file.exists()
+
+    # Sync update_provider must also stay in memory and keep session ownership.
+    sync_ok = manager.update_provider(
+        RUNTIME_OPENAI_PROVIDER_ID,
+        {f"generate_kwargs": {f"temperature": 0.5}},
+    )
+    assert sync_ok is True
+    live_sync = manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID)
+    assert live_sync is not None
+    assert live_sync.generate_kwargs[f"temperature"] == 0.5
+    assert not persisted_file.exists()
+
+    # Direct low-level snapshot save must also be a no-op for ephemeral IDs.
+    manager._save_provider_snapshot(RUNTIME_OPENAI_PROVIDER_ID, live_sync)
+    assert not persisted_file.exists()
+
+    stored_text = f"\n".join(
+        path.read_text(encoding=f"utf-8")
+        for path in isolated_secret_dir.rglob(f"*")
+        if path.is_file()
+    )
+    assert f"execution-secret" not in stored_text
+
+    # Unregister must succeed cleanly and allow re-installation.
+    agent._remove_runtime_provider()
+    assert manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID) is None
+    assert not persisted_file.exists()
+
+    await agent._install_runtime_provider()
+    assert manager.get_provider(RUNTIME_OPENAI_PROVIDER_ID) is not None
+    agent._remove_runtime_provider()

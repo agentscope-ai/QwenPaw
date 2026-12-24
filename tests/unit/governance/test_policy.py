@@ -2332,6 +2332,42 @@ def test_ast_danger_detection_allows_false_positive_regressions(command: str):
     assert decision.action is not GovernanceAction.DENY
 
 
+@pytest.mark.parametrize(
+    f"command",
+    [
+        f'echo "> /dev/sda"',
+        f"echo '> /dev/sdb'",
+        f"echo ok # > /dev/sda",
+        f"cat <<'EOF'\n> /dev/sda\n:(){{ :|:& }};:\nEOF",
+        f'echo ":(){{ :|:& }};:"',
+    ],
+)
+def test_ast_danger_detection_ignores_literal_text_comments_and_heredocs(
+    command: str,
+):
+    policy = _create_default_policy()
+    decision = policy.evaluate(_tc(f"Bash", command))
+    assert decision.action is not GovernanceAction.DENY
+
+
+@pytest.mark.parametrize(
+    f"command",
+    [
+        f"echo x > /dev/sda",
+        f"cat foo >> /dev/sdb",
+        f"> /dev/hda",
+        f":(){{ :|:& }};:",
+        f"f() {{ f | f & }}; f",
+    ],
+)
+def test_ast_danger_detection_denies_real_device_redirects_and_fork_bombs(
+    command: str,
+):
+    policy = _create_default_policy()
+    decision = policy.evaluate(_tc(f"Bash", command))
+    assert decision.action is GovernanceAction.DENY
+
+
 def test_compound_command_cannot_bypass_via_prefix_allow_rule():
     policy = _create_default_policy()
     policy.user_rules.append(

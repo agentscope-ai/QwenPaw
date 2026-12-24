@@ -598,6 +598,8 @@ class ProviderManagerPersistenceMixin(
         provider_path: Path,
     ) -> None:
         """Write a detached snapshot under the shared filesystem lock."""
+        if self._is_ephemeral_provider(provider_id, provider):
+            return
         with get_sync_path_lock(provider_path):
             self._save_provider_snapshot(
                 provider_id,
@@ -799,6 +801,8 @@ class ProviderManagerPersistenceMixin(
         provider_path: Path | None = None,
     ) -> None:
         """Serialize and atomically write a provider snapshot."""
+        if self._is_ephemeral_provider(provider_id, provider):
+            return
         if provider_path is None:
             provider_path = self._provider_config_path(
                 provider_id,

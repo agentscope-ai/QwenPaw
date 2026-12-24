@@ -271,6 +271,8 @@ DEFAULT_BUILTIN_RULES: List[GovernanceRule] = [
 # Shell danger keyword patterns (supplement to glob-based deny rules)
 # ---------------------------------------------------------------------------
 
+_RAW_DISK_DEVICE_RE = re.compile(r"^/dev/[sh]d[a-z]")
+
 _LINE_DANGER_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(r":\(\)\s*\{\s*:\|:\s*&\s*\}"),
@@ -359,17 +361,24 @@ def _check_shell_danger_keywords(command: str) -> Optional[str]:
         if reason:
             return reason
 
+    if not parsed.has_error:
+        if parsed.has_fork_bomb:
+            return f"Fork bomb"
+        for target in parsed.redirect_targets:
+            if _RAW_DISK_DEVICE_RE.match(target):
+                return f"Direct disk device write"
+        return None
+
     for line in parsed.normalized.splitlines():
         stripped = line.lstrip()
         if not stripped or stripped.startswith(f"#"):
             continue
-        for pattern, reason in _LINE_DANGER_PATTERNS:
+        for pattern, reason in (
+            *_LINE_DANGER_PATTERNS,
+            *_FALLBACK_LINE_DANGER_PATTERNS,
+        ):
             if pattern.search(line):
                 return reason
-        if parsed.has_error:
-            for pattern, reason in _FALLBACK_LINE_DANGER_PATTERNS:
-                if pattern.search(line):
-                    return reason
     return None
 
 

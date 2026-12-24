@@ -12,10 +12,9 @@ _IS_WINDOWS = os.name == f"nt"
 
 def _norm_path_key(entry: str) -> str:
     """Return a platform-normalized comparison key for a PATH entry."""
-    cleaned = entry.strip()
     if _IS_WINDOWS:
-        return os.path.normcase(os.path.normpath(cleaned))
-    normalized = os.path.normpath(cleaned)
+        return os.path.normcase(os.path.normpath(entry))
+    normalized = os.path.normpath(entry)
     if os.path.exists(normalized):
         return os.path.realpath(normalized)
     return normalized

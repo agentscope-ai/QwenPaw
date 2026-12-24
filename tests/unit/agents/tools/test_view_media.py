@@ -1727,3 +1727,74 @@ class TestMultimodalResolutionAndProbeConvergence:
             assert len(calls) == 1
         finally:
             manager.unregister_ephemeral_provider(provider.id)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        f"declared_field",
+        [f"supports_audio", f"supports_video"],
+    )
+    async def test_audio_or_video_only_model_probes_image_once_with_hint(
+        self,
+        isolated_secret_dir,
+        monkeypatch,
+        tmp_path,
+        declared_field,
+    ):
+        """Models declaring only audio/video must still probe image once."""
+        del isolated_secret_dir
+        png_path = tmp_path / f"sample.png"
+        Image.new(f"RGB", (16, 16), color=(255, 0, 0)).save(png_path)
+
+        cfg = OpenAIRuntimeProviderConfig.from_env(
+            {
+                f"OPENAI_BASE_URL": f"https://example.invalid/v1",
+                f"OPENAI_API_KEY": f"secret",
+                f"OPENAI_MODEL": f"modality-only-model",
+                QWENPAW_MODEL_INFO_ENV: f'{{"{declared_field}": true}}',
+            },
+        )
+        provider = cfg.build_provider()
+        manager = ProviderManager.get_instance()
+        manager.register_ephemeral_provider(provider)
+        manager.active_model = cfg.model_slot
+        monkeypatch.setattr(
+            f"qwenpaw.agents.prompt._get_active_model_slot",
+            lambda _cfg=None: cfg.model_slot,
+        )
+
+        calls = []
+
+        async def fake_probe(candidate, model_id, image_only=False):
+            calls.append((candidate.id, model_id, image_only))
+            return ProbeResult(
+                supports_image=False,
+                supports_video=None,
+                image_message=f"HTTP 400",
+                video_message=f"skipped",
+            )
+
+        monkeypatch.setattr(
+            provider.__class__,
+            f"probe_model_multimodal",
+            fake_probe,
+        )
+
+        try:
+            first_res = await view_image(str(png_path))
+            await asyncio.sleep(0)
+            assert len(calls) == 1
+            assert calls[0][2] is True
+            first_text = f" ".join(
+                getattr(block, f"text", f"")
+                for block in first_res.content
+                if getattr(block, f"type", None) == f"text"
+            )
+            assert f"cannot view" in first_text.lower() or (
+                f"not support" in first_text.lower()
+            )
+
+            # Second view_image call must reuse cached supports_image=False.
+            await view_image(str(png_path))
+            assert len(calls) == 1
+        finally:
+            manager.unregister_ephemeral_provider(provider.id)

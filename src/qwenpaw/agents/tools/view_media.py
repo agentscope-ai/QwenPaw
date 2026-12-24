@@ -609,7 +609,7 @@ def _check_multimodal_support(media_type: str = "image") -> bool:
             return True
         if media_type == "video":
             return model_info.supports_video is True
-        other_modality_only = model_info.supports_image is False and (
+        other_modality_only = model_info.supports_image is not True and (
             getattr(model_info, f"supports_audio", None) is True
             or getattr(model_info, f"supports_video", None) is True
         )

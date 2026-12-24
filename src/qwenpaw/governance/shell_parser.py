@@ -53,6 +53,8 @@ _REDIRECT_NODE_TYPES = frozenset(
     },
 )
 
+_OUTPUT_REDIRECT_OPERATORS = frozenset({f">", f">>", f">|", f"&>", f"&>>"})
+
 _WRAPPER_VALUE_FLAGS: dict[str, set[str]] = {
     f"command": set(),
     f"doas": {f"-u"},
@@ -88,6 +90,52 @@ class ParsedShellCommand:
     is_compound: bool
     has_redirection: bool
     has_error: bool
+    redirect_targets: tuple[str, ...] = ()
+    has_fork_bomb: bool = False
+
+
+def _extract_output_redirect_target(node: Any, windows: bool) -> str | None:
+    """Return destination path for a real output ``file_redirect`` node."""
+    operators = [child.type for child in node.children if not child.is_named]
+    if not any(op in _OUTPUT_REDIRECT_OPERATORS for op in operators):
+        return None
+    destination = node.child_by_field_name(f"destination")
+    if destination is None:
+        return None
+    return _extract_word(destination, windows)
+
+
+def _is_fork_bomb_definition(node: Any, windows: bool) -> bool:
+    """Return whether a ``function_definition`` defines a fork-bomb body."""
+    name_node = node.child_by_field_name(f"name")
+    body_node = node.child_by_field_name(f"body")
+    if name_node is None or body_node is None:
+        return False
+    fn_name = _extract_word(name_node, windows)
+    if not fn_name:
+        return False
+    has_background = False
+    has_self_pipeline = False
+    stack = [body_node]
+    while stack:
+        current = stack.pop()
+        if not current.is_named and current.type == f"&":
+            has_background = True
+        if current.type == f"pipeline":
+            self_calls = 0
+            for child in current.named_children:
+                if child.type != f"command":
+                    continue
+                cmd_name = child.child_by_field_name(f"name")
+                if (
+                    cmd_name is not None
+                    and _extract_word(cmd_name, windows) == fn_name
+                ):
+                    self_calls += 1
+            if self_calls >= 2:
+                has_self_pipeline = True
+        stack.extend(current.children)
+    return has_background and has_self_pipeline
 
 
 def _basename(word: str, windows: bool) -> str:
@@ -184,8 +232,10 @@ def parse_shell_commands(
     root = Parser(_BASH_LANGUAGE).parse(syntax).root_node
 
     commands: list[ParsedCommand] = []
+    redirect_targets: list[str] = []
     is_compound = False
     has_redirection = False
+    has_fork_bomb = False
 
     non_comment_top = [
         child for child in root.named_children if child.type != f"comment"
@@ -200,6 +250,13 @@ def parse_shell_commands(
             is_compound = True
         if node.type in _REDIRECT_NODE_TYPES:
             has_redirection = True
+        if node.type == f"file_redirect":
+            dest = _extract_output_redirect_target(node, is_win)
+            if dest:
+                redirect_targets.append(dest)
+        elif node.type == f"function_definition":
+            if _is_fork_bomb_definition(node, is_win):
+                has_fork_bomb = True
         if node.type == f"command":
             name_node = node.child_by_field_name(f"name")
             if name_node is not None:
@@ -246,4 +303,6 @@ def parse_shell_commands(
         is_compound=is_compound,
         has_redirection=has_redirection,
         has_error=bool(root.has_error),
+        redirect_targets=tuple(redirect_targets),
+        has_fork_bomb=has_fork_bomb,
     )
