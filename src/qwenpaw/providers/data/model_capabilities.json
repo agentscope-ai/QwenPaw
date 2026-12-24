@@ -849,7 +849,7 @@
       "model_id": "Qwen/Qwen4-35B-A3B",
       "expected_image": true,
       "expected_video": true,
-      "doc_url": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+      "doc_url": "https://modelscope.cn/models/Qwen/Qwen4-35B-A3B",
       "note": "Qwen4-35B-A3B is natively multimodal (image+video)"
     },
     {
@@ -857,7 +857,7 @@
       "model_id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
       "expected_image": true,
       "expected_video": false,
-      "doc_url": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+      "doc_url": "https://modelscope.cn/models/deepseek-ai/DeepSeek-V4.1-Flash-1214",
       "note": "DeepSeek-V4.1 Flash 1214 supports image input"
     },
     {
@@ -865,7 +865,7 @@
       "model_id": "Qwen/Qwen3.8-Flash-Next",
       "expected_image": true,
       "expected_video": true,
-      "doc_url": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+      "doc_url": "https://modelscope.cn/models/Qwen/Qwen3.8-Flash-Next",
       "note": "Qwen3.8-Flash-Next is natively multimodal (image+video)"
     },
     {
@@ -873,7 +873,7 @@
       "model_id": "ZhipuAI/GLM-5.2",
       "expected_image": false,
       "expected_video": false,
-      "doc_url": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+      "doc_url": "https://modelscope.cn/models/ZhipuAI/GLM-5.2",
       "note": "GLM-5.2 is text/code model, no vision input"
     },
     {
@@ -984,9 +984,9 @@
       "provider_id": "aliyun-tokenplan",
       "model_id": "kimi-k3.1-pro",
       "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://help.aliyun.com/zh/model-studio/token-plan-quickstart",
-      "note": "Kimi K3.1 Pro supports image and video input"
+      "expected_video": false,
+      "doc_url": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+      "note": "Kimi K3.1 Pro accepts text and image input. Video input is unsupported."
     },
     {
       "provider_id": "aliyun-tokenplan-intl",
@@ -1032,9 +1032,9 @@
       "provider_id": "aliyun-tokenplan-intl",
       "model_id": "kimi-k3.1-pro",
       "expected_image": true,
-      "expected_video": true,
-      "doc_url": "https://help.aliyun.com/en/model-studio/token-plan-quickstart",
-      "note": "Kimi K3.1 Pro supports image and video input"
+      "expected_video": false,
+      "doc_url": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k3-1-pro",
+      "note": "Kimi K3.1 Pro accepts text and image input. Video input is unsupported."
     },
     {
       "provider_id": "zhipu-cn",

@@ -868,6 +868,41 @@ def test_siliconflow_intl_output_limits():
         assert origin[f"reference"] == url
 
 
+def test_modelscope_default_provenance():
+    """Native specs and tool templates are distinct from service limits."""
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        (f"modelscope",),
+    )
+    provider = catalog.providers[f"modelscope"]
+    models = {m.id: m for m in provider.models}
+    qwen4 = f"Qwen/Qwen4-35B-A3B"
+    for model_id in (
+        qwen4,
+        f"deepseek-ai/DeepSeek-V4.1-Flash-1214",
+        f"Qwen/Qwen3.8-Flash-Next",
+        f"ZhipuAI/GLM-5.2",
+    ):
+        assert model_id in provider.default_model_ids
+        origins = models[model_id].capability_provenance
+        for field in (
+            f"max_input_length",
+            f"supports_image",
+            f"supports_video",
+            f"supports_audio",
+            f"supports_tool_calling",
+        ):
+            origin = origins[field]
+            assert origin[f"source"] == f"documentation"
+            if field == f"supports_audio" and model_id == qwen4:
+                assert origin[f"reference"] == (
+                    f"https://www.qwencloud.com/models/qwen4-35b-a3b"
+                )
+            else:
+                assert model_id in origin[f"reference"]
+        assert origins[f"max_output_length"][f"status"] == f"unknown"
+
+
 def test_documented_default_model_fields():
     """The model card's spec table also backs each declared field."""
     context = f"max_input_length"

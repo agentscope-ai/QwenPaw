@@ -14,6 +14,7 @@ from qwenpaw.providers.capability_baseline import (
     ExpectedCapabilityRegistry,
     compare_probe_result,
 )
+from qwenpaw.providers.provider_manager import ProviderManager
 
 # ---------------------------------------------------------------------------
 # ExpectedCapabilityRegistry
@@ -89,6 +90,34 @@ def test_registry_get_all_for_provider_filters() -> None:
 # ---------------------------------------------------------------------------
 # compare_probe_result
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    f"provider_id",
+    [f"aliyun-tokenplan", f"aliyun-tokenplan-intl"],
+)
+def test_token_plan_kimi_media_matches_catalog(provider_id, tmp_path):
+    """Use the exact Team model, not a provider-wide fallback."""
+    registry = ExpectedCapabilityRegistry(
+        ota_path=tmp_path / f"ota.json",
+        local_path=tmp_path / f"local.json",
+    )
+    model_id = f"kimi-k3.1-pro"
+    expected = registry.get_expected(provider_id, model_id)
+    assert expected is not None
+    provider = ProviderManager().get_provider(provider_id)
+    model = provider.resolve_model_info(model_id)
+    assert model.supports_image is True
+    assert model.supports_video is False
+    assert expected.expected_image is True
+    assert expected.expected_video is False
+    origin = model.capability_provenance[f"supports_video"]
+    assert expected.doc_url == origin[f"reference"]
+    assert not compare_probe_result(
+        expected,
+        actual_image=model.supports_image,
+        actual_video=model.supports_video,
+    )
 
 
 def test_compare_no_discrepancy() -> None:

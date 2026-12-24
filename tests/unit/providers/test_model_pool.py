@@ -3,17 +3,65 @@
 # pylint: disable=protected-access,unused-argument
 """Candidate selection and runtime reconstruction regression coverage."""
 
+import json
 from unittest.mock import AsyncMock
 
 import pytest
 
 from qwenpaw.config.config import ModelSlotConfig
+from qwenpaw.providers import model_catalog
 from qwenpaw.providers.anthropic_provider import AnthropicProvider
 from qwenpaw.providers.model_info import ModelInfo
 from qwenpaw.providers.provider import Provider
 from qwenpaw.providers.model_pool import ModelPoolQuery, model_pool_page
 from qwenpaw.providers.openrouter_provider import OpenRouterProvider
 from qwenpaw.providers.provider_manager import ProviderManager
+
+
+async def test_modelscope_refresh_preserves_pool_filters(monkeypatch):
+    """A fresh manager must see the same capabilities after a disk reload."""
+    defaults = {
+        f"Qwen/Qwen4-35B-A3B": (1_048_576, True, True),
+        f"deepseek-ai/DeepSeek-V4.1-Flash-1214": (1_000_000, True, False),
+        f"Qwen/Qwen3.8-Flash-Next": (262_144, True, True),
+        f"ZhipuAI/GLM-5.2": (1_000_000, False, False),
+    }
+    row = {
+        f"limit": {f"context": 128_000, f"output": 400_000},
+        f"modalities": {f"input": [f"text"]},
+        f"tool_call": False,
+    }
+    payload = {f"modelscope": {f"models": dict.fromkeys(defaults, row)}}
+    monkeypatch.setenv(model_catalog.METADATA_ENABLED_ENV, f"1")
+    monkeypatch.setattr(
+        model_catalog,
+        f"_download_bytes",
+        lambda *_: json.dumps(payload).encode(),
+    )
+    await ProviderManager().sync_remote_catalogs()
+    assert model_catalog.METADATA_CACHE_PATH.is_file()
+    provider = ProviderManager().get_provider(f"modelscope")
+    for model_id, (context, image, video) in defaults.items():
+        model = provider.resolve_model_info(model_id)
+        assert model.effective_max_input_length == context
+        assert model.max_output_length is None
+        assert model.supports_image is image
+        assert model.supports_video is video
+        assert model.supports_tool_calling is True
+
+    model_catalog._read_json.cache_clear()
+    model_catalog.read_catalog_cached.cache_clear()
+    provider = ProviderManager().get_provider(f"modelscope")
+    for model_id, (context, image, video) in defaults.items():
+        query = ModelPoolQuery(search=model_id, tools=True)
+        page = model_pool_page(provider, query)
+        assert [card.id for card in page.models] == [model_id]
+        card = page.models[0]
+        assert card.effective_max_input_length == context
+        assert card.max_output_length is None
+        assert card.supports_image is image
+        query = ModelPoolQuery(search=model_id, capability=f"video")
+        assert model_pool_page(provider, query).total == int(video)
 
 
 async def test_catalog_is_candidate_until_selected(isolated_secret_dir):
