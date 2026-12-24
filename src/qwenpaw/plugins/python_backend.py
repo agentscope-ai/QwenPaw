@@ -714,11 +714,12 @@ class PythonBackend:
             )
             try:
                 async with environment_observation(roots):
+                    pending = captured[1]
                     for attempt in range(2):
                         facts = await run_sync_io(
                             _capture_host_module_facts,
                             description.source_path,
-                            captured[1],
+                            pending,
                             known,
                         )
                         usage.record_host_modules(
@@ -749,7 +750,8 @@ class PythonBackend:
                         )
                         if not tail:
                             return
-                        captured = (paths, tail)
+                        # Process only new imports, but compare full snapshots.
+                        captured, pending = after, tail
                     # The tail is detached before yielding. Its first file witness
                     # survives cancellation, removal and a subsequent disk upgrade.
                     facts = _capture_host_module_facts(

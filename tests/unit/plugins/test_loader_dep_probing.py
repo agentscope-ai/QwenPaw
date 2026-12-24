@@ -1533,9 +1533,9 @@ async def test_host_dependency_observation_recovers_concurrent_imports(
                 usage,
                 token,
             )
-        assert (
-            len(imported) == 2 and len(usage.pending_host_observations()) == 1
-        )
+        assert len(imported) == 2
+        ((_, pending),) = usage.pending_host_observations()
+        assert [fact.name for fact in pending.facts] == [names[2]]
         # Pending work survives module removal and admission withdrawal.
         for name in names:
             sys.modules.pop(name, None)

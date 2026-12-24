@@ -580,7 +580,7 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     async def _background_startup():  # pylint: disable=too-many-statements
         try:
             # ---- Plugin System (phase 1: startup-critical plugins) ----
-            # Channels, memory backends and Hubs register before readiness.
+            # Workspaces need channels, memory backends and drivers at startup.
             logger.debug("Initializing plugin system...")
 
             from ..config.utils import get_plugins_dir
@@ -699,7 +699,6 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
             logger.debug(
                 "Phase 1: workspace plugins registered and providers activated",
             )
-            app.state.market_ready.set()
 
             def _mark_core_agents_ready(_results: dict[str, bool]) -> None:
                 """Publish readiness after the core agent phase."""
@@ -733,14 +732,15 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
                 name="qwenpaw-provider-catalog-sync",
             )
 
-            # Phase 2: load remaining plugins (channel plugins already
-            # loaded — load_plugin skips them automatically)
+            # Phase 2 registers Hub providers alongside the remaining plugins.
+            # Only market consumers need to wait for the full provider list.
             plugin_configs = load_config(get_config_path()).plugins
             loaded_plugins = await plugin_loader.load_all_plugins(
                 configs=plugin_configs,
                 activate=False,
                 exclude=deferred_providers,
             )
+            app.state.market_ready.set()
             app.state.pawapp_scan_pending = False
             logger.debug(
                 f"Loaded {len(loaded_plugins)} plugin(s) with "
@@ -1031,11 +1031,35 @@ def _resolve_console_static_dir() -> str:
 
 
 _CONSOLE_STATIC_DIR = _resolve_console_static_dir()
-_CONSOLE_INDEX = (
-    Path(_CONSOLE_STATIC_DIR) / "index.html" if _CONSOLE_STATIC_DIR else None
-)
+_console_path = Path(_CONSOLE_STATIC_DIR)
+_CONSOLE_INDEX = _console_path / "index.html" if _CONSOLE_STATIC_DIR else None
 logger.info(f"STATIC_DIR: {_CONSOLE_STATIC_DIR}")
 app.include_router(create_console_frontend_router(_CONSOLE_STATIC_DIR))
+
+
+# Match health probes and Console bundles before the general API routers.
+# FastAPI can build validation metadata when it first visits an API router.
+app.include_router(healthz_router, prefix="/api")
+_console_available = os.path.isdir(_CONSOLE_STATIC_DIR)
+if _console_available:
+    _assets_dir = _console_path / "assets"
+    if _assets_dir.is_dir():
+        app.mount(
+            "/assets",
+            StaticFiles(directory=str(_assets_dir)),
+            name="assets",
+        )
+
+    # Only the two images referenced by index.html need early routes.
+    # Reuse the SPA's contained file lookup without scanning the build root.
+    @app.get("/qwenpaw.png", include_in_schema=False)
+    def _console_logo():
+        return _console_spa("qwenpaw.png")
+
+    @app.get("/online.svg", include_in_schema=False)
+    def _console_favicon():
+        return _console_spa("online.svg")
+
 
 # The SPA entry (index.html) must never be cached: it references content-hashed
 # JS/CSS bundles, so a stale cached index.html would keep pointing the WebView
@@ -1098,6 +1122,11 @@ def get_doctor_runtime():
 app.include_router(runtime_router)
 
 
+# The chat composer requests these on mount. Match them before FastAPI
+# prepares the remaining API routers on their first visit.
+app.include_router(tool_calls_router, prefix="/api")
+app.include_router(coding_mode_router, prefix="/api")
+app.include_router(loops_router, prefix="/api")
 app.include_router(api_router, prefix="/api")
 app.include_router(platform_callback_router)
 app.include_router(platform_runtime_router)
@@ -1122,21 +1151,11 @@ app.include_router(browser_chrome_ws_router, prefix="/api")
 app.include_router(browser_chrome_status_router, prefix="/api")
 register_builtin_control_links()
 
-app.include_router(healthz_router, prefix="/api")
-
-app.include_router(tool_calls_router, prefix="/api")
-
 # Approval router: /api/approval/approve, /api/approval/deny, etc.
 app.include_router(approval_router, prefix="/api")
 
-# Coding Mode router: /api/coding-mode
-app.include_router(coding_mode_router, prefix="/api")
-
 # Advisor Mode router: /api/advisor-mode
 app.include_router(advisor_mode_router, prefix="/api")
-
-# Loops router: /api/loops
-app.include_router(loops_router, prefix="/api")
 
 # Agent-scoped router: /api/agents/{agentId}/chats, etc.
 agent_scoped_router = create_agent_scoped_router()
@@ -1148,10 +1167,8 @@ app.include_router(voice_router, tags=["voice"])
 app.include_router(channel_callbacks_router)
 
 
-# Console static files and SPA fallback
-# Register these AFTER API routes to ensure proper routing priority
-if os.path.isdir(_CONSOLE_STATIC_DIR):
-    _console_path = Path(_CONSOLE_STATIC_DIR)
+# Keep the Console SPA fallback after the API routes.
+if _console_available:
     _console_static = StaticFiles(
         directory=str(_console_path),
         check_dir=False,
@@ -1166,14 +1183,6 @@ if os.path.isdir(_CONSOLE_STATIC_DIR):
             )
 
         raise HTTPException(status_code=404, detail="Not Found")
-
-    _assets_dir = _console_path / "assets"
-    if _assets_dir.is_dir():
-        app.mount(
-            "/assets",
-            StaticFiles(directory=str(_assets_dir)),
-            name="assets",
-        )
 
     @app.get("/console")
     @app.get("/console/")

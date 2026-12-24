@@ -12,13 +12,12 @@ import logging
 import math
 import pathlib
 import time
-from typing import Any, Callable, Mapping, cast
-
-from playwright.async_api import Page, async_playwright
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, Callable, Mapping, cast
 
 from ....config.context import get_current_workspace_dir
 from ....constant import WORKING_DIR
-from ....utils.io_utils import make_dirs_async
+from ....utils.io_utils import make_dirs_async, run_sync_io
 from ...errors import BrowserError, ErrorCategory, ErrorCause, fatal as _fatal
 from ...runtime.managed_playwright import ensure_managed_chromium
 from ...sdk.contracts import LocatorStep
@@ -32,8 +31,17 @@ from ..cdp_tree import (
 from ..cdp_tree import merge_ax_dom as _merge_ax_dom
 from ..cdp_verbs import persist_screenshot_async, wait_timeout_ms
 
+if TYPE_CHECKING:
+    from playwright.async_api import Page
+
 _LIVE: list["PlaywrightControlLink"] = []
 logger = logging.getLogger(__name__)
+
+
+def _load_playwright() -> ModuleType:
+    from playwright import async_api
+
+    return async_api
 
 
 def _rebuild_spec(raw: Any) -> tuple[LocatorStep, ...]:
@@ -425,7 +433,8 @@ class PlaywrightControlLink:
         if self._pw is None:
             async with self._pw_lock:
                 if self._pw is None:
-                    self._pw = await async_playwright().start()
+                    api = await run_sync_io(_load_playwright)
+                    self._pw = await api.async_playwright().start()
 
         launch_kwargs, context_kwargs = _build_launch_kwargs(params)
         self._opening[owner] = context_kind

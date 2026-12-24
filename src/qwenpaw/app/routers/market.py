@@ -23,7 +23,7 @@ from ...utils.request_cancellation import (
 router = APIRouter(prefix="/market", tags=["market"])
 
 
-async def _wait_for_market_ready(request: Request) -> None:
+async def wait_for_market_ready(request: Request) -> None:
     ready = getattr(request.app.state, "market_ready", None)
     if ready is not None:
         await ready.wait()
@@ -92,7 +92,7 @@ class MarketSearchResponse(BaseModel):
 
 @router.get("/providers", response_model=list[ProviderInfoSpec])
 async def get_market_providers(request: Request) -> list[ProviderInfoSpec]:
-    await _wait_for_market_ready(request)
+    await wait_for_market_ready(request)
     return [_provider_info_to_spec(p) for p in list_providers()]
 
 
@@ -106,7 +106,7 @@ async def market_search(
     body: MarketSearchRequest,
     request: Request,
 ) -> MarketSearchResponse:
-    await _wait_for_market_ready(request)
+    await wait_for_market_ready(request)
     providers = market_registry.snapshot()
     unknown = [k for k in body.provider_pages if k not in providers]
     if unknown:

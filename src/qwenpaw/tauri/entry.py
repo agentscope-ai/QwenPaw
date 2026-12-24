@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 import multiprocessing as mp
 import os
@@ -12,14 +13,26 @@ from collections.abc import Sequence
 
 import click
 
-from qwenpaw.shutdown import HTTP_DRAIN_SECONDS
-from qwenpaw.tauri.backend_guard import BackendInstance
-from qwenpaw.tauri.env import (
+# The packaged server starts without arguments. Batch collections while
+# importing its long-lived module graph, leaving workers and CLI calls alone.
+_STARTUP_GC = None
+if (
+    __name__ == "__main__"
+    and getattr(sys, "frozen", False)
+    and len(sys.argv) == 1
+):
+    _STARTUP_GC = gc.get_threshold()
+    if 0 < _STARTUP_GC[0] < 10_000:
+        gc.set_threshold(10_000, *_STARTUP_GC[1:])
+
+from qwenpaw.shutdown import HTTP_DRAIN_SECONDS  # noqa: E402
+from qwenpaw.tauri.backend_guard import BackendInstance  # noqa: E402
+from qwenpaw.tauri.env import (  # noqa: E402
     DESKTOP_APP_ENV,
     DESKTOP_CORS_ORIGINS_ENV,
     ensure_desktop_cors_origins,
 )
-from qwenpaw.tauri.sidecar_logging import install_sidecar_logging
+from qwenpaw.tauri.sidecar_logging import install_sidecar_logging  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -365,6 +378,8 @@ def _run_backend_server(
         fastapi_app.state.uvicorn_server = server
         fastapi_app.state.runtime_instance = instance
         fastapi_app.state.runtime_clients = {}
+        if _STARTUP_GC is not None:
+            gc.set_threshold(*_STARTUP_GC)
         instance.publish(port)
 
         server.run(sockets=[backend_socket])

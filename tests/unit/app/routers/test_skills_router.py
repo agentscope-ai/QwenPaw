@@ -21,9 +21,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
+from qwenpaw.agents.skill_system.hub import HubInstallResult
 from qwenpaw.app.routers import skills as skills_module
 from qwenpaw.app.routers.skills import router as skills_router
 
@@ -90,8 +91,6 @@ def test_list_skills_returns_workspace_specs(client, patch_get_agent):
 
 
 def test_list_skills_404_when_agent_lookup_fails(client):
-    from fastapi import HTTPException
-
     with patch(
         "qwenpaw.app.agent_context.get_agent_for_request",
         new=AsyncMock(
@@ -153,6 +152,73 @@ def test_list_pool_skills_returns_pool_specs(client):
 # ---------------------------------------------------------------------------
 # Hub install lifecycle
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "handler",
+    [
+        skills_module.start_install_from_hub,
+        skills_module.import_skill_pool_from_hub,
+    ],
+)
+@pytest.mark.parametrize("disconnect", [True, False])
+@pytest.mark.parametrize(
+    "url, key",
+    [
+        ("https://github.com/owner/skill", "custom-hub"),
+        ("https://example.invalid/skill", None),
+    ],
+)
+async def test_market_install_stops_before_writes(
+    app,
+    handler,
+    disconnect,
+    url,
+    key,
+):
+    app.state.market_ready = asyncio.Event()
+    messages = asyncio.Queue()
+    request = Request({"type": "http", "app": app}, receive=messages.get)
+    body = skills_module.HubInstallRequest(bundle_url=url, provider_key=key)
+    with patch.object(skills_module, "import_pool_skill_from_hub") as fetch:
+        task = asyncio.create_task(handler(body, request))
+        await asyncio.sleep(0)
+        assert not task.done()
+        if disconnect:
+            messages.put_nowait({"type": "http.disconnect"})
+        else:
+            app.state.market_startup_failed = True
+            app.state.market_ready.set()
+        with pytest.raises(HTTPException) as exc:
+            await asyncio.wait_for(task, timeout=5)
+        assert exc.value.status_code == (499 if disconnect else 503)
+        fetch.assert_not_awaited()
+        assert not skills_module._hub_install_tasks
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_direct_links_skip_market(app, client, patch_get_agent, failed):
+    app.state.market_ready = asyncio.Event()
+    if failed:
+        app.state.market_ready.set()
+        app.state.market_startup_failed = True
+    else:
+        app.state.market_ready.wait = AsyncMock(
+            side_effect=AssertionError("Direct link waited for the market"),
+        )
+    payload = {"bundle_url": "https://github.com/owner/skill"}
+    with patch.object(skills_module, "_run_hub_install_task"), patch.object(
+        skills_module,
+        "import_pool_skill_from_hub",
+        return_value=HubInstallResult("skill", False, payload["bundle_url"]),
+    ) as fetch, patch.object(skills_module, "_follow_auto_sync"):
+        start = client.post("/api/skills/hub/install/start", json=payload)
+        assert start.status_code == 200
+        assert start.json()["task_id"] in skills_module._hub_install_tasks
+        pool = client.post("/api/skills/pool/import", json=payload)
+        assert pool.status_code == 200 and pool.json()["installed"]
+        fetch.assert_awaited_once()
 
 
 def test_start_install_registers_task_and_returns_id(
