@@ -130,8 +130,8 @@ def test_token_plan_kimi_media_matches_catalog(provider_id, tmp_path):
         (f"zhipu-intl-codingplan", f"https://docs.z.ai/devpack/overview"),
     ],
 )
-def test_zhipu_coding_plan_video_stays_unknown(provider_id, url, tmp_path):
-    """The baseline must not borrow direct API video capabilities."""
+def test_zhipu_coding_plan_media_stays_unknown(provider_id, url, tmp_path):
+    """The baseline must not borrow direct API media capabilities."""
     registry = ExpectedCapabilityRegistry(
         ota_path=tmp_path / f"ota.json",
         local_path=tmp_path / f"local.json",
@@ -139,13 +139,16 @@ def test_zhipu_coding_plan_video_stays_unknown(provider_id, url, tmp_path):
     model_id = f"glm-5v-turbo"
     expected = registry.get_expected(provider_id, model_id)
     assert expected is not None
-    assert expected.expected_image is True
+    assert expected.expected_image is None
     assert expected.expected_video is None
     assert expected.doc_url == url
     provider = ProviderManager().get_provider(provider_id)
     model = provider.resolve_model_info(model_id)
-    assert model.supports_video is None
-    assert model.capability_provenance[f"supports_video"][f"reference"] == url
+    for field in (f"supports_image", f"supports_video"):
+        assert getattr(model, field) is None
+        origin = model.capability_provenance[field]
+        assert origin[f"source"] == f"unknown"
+        assert origin[f"reference"] == url
 
 
 def test_packaged_media_references(tmp_path):

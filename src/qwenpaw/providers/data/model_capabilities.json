@@ -334,10 +334,10 @@
     {
       "provider_id": "zhipu-cn-codingplan",
       "model_id": "glm-5v-turbo",
-      "expected_image": true,
+      "expected_image": null,
       "expected_video": null,
       "doc_url": "https://docs.bigmodel.cn/cn/coding-plan/overview",
-      "note": "Coding Plan documentation does not specify video input for GLM-5V-Turbo."
+      "note": "Coding Plan documentation does not specify image or video input for GLM-5V-Turbo."
     },
     {
       "provider_id": "zhipu-intl",
@@ -398,10 +398,10 @@
     {
       "provider_id": "zhipu-intl-codingplan",
       "model_id": "glm-5v-turbo",
-      "expected_image": true,
+      "expected_image": null,
       "expected_video": null,
       "doc_url": "https://docs.z.ai/devpack/overview",
-      "note": "Coding Plan documentation does not specify video input for GLM-5V-Turbo."
+      "note": "Coding Plan documentation does not specify image or video input for GLM-5V-Turbo."
     },
     {
       "provider_id": "openai",

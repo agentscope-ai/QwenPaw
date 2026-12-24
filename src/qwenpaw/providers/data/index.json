@@ -13610,7 +13610,7 @@
     },
     "zhipu-cn-codingplan": {
       "path": "providers/zhipu-cn-codingplan.json",
-      "sha256": "a83aca280372267cd71b302354bf2ed0f087dfd0b82758182b4a4fd9198413b9",
+      "sha256": "9403fc6b18b156e84e17b8c1eca4ef4bc901c52f039de3304eee12f26f197cc0",
       "api_urls": [
         "https://open.bigmodel.cn/api/coding/paas/v4"
       ],
@@ -14264,7 +14264,7 @@
     },
     "zhipu-intl-codingplan": {
       "path": "providers/zhipu-intl-codingplan.json",
-      "sha256": "4f4d0223921022aeb9388d3a58caa7d25717c67f4dadee1edcf9fa3d30dc0135",
+      "sha256": "62b9504b68ec4065dca82633803de6fdefb9b323ee44b82c90ed76834f89c67e",
       "api_urls": [
         "https://api.z.ai/api/coding/paas/v4"
       ],
