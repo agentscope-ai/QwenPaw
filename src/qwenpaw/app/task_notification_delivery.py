@@ -17,7 +17,9 @@ caller chat identified by the exact ``(session_id, user_id, channel)``
 recorded on the task, never a chat matched only by session and channel.
 Delivery only looks up an existing chat and never creates one: if the
 caller chat no longer exists the task stays unclaimed and its result
-remains available through the task query APIs.
+remains available through the task query APIs. Such a caller is retried,
+but each sweep schedules the least recently attempted groups first, so
+missing chats cannot monopolize the wake slots and starve valid callers.
 
 Delivery is exactly-once per task: :func:`qwenpaw.app.task_store.mark_notified`
 claims each record before the turn starts, so a later sweep cannot
@@ -68,6 +70,19 @@ _IN_FLIGHT: dict[
     tuple[asyncio.AbstractEventLoop, str, str],
     asyncio.Task[Any] | None,
 ] = {}
+
+# Fair scheduling state: the sequence number of the latest attempt for each
+# caller group. A group whose caller chat is missing stays unclaimed and is
+# retried, but goes to the back of the queue like any other attempted group,
+# so it cannot monopolize the wake slots and starve valid callers behind it.
+_LAST_ATTEMPT_SEQUENCE: dict[tuple[str, str, str, str], int] = {}
+_ATTEMPT_COUNTER = 0
+
+
+def _next_attempt_sequence() -> int:
+    global _ATTEMPT_COUNTER
+    _ATTEMPT_COUNTER += 1
+    return _ATTEMPT_COUNTER
 
 
 def _in_flight_key(
@@ -537,7 +552,8 @@ async def sweep_once(multi_agent_manager: Any) -> int:
 
     Returns the number of caller delivery groups started in this pass.
     Each delivery runs in a bounded background task, so this coroutine
-    does not wait for a wake turn to finish.
+    does not wait for a wake turn to finish. Groups are ordered by their
+    latest scheduling attempt so retries cannot starve unattempted callers.
     """
     records = await list_notifiable(limit=500)
     groups: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
@@ -553,9 +569,20 @@ async def sweep_once(multi_agent_manager: Any) -> int:
             [],
         ).append(record)
 
+    # Drop state for groups that no longer have pending records so the
+    # bookkeeping cannot grow without bound.
+    for group_key in list(_LAST_ATTEMPT_SEQUENCE):
+        if group_key not in groups:
+            _LAST_ATTEMPT_SEQUENCE.pop(group_key, None)
+
+    ordered_groups = sorted(
+        groups.items(),
+        key=lambda item: _LAST_ATTEMPT_SEQUENCE.get(item[0], 0),
+    )
     loop = asyncio.get_running_loop()
     started = 0
-    for (agent_id, session_id, user_id, channel), items in groups.items():
+    for (agent_id, session_id, user_id, channel), items in ordered_groups:
+        group_key = (agent_id, session_id, user_id, channel)
         key = _in_flight_key(agent_id, session_id)
         if key in _IN_FLIGHT:
             continue
@@ -580,6 +607,7 @@ async def sweep_once(multi_agent_manager: Any) -> int:
             _IN_FLIGHT.pop(key, None)
             raise
         _IN_FLIGHT[key] = task
+        _LAST_ATTEMPT_SEQUENCE[group_key] = _next_attempt_sequence()
         task.add_done_callback(functools.partial(_delivery_done, key))
         started += 1
     return started

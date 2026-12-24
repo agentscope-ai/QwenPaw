@@ -24,6 +24,12 @@ pytestmark = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def _reset_fair_scheduling(monkeypatch):
+    monkeypatch.setattr(delivery, "_LAST_ATTEMPT_SEQUENCE", {})
+    monkeypatch.setattr(delivery, "_ATTEMPT_COUNTER", 0)
+
+
 def _record(task_id: str, **overrides: object) -> dict:
     record: Any = {
         "task_id": task_id,
@@ -1064,6 +1070,62 @@ async def test_sweep_skips_caller_already_in_flight(
     assert await delivery.sweep_once(object()) == 0
     release_slow.set()
     await _drain_scheduled()
+    _assert_no_in_flight()
+
+
+@pytest.mark.asyncio
+async def test_missing_caller_chats_do_not_starve_later_valid_caller(
+    claimed,
+    pushed,
+):
+    workspaces = {}
+    for index in range(4):
+        agent_id = f"missing-agent-{index}"
+        claimed[f"missing-{index}"] = _record(
+            f"missing-{index}",
+            caller_agent_id=agent_id,
+            caller_session_id=f"missing-session-{index}",
+        )
+        workspaces[agent_id] = _FakeWorkspace(
+            tracker=_FakeTracker(),
+            channel=_FakeChannel(),
+            chat_manager=_FakeChatManager(chat_exists=False),
+        )
+
+    valid_tracker = _FakeTracker()
+    claimed["valid"] = _record(
+        "valid",
+        caller_agent_id="valid-agent",
+        caller_session_id="valid-session",
+    )
+    workspaces["valid-agent"] = _FakeWorkspace(
+        tracker=valid_tracker,
+        channel=_FakeChannel(),
+        chat_manager=_FakeChatManager(),
+    )
+
+    class _PerCallerManager:
+        async def get_agent(self, agent_id: str):
+            return workspaces[agent_id]
+
+    manager = _PerCallerManager()
+
+    # Four deleted caller chats fill the first pass.
+    assert await delivery.sweep_once(manager) == 4
+    await _drain_scheduled()
+    for index in range(4):
+        assert claimed[f"missing-{index}"]["notified_at"] is None
+    assert claimed["valid"]["notified_at"] is None
+    assert valid_tracker.attached is None
+
+    # The fifth group is not starved behind the same four missing chats.
+    assert await delivery.sweep_once(manager) >= 1
+    await _drain_scheduled()
+    assert claimed["valid"]["notified_at"] is not None
+    assert valid_tracker.attached is not None
+    assert pushed == [("valid-session", "doc_003 完成，12 条发现")]
+    for index in range(4):
+        assert claimed[f"missing-{index}"]["notified_at"] is None
     _assert_no_in_flight()
 
 
