@@ -80,6 +80,28 @@ def test_extract_response_text_skips_compatible_reasoning_text_block():
     assert extract_response_text(response) == "Deploying QwenPaw"
 
 
+def test_extract_response_text_skips_leading_empty_text_blocks():
+    response = {
+        "content": [
+            {"type": "text", "text": ""},
+            {"type": "text", "text": "Real answer"},
+        ],
+    }
+
+    assert extract_response_text(response) == "Real answer"
+
+
+def test_extract_response_text_all_empty_text_blocks_returns_empty():
+    response = {
+        "content": [
+            {"type": "text", "text": ""},
+            {"type": "text", "text": ""},
+        ],
+    }
+
+    assert extract_response_text(response) == ""
+
+
 def test_extract_response_text_prefers_typed_answer_over_combined_text():
     response = SimpleNamespace(
         text="Here's a thinking process\nDeploying QwenPaw",
