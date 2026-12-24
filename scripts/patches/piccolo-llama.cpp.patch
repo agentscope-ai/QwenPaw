@@ -258,9 +258,9 @@
              return false;
 --- a/conversion/qwen.py
 +++ b/conversion/qwen.py
-@@ -676,6 +676,29 @@
- class Qwen3_5TextModel(_Qwen35MRopeMixin, _LinearAttentionVReorderBase):
-     model_arch = gguf.MODEL_ARCH.QWEN35
+@@ -763,6 +763,29 @@
+         (gguf.MODEL_TENSOR.SSM_BETA_ALPHA_CAT, (gguf.MODEL_TENSOR.SSM_BETA, gguf.MODEL_TENSOR.SSM_ALPHA), True),
+     )
  
 +    def _set_piccolo_metadata(self):
 +        descriptor_path = self.dir_model / "decision-inference.json"
@@ -288,7 +288,7 @@
      def __init__(self, dir_model, *args, **kwargs):
          # Inner TextModel does not own mtp.*. Set no_mtp before mixin bumps block_count.
          hparams = kwargs.pop("hparams", None)
-@@ -688,6 +711,7 @@
+@@ -775,6 +798,7 @@
      def set_gguf_parameters(self):
          super().set_gguf_parameters()
          self._try_set_pooling_type()
@@ -314,7 +314,7 @@
  endif()
 +
 +if (LLAMA_BUILD_SERVER)
-+    llama_build(test-piccolo-layout.cpp LINK server-context)
++    llama_build(test-piccolo-layout.cpp LINK server-context cpp-httplib)
 +endif()
 --- /dev/null
 +++ b/tests/test-piccolo-layout.cpp
@@ -336,7 +336,7 @@
 +        json body;
 +        std::ifstream input(argv[2]);
 +        body = json::parse(std::string(std::istreambuf_iterator<char>(input), {}));
-+        auto questions = ctx.parse_questions(body);
++        auto questions = ctx.parse_questions(body, /* support_audio_input */ false);
 +        json out = json::array();
 +        for (const auto & question : questions) {
 +            server_task task;

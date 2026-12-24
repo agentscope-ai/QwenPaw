@@ -124,6 +124,7 @@ def install_cuda(version, directory):
     components = [
         "cuda_cudart",
         "cuda_nvcc",
+        "cuda_nvml_dev",
         "cuda_nvrtc",
         "libcublas",
         "cuda_cccl",
@@ -164,6 +165,7 @@ def build(target, work, output, jobs):
     build_dir = work / "build"
     options = [
         "-DCMAKE_BUILD_TYPE=Release",
+        "-DLLAMA_BUILD_IS_DEV=OFF",
         "-DGGML_NATIVE=OFF",
         # QwenPaw provides the UI and uses llama-server's HTTP API.
         "-DLLAMA_BUILD_UI=OFF",

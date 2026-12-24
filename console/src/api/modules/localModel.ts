@@ -57,6 +57,8 @@ export const localModelApi = {
   startLocalServer: (body: StartLocalServerRequest) =>
     request<{ port: number; model_name: string }>("/local-models/server", {
       method: "POST",
+      // Allow for model switching and checks around the 120s readiness wait.
+      timeout: 150_000,
       body: JSON.stringify(body),
     }),
 

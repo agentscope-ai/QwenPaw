@@ -320,6 +320,30 @@ describe("LocalModelManageModal", () => {
     setupDefaultMocks();
   });
 
+  it.each(["failed", "cancelled"] as const)(
+    "allows retrying a %s engine update without reopening the modal",
+    async (status) => {
+      vi.mocked(api.getLocalServerUpdateStatus).mockResolvedValue({
+        has_update: true,
+      });
+      vi.mocked(api.startLlamacppDownload).mockResolvedValue({
+        status: "accepted",
+        message: "",
+      });
+      renderModal();
+      const name = "models.localRuntimeUpdateAvailable";
+      const update = await screen.findByRole("button", { name });
+      vi.mocked(api.getLlamacppDownloadProgress).mockResolvedValue({
+        ...mockLlamacppProgress,
+        status,
+      });
+
+      await userEvent.click(update);
+      expect(api.startLlamacppDownload).toHaveBeenCalledOnce();
+      expect(screen.getByRole("button", { name })).toBeEnabled();
+    },
+  );
+
   it("disables model startup during an inference engine update", async () => {
     vi.mocked(api.getLlamacppDownloadProgress).mockResolvedValue({
       ...mockLlamacppProgress,

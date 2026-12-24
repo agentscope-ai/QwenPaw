@@ -169,7 +169,7 @@ export function LocalModelManageModal({
   const [savedGenerateKwargsText, setSavedGenerateKwargsText] = useState("");
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const modelDownloadRef = useRef<LocalDownloadProgress | null>(null);
-  const previousLlamacppStatusRef = useRef<string | null>(null);
+  const previousLlamacppStatusRef = useRef<LocalDownloadStatus | null>(null);
   const previousModelStatusRef = useRef<string | null>(null);
   const onSavedRef = useRef(onSaved);
   const initializedOpenRef = useRef(false);
@@ -360,8 +360,7 @@ export function LocalModelManageModal({
         );
 
         if (
-          (previousLlamacppStatusRef.current === "pending" ||
-            previousLlamacppStatusRef.current === "downloading") &&
+          isBusyDownloadStatus(previousLlamacppStatusRef.current) &&
           nextLlamacppDownload.status === "completed"
         ) {
           message.success(t("models.localLlamacppInstallSuccess"));
@@ -609,7 +608,6 @@ export function LocalModelManageModal({
     try {
       await api.startLlamacppDownload();
       message.success(t("models.localLlamacppInstallStarted"));
-      setServerUpdateStatus({ has_update: false });
       await refreshStatus();
       startPolling();
     } catch (error) {
