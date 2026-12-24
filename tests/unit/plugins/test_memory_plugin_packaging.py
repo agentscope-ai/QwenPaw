@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Release artifact identity and historical download preservation."""
+"""Memory plugin release identity and historical download preservation."""
 
 import hashlib
 import json
@@ -15,25 +15,26 @@ from scripts.pack.merge_plugin_index import merge_indexes
 
 
 @pytest.mark.parametrize(
-    ("plugin_name", "version", "minimum_host", "previous_versions"),
+    ("plugin_name", "version", "previous_versions"),
     [
         (
             "openviking",
             "1.0.2",
-            "2.3.0b3",
             [("1.0.0", "2.2.1b1"), ("1.0.1", "2.3.0b3")],
         ),
-        ("powercontext", "1.0.1", "2.2.1b1", [("1.0.0", "2.2.1b1")]),
+        ("powercontext", "1.0.1", [("1.0.0", "2.2.1b1")]),
     ],
 )
 def test_release_package_keeps_previous_download_entries(
     tmp_path,
     plugin_name,
     version,
-    minimum_host,
     previous_versions,
 ):
-    plugin_root = Path(__file__).parents[2] / plugin_name
+    minimum_host = "2.3.0b3"
+    plugin_root = (
+        Path(__file__).parents[3] / "plugins" / "memory" / plugin_name
+    )
     plugin_id = f"memory-{plugin_name}"
     plugins_root = tmp_path / "plugins"
     source = plugins_root / "memory" / plugin_name
@@ -76,13 +77,8 @@ def test_release_package_keeps_previous_download_entries(
             name.startswith(f"{plugin_id}/tests/")
             for name in package.namelist()
         )
-        if plugin_name == "openviking":
-            assert (
-                "packaging"
-                in package.read(f"{plugin_id}/requirements.txt")
-                .decode()
-                .splitlines()
-            )
+        requirements = package.read(f"{plugin_id}/requirements.txt").decode()
+        assert "packaging" in requirements.splitlines()
 
     old_entries = {}
     old_ids = []

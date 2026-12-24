@@ -19,7 +19,7 @@ from plugins.memory.powercontext.backend.manager import (
 from plugins.memory.powercontext.backend.prompts import (
     POWERCONTEXT_UNTRUSTED_HISTORY_NOTICE,
 )
-from qwenpaw.memory import BaseMemoryManager, MemoryBackendContext
+from qwenpaw.memory import MemoryBackendContext
 from qwenpaw.governance import PolicyGuardedTool
 from qwenpaw.governance.policy import GovernanceAction, GovernancePolicy
 from qwenpaw.governance.tool_registry import DEFAULT_REGISTRY
@@ -30,8 +30,10 @@ def _manager(
     tmp_path,
     agent_id: str = "agent-1",
     config: PowerContextMemoryConfig | None = None,
+    *,
+    manager_cls=PowerContextMemoryManager,
 ) -> PowerContextMemoryManager:
-    return PowerContextMemoryManager(
+    return manager_cls(
         MemoryBackendContext(
             agent_id=agent_id,
             working_dir=tmp_path,
@@ -189,26 +191,10 @@ async def test_installation_identity_io_runs_off_event_loop(
     await manager.close()
 
 
-@pytest.fixture(params=[False, True], ids=["installed-host", "without-helper"])
-def budget_host(request, monkeypatch):
-    """Exercise recall with and without the optional host budget helper."""
-    if request.param:
-        monkeypatch.delattr(
-            BaseMemoryManager,
-            "_auto_search_result_budget",
-            raising=False,
-        )
-
-
-def test_auto_search_budget_delegates_to_host(tmp_path, monkeypatch):
-    manager = _manager(tmp_path)
+def test_auto_search_budget_delegates_to_host(tmp_path, with_host_budget):
     shared_budget = Mock(return_value=123)
-    monkeypatch.setattr(
-        BaseMemoryManager,
-        "_auto_search_result_budget",
-        shared_budget,
-        raising=False,
-    )
+    manager_cls = with_host_budget(PowerContextMemoryManager, shared_budget)
+    manager = _manager(tmp_path, manager_cls=manager_cls)
 
     assert (
         manager._auto_search_result_budget(
@@ -227,14 +213,13 @@ def test_auto_search_budget_delegates_to_host(tmp_path, monkeypatch):
     )
 
 
-def test_auto_search_budget_does_not_hide_host_errors(tmp_path, monkeypatch):
-    manager = _manager(tmp_path)
-    monkeypatch.setattr(
-        BaseMemoryManager,
-        "_auto_search_result_budget",
-        Mock(side_effect=RuntimeError("host budget failed")),
-        raising=False,
-    )
+def test_auto_search_budget_does_not_hide_host_errors(
+    tmp_path,
+    with_host_budget,
+):
+    shared_budget = Mock(side_effect=RuntimeError("host budget failed"))
+    manager_cls = with_host_budget(PowerContextMemoryManager, shared_budget)
+    manager = _manager(tmp_path, manager_cls=manager_cls)
 
     with pytest.raises(RuntimeError, match="host budget failed"):
         manager._auto_search_result_budget(
@@ -244,10 +229,17 @@ def test_auto_search_budget_does_not_hide_host_errors(tmp_path, monkeypatch):
         )
 
 
+@pytest.fixture(name="budget_manager")
+def _budget_manager(tmp_path, budget_host):
+    return _manager(
+        tmp_path,
+        manager_cls=budget_host(PowerContextMemoryManager),
+    )
+
+
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("budget_host")
-async def test_auto_search_injects_powercontext_result(tmp_path):
-    manager = _manager(tmp_path, "agent-1")
+async def test_auto_search_injects_powercontext_result(budget_manager):
+    manager = budget_manager
     manager._client = object()
     manager._config = PowerContextMemoryConfig(
         auto_memory_search_config={
@@ -673,9 +665,8 @@ async def test_memory_search_keeps_powercontext_citation(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("budget_host")
-async def test_auto_search_bounds_total_multibyte_context(tmp_path):
-    manager = _manager(tmp_path, "agent-1")
+async def test_auto_search_bounds_total_multibyte_context(budget_manager):
+    manager = budget_manager
     manager._config = PowerContextMemoryConfig(
         auto_memory_search_config={
             "enabled": True,

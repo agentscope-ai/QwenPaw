@@ -509,29 +509,22 @@ class PowerContextMemoryManager(BaseMemoryManager):
         )
         return safe_powercontext_exception_summary(exc, token=token)
 
-    def _auto_search_result_budget(
-        self,
-        *,
-        query: str,
-        max_results: int,
-        max_context_bytes: int,
-        estimate_divisor: float = 4.0,
-    ) -> int:
-        """Use the host budget helper, with a fallback for older hosts."""
-        shared_budget = getattr(super(), "_auto_search_result_budget", None)
-        if shared_budget is not None:
-            return shared_budget(
+    if not hasattr(BaseMemoryManager, "_auto_search_result_budget"):
+
+        def _auto_search_result_budget(
+            self,
+            *,
+            query: str,
+            max_results: int,
+            max_context_bytes: int,
+            estimate_divisor: float = 4.0,
+        ) -> int:
+            """Reserve wrapper bytes on older hosts with HintBlock recall."""
+            message = self._build_auto_memory_search_msg(
                 query=query,
                 max_results=max_results,
-                max_context_bytes=max_context_bytes,
+                text="",
                 estimate_divisor=estimate_divisor,
             )
-        # Hosts with HintBlock recall may predate the shared budget helper.
-        message = self._build_auto_memory_search_msg(
-            query=query,
-            max_results=max_results,
-            text="",
-            estimate_divisor=estimate_divisor,
-        )
-        overhead = len(message.content[0].hint.encode("utf-8"))
-        return max(0, max_context_bytes - overhead)
+            overhead = len(message.content[0].hint.encode("utf-8"))
+            return max(0, max_context_bytes - overhead)
