@@ -61,7 +61,7 @@ dependencies = [
     "orjson>=3.9",
     "mcp>=1.28,<2.0",
     "imap-tools>=1.13,<2.0",
-    "tree-sitter>=0.21.0",
+    "tree-sitter>=0.25.0",
     "tree-sitter-bash>=0.21.0",
 ]
 
