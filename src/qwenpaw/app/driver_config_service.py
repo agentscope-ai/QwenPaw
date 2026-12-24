@@ -24,13 +24,16 @@ from ..drivers.storage import (
     AsyncDriverCardStore,
     card_path,
 )
-from .driver_connection import DriverConnection
+from .driver_connection import (
+    DriverConnection,
+    discard_connection,
+    wait_for_connections,
+)
 
 logger = logging.getLogger(__name__)
 _MANAGER_NOT_READY_DETAIL = (
     "Driver manager is not ready yet, please try again later"
 )
-_CONNECTION_WAIT_SECONDS = 3
 
 
 class DriverConfigService:
@@ -163,7 +166,7 @@ class DriverConfigService:
         task.add_done_callback(self._reload_tasks.discard)
 
     async def delete_driver_best_effort(self, name: str) -> None:
-        getattr(self._workspace, "driver_connections", {}).pop(name, None)
+        discard_connection(self._workspace, name)
         manager = getattr(self._workspace, "driver_manager", None)
         if manager is not None:
             try:
@@ -190,16 +193,8 @@ class DriverConfigService:
         return "inactive", None
 
     async def ensure_driver_active(self, name: str, *, protocol: str) -> None:
-        # Follow replacements within a single timeout for this query.
         attempts = getattr(self._workspace, "driver_connections", {})
-        try:
-            async with asyncio.timeout(_CONNECTION_WAIT_SECONDS):
-                while (attempt := attempts.get(name)) is not None:
-                    if attempt.finished.is_set():
-                        break
-                    await attempt.changed.wait()
-        except TimeoutError:
-            pass
+        await wait_for_connections(attempts, (name,))
         status, error = self.connection_status(name)
         if status != "active":
             reason = (

@@ -33,7 +33,11 @@ from ..plugins._drivers import (
 from ..plugins.registry import PluginRegistry
 from ..utils.io_utils import run_async_to_completion, run_sync_io
 from .driver_config_watcher import DriverConfigWatcher
-from .driver_connection import DriverConnection
+from .driver_connection import (
+    DriverConnection,
+    discard_connection,
+    wait_for_connections,
+)
 from .mcp_plugin_migration import configured_mcp_card
 
 logger = logging.getLogger(__name__)
@@ -386,7 +390,7 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
                         ensure=False,
                         preparing=True,
                     )
-                    await self._refresh_connection(manager, card.name)
+                    await self._refresh_connection(manager, card)
                 else:
                     await self._refresh(card, ensure=False)
             except Exception as exc:
@@ -650,7 +654,7 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
                     return await manager.reload_driver(card.name)
                 if manager.is_preparing(card):
                     return replace(self._info(card), status="connecting")
-                return await self._refresh_connection(manager, card.name)
+                return await self._refresh_connection(manager, card)
             return await self._disable(card, owner)
 
     def _has_newer_connection(self, name, owner):
@@ -658,13 +662,18 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
         current = self._workspace.driver_connections.get(name)
         return current is not None and current is not owner
 
-    async def _refresh_connection(self, manager, name):
+    async def _refresh_connection(self, manager, card):
         # Metadata changes must preserve the last handshake result.
+        name = card.name
         owner = self._workspace.driver_connections.get(name)
         info = await manager.try_sync_driver_metadata(name)
         if info is not None or self._has_newer_connection(name, owner):
             return info
-        attempt = DriverConnection(self._workspace, name)
+        attempt = DriverConnection(
+            self._workspace,
+            name,
+            protocol=card.protocol,
+        )
         return await attempt.run(manager.reload_driver(name))
 
     async def _disable(self, card, owner):
@@ -693,7 +702,7 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
                 # Errors propagate to the caller. Waiters can take over.
                 closing.set_result(closed)
         if owner is not None and connections.get(card.name) is owner:
-            connections.pop(card.name)
+            discard_connection(self._workspace, card.name)
         return self._info(card)
 
     async def reload_driver(self, name):
@@ -723,7 +732,7 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
 
     async def delete_driver(self, name):
         self._guard()
-        self._workspace.driver_connections.pop(name, None)
+        discard_connection(self._workspace, name)
         for protocol in tuple(self._monitoring):
             await self.request_monitoring(protocol)
         if self._manager:
@@ -786,6 +795,17 @@ class LazyDriverService:  # pylint: disable=too-many-public-methods
         kind=None,
         request_context=None,
     ):
+        if kind == "tool" and protocol in (None, "mcp"):
+            attempts = getattr(self._workspace, "driver_connections", {})
+            pending = [
+                name
+                for name, attempt in attempts.items()
+                if attempt.protocol == "mcp"
+                and not attempt.finished.is_set()
+                and not self.is_driver_active(name)
+            ]
+            if pending:
+                await wait_for_connections(attempts, pending)
         if self._manager is None:
             return []
         self._guard(allow_draining=True)

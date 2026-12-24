@@ -808,8 +808,7 @@ class DriverManager:  # pylint: disable=too-many-public-methods
                 logger.warning(
                     "Failed to list capabilities for Driver '%s': %s",
                     handler.name,
-                    exc,
-                    exc_info=True,
+                    driver_error_diagnostic(exc),
                 )
                 continue
             for capability in handler_capabilities:

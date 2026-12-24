@@ -9,6 +9,33 @@ import httpx
 
 from ..drivers.errors import CredentialNotFoundError, OAuthRequiredError
 
+_CONNECTION_WAIT_SECONDS = 3
+
+
+async def wait_for_connections(attempts, names):
+    """Follow concurrent handshakes and replacements under one deadline."""
+    try:
+        async with asyncio.timeout(_CONNECTION_WAIT_SECONDS):
+            while True:
+                # Recheck earlier names after another source changes.
+                for name in names:
+                    attempt = attempts.get(name)
+                    if attempt is not None and not attempt.finished.is_set():
+                        await attempt.changed.wait()
+                        break
+                else:
+                    return
+    except TimeoutError:
+        # Callers decide whether to fail or proceed with available tools.
+        pass
+
+
+def discard_connection(workspace, name):
+    """Wake discovery when a source is disabled or removed mid-handshake."""
+    attempt = getattr(workspace, "driver_connections", {}).pop(name, None)
+    if attempt is not None:
+        attempt.changed.set()
+
 
 def connection_error_code(exc: Exception) -> str:
     """Expose only known categories, never URLs or exception messages."""
@@ -39,8 +66,9 @@ def connection_error_code(exc: Exception) -> str:
 class DriverConnection:
     """Only the latest attempt for a source may affect its visible state."""
 
-    def __init__(self, workspace, name: str):
+    def __init__(self, workspace, name: str, *, protocol: str = "mcp"):
         self.name = name
+        self.protocol = protocol
         self.error: str | None = None
         self.finished = asyncio.Event()
         # Wake tool queries on completion or replacement.

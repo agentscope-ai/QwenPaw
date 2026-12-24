@@ -9,7 +9,7 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
-from qwenpaw.app import driver_config_service
+from qwenpaw.app import driver_connection
 from qwenpaw.app.driver_connection import (
     DriverConnection,
     connection_error_code,
@@ -39,6 +39,61 @@ async def workspace(tmp_path):
         driver_manager=manager,
         driver_connections={},
     )
+
+
+@pytest.fixture
+def runtime(workspace):
+    workspace.agent_id = "default"
+    manager = SimpleNamespace(agents={"default": workspace})
+    registry = SimpleNamespace(get_workspace_manager=lambda: manager)
+    return LazyDriverService(workspace, registry=registry)
+
+
+async def test_agent_follows_replaced_connection(workspace, runtime):
+    first = DriverConnection(workspace, "GitHub")
+    query = asyncio.create_task(runtime.list_capabilities(kind="tool"))
+    await asyncio.sleep(0)
+    latest = DriverConnection(workspace, "GitHub")
+    await first.run(asyncio.sleep(0))
+    assert not query.done()
+    runtime._manager = workspace.driver_manager
+    runtime.manager.list_capabilities = AsyncMock(return_value=["search"])
+    await latest.run(asyncio.sleep(0))
+    assert await asyncio.wait_for(query, 1) == ["search"]
+
+
+async def test_agent_keeps_healthy_tools_during_reloads(workspace, runtime):
+    runtime._manager = workspace.driver_manager
+    runtime.manager.list_capabilities = AsyncMock(return_value=["search"])
+    runtime.manager.is_driver_active = lambda name: name == "GitHub"
+    active = DriverConnection(workspace, "GitHub")
+    DriverConnection(workspace, "other", protocol="other")
+    failed = DriverConnection(workspace, "failed")
+    with pytest.raises(TimeoutError):
+        await failed.run(AsyncMock(side_effect=TimeoutError)())
+    query = runtime.list_capabilities(kind="tool")
+    assert await asyncio.wait_for(query, 0.5) == ["search"]
+    assert not active.finished.is_set()
+
+
+async def test_agent_wait_budget_is_shared(workspace, runtime, monkeypatch):
+    monkeypatch.setattr(driver_connection, "_CONNECTION_WAIT_SECONDS", 0.1)
+    runtime._manager = workspace.driver_manager
+    runtime.manager.list_capabilities = AsyncMock(return_value=["healthy"])
+    pending = [DriverConnection(workspace, str(i)) for i in range(5)]
+    query = runtime.list_capabilities(kind="tool")
+    assert await asyncio.wait_for(query, 0.35) == ["healthy"]
+    assert not any(a.finished.is_set() for a in pending)
+
+
+async def test_delete_wakes_discovery(workspace, runtime):
+    pending = DriverConnection(workspace, "GitHub")
+    query = asyncio.create_task(runtime.list_capabilities(kind="tool"))
+    await asyncio.sleep(0)
+    assert not query.done()
+    await runtime.delete_driver("GitHub")
+    assert await asyncio.wait_for(query, 0.5) == []
+    assert not pending.finished.is_set()
 
 
 async def test_connection_failure_and_manual_retry(workspace):
@@ -88,7 +143,7 @@ async def test_connection_failure_and_manual_retry(workspace):
 
 
 async def test_late_failure_cannot_replace_new_status(workspace, monkeypatch):
-    monkeypatch.setattr(driver_config_service, "_CONNECTION_WAIT_SECONDS", 0)
+    monkeypatch.setattr(driver_connection, "_CONNECTION_WAIT_SECONDS", 0)
     gate = asyncio.Event()
     manager = workspace.driver_manager
 
@@ -138,7 +193,7 @@ async def test_tool_wait_follows_replacement(workspace, old_finishes_first):
 
 
 async def test_replacements_share_one_tool_wait_budget(workspace, monkeypatch):
-    monkeypatch.setattr(driver_config_service, "_CONNECTION_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr(driver_connection, "_CONNECTION_WAIT_SECONDS", 0.3)
     config = MCPConfigService(workspace)._driver_config
     first = DriverConnection(workspace, "GitHub")
     query = asyncio.create_task(
@@ -179,15 +234,17 @@ async def test_refresh_tracks_real_retries_without_a_handler(workspace):
     manager = workspace.driver_manager
     config = MCPConfigService(workspace)._driver_config
 
+    card = await config.load_card("GitHub", protocol="mcp")
+
     async def connect(name):
         assert config.connection_status(name) == ("connecting", None)
 
     manager.reload_driver = AsyncMock(side_effect=TimeoutError("handshake"))
     with pytest.raises(TimeoutError):
-        await runtime._refresh_connection(manager, "GitHub")
+        await runtime._refresh_connection(manager, card)
     assert config.connection_status("GitHub") == ("failed", "timeout")
     manager.reload_driver.side_effect = connect
-    await runtime._refresh_connection(manager, "GitHub")
+    await runtime._refresh_connection(manager, card)
     assert workspace.driver_connections == {}
     assert manager.reload_driver.await_count == 2
 
@@ -196,6 +253,7 @@ async def test_refresh_does_not_replace_newer_reload_during_sync(workspace):
     runtime = LazyDriverService(workspace)
     manager = workspace.driver_manager
     newer = None
+    card = await manager.card_store.load("GitHub", protocol="mcp")
 
     async def sync(name):
         nonlocal newer
@@ -203,7 +261,7 @@ async def test_refresh_does_not_replace_newer_reload_during_sync(workspace):
 
     manager.try_sync_driver_metadata = sync
     manager.reload_driver = AsyncMock()
-    await runtime._refresh_connection(manager, "GitHub")
+    await runtime._refresh_connection(manager, card)
     assert workspace.driver_connections == {"GitHub": newer}
     manager.reload_driver.assert_not_awaited()
 
