@@ -3824,6 +3824,7 @@
     "referenceTarget": "Conteúdo da referência",
     "loadMore": "Carregar mensagens anteriores",
     "loadNewer": "Carregar mensagens mais recentes",
+    "historyRelocate": "Este ponto do histórico não está mais disponível. Selecione uma mensagem na lista de mensagens do usuário ou volte às mensagens mais recentes.",
     "steer": {
       "targetChanged": "A execução terminou ou mudou. A instrução não foi enviada. Confira a tarefa atual antes de reenviar.",
       "inputLabel": "Entrada adicional",

@@ -73,6 +73,7 @@ const paths = [
   "chat.reconnect",
   "chat.loadMore",
   "chat.loadNewer",
+  "chat.historyRelocate",
   "agent.loadFailed",
   "chat.composerLoading",
   "chat.commandCatalogFailed",

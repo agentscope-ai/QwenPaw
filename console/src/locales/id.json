@@ -1359,6 +1359,7 @@
     "referenceTarget": "Isi referensi",
     "loadMore": "Muat pesan sebelumnya",
     "loadNewer": "Muat pesan lebih baru",
+    "historyRelocate": "Posisi ini dalam riwayat tidak lagi tersedia. Pilih pesan dari daftar pesan pengguna atau kembali ke pesan terbaru.",
     "steer": {
       "targetChanged": "Proses berakhir atau berubah. Instruksi tidak terkirim. Periksa tugas saat ini sebelum mengirim ulang.",
       "inputLabel": "Masukan tambahan",

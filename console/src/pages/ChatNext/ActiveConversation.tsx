@@ -1212,6 +1212,14 @@ export default function ActiveConversation({
                 onOpenFile={openMessageFile}
               />
             </ToolCallControlContext.Provider>
+            {snapshot?.history.newerNeedsRelocate && (
+              <p role="status">
+                {t(
+                  "chat.historyRelocate",
+                  "历史位置已失效，请从目录重新定位，或回到最新消息。",
+                )}
+              </p>
+            )}
             {snapshot?.history.canLoadNewer && (
               <HistoryButton
                 direction="newer"

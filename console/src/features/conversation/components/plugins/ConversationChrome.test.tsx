@@ -823,11 +823,22 @@ it("does not activate code plugins in user text or a read-only execution viewer"
 });
 
 async function openConflictingTools(container: HTMLElement) {
-  const outer = container.querySelector("details")!;
-  await waitFor(() =>
-    expect(outer.querySelectorAll("details")).toHaveLength(2),
+  const wrappers = [...container.querySelectorAll("details")].filter(
+    (detail) => !detail.parentElement?.closest("details"),
   );
-  const [call, result] = Array.from(outer.querySelectorAll("details"));
+  expect(wrappers).toHaveLength(2);
+  for (const wrapper of wrappers) {
+    wrapper.open = true;
+    fireEvent(wrapper, new Event("toggle"));
+  }
+  await waitFor(() => {
+    for (const wrapper of wrappers) {
+      expect(wrapper.querySelectorAll("details")).toHaveLength(1);
+    }
+  });
+  const [call, result] = wrappers.map(
+    (wrapper) => wrapper.querySelector("details")!,
+  );
   expect(call.querySelector("summary")).toHaveTextContent("lookup");
   expect(result.querySelector("summary")).toHaveTextContent("other");
   for (const step of [call, result]) {
@@ -889,7 +900,16 @@ it.each(["conflict", "missing"])(
     const details = view.container.querySelector("details")!;
     details.open = true;
     fireEvent(details, new Event("toggle"));
-    if (association === "conflict") await openConflictingTools(view.container);
+    if (association === "conflict") {
+      await waitFor(() =>
+        expect(details.querySelectorAll("details")).toHaveLength(2),
+      );
+      const [call, result] = details.querySelectorAll("details");
+      expect(call.querySelector("summary")).toHaveTextContent("lookup");
+      expect(result.querySelector("summary")).toHaveTextContent("other");
+      result.open = true;
+      fireEvent(result, new Event("toggle"));
+    }
     await screen.findByText(/unmatched output/);
     expect(snapshot).not.toHaveBeenCalled();
     view.unmount();

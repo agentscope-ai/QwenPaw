@@ -332,6 +332,22 @@ describe("chatApi CRUD", () => {
     );
   });
 
+  it("encodes the optional snapshot only on the pinned forward request", async () => {
+    await chatApi.getChatMessages("chat", { after_message_id: "u/1" });
+    expect(request).toHaveBeenLastCalledWith(
+      "/chats/chat/messages?after_message_id=u%2F1",
+      expect.anything(),
+    );
+    await chatApi.getChatMessages("chat", {
+      after_message_id: "u/1",
+      snapshot: "opaque+/",
+    });
+    expect(request).toHaveBeenLastCalledWith(
+      "/chats/chat/messages?after_message_id=u%2F1&snapshot=opaque%2B%2F",
+      expect.anything(),
+    );
+  });
+
   it("requests a navigation batch for an explicit history seek", async () => {
     await chatApi.getChatMessages("chat", { before: "c", navigation: true });
     expect(request).toHaveBeenCalledWith(

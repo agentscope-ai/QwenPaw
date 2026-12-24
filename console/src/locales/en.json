@@ -4936,6 +4936,7 @@
     "creationUnconfirmed": "Conversation creation is unconfirmed. An empty conversation may already exist; check the conversation list first.",
     "loadMore": "Load earlier messages",
     "loadNewer": "Load newer messages",
+    "historyRelocate": "This history position is no longer available. Choose a message from the contents or go back to the latest messages.",
     "commandCatalogFailed": "Some shortcuts could not be loaded.",
     "composerLoading": "Loading the composer; you can read the history now",
     "contextCommandRejected": "The context command was not sent. Confirm the conversation is idle and try again.",

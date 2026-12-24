@@ -17,6 +17,7 @@ export interface ReadOnlyHistorySource {
     scope: ConversationRef,
     signal: AbortSignal,
     id: string,
+    snapshot: string,
   ): Promise<ChatMessagePage>;
   readPage(
     scope: ConversationRef,
@@ -28,11 +29,12 @@ export interface ReadOnlyHistorySource {
 
 /** No send, stop, resume, or implicit migration commands are exposed. */
 export const conversationHistorySource: ReadOnlyHistorySource = {
-  readAfter: (scope, signal, id) =>
+  readAfter: (scope, signal, id, snapshot) =>
     chatApi.getChatMessages(scope.chatId, {
       agentId: scope.agentId,
       signal,
       after_message_id: id,
+      snapshot,
       limit: 1,
       include_app_owned: false,
     }),

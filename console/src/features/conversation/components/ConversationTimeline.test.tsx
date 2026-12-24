@@ -276,6 +276,91 @@ it("keeps a wheel move that precedes the scroll event during paging", () => {
   expect(scroll.scrollTop).toBe(0);
 });
 
+it("preserves the old window edge when newer messages arrive", () => {
+  const panel = (loading: boolean) => (
+    <ConversationViewport
+      loading={loading}
+      history={{
+        phase: loading ? "loading" : "ready",
+        hasNewer: true,
+        records: [],
+      }}
+    >
+      history
+    </ConversationViewport>
+  );
+  const view = render(panel(false));
+  const scroll = screen.getByRole("region", { name: i18n.t("chat.messages") });
+  let height = 1000;
+  Object.defineProperties(scroll, {
+    scrollHeight: { get: () => height },
+    clientHeight: { value: 200 },
+  });
+  scroll.scrollTop = 800;
+  fireEvent.scroll(scroll);
+  view.rerender(panel(true));
+  height += 199;
+  view.rerender(panel(false));
+  expect(scroll.scrollTop).toBe(800);
+});
+
+it("keeps the reading edge when the final empty page removes the button", () => {
+  const panel = (canLoadNewer: boolean) => (
+    <ConversationViewport
+      history={{ phase: "ready", hasNewer: true, canLoadNewer, records: [] }}
+    >
+      history
+      {canLoadNewer && <button>more</button>}
+    </ConversationViewport>
+  );
+  const view = render(panel(true));
+  const scroll = screen.getByRole("region", { name: i18n.t("chat.messages") });
+  const content = scroll.firstElementChild as HTMLElement;
+  let top = 800;
+  Object.defineProperties(scroll, {
+    scrollHeight: {
+      get: () =>
+        Math.max(
+          content.querySelector("button") ? 1000 : 904,
+          parseFloat(content.style.minHeight) || 0,
+        ),
+    },
+    clientHeight: { value: 200 },
+    scrollTop: {
+      get: () => Math.min(top, scroll.scrollHeight - 200),
+      set: (value: number) => {
+        top = value;
+      },
+    },
+  });
+  fireEvent.scroll(scroll);
+  view.rerender(panel(false));
+  expect(scroll.scrollTop).toBe(800);
+  scroll.scrollTop = 600;
+  fireEvent.scroll(scroll);
+  expect(scroll.scrollHeight).toBe(904);
+});
+
+it("pages when a wheel reaches the newer threshold before a stream render", () => {
+  const onNewer = vi.fn();
+  const panel = (text: string) => (
+    <ConversationViewport onNewer={onNewer}>{text}</ConversationViewport>
+  );
+  const view = render(panel("a"));
+  const scroll = screen.getByRole("region", { name: i18n.t("chat.messages") });
+  Object.defineProperties(scroll, {
+    scrollHeight: { value: 1000 },
+    clientHeight: { value: 200 },
+  });
+  scroll.scrollTop = 500;
+  fireEvent.scroll(scroll);
+  scroll.scrollTop = 780;
+  fireEvent.wheel(scroll, { deltaY: 280 });
+  view.rerender(panel("ab"));
+  fireEvent.scroll(scroll);
+  expect(onNewer).toHaveBeenCalledOnce();
+});
+
 it("does not page again on a scroll caused by restoring the viewport", () => {
   const onNewer = vi.fn();
   const panel = (text: string) => (

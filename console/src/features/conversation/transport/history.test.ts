@@ -49,11 +49,13 @@ it("reads an explicit chat and agent without enabling migration or execution", a
     { agentId: "A", chatId: "uuid" },
     signal,
     "boundary",
+    "opaque-snapshot",
   );
   expect(get).toHaveBeenLastCalledWith("uuid", {
     agentId: "A",
     signal,
     after_message_id: "boundary",
+    snapshot: "opaque-snapshot",
     limit: 1,
     include_app_owned: false,
   });

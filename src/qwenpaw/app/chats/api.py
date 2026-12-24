@@ -137,6 +137,7 @@ async def _read_history_page(
     before: str | None = None,
     after_message_id: str | None = None,
     before_message_id: str | None = None,
+    snapshot: str | None = None,
     limit: int = 5,
     max_bytes: int = 2 * 1024 * 1024,
     max_content_blocks: int = 40,
@@ -145,13 +146,15 @@ async def _read_history_page(
     store = _history_store(workspace)
     if store is None:
         return None
-    await _ensure_history_migrated(workspace, chat)
+    if snapshot is None:
+        await _ensure_history_migrated(workspace, chat)
     options = dict(
         session_id=chat.session_id,
         user_id=chat.user_id,
         channel=chat.channel,
         before=before,
         **({"after_message_id": after_message_id} if after_message_id else {}),
+        **({"snapshot": snapshot} if snapshot is not None else {}),
         **(
             {"before_message_id": before_message_id}
             if before_message_id
@@ -163,6 +166,10 @@ async def _read_history_page(
     )
     try:
         page = await asyncio.to_thread(store.get_page, **options)
+        if page is None and snapshot is not None:
+            raise HTTPException(
+                409, "History snapshot or boundary unavailable"
+            )
         if page is None:
             snapshot = await _read_workspace_legacy_snapshot(workspace, chat)
             if snapshot is not None and _legacy_needs_page(
@@ -180,6 +187,15 @@ async def _read_history_page(
                 )
                 return await asyncio.to_thread(store.get_page, **options)
         return page
+    except TranscriptPageBudgetError:
+        raise
+    except ValueError as exc:
+        if options.get("snapshot") is not None:
+            raise HTTPException(
+                409,
+                "History snapshot or boundary unavailable",
+            ) from exc
+        raise
     except ConversationHistoryError:
         logger.warning(
             "Failed to read conversation history for session %s",
@@ -2145,6 +2161,7 @@ async def get_chat_messages(
     mgr: ChatManager = Depends(get_chat_manager),
     workspace=Depends(get_workspace),
     navigation: bool = False,
+    snapshot: str | None = None,
 ) -> ChatMessagePage:
     """Return one byte-bounded page of durable chat messages."""
     chat = await mgr.get_chat(chat_id)
@@ -2158,7 +2175,15 @@ async def get_chat_messages(
             status_code=404,
             detail=f"Chat not found: {chat_id}",
         )
-    if wait_for_migration:
+    if snapshot is not None and (
+        not after_message_id
+        or before is not None
+        or before_message_id is not None
+    ):
+        raise HTTPException(
+            400, "Snapshot requires a forward history boundary"
+        )
+    if wait_for_migration and snapshot is None:
         await workspace.session.ensure_legacy_migrated(
             session_id=chat.session_id,
             user_id=chat.user_id,
@@ -2171,6 +2196,7 @@ async def get_chat_messages(
             before=before,
             after_message_id=after_message_id,
             before_message_id=before_message_id,
+            snapshot=snapshot,
             limit=limit,
             max_bytes=max_bytes,
             # Batch fragmented turns on explicit seeks only. The byte
@@ -2188,11 +2214,17 @@ async def get_chat_messages(
             detail="Invalid history cursor",
         ) from exc
     if page is None:
-        snapshot = await _read_workspace_legacy_snapshot(workspace, chat)
-        if snapshot is None:
+        if snapshot is not None:
+            raise HTTPException(
+                409, "History snapshot or boundary unavailable"
+            )
+        legacy_snapshot = await _read_workspace_legacy_snapshot(
+            workspace, chat
+        )
+        if legacy_snapshot is None:
             return ChatMessagePage()
         return ChatMessagePage(
-            messages=snapshot.messages,
+            messages=legacy_snapshot.messages,
             migration_pending=True,
         )
     return await _enriched_history_page(
@@ -2203,6 +2235,7 @@ async def get_chat_messages(
         before=before,
         after_message_id=after_message_id,
         before_message_id=before_message_id,
+        snapshot=snapshot,
         limit=limit,
         max_bytes=max_bytes,
     )

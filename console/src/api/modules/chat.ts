@@ -196,6 +196,7 @@ export const chatApi = {
       wait_for_migration?: boolean;
       agentId?: string;
       after_message_id?: string;
+      snapshot?: string;
       before_message_id?: string;
       navigation?: boolean;
       limit?: number;
@@ -210,6 +211,8 @@ export const chatApi = {
     if (options?.navigation) searchParams.append("navigation", "true");
     if (options?.after_message_id)
       searchParams.append("after_message_id", options.after_message_id);
+    if (options?.snapshot !== undefined)
+      searchParams.append("snapshot", options.snapshot);
     if (options?.limit !== undefined)
       searchParams.append("limit", String(options.limit));
     if (options?.include_app_owned !== undefined)

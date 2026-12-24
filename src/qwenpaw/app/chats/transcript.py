@@ -2606,6 +2606,7 @@ class TranscriptStore(SteerStoreMixin):
         before: TranscriptCursor | None = None,
         after_message_id: str | None = None,
         before_message_id: str | None = None,
+        snapshot_watermarks: tuple[int, int] | None = None,
         limit: int = 5,
         max_bytes: int = _DEFAULT_PAGE_MAX_BYTES,
         max_content_blocks: int = _DEFAULT_PAGE_MAX_CONTENT_BLOCKS,
@@ -2623,6 +2624,8 @@ class TranscriptStore(SteerStoreMixin):
             > 1
         ):
             raise ValueError("history boundaries are mutually exclusive")
+        if snapshot_watermarks is not None and not after_message_id:
+            raise ValueError("history snapshot requires a forward boundary")
         if limit < 1 or limit > 100:
             raise ValueError(
                 "transcript turn limit must be between 1 and 100",
@@ -2663,6 +2666,32 @@ class TranscriptStore(SteerStoreMixin):
                     ).fetchone()[0],
                 )
             )
+            pinned = snapshot_watermarks is not None
+            visible_message = "(t.status != 'running' OR m.role = 'user')"
+            visible_params: list[int] = []
+            terminal = (
+                "EXISTS (SELECT 1 FROM event_log done "
+                "WHERE done.turn_id = t.turn_id AND done.seq <= ? AND "
+                "done.event_type IN ('turn.completed', 'turn.failed', "
+                "'turn.cancelled'))"
+            )
+            if snapshot_watermarks is not None:
+                turn_seq, event_seq = snapshot_watermarks
+                if not (
+                    0 < turn_seq <= snapshot_turn_seq
+                    and 0 < event_seq <= snapshot_event_seq
+                ):
+                    raise ValueError("history snapshot is unavailable")
+                snapshot_turn_seq, snapshot_event_seq = turn_seq, event_seq
+                visible_message = (
+                    f"(m.role = 'user' OR {terminal}) AND "
+                    "EXISTS (SELECT 1 FROM event_log committed "
+                    "WHERE committed.message_id = m.message_id "
+                    "AND committed.turn_id = t.turn_id "
+                    "AND committed.event_type = 'message.committed' "
+                    "AND committed.seq <= ?)"
+                )
+                visible_params = [snapshot_event_seq, snapshot_event_seq]
             if before_message_id is not None:
                 boundary = connection.execute(
                     "SELECT t.turn_seq FROM transcript_messages m "
@@ -2682,12 +2711,32 @@ class TranscriptStore(SteerStoreMixin):
             turn_sql = "SELECT t.turn_seq FROM transcript_turns t "
             after_turn_seq: int | None = None
             if after_message_id is not None:
+                boundary_filter = "m.superseded_at IS NULL"
+                boundary_params = [session_id, after_message_id]
+                following_filter = "m.superseded_at IS NULL"
+                following_params = []
+                if pinned:
+                    boundary_filter = (
+                        "t.turn_seq <= ? AND "
+                        + _VISIBLE_TURN_AT_SNAPSHOT
+                        + "AND "
+                        + visible_message
+                    )
+                    boundary_params.extend(
+                        [
+                            snapshot_turn_seq,
+                            snapshot_event_seq,
+                            *visible_params,
+                        ],
+                    )
+                    following_filter = _VISIBLE_TURN_AT_SNAPSHOT
+                    following_params = [snapshot_event_seq]
                 boundary = connection.execute(
                     "SELECT t.turn_seq FROM transcript_messages m "
                     "JOIN transcript_turns t ON t.session_id = m.session_id "
                     "AND t.turn_id = m.turn_id WHERE m.session_id = ? "
-                    "AND m.message_id = ? AND m.superseded_at IS NULL",
-                    (session_id, after_message_id),
+                    "AND m.message_id = ? AND " + boundary_filter,
+                    boundary_params,
                 ).fetchone()
                 if boundary is None:
                     raise ValueError("history boundary message not found")
@@ -2698,14 +2747,18 @@ class TranscriptStore(SteerStoreMixin):
                     "AND t.turn_seq <= ? AND EXISTS ("
                     "SELECT 1 FROM transcript_messages m "
                     "WHERE m.session_id = t.session_id "
-                    "AND m.turn_id = t.turn_id "
-                    "AND m.superseded_at IS NULL "
-                    "AND (t.status != 'running' OR m.role = 'user')) "
+                    "AND m.turn_id = t.turn_id AND "
+                    + following_filter
+                    + " AND "
+                    + visible_message
+                    + ") "
                     "ORDER BY t.turn_seq ASC LIMIT ?",
                     (
                         session_id,
-                        boundary["turn_seq"],
+                        after_turn_seq,
                         snapshot_turn_seq,
+                        *following_params,
+                        *visible_params,
                         limit,
                     ),
                 ).fetchall()
@@ -2736,14 +2789,15 @@ class TranscriptStore(SteerStoreMixin):
                 turn_sql += f"AND t.turn_seq {operator} ? "
                 params.append(before.turn_seq)
             turn_sql += (
-                "AND EXISTS (SELECT 1 FROM transcript_messages vm "
-                "WHERE vm.session_id = t.session_id "
-                "AND vm.turn_id = t.turn_id "
-                "AND (t.status != 'running' OR vm.role = 'user')) AND "
+                "AND EXISTS (SELECT 1 FROM transcript_messages m "
+                "WHERE m.session_id = t.session_id "
+                "AND m.turn_id = t.turn_id AND "
+                + visible_message
+                + ") AND "
                 + _VISIBLE_TURN_AT_SNAPSHOT
                 + "ORDER BY t.turn_seq DESC LIMIT ?"
             )
-            params.extend([snapshot_event_seq, limit + 1])
+            params.extend([*visible_params, snapshot_event_seq, limit + 1])
             candidates = connection.execute(turn_sql, params).fetchall()
             selected_turns = [
                 int(row["turn_seq"]) for row in candidates[:limit]
@@ -2762,12 +2816,23 @@ class TranscriptStore(SteerStoreMixin):
                 "ON m.session_id = t.session_id AND m.turn_id = t.turn_id "
                 "WHERE t.session_id = ? AND "
                 + _VISIBLE_TURN_AT_SNAPSHOT
-                + "AND (t.status != 'running' OR m.role = 'user') "
+                + "AND "
+                + visible_message
+                + " "
                 "AND t.turn_seq IN (SELECT value FROM json_each(?)) "
             )
+            status = "t.status"
+            status_params = []
+            if pinned:
+                status = (
+                    f"CASE WHEN {terminal} THEN t.status ELSE 'running' END"
+                )
+                status_params = [snapshot_event_seq]
             message_params: list[Any] = [
+                *status_params,
                 session_id,
                 snapshot_event_seq,
+                *visible_params,
                 json.dumps(selected_turns),
             ]
             if before is not None and (
@@ -2790,7 +2855,7 @@ class TranscriptStore(SteerStoreMixin):
                 "AND b.message_id = m.message_id) AS content_total, "
                 "m.created_at AS message_created_at, "
                 "m.finished_at AS message_finished_at, m.ordinal, "
-                "t.turn_id, t.turn_seq, t.status AS turn_status, "
+                f"t.turn_id, t.turn_seq, {status} AS turn_status, "
                 "t.error_json, t.finished_at AS turn_finished_at "
                 + message_filter
                 + "ORDER BY t.turn_seq DESC, m.ordinal DESC"

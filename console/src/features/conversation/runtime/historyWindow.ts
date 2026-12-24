@@ -1,5 +1,10 @@
+import { ApiError } from "../../../api/request";
 import type { SteerReceipt } from "../../../pages/Chat/steerTimeline";
-import type { ChatMessagePage, ChatUserMessage } from "../../../api/types/chat";
+import type {
+  ChatMessagePage,
+  ChatUserMessage,
+  Message,
+} from "../../../api/types/chat";
 import { navigationRowKey } from "../domain/navigation";
 import { getTranscriptPosition } from "../domain/historyFragments";
 import {
@@ -19,8 +24,12 @@ export interface HistoryWindowSnapshot {
   page?: Omit<ChatMessagePage, "messages">;
   hasNewer?: boolean;
   canLoadNewer?: boolean;
+  newerNeedsRelocate?: boolean;
+  snapshotExhausted?: boolean;
   operation?: "older" | "newer" | "latest" | "anchor";
 }
+
+class InvalidHistoryContinuation extends Error {}
 
 /** Refresh never appends a new snapshot to old pages. */
 export function createHistoryWindow(
@@ -37,6 +46,7 @@ export function createHistoryWindow(
     before?: string;
     after?: string;
     trimThrough?: string;
+    prefixTurn?: string;
     navigation?: boolean;
     bytes?: number;
     records: readonly HistoryRecord[];
@@ -53,36 +63,50 @@ export function createHistoryWindow(
     if (pages.length <= 3) return false;
     let count = 1;
     let bytes = 0;
+    let turns = 1;
     for (let i = 1; i < pages.length; i++) {
       const suffix = pages[i - 1];
       const prefix = pages[i];
       const turn = getTranscriptPosition(suffix.records[0]?.message)?.turn_id;
+      const first = getTranscriptPosition(prefix.records[0]?.message)?.turn_id;
+      // Forward reads carry one turn; five fit a normal page budget.
+      const adjacent = prefix.after && suffix.after && turns < 5;
       if (
         turn &&
-        prefix.records.length &&
+        first &&
+        (turn === first || adjacent) &&
         prefix.records.every(
-          (r) => getTranscriptPosition(r.message)?.turn_id === turn,
+          (r) => getTranscriptPosition(r.message)?.turn_id === first,
         )
       ) {
         bytes = (bytes || pageBytes(suffix)) + pageBytes(prefix);
-        if (bytes <= 2 * 1024 * 1024) continue;
+        if (bytes <= 2 * 1024 * 1024) {
+          if (turn !== first) turns++;
+          continue;
+        }
       }
+      turns = 1;
       bytes = 0;
       if (++count > 3) return true;
     }
     return false;
   }
   // Only cursors survive eviction; message bodies remain bounded to three pages.
-  type Cursor = Pick<Page, "before" | "after" | "trimThrough" | "navigation">;
+  type Cursor = Pick<
+    Page,
+    "before" | "after" | "trimThrough" | "prefixTurn" | "navigation"
+  >;
   const cursorOf = ({
     before,
     after,
     trimThrough,
+    prefixTurn,
     navigation,
   }: Page): Cursor => ({
     before,
     after,
     trimThrough,
+    prefixTurn,
     navigation,
   });
   let newer: Cursor[] = [];
@@ -111,7 +135,10 @@ export function createHistoryWindow(
       direction === "newer"
         ? replay
           ? replay.after
-          : anchored && source.readAfter && typeof boundary === "string"
+          : anchored &&
+            !snapshot.snapshotExhausted &&
+            source.readAfter &&
+            typeof boundary === "string"
           ? boundary
           : undefined
         : direction === "older"
@@ -126,6 +153,7 @@ export function createHistoryWindow(
         ? replay?.before
         : anchor;
     if ((direction === "older" || direction === "newer") && current) return;
+    if (snapshot.newerNeedsRelocate && (direction === "newer" || after)) return;
     if (
       direction === "older" &&
       !replay &&
@@ -148,9 +176,17 @@ export function createHistoryWindow(
     try {
       // Replay with the original block budget to preserve page boundaries.
       const batch = replay ? replay.navigation : !!pendingSeek;
+      const watermark = previous.page?.snapshot;
+      if (after && !watermark)
+        throw new InvalidHistoryContinuation("Missing history snapshot");
       const response =
-        after && source.readAfter
-          ? await source.readAfter(capturedScope, controller.signal, after)
+        after && source.readAfter && watermark
+          ? await source.readAfter(
+              capturedScope,
+              controller.signal,
+              after,
+              watermark,
+            )
           : await source.readPage(
               capturedScope,
               controller.signal,
@@ -169,7 +205,7 @@ export function createHistoryWindow(
           !page.snapshot ||
           page.snapshot !== previous.page?.snapshot
         ) {
-          throw new Error(
+          throw new InvalidHistoryContinuation(
             "History snapshot changed; refresh before loading more",
           );
         }
@@ -177,23 +213,26 @@ export function createHistoryWindow(
         if (after) {
           if (!messages.length) {
             if (replay || page.has_more)
-              throw new Error("Missing adjacent history");
-            anchored = false;
+              throw new InvalidHistoryContinuation("Missing adjacent history");
             publish({
               ...previous,
               phase: "ready",
               error: undefined,
-              hasNewer: false,
+              snapshotExhausted: true,
               canLoadNewer: false,
             });
             return;
           }
           if (messages.some((m) => m.id === after))
-            throw new Error("History boundary did not advance");
+            throw new InvalidHistoryContinuation(
+              "History boundary did not advance",
+            );
         } else if (direction === "newer" && !pages[0].after) {
           // A re-read page must lead back to the retained window.
           if (!page.has_more || next !== pages[0].before)
-            throw new Error("History page no longer joins the current window");
+            throw new InvalidHistoryContinuation(
+              "History page no longer joins the current window",
+            );
         } else if (
           !replay &&
           page.has_more &&
@@ -206,20 +245,23 @@ export function createHistoryWindow(
           throw new Error("History cursor did not advance");
         }
       }
+      const inTurn = (message: Message, turn: string) =>
+        getTranscriptPosition(message)?.turn_id === turn;
       const skip = replay?.trimThrough
         ? messages.findIndex((m) => m.id === replay.trimThrough) + 1
         : 0;
-      if (replay?.trimThrough && (!skip || skip === messages.length))
-        throw new Error("History prefix boundary changed");
-      const records = readHistoryRecords(
-        capturedScope,
-        messages.slice(skip),
-        requestKey,
-      );
+      const replayTurn = replay?.prefixTurn;
+      const accepted = replayTurn
+        ? messages.filter((m) => inTurn(m, replayTurn))
+        : messages.slice(skip);
+      if ((replay?.trimThrough && !skip) || (replay && !accepted.length))
+        throw new InvalidHistoryContinuation("History prefix boundary changed");
+      const records = readHistoryRecords(capturedScope, accepted, requestKey);
       let incoming: Page = {
         before: before ?? undefined,
         after,
         trimThrough: replay?.trimThrough,
+        prefixTurn: replay?.prefixTurn,
         navigation: batch,
         records,
         metadata: page,
@@ -227,11 +269,15 @@ export function createHistoryWindow(
       // Read a split following turn from its prefix, replaying suffixes on demand.
       const tail: Cursor[] = [];
       if (after && !replay) {
+        // A legacy before page may also contain older turns outside this seam.
+        const prefixTurn = getTranscriptPosition(messages[0])?.turn_id;
         const visited = new Set<string>();
         while (incoming.metadata.has_more) {
           const cursor = incoming.metadata.next_before;
           if (!cursor || visited.has(cursor))
-            throw new Error("Repeated continuation cursor");
+            throw new InvalidHistoryContinuation(
+              "Repeated continuation cursor",
+            );
           visited.add(cursor);
           tail.push(cursorOf(incoming));
           const { messages: part, ...metadata } = await source.readPage(
@@ -246,16 +292,21 @@ export function createHistoryWindow(
             metadata.migration_pending ||
             !part.length
           )
-            throw new Error("History continuation changed");
+            throw new InvalidHistoryContinuation(
+              "History continuation changed",
+            );
           const start = part.findIndex((m) => m.id === after);
-          const rest = part.slice(start + 1);
+          const rest = prefixTurn
+            ? part.filter((m) => inTurn(m, prefixTurn))
+            : part.slice(start + 1);
           if (!rest.length) {
             tail.pop();
             break;
           }
           incoming = {
             before: cursor,
-            trimThrough: start >= 0 ? after : undefined,
+            trimThrough: !prefixTurn && start >= 0 ? after : undefined,
+            prefixTurn,
             records: readHistoryRecords(
               capturedScope,
               rest,
@@ -263,7 +314,7 @@ export function createHistoryWindow(
             ),
             metadata,
           };
-          if (start >= 0) break;
+          if (prefixTurn ? rest.length !== part.length : start >= 0) break;
         }
       }
       if (direction === "latest" || direction === "anchor") {
@@ -287,7 +338,12 @@ export function createHistoryWindow(
         if (replay) newer.pop();
         else newer = tail;
       }
+      const continued = direction === "older" || direction === "newer";
+      const snapshotExhausted = continued && previous.snapshotExhausted;
+      const newerNeedsRelocate = continued && previous.newerNeedsRelocate;
       publish({
+        snapshotExhausted,
+        newerNeedsRelocate,
         records: [...pages]
           .reverse()
           .reduce<readonly HistoryRecord[]>(
@@ -307,18 +363,33 @@ export function createHistoryWindow(
           : pages[pages.length - 1].metadata,
         hasNewer: anchored || newer.length > 0,
         canLoadNewer:
-          newer.length > 0 ||
-          Boolean(
-            anchored &&
-              source.readAfter &&
-              pages[0]?.records[pages[0].records.length - 1]?.message.id,
-          ),
+          !newerNeedsRelocate &&
+          (newer.length > 0 ||
+            Boolean(
+              anchored &&
+                !snapshotExhausted &&
+                source.readAfter &&
+                pages[0]?.records[pages[0].records.length - 1]?.message.id,
+            )),
         phase: "ready",
       });
     } catch (error) {
       if (disposed || current !== controller || controller.signal.aborted)
         return;
-      publish({ ...previous, phase: "error", operation: direction, error });
+      const needsRelocate =
+        (direction === "newer" || !!after) &&
+        (error instanceof InvalidHistoryContinuation ||
+          (error instanceof ApiError && error.status === 409));
+      publish({
+        ...previous,
+        phase: "error",
+        operation: direction,
+        error,
+        ...(needsRelocate && {
+          newerNeedsRelocate: true,
+          canLoadNewer: false,
+        }),
+      });
     } finally {
       if (current === controller) current = undefined;
     }

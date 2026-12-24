@@ -52,7 +52,7 @@ const copyOwner = expect.objectContaining({
 const scope = { agentId: "agent", chatId: "chat" };
 
 it.each(["main", "readonly"])(
-  "folds an entire interleaved process while keeping the final reply readable in %s",
+  "keeps interleaved prose outside independent reasoning disclosures in %s",
   async (surface) => {
     const records = readHistoryRecords(
       scope,
@@ -87,23 +87,20 @@ it.each(["main", "readonly"])(
         <ExecutionViewer records={records} />
       ),
     );
-    expect(view.container.querySelectorAll("details")).toHaveLength(1);
-    expect(screen.queryByText("Intermediate reply")).toBeNull();
-    expect(screen.getByText("Final reply")).toBeVisible();
-    const process = view.container.querySelector("details")!;
-    process.open = true;
-    fireEvent(process, new Event("toggle"));
-    await waitFor(() =>
-      expect(screen.getByText("Intermediate reply")).toBeVisible(),
-    );
-    expect(process.querySelectorAll("details")).toHaveLength(2);
+    const [first, second] = view.container.querySelectorAll("details");
+    const prose = screen.getByText("Intermediate reply");
+    expect(prose).toBeVisible();
+    expect(prose.closest("details")).toBeNull();
+    expect(first.open).toBe(false);
+    expect(second.open).toBe(false);
+    first.open = true;
+    fireEvent(first, new Event("toggle"));
+    await waitFor(() => expect(first.querySelector("details")).not.toBeNull());
+    expect(second.querySelector("details")).toBeNull();
     expect(screen.queryByText("First reasoning")).toBeNull();
-    expect(process).not.toContainElement(screen.getByText("Final reply"));
-    process.open = false;
-    fireEvent(process, new Event("toggle"));
-    await waitFor(() =>
-      expect(screen.getByText("Intermediate reply")).not.toBeVisible(),
-    );
+    first.open = false;
+    fireEvent(first, new Event("toggle"));
+    expect(prose).toBeVisible();
     expect(screen.getByText("Final reply")).toBeVisible();
   },
 );
@@ -1043,7 +1040,7 @@ describe("read-only execution viewer", () => {
         ),
       );
       expect(screen.getByText("Done")).toBeVisible();
-      expect(screen.queryByText("Progress")).toBeNull();
+      expect(screen.getByText("Progress")).toBeVisible();
       expect(screen.getByRole("link", { name: "summary.pdf" })).toBeVisible();
       expect(screen.getByText("Report")).toBeVisible();
       view.unmount();
@@ -1344,8 +1341,11 @@ describe("read-only execution viewer", () => {
       new Set(sources.map((source) => executionTurnTimingKey(source, "turn")))
         .size,
     ).toBe(3);
-    render(<ExecutionViewer records={records} />);
-    expect(screen.getAllByText(/执行过程/)).toHaveLength(3);
+    const view = render(<ExecutionViewer records={records} />);
+    expect(view.container.querySelectorAll("details > summary")).toHaveLength(
+      3,
+    );
+    expect(screen.getAllByText(/执行过程/)).toHaveLength(2);
     expect(screen.queryByRole("textbox")).toBeNull();
   });
   it("does not suggest older history after exhausting pages without the selected turn", async () => {
@@ -1596,6 +1596,167 @@ function toolRecord(
     ...extra,
   };
 }
+it.each(["main", "readonly"])(
+  "keeps prose and attention steps outside consecutive successes in %s",
+  async (surface) => {
+    const steps = ["first", "second", "running", "third", "failed", "last"];
+    const records = readHistoryRecords(
+      scope,
+      steps
+        .flatMap((name) => {
+          const input = toolRecord(`${name}-call`, "plugin_call", name, {
+            content: [{ type: "data", data: { call_id: name, name } }],
+          });
+          const output = toolRecord(
+            `${name}-result`,
+            "plugin_call_output",
+            name,
+            {
+              status:
+                name === "running"
+                  ? "in_progress"
+                  : name === "failed"
+                  ? "failed"
+                  : "completed",
+              content: [
+                {
+                  type: "data",
+                  data: { call_id: name, name, output: `${name} output` },
+                },
+              ],
+            },
+          );
+          return name === "third"
+            ? [
+                {
+                  id: "prose",
+                  role: "assistant",
+                  content: "Progress is readable",
+                },
+                input,
+                output,
+              ]
+            : [input, output];
+        })
+        .map((message, ordinal) => ({
+          ...message,
+          metadata: {
+            qwenpaw_transcript_position: {
+              turn_id: "one",
+              turn_seq: 1,
+              ordinal,
+            },
+          },
+        })),
+      "one",
+    );
+    const Viewer = surface === "main" ? ConversationTimeline : ExecutionViewer;
+    const view = render(
+      <Viewer
+        records={records}
+        timingByTurn={{
+          [executionTurnTimingKey(scope, "one")]: {
+            source: "server",
+            durationMs: 4200,
+          },
+        }}
+      />,
+    );
+    const prose = screen.getByText("Progress is readable");
+    expect(prose).toBeVisible();
+    expect(prose.closest("details")).toBeNull();
+    expect(screen.getByText("running").closest("summary")).toHaveAttribute(
+      "data-status",
+      "running",
+    );
+    expect(screen.getByText("failed").closest("summary")).toHaveAttribute(
+      "data-status",
+      "failed",
+    );
+    const success = view.container.querySelector("details")!;
+    expect(success.open).toBe(false);
+    expect(success.querySelector("summary")).toHaveTextContent("· 2");
+    expect(success.querySelector("summary")).toHaveTextContent("4.2 s");
+    success.open = true;
+    fireEvent(success, new Event("toggle"));
+    await screen.findByText("first");
+    expect(
+      [...success.querySelectorAll("summary[data-status=completed]")].map(
+        (step) => step.querySelector("[title]")?.getAttribute("title"),
+      ),
+    ).toEqual(["first", "second"]);
+  },
+);
+
+it("remembers a reopened tool when its result joins an open success group", async () => {
+  const records = readHistoryRecords(
+    scope,
+    [
+      toolRecord("first", "plugin_call_output", "first"),
+      toolRecord("second-call", "plugin_call", "second"),
+      toolRecord("second-output", "plugin_call_output", "second", {
+        status: "in_progress",
+      }),
+    ].map((message, ordinal) => ({
+      ...message,
+      metadata: { qwenpaw_transcript_position: { turn_id: "one", ordinal } },
+    })),
+    "one",
+  );
+  const view = render(<ExecutionViewer records={records} />);
+  const [success, running] = view.container.querySelectorAll("details");
+  success.open = true;
+  fireEvent(success, new Event("toggle"));
+  running.open = true;
+  fireEvent(running, new Event("toggle"));
+  await screen.findByText("query");
+  const inner = running.querySelector("details")!;
+  inner.open = false;
+  fireEvent(inner, new Event("toggle"));
+  inner.open = true;
+  fireEvent(inner, new Event("toggle"));
+  view.rerender(
+    <ExecutionViewer
+      records={records.map((record, index) =>
+        index === 2
+          ? { ...record, message: { ...record.message, status: "completed" } }
+          : record,
+      )}
+    />,
+  );
+  expect(view.container.querySelector("details")).toBe(success);
+  expect(success.open).toBe(true);
+  const next = success.querySelectorAll("details")[1];
+  expect(next.querySelector("summary")).toHaveAttribute(
+    "data-status",
+    "completed",
+  );
+  expect(next.open).toBe(true);
+});
+
+it("only joins adjacent successful steps with the same verified turn", () => {
+  const records = readHistoryRecords(
+    scope,
+    ["one", "one", undefined, undefined, "two", "three", "three"].map(
+      (turn_id, ordinal) =>
+        toolRecord(
+          `result-${ordinal}`,
+          "plugin_call_output",
+          `tool-${ordinal}`,
+          {
+            metadata: turn_id
+              ? { qwenpaw_transcript_position: { turn_id, ordinal } }
+              : undefined,
+          },
+        ),
+    ),
+    "page",
+  );
+  expect(
+    projectProcessGroups(records).map((group) => group.entries.length),
+  ).toEqual([2, 1, 1, 1, 2]);
+});
+
 it.each([
   [{ response_id: "r", message_id: "m", status: "completed" }, {}, "unknown"],
   [{ provider_item_id: "item" }, {}, "unknown"],
@@ -1700,9 +1861,10 @@ it.each([
     );
     try {
       const process = view.container.querySelector("details")!;
-      const warning = process.querySelector("summary [data-status]");
-      if (expected === "completed") expect(warning).toBeNull();
-      else expect(warning).toHaveAttribute("data-status", expected);
+      const summaryStatus = process.querySelector("summary");
+      if (expected === "completed")
+        expect(summaryStatus).not.toHaveAttribute("data-status");
+      else expect(summaryStatus).toHaveAttribute("data-status", expected);
       expect(process.querySelector("summary")).not.toHaveTextContent("2.3 s");
       process.open = true;
       fireEvent(process, new Event("toggle"));
@@ -2680,22 +2842,22 @@ it.each([
         />
       </I18nextProvider>,
     );
-    expect(view.container.querySelectorAll("details")).toHaveLength(1);
-    expect(view.container.querySelector("summary")).toHaveTextContent(failure);
-    expect(view.container.querySelector("summary")).not.toHaveTextContent(
-      reasoning,
-    );
+    const [process, tool] = view.container.querySelectorAll("details");
+    expect(tool.querySelector("summary")).toHaveTextContent(failure);
+    expect(tool.querySelector("summary")).not.toHaveTextContent(reasoning);
     expect(screen.queryByText(observed)).toBeNull();
     expect(screen.getByText("Visible final answer")).toBeVisible();
     expect(screen.queryByText("hidden reasoning")).toBeNull();
     expect(screen.queryByText("query")).toBeNull();
-    const process = view.container.querySelector("details")!;
     process.open = true;
     fireEvent(process, new Event("toggle"));
     await waitFor(() => expect(screen.getByText(reasoning)).toBeVisible());
-    expect(screen.getByText(observed)).toHaveAttribute("title", title);
+    expect(tool.open).toBe(false);
+    tool.open = true;
+    fireEvent(tool, new Event("toggle"));
+    expect(await screen.findByText(observed)).toHaveAttribute("title", title);
     expect(screen.getByText("Visible final answer")).toBeVisible();
-    expect(screen.queryByText("query")).toBeNull();
+    expect(screen.getByText("query")).toBeVisible();
   },
 );
 it.each(["main", "readonly"])(
@@ -2792,7 +2954,8 @@ it.each(["main", "readonly"])(
     view.rerender(<Viewer records={enriched} />);
     expect(view.container.querySelector("details")).toBe(group);
     expect(group.open).toBe(true);
-    expect(group).toContainElement(screen.getByText("Earlier update"));
+    expect(group).not.toContainElement(screen.getByText("Earlier update"));
+    expect(screen.getByText("Earlier update")).toBeVisible();
     expect(group).not.toContainElement(screen.getByText("Final answer"));
     expect(screen.getByText("query")).toBeVisible();
   },
@@ -2835,7 +2998,10 @@ it("preserves group and nested tool expansion through earlier-page insertion and
       records={[...earlier, ...records.map((record) => ({ ...record }))]}
     />,
   );
-  expect(view.container.querySelector("details")).toBe(group);
+  const [, retained] = [...view.container.querySelectorAll("details")].filter(
+    (detail) => !detail.parentElement?.closest("details"),
+  );
+  expect(retained).toBe(group);
   expect(group.open).toBe(false);
   expect(tool.isConnected).toBe(true);
   expect(tool.open).toBe(true);
@@ -3168,7 +3334,7 @@ it("retains standard code copy and download controls in a read-only viewer", asy
 });
 
 it.each(["main", "readonly"])(
-  "retains the turn disclosure with one shell step and no extra group in %s",
+  "keeps the shell step independent of reasoning and stable as output arrives in %s",
   async (surface) => {
     const i18n = createInstance();
     await i18n.init({ lng: "zh", resources: { zh: { translation: zh } } });
@@ -3207,12 +3373,18 @@ it.each(["main", "readonly"])(
         <Viewer records={records} />
       </I18nextProvider>,
     );
-    const outer = view.container.querySelector("details")!;
+    const [reasoning, outer] = view.container.querySelectorAll("details");
+    expect(reasoning.querySelector("summary")).toHaveTextContent(
+      "执行过程 · 1",
+    );
     expect(outer.open).toBe(false);
-    expect(outer.querySelector("summary")).toHaveTextContent("执行过程 · 2");
+    expect(outer.querySelector("summary")).toHaveTextContent("执行 检查目录");
     outer.open = true;
     fireEvent(outer, new Event("toggle"));
-    const step = (await screen.findByText("执行 检查目录")).closest("details")!;
+    await waitFor(() => expect(outer.querySelector("details")).not.toBeNull());
+    const step = outer.querySelector("details")!;
+    step.open = false;
+    fireEvent(step, new Event("toggle"));
     expect(step.parentElement?.closest("details")).toBe(outer);
     expect(step.querySelector("details")).toBeNull();
     expect(step.querySelector("summary")).toHaveTextContent("执行结果待确认");
@@ -3263,22 +3435,28 @@ it.each(["main", "readonly"])(
     ];
     const records = readHistoryRecords(
       scope,
-      inputs.map(([name, args], ordinal) => ({
-        ...toolRecord(String(ordinal), "plugin_call", String(ordinal)),
-        content: [
-          {
-            type: "data",
-            data: { name, arguments: args, call_id: String(ordinal) },
+      inputs.flatMap(([name, args], index) =>
+        ["plugin_call", "plugin_call_output"].map((type, offset) => ({
+          ...toolRecord(`${index}-${offset}`, type, String(index)),
+          content: [
+            {
+              type: "data",
+              data: {
+                name,
+                call_id: String(index),
+                ...(offset ? { output: "ok" } : { arguments: args }),
+              },
+            },
+          ],
+          metadata: {
+            qwenpaw_transcript_position: {
+              turn_id: "turn",
+              turn_seq: 1,
+              ordinal: index * 2 + offset,
+            },
           },
-        ],
-        metadata: {
-          qwenpaw_transcript_position: {
-            turn_id: "turn",
-            turn_seq: 1,
-            ordinal,
-          },
-        },
-      })),
+        })),
+      ),
       "page",
     );
     const View = surface === "main" ? ConversationTimeline : ExecutionViewer;
@@ -3311,7 +3489,7 @@ it.each(["main", "readonly"])(
       "custom_tool",
     );
     expect(screen.getByText("编辑 index.ts")).toBeVisible();
-    expect(screen.getByText("执行 命令")).toBeVisible();
+    expect(screen.getByText("已执行命令")).toBeVisible();
     expect(screen.getByText("阅读 文件")).toBeVisible();
     expect(screen.getByText("custom_tool")).toBeVisible();
     expect(screen.getByText("2.5 s").closest("summary")).toHaveTextContent(
@@ -4067,7 +4245,7 @@ it.each([
 );
 
 it.each([ConversationTimeline, ExecutionViewer])(
-  "keeps mixed process failures and ongoing work visible without splitting the turn (%#)",
+  "shows failed and retrying steps independently in one turn (%#)",
   async (View) => {
     const i18n = createInstance();
     await i18n.init({ lng: "zh", resources: { zh: { translation: zh } } });
@@ -4119,31 +4297,38 @@ it.each([ConversationTimeline, ExecutionViewer])(
       </I18nextProvider>
     );
     const view = render(page("in_progress"));
-    const process = view.container.querySelector("details")!;
-    const summary = process.querySelector("summary")!;
-    expect(view.container.querySelectorAll("details")).toHaveLength(1);
-    expect(
-      within(summary).getByText(zh.chat.executionStepFailed),
-    ).toBeVisible();
-    expect(within(summary).getByText(zh.chat.toolStatus.running)).toBeVisible();
+    const [failure, retry, reasoning] =
+      view.container.querySelectorAll("details");
+    const summary = retry.querySelector("summary")!;
+    expect(failure.querySelector("summary")).toHaveTextContent(
+      zh.chat.toolStatus.failed,
+    );
+    expect(summary).toHaveTextContent(zh.chat.toolStatus.running);
+    expect(reasoning.querySelector("summary")).toHaveTextContent(
+      zh.chat.toolStatus.running,
+    );
     expect(screen.getByRole("alert")).toHaveTextContent("First attempt failed");
-    expect(screen.queryByText("Intermediate text")).toBeNull();
+    expect(screen.getByText("Intermediate text")).toBeVisible();
     expect(screen.getByText("Final answer")).toBeVisible();
-    process.open = true;
-    fireEvent(process, new Event("toggle"));
+    retry.open = true;
+    fireEvent(retry, new Event("toggle"));
     await waitFor(() =>
-      expect(screen.getByText("Intermediate text")).toBeVisible(),
+      expect(within(retry).getByText("result")).toBeVisible(),
     );
     expect(screen.getAllByRole("alert")).toHaveLength(1);
+    summary.focus();
     view.rerender(page("unknown"));
-    expect(
-      within(summary).getByText(zh.chat.executionStepFailed),
-    ).toBeVisible();
-    expect(within(summary).getByText(zh.chat.toolStatus.unknown)).toBeVisible();
+    expect(failure.querySelector("summary")).toHaveTextContent(
+      zh.chat.toolStatus.failed,
+    );
+    expect(summary).toHaveTextContent(zh.chat.toolStatus.unknown);
     view.rerender(page("completed"));
-    expect(process.open).toBe(true);
-    expect(within(summary).queryByText(zh.chat.toolStatus.running)).toBeNull();
-    expect(within(summary).getByText(zh.chat.toolStatus.failed)).toBeVisible();
+    expect(retry.open).toBe(true);
+    expect(summary).toHaveFocus();
+    expect(summary).not.toHaveTextContent(zh.chat.toolStatus.running);
+    expect(failure.querySelector("summary")).toHaveTextContent(
+      zh.chat.toolStatus.failed,
+    );
     expect(screen.getByText("Final answer")).toBeVisible();
   },
 );
@@ -4156,25 +4341,33 @@ it("formats only the expanded tool arguments and refreshes them when the input c
     },
   };
   const records = (value: object): ExecutionRecord[] =>
-    [value, argument].map((args, index) => ({
-      key: "call" + index,
-      scope,
-      message: {
-        id: "call" + index,
-        role: "assistant",
-        type: "function_call",
-        content: [
-          {
-            type: "data",
-            data: {
-              call_id: "id" + index,
-              name: "sample" + index,
-              arguments: args,
+    [value, argument].flatMap((args, index) =>
+      ["function_call", "function_call_output"].map((type, offset) => ({
+        key: `${type}${index}`,
+        scope,
+        message: {
+          role: offset ? "tool" : "assistant",
+          type,
+          status: "completed",
+          metadata: {
+            qwenpaw_transcript_position: {
+              turn_id: "one",
+              ordinal: index * 2 + offset,
             },
           },
-        ],
-      },
-    }));
+          content: [
+            {
+              type: "data",
+              data: {
+                call_id: "id" + index,
+                name: "sample" + index,
+                ...(offset ? { output: "ok" } : { arguments: args }),
+              },
+            },
+          ],
+        },
+      })),
+    );
   const initial = records(argument);
   const view = render(<ExecutionViewer records={initial} />);
   read.mockClear();
@@ -4317,9 +4510,10 @@ it.each([
     const view = render(<ConversationTimeline records={records} />);
     try {
       const process = view.container.querySelector("details")!;
-      expect(
-        process.querySelector(`summary [data-status="${expected}"]`),
-      ).not.toBeNull();
+      expect(process.querySelector("summary")).toHaveAttribute(
+        "data-status",
+        expected,
+      );
       expect(screen.getByText("Final answer")).toBeVisible();
       process.open = true;
       fireEvent(process, new Event("toggle"));
@@ -4349,7 +4543,7 @@ it.each([
 );
 
 it.each(["main", "readonly"])(
-  "folds ambiguous and unidentified tool events without pairing them in %s",
+  "keeps ambiguous and unidentified tool events independent in %s",
   async (surface) => {
     const records = readHistoryRecords(
       scope,
@@ -4396,24 +4590,24 @@ it.each(["main", "readonly"])(
       ),
     );
     try {
-      expect(view.container.querySelectorAll("details")).toHaveLength(1);
-      const outer = view.container.querySelector("details")!;
-      expect(
-        outer.querySelector("summary [data-status=failed]"),
-      ).not.toBeNull();
-      expect(outer.querySelector("summary")).toHaveTextContent(/· 6/);
-      expect(screen.queryByText("Intermediate status")).toBeNull();
-      expect(screen.queryByText("Still working")).toBeNull();
+      expect(view.container.querySelectorAll("details")).toHaveLength(6);
+      const outer = view.container
+        .querySelector('summary[data-status="failed"]')!
+        .closest("details")!;
+      expect(outer.querySelector("summary")).toBeVisible();
+      expect(screen.getByText("Intermediate status")).toBeVisible();
+      expect(screen.getByText("Still working")).toBeVisible();
       expect(screen.getByText("Final answer")).toBeVisible();
       outer.open = true;
       fireEvent(outer, new Event("toggle"));
       await waitFor(() =>
-        expect(outer.querySelectorAll("details")).toHaveLength(6),
+        expect(outer.querySelectorAll("details")).toHaveLength(1),
       );
-      expect(screen.getByText("Still working")).toBeVisible();
-      const failed = outer
-        .querySelector('details > summary[data-status="failed"]')!
-        .closest("details")!;
+      const failed = outer.querySelector("details")!;
+      expect(failed.querySelector("summary")).toHaveAttribute(
+        "data-status",
+        "failed",
+      );
       failed.open = true;
       fireEvent(failed, new Event("toggle"));
       expect(await within(failed).findByText(/Unpaired output/)).toBeVisible();

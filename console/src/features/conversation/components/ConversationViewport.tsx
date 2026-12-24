@@ -132,6 +132,26 @@ export const ConversationViewport = forwardRef<
   const fillCount = useRef(0);
   const target = useRef(fillTarget);
   const lastTop = useRef(0);
+  const hasNewer = useRef(false);
+  const canLoadNewer = useRef(false);
+  useLayoutEffect(() => {
+    const node = viewport.current!;
+    const body = content.current!;
+    // Removing the paging control can clamp scrollTop before restore.
+    if (
+      canLoadNewer.current &&
+      !history?.canLoadNewer &&
+      history?.hasNewer &&
+      lastTop.current > 0
+    ) {
+      const edge = lastTop.current + node.clientHeight;
+      if (node.scrollHeight < edge) body.style.minHeight = `${edge}px`;
+    } else if (history?.canLoadNewer || !history?.hasNewer || welcome) {
+      body.style.minHeight = "";
+    }
+    canLoadNewer.current = !!history?.canLoadNewer;
+    hasNewer.current = !!history?.hasNewer;
+  }, [history?.canLoadNewer, history?.hasNewer, welcome]);
   useLayoutEffect(() => {
     target.current = fillTarget;
     fillCount.current = 0;
@@ -205,7 +225,11 @@ export const ConversationViewport = forwardRef<
       sync();
       return;
     }
-    const owner = createReadingPosition(viewport.current!, content.current!);
+    const owner = createReadingPosition(
+      viewport.current!,
+      content.current!,
+      () => !hasNewer.current,
+    );
     position.current = owner;
     const resize = () => {
       if (position.current !== owner) return;
@@ -270,17 +294,24 @@ export const ConversationViewport = forwardRef<
           if (loading || !node.clientHeight) return;
           // Chrome can apply the wheel delta before delivering scroll.
           // Capture that movement before a loading render restores the row.
+          const movedDown = node.scrollTop > lastTop.current;
           if (node.scrollTop !== lastTop.current) position.current?.onScroll();
-          if (
-            event.deltaY > 0 &&
-            node.scrollHeight - node.clientHeight - node.scrollTop < 2
-          )
-            onNewer?.();
+          const gap = node.scrollHeight - node.clientHeight - node.scrollTop;
+          if (event.deltaY > 0 && gap < (movedDown ? 48 : 2) && onNewer) {
+            lastTop.current = node.scrollTop;
+            onNewer();
+          }
           if (event.deltaY < 0 && node.scrollTop < 2) onOlder?.();
         }}
         onScroll={(event) => {
           const node = event.currentTarget;
           const delta = node.scrollTop - lastTop.current;
+          const body = content.current!;
+          if (body.style.minHeight && delta < 0) {
+            const edge = node.scrollTop + node.clientHeight;
+            body.style.minHeight = "";
+            if (node.scrollHeight < edge) body.style.minHeight = `${edge}px`;
+          }
           lastTop.current = node.scrollTop;
           position.current?.onScroll();
           sync();

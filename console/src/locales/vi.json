@@ -1375,6 +1375,7 @@
     "referenceTarget": "Nội dung tham chiếu",
     "loadMore": "Tải tin nhắn cũ hơn",
     "loadNewer": "Tải tin nhắn mới hơn",
+    "historyRelocate": "Vị trí này trong lịch sử không còn khả dụng. Hãy chọn một tin nhắn trong danh sách tin nhắn của người dùng hoặc quay lại tin nhắn mới nhất.",
     "steer": {
       "targetChanged": "Lượt chạy đã kết thúc hoặc thay đổi. Chỉ dẫn chưa được gửi. Hãy kiểm tra tác vụ hiện tại trước khi gửi lại.",
       "inputLabel": "Nội dung bổ sung",

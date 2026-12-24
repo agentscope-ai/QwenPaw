@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import struct
 import sqlite3
 import threading
 from contextlib import closing, contextmanager
@@ -15,7 +17,10 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from agentscope.message import Msg
 from agentscope.state import AgentState
-from fastapi import BackgroundTasks, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException
+from httpx import ASGITransport, AsyncClient
+
+from qwenpaw.app.chats import api as chats_api
 
 from qwenpaw.app.chats.api import (
     _delete_chat_data,
@@ -333,6 +338,195 @@ def _append_turn(
         turn_id=turn_id,
         status="completed",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["append", "finish", "replace"])
+async def test_forward_history_keeps_the_located_snapshot(tmp_path, change):
+    identity = dict(
+        session_id="session-1", user_id="user-1", channel="console"
+    )
+    store = TranscriptStore(tmp_path / "session.db")
+    try:
+        _append_turn(store, 1, "anchor")
+        if change == "finish":
+            store.start_turn(**identity, turn_id="turn-2")
+            for ordinal, role in enumerate((Role.USER, Role.ASSISTANT)):
+                store.upsert_message(
+                    session_id="session-1",
+                    turn_id="turn-2",
+                    message=Message(
+                        id=("message-2", "reply-2")[ordinal],
+                        role=role,
+                        content=[TextContent(text="continuation")],
+                        status=RunStatus.Completed,
+                    ),
+                    ordinal=ordinal,
+                )
+        else:
+            _append_turn(store, 2, "continuation")
+        app = FastAPI()
+        app.include_router(chats_api.router)
+        manager = SimpleNamespace(get_chat=AsyncMock(return_value=_chat()))
+        app.dependency_overrides[chats_api.get_chat_manager] = lambda: manager
+        app.dependency_overrides[chats_api.get_workspace] = lambda: _workspace(
+            store,
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            url = "/chats/chat-1/messages"
+            first = await client.get(url, params={"limit": 1})
+            located = await client.get(
+                url,
+                params={"before": first.json()["next_before"]},
+            )
+            assert located.status_code == 200
+            assert [m["id"] for m in located.json()["messages"]] == [
+                "message-1",
+            ]
+            snapshot = located.json()["snapshot"]
+            if change == "append":
+                _append_turn(store, 3, "later")
+            elif change == "finish":
+                store.finish_turn(
+                    session_id="session-1",
+                    turn_id="turn-2",
+                    status="completed",
+                )
+            else:
+                store.start_turn(
+                    **identity,
+                    turn_id="replacement",
+                    replaces_turn_id="turn-1",
+                )
+                store.finish_turn(
+                    session_id="session-1",
+                    turn_id="replacement",
+                    status="completed",
+                )
+
+            params = {"after_message_id": "message-1", "limit": 1}
+            pinned = await client.get(
+                url, params={**params, "snapshot": snapshot}
+            )
+            assert pinned.status_code == 200
+            assert pinned.json()["snapshot"] == snapshot
+            assert [m["id"] for m in pinned.json()["messages"]] == [
+                "message-2"
+            ]
+            tail = await client.get(
+                url,
+                params={"after_message_id": "message-2", "snapshot": snapshot},
+            )
+            assert tail.status_code == 200
+            assert tail.json()["snapshot"] == snapshot
+            assert tail.json()["messages"] == []
+            assert not tail.json()["has_more"]
+
+            for invalid in (
+                "invalid",
+                base64.urlsafe_b64encode(struct.pack(">QQ", 1, 2**63))
+                .decode()
+                .rstrip("="),
+                base64.urlsafe_b64encode(struct.pack(">QQ", 2**63, 1))
+                .decode()
+                .rstrip("="),
+            ):
+                rejected = await client.get(
+                    url,
+                    params={**params, "snapshot": invalid},
+                )
+                assert rejected.status_code == 409
+            invisible = {
+                "append": "message-3",
+                "finish": "reply-2",
+                "replace": "missing",
+            }[change]
+            rejected = await client.get(
+                url,
+                params={"after_message_id": invisible, "snapshot": snapshot},
+            )
+            assert rejected.status_code == 409
+            rejected = await client.get(
+                url,
+                params={**params, "snapshot": snapshot, "before": "cursor"},
+            )
+            assert rejected.status_code == 400
+
+            legacy = await client.get(url, params=params)
+            if change == "replace":
+                assert legacy.status_code == 400
+            else:
+                assert legacy.status_code == 200
+                assert legacy.json()["snapshot"] != snapshot
+                if change == "finish":
+                    assert [m["id"] for m in legacy.json()["messages"]] == [
+                        "message-2",
+                        "reply-2",
+                    ]
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_pinned_forward_budget_reread_and_fragment_share_snapshot(
+    tmp_path: Path,
+) -> None:
+    with closing(TranscriptStore(tmp_path / "session.db")) as store:
+        _append_turn(store, 1, "anchor")
+        _append_turn(store, 2, "x" * 4500, blocks=80)
+        options = dict(
+            chat_id="chat-1",
+            limit=1,
+            include_app_owned=True,
+            mgr=SimpleNamespace(get_chat=AsyncMock(return_value=_chat())),
+            workspace=_workspace(store),
+        )
+        latest = await get_chat_messages(
+            before=None,
+            max_bytes=2 * 1024**2,
+            **options,
+        )
+        calls = 0
+
+        async def enrich(*_args, **_kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                _append_turn(store, 3, "later")
+            return {"scope": "x" * 3000}
+
+        with patch.object(chats_api, "_history_steer", side_effect=enrich):
+            pinned = await get_chat_messages(
+                before=None,
+                after_message_id="message-1",
+                snapshot=latest.snapshot,
+                max_bytes=12000,
+                **options,
+            )
+        assert calls >= 2
+        assert len(pinned.model_dump_json().encode()) <= 12000
+        assert pinned.snapshot == latest.snapshot
+        assert pinned.next_before and pinned.has_more
+        assert [message.id for message in pinned.messages] == ["message-2"]
+        prefix = await get_chat_messages(
+            before=pinned.next_before,
+            max_bytes=2 * 1024**2,
+            **options,
+        )
+        assert prefix.snapshot == latest.snapshot
+        assert [message.id for message in prefix.messages] == ["message-2"]
+        suffix_fragment = pinned.messages[0].metadata[
+            "qwenpaw_history_fragment"
+        ]
+        prefix_fragment = prefix.messages[0].metadata[
+            "qwenpaw_history_fragment"
+        ]
+        assert (
+            prefix_fragment["content_end"] == suffix_fragment["content_start"]
+        )
 
 
 @pytest.mark.asyncio

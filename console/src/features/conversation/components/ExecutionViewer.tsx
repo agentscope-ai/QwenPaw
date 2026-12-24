@@ -35,7 +35,6 @@ import {
   type ReactNode,
 } from "react";
 import {
-  isProcessStep,
   projectProcessGroups,
   type ProcessGroup,
   type ProcessEntry,
@@ -227,7 +226,7 @@ function toolHeading(
   }
 }
 
-function StepSummary({
+function StepSummaryContent({
   icon: Icon,
   label,
   status,
@@ -242,7 +241,7 @@ function StepSummary({
 }) {
   const { t } = useTranslation();
   return (
-    <summary data-status={status}>
+    <>
       <Icon size={15} aria-hidden="true" />
       <span className={styles.stepBody}>
         <span
@@ -262,6 +261,14 @@ function StepSummary({
           </span>
         )}
       </span>
+    </>
+  );
+}
+
+function StepSummary(props: Parameters<typeof StepSummaryContent>[0]) {
+  return (
+    <summary data-status={props.status}>
+      <StepSummaryContent {...props} />
     </summary>
   );
 }
@@ -371,12 +378,14 @@ function ToolTrace<R extends ExecutionRecord>({
   entry,
   timing,
   onOpenFile,
+  onExpandedChange,
 }: {
   onOpenFile?: OpenConversationFile;
   entry: ExecutionEntry<R>;
   renderTool?: ExecutionViewerProps<R>["renderTool"];
   initiallyExpanded?: boolean;
   timing?: ExecutionTiming;
+  onExpandedChange: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(initiallyExpanded);
@@ -435,7 +444,12 @@ function ToolTrace<R extends ExecutionRecord>({
     <details
       className={styles.trace}
       open={expanded}
-      onToggle={(event) => setExpanded(event.currentTarget.open)}
+      onToggle={(event) => {
+        const open = event.currentTarget.open;
+        if (open === expanded) return;
+        setExpanded(open);
+        onExpandedChange(open);
+      }}
     >
       <StepSummary
         icon={icon}
@@ -462,23 +476,42 @@ function ProcessSummary({
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const [mounted, setMounted] = useState(false);
-  const steps = group.entries.filter(isProcessStep);
-  // A retry can already be running while an earlier attempt remains failed.
-  const statuses = new Set(
-    group.entries.map((entry) => {
-      if (entry.tool) return toolExecutionStatus(entry.tool);
-      const record = entry.records[0];
-      if (!isProcessStep(entry) && record.message.status == null)
-        return undefined;
-      return traceStatus(record);
-    }),
-  );
-  const attention = (
+  const steps = group.entries;
+  const first = steps[0];
+  const tool = first.tool;
+  const status = tool
+    ? toolExecutionStatus(tool)
+    : traceStatus(first.records[0]);
+  const inbox = "runId" in first.records[0].scope;
+  const attention = !inbox && status !== "completed" ? status : undefined;
+  const inboxStatuses = inbox
+    ? new Set(
+        steps.map((entry) =>
+          entry.tool
+            ? toolExecutionStatus(entry.tool)
+            : traceStatus(entry.records[0]),
+        ),
+      )
+    : undefined;
+  const inboxAttention = (
     ["running", "failed", "interrupted", "unknown"] as const
-  ).filter((status) => statuses.has(status));
+  ).filter((status) => inboxStatuses?.has(status));
+  const label = tool
+    ? String(
+        tool.callData?.name ??
+          tool.resultData?.name ??
+          t("chat.executionTool", "工具"),
+      )
+    : traceName(first.records[0], t);
+  const [icon, heading] = tool
+    ? toolHeading(label, tool.callData?.arguments, t, false)
+    : [
+        first.records[0].message.type === "reasoning" ? Lightbulb : Wrench,
+        label,
+      ];
   return (
     <details
-      className={styles.process}
+      className={attention ? styles.trace : styles.process}
       open={expanded}
       onToggle={(event) => {
         // A nested tool detail must not change the outer group's disclosure state.
@@ -487,30 +520,37 @@ function ProcessSummary({
         if (event.currentTarget.open) setMounted(true);
       }}
     >
-      <summary>
-        <span className={styles.processLabel}>
-          <span>
-            {hasDuration(timing) ? (
-              <>
+      <summary data-status={attention}>
+        {attention ? (
+          <StepSummaryContent
+            icon={icon}
+            label={heading}
+            name={label}
+            status={attention}
+            timing={timing}
+          />
+        ) : (
+          <span className={styles.processLabel}>
+            {hasDuration(timing) && (
+              <span>
                 {timing.source === "server" && (
                   <>{t("chat.executionElapsed", "用时")} </>
                 )}
                 <ExecutionTimingLabel timing={timing} />
-              </>
-            ) : (
-              <>
-                {t("chat.executionProcess", "执行过程")} · {steps.length}
-              </>
+              </span>
             )}
-          </span>
-          {attention.map((status) => (
-            <span key={status} data-status={status}>
-              {status === "failed" && attention.length > 1
-                ? t("chat.executionStepFailed", "有步骤失败")
-                : t(`chat.toolStatus.${status}`, statusLabels[status])}
+            <span>
+              {t("chat.executionProcess", "执行过程")} · {steps.length}
             </span>
-          ))}
-        </span>
+            {inboxAttention.map((state) => (
+              <span key={state} data-status={state}>
+                {state === "failed" && inboxAttention.length > 1
+                  ? t("chat.executionStepFailed", "有步骤失败")
+                  : t(`chat.toolStatus.${state}`, statusLabels[state])}
+              </span>
+            ))}
+          </span>
+        )}
       </summary>
       {mounted && <div className={styles.processContent}>{children}</div>}
     </details>
@@ -534,6 +574,7 @@ export function ExecutionViewer<R extends ExecutionRecord = HistoryRecord>({
     [turnOutcomes, records],
   );
   const committed = useRef<readonly ProcessGroup<R>[]>([]);
+  const toolDisclosure = useRef(new Map<string, boolean>());
   const groups = useMemo(
     () => projectProcessGroups(records, committed.current),
     [records],
@@ -545,12 +586,16 @@ export function ExecutionViewer<R extends ExecutionRecord = HistoryRecord>({
     const openFile: OpenConversationFile | undefined = onOpenFile
       ? (file, trigger) => onOpenFile(entry.records[0].scope, file, trigger)
       : undefined;
-    if (entry.tool)
+    if (entry.tool) {
+      const key = entry.viewKey ?? entry.key;
       return (
         <ToolTrace
-          key={`tool:${entry.viewKey ?? entry.key}`}
+          key={`tool:${key}`}
           entry={entry}
-          initiallyExpanded={processSize === 1}
+          initiallyExpanded={
+            toolDisclosure.current.get(key) ?? processSize === 1
+          }
+          onExpandedChange={(open) => toolDisclosure.current.set(key, open)}
           renderTool={renderTool}
           onOpenFile={openFile}
           timing={
@@ -560,6 +605,7 @@ export function ExecutionViewer<R extends ExecutionRecord = HistoryRecord>({
           }
         />
       );
+    }
     const record = entry.records[0];
     const type = record.message.type;
     const isTextMessage =

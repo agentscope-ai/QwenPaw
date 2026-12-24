@@ -1,6 +1,7 @@
 import {
   isToolMessage,
   projectExecutionEntries,
+  toolExecutionStatus,
   type ExecutionEntry,
 } from "./executionEntries";
 import { getTranscriptTurnId } from "./historyFragments";
@@ -19,61 +20,36 @@ export interface ProcessGroup<R extends ExecutionRecord = ExecutionRecord> {
   turnId?: string;
 }
 
-/** Tool records can be disclosed together even when pairing would be unsafe. */
-export function isProcessStep(entry: ExecutionEntry) {
-  const first = entry.records[0];
-  return first.message.type === "reasoning" || isToolMessage(first);
-}
-
-/** Fold intermediate prose only when later execution establishes the same turn. */
 export function projectProcessGroups<R extends ExecutionRecord>(
   records: readonly R[],
   previous: readonly ProcessGroup<R>[] = [],
 ): ProcessGroup<R>[] {
   const groups: ProcessGroup<R>[] = [];
-  const entries = projectExecutionEntries(records);
-  const intermediate = new Set<ExecutionEntry<R>>();
-  let laterProcess: string | undefined;
-  for (let index = entries.length - 1; index >= 0; index--) {
-    const entry = entries[index];
+  let previousSuccess: string | undefined;
+  for (const entry of projectExecutionEntries(records)) {
     const first = entry.records[0];
+    const process = first.message.type === "reasoning" || isToolMessage(first);
     const turnId = getTranscriptTurnId(first.message);
-    const identity = turnId
-      ? JSON.stringify([executionGroupKey(first), turnId])
-      : undefined;
-    const process = isProcessStep(entry);
-    const { content } = first.message;
-    const prose =
-      first.message.role === "assistant" &&
-      (first.message.type === undefined || first.message.type === "message") &&
-      (typeof content === "string" ||
-        (Array.isArray(content) &&
-          content.every(
-            (block) => typeof block === "string" || block?.type === "text",
-          )));
-    if (!identity || (!process && !prose)) {
-      laterProcess = undefined;
-      continue;
-    }
-    if (identity !== laterProcess) laterProcess = undefined;
-    if (process) laterProcess = identity;
-    else if (laterProcess) intermediate.add(entry);
-  }
-  for (const entry of entries) {
-    const first = entry.records[0];
-    const process = isProcessStep(entry) || intermediate.has(entry);
-    const turnId = getTranscriptTurnId(first.message);
+    const success =
+      turnId &&
+      entry.tool &&
+      toolExecutionStatus(entry.tool) === "completed" &&
+      entry.records.every(
+        (record) => getTranscriptTurnId(record.message) === turnId,
+      )
+        ? JSON.stringify([executionGroupKey(first), turnId])
+        : undefined;
     const last = groups[groups.length - 1];
-    if (
+    const sameInboxProcess =
+      "runId" in first.scope &&
       process &&
       last?.process &&
       executionGroupKey(last.records[0]) === executionGroupKey(first) &&
-      !(last.turnId && turnId && last.turnId !== turnId)
-    ) {
+      !(last.turnId && turnId && last.turnId !== turnId);
+    if ((success && success === previousSuccess) || sameInboxProcess) {
       last.entries.push(entry);
       last.records.push(...entry.records);
-      last.turnId ??= turnId;
-    } else
+    } else {
       groups.push({
         key: entry.key,
         process,
@@ -81,20 +57,14 @@ export function projectProcessGroups<R extends ExecutionRecord>(
         records: [...entry.records],
         turnId,
       });
+    }
+    previousSuccess = success;
   }
   if (!previous.length) return groups;
 
-  // Prose can move into or out of a process when turn metadata arrives.
-  // Only actual steps should carry disclosure state across that boundary.
-  const steps = (group: ProcessGroup<R>) => ({
-    key: group.key,
-    records: group.entries.flatMap((entry) =>
-      isProcessStep(entry) ? entry.records : [],
-    ),
-  });
   const processes = groups.filter((group) => group.process);
   const prior = previous.filter((group) => group.process);
-  const anchors = retainViewGroupKeys(processes.map(steps), prior.map(steps));
+  const anchors = retainViewGroupKeys(processes, prior);
   processes.forEach((group, index) => {
     group.key = anchors[index].key;
   });

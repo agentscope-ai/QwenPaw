@@ -9,6 +9,7 @@ export interface ReadingAnchor {
 export function createReadingPosition(
   viewport: HTMLElement,
   content: HTMLElement,
+  canFollow = () => true,
 ) {
   let anchor: ReadingAnchor = { bottom: true, scrollTop: 0 };
   // Chrome may keep a highlighted range after Back to latest. Let that
@@ -36,6 +37,7 @@ export function createReadingPosition(
       // scrollHeight and clientHeight are rounded separately. At browser
       // zoom the bottom can still report a gap just over one CSS pixel.
       bottom:
+        canFollow() &&
         viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 2,
       scrollTop: viewport.scrollTop,
       ...(row

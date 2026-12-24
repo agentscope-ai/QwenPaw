@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ChatMessagePage, Message } from "../../../api/types/chat";
+import { ApiError } from "../../../api/request";
 import { createHistoryWindow } from "./historyWindow";
 import { isCompleteHistoryMessage } from "../domain/historyFragments";
 import { readHistoryRecords, mergeHistoryRecords } from "../domain/history";
@@ -221,7 +222,7 @@ describe("independent history window", () => {
     expect(window.getSnapshot().hasNewer).toBe(false);
   });
 
-  it("keeps the window and newer cursor on a rejected snapshot, allowing latest refresh to supersede a late navigation", async () => {
+  it("keeps the window and retries a temporary newer failure, allowing latest refresh to supersede the retry", async () => {
     const readPage = vi.fn(async (_scope, _signal, before?: string) =>
       page([message(before ?? "latest")], String(Number(before ?? 0) + 1)),
     );
@@ -229,14 +230,12 @@ describe("independent history window", () => {
     await window.refresh();
     for (let i = 0; i < 3; i++) await window.loadOlder();
     const previous = window.getSnapshot().records;
-    readPage.mockResolvedValueOnce({
-      ...page([message("changed")]),
-      snapshot: "changed",
-    });
+    readPage.mockRejectedValueOnce(new ApiError(503, "unavailable"));
     await window.loadNewer();
     expect(window.getSnapshot().phase).toBe("error");
     expect(window.getSnapshot().records).toBe(previous);
     expect(window.getSnapshot().hasNewer).toBe(true);
+    expect(window.getSnapshot().canLoadNewer).toBe(true);
     const late = deferred<ChatMessagePage>();
     readPage.mockReturnValueOnce(late.promise);
     const loading = window.loadNewer();
@@ -663,46 +662,42 @@ it.each([
   },
 );
 
-it("rejects an unverified newer page without consuming its cursor and permits a standalone legacy refresh", async () => {
-  const readPage = vi.fn(
-    async (_scope: unknown, _signal: AbortSignal, before?: string) =>
-      page([message(before ?? "0")], String(Number(before ?? 0) + 1)),
-  );
-  const reader = createHistoryWindow(scope, { readPage });
-  await reader.refresh();
-  for (let i = 0; i < 4; i++) await reader.loadOlder();
-  const previous = reader.getSnapshot();
-  const legacy = {
-    messages: [message("legacy")],
-    has_more: false,
-    migration_pending: true,
-  };
-  readPage.mockResolvedValueOnce(legacy);
-  await reader.loadNewer();
-  expect(reader.getSnapshot().phase).toBe("error");
-  expect(reader.getSnapshot().records).toBe(previous.records);
-  readPage.mockResolvedValueOnce(page([message("gap")], "unrelated"));
-  await reader.loadNewer();
-  expect(reader.getSnapshot().phase).toBe("error");
-  expect(reader.getSnapshot().records).toBe(previous.records);
-  await reader.loadNewer();
-  expect(readPage.mock.calls.slice(-2).map((call) => call[2])).toEqual([
-    "1",
-    "1",
-  ]);
-  expect(reader.getSnapshot().records.map((r) => r.message.id)).toEqual([
-    "3",
-    "2",
-    "1",
-  ]);
-  readPage.mockResolvedValueOnce(legacy);
-  await reader.refresh();
-  expect(reader.getSnapshot().phase).toBe("ready");
-  expect(reader.getSnapshot().records.map((r) => r.message.id)).toEqual([
-    "legacy",
-  ]);
-  reader.dispose();
-});
+it.each([
+  { messages: [message("legacy")], has_more: false, migration_pending: true },
+  page([message("gap")], "unrelated"),
+])(
+  "rejects an unverified newer page and permits a standalone legacy refresh (%j)",
+  async (unverified) => {
+    const readPage = vi.fn(
+      async (_scope: unknown, _signal: AbortSignal, before?: string) =>
+        page([message(before ?? "0")], String(Number(before ?? 0) + 1)),
+    );
+    const reader = createHistoryWindow(scope, { readPage });
+    await reader.refresh();
+    for (let i = 0; i < 4; i++) await reader.loadOlder();
+    const previous = reader.getSnapshot();
+    const legacy = {
+      messages: [message("legacy")],
+      has_more: false,
+      migration_pending: true,
+    };
+    readPage.mockResolvedValueOnce(unverified);
+    await reader.loadNewer();
+    expect(reader.getSnapshot().phase).toBe("error");
+    expect(reader.getSnapshot().records).toBe(previous.records);
+    expect(reader.getSnapshot().newerNeedsRelocate).toBe(true);
+    const calls = readPage.mock.calls.length;
+    await reader.loadNewer();
+    expect(readPage).toHaveBeenCalledTimes(calls);
+    readPage.mockResolvedValueOnce(legacy);
+    await reader.refresh();
+    expect(reader.getSnapshot().phase).toBe("ready");
+    expect(reader.getSnapshot().records.map((r) => r.message.id)).toEqual([
+      "legacy",
+    ]);
+    reader.dispose();
+  },
+);
 
 it("replays evicted anchor pages with their original block budget", async () => {
   const target = page([{ id: "u", role: "user", content: "q" }], "a");
@@ -833,6 +828,43 @@ it("trims the preceding turn again when replaying an evicted split prefix", asyn
   history.dispose();
 });
 
+it("retains adjacent single-turn continuations within the normal page budget", async () => {
+  let turn = 1;
+  const next = () =>
+    page([
+      {
+        id: String(turn),
+        role: "user",
+        content: "short",
+        metadata: {
+          qwenpaw_transcript_position: {
+            turn_id: String(turn),
+            turn_seq: turn,
+            ordinal: 0,
+          },
+        },
+      },
+    ]);
+  const history = createHistoryWindow(scope, {
+    readPage: async () => next(),
+    readAfter: async () => {
+      turn++;
+      return next();
+    },
+  });
+  await history.seek({
+    message_id: "1",
+    anchor: "first",
+    created_at: "",
+    preview: "",
+  });
+  for (let i = 0; i < 7; i++) await history.loadNewer();
+  expect(history.getSnapshot().records).toHaveLength(8);
+  for (let i = 0; i < 12; i++) await history.loadNewer();
+  expect(history.getSnapshot().records).toHaveLength(15);
+  history.dispose();
+});
+
 it("cancels pending continuation when selecting a loaded row", async () => {
   const late = deferred<ChatMessagePage>();
   const readAfter = vi.fn().mockReturnValue(late.promise);
@@ -856,13 +888,90 @@ it("cancels pending continuation when selecting a loaded row", async () => {
   history.dispose();
 });
 
+it("continues the located snapshot after a newer snapshot becomes available", async () => {
+  const user = { id: "u", role: "user", content: "question" };
+  const history = createHistoryWindow(scope, {
+    readPage: async (_, __, before) =>
+      before
+        ? page([user])
+        : { ...page([message("live")]), snapshot: "live-snapshot" },
+    readAfter: async (...args: unknown[]) => {
+      const [, , boundary, snapshot] = args;
+      return snapshot === "opaque"
+        ? page(boundary === "u" ? [message("adjacent")] : [])
+        : { ...page([message("live")]), snapshot: "live-snapshot" };
+    },
+  });
+  await history.seek({
+    message_id: "u",
+    anchor: "target",
+    created_at: "",
+    preview: "",
+  });
+  await history.loadNewer();
+  expect(history.getSnapshot().records.map((r) => r.message.id)).toEqual([
+    "u",
+    "adjacent",
+  ]);
+  await history.loadNewer();
+  expect(history.getSnapshot().canLoadNewer).toBe(false);
+  expect(history.getSnapshot().hasNewer).toBe(true);
+  expect(history.getSnapshot().records.map((r) => r.message.id)).toEqual([
+    "u",
+    "adjacent",
+  ]);
+  expect(await history.returnToLatest()).toBe(true);
+  expect(history.getSnapshot().records.map((r) => r.message.id)).toEqual([
+    "live",
+  ]);
+  history.dispose();
+});
+
+it("never includes older turns from a before cursor used for a forward fragment", async () => {
+  const part = (id: string, turn: number, role = "assistant") => ({
+    ...message(id),
+    role,
+    metadata: {
+      qwenpaw_transcript_position: {
+        turn_id: String(turn),
+        turn_seq: turn,
+        ordinal: role === "user" ? 0 : 1,
+      },
+    },
+  });
+  const history = createHistoryWindow(scope, {
+    readPage: vi
+      .fn()
+      .mockResolvedValueOnce(page([part("u", 1, "user")]))
+      .mockResolvedValueOnce(
+        page(
+          [part("late-assistant", 1), part("next-user", 2, "user")],
+          "older-turn",
+        ),
+      ),
+    readAfter: async () => page([part("next-reply", 2)], "prefix"),
+  });
+  await history.seek({
+    message_id: "u",
+    anchor: "target",
+    created_at: "",
+    preview: "",
+  });
+  await history.loadNewer();
+  await history.loadNewer();
+  expect(history.getSnapshot().records.map((r) => r.message.id)).toEqual([
+    "u",
+    "next-user",
+    "next-reply",
+  ]);
+});
+
 it("continues past an anchor without losing the target or mixing snapshots", async () => {
   const user = { id: "u", role: "user", content: "question" };
   const readAfter = vi
     .fn()
     .mockResolvedValueOnce({ ...page([message("bad")]), snapshot: "changed" })
-    .mockResolvedValueOnce(page([message("next")]))
-    .mockResolvedValueOnce(page([]));
+    .mockResolvedValueOnce(page([message("next")]));
   const source = {
     readPage: vi.fn().mockResolvedValue(page([user, message("reply")])),
     readAfter,
@@ -881,9 +990,8 @@ it("continues past an anchor without losing the target or mixing snapshots", asy
   expect(history.getSnapshot().records.map((r) => r.message.id)).toEqual([
     "u",
     "reply",
-    "next",
   ]);
-  await history.loadNewer();
-  expect(history.getSnapshot().hasNewer).toBe(false);
+  expect(history.getSnapshot().newerNeedsRelocate).toBe(true);
+  expect(readAfter).toHaveBeenCalledTimes(1);
   history.dispose();
 });
