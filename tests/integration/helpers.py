@@ -408,6 +408,10 @@ class MockLLMHandler(BaseHTTPRequestHandler):
       4. Otherwise → stream ``MOCK_LLM_RESPONSE``
     """
 
+    # The server handles one connection at a time. Drop a client that connects
+    # but sends no request, or it blocks every later LLM call.
+    timeout = 5
+
     def do_POST(self):  # noqa: N802
         if "/chat/completions" in self.path:
             self._stream_completion()
