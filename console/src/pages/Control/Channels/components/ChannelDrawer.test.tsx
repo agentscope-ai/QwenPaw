@@ -914,6 +914,38 @@ describe("ChannelDrawer plugin schema rendering", () => {
     expect(screen.queryByText("Custom Fields")).toBeNull();
   });
 
+  it("saves the Feishu message merge settings", async () => {
+    const onSubmitSnapshot = vi.fn().mockResolvedValue(true);
+    renderDrawer({
+      activeKey: "feishu",
+      initialValues: { app_id: "test-app", app_secret: "test-secret" },
+      onSubmitSnapshot,
+    });
+    expect(screen.queryByText("channels.wechatMessageMergeDelayMs")).toBeNull();
+    fireEvent.click(document.getElementById("message_merge_enabled")!);
+    fireEvent.change(
+      await waitFor(() => {
+        const input = document.getElementById("message_merge_delay_ms");
+        expect(input).toHaveValue("0");
+        return input!;
+      }),
+      { target: { value: "1500" } },
+    );
+    await waitFor(
+      () =>
+        expect(onSubmitSnapshot).toHaveBeenCalledWith(
+          expect.objectContaining({
+            channel: "feishu",
+            body: expect.objectContaining({
+              message_merge_enabled: true,
+              message_merge_delay_ms: 1500,
+            }),
+          }),
+        ),
+      { timeout: 2000 },
+    );
+  });
+
   it("validates the wechat message merge delay validator", async () => {
     // valid integer passes
     const ok = renderDrawer({

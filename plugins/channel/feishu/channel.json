@@ -17,7 +17,7 @@
   ],
   "config_schema": {
     "additionalProperties": true,
-    "description": "Feishu/Lark channel: app_id, app_secret; optional encrypt_key,\nverification_token for event handler. media_dir for received media.\ndomain: 'feishu' for China, 'lark' for international.\nstreaming_enabled: enable CardKit streaming card updates for real-time\ntypewriter-style text output.\nauto_collapse_thinking: collapse the reasoning panel when its stream\nfinishes (the panel stays manually collapsible either way).\nshare_session_in_group: if True, all group members share one session;\nif False (default), each member gets an independent session.",
+    "description": "Feishu/Lark channel: app_id, app_secret; optional encrypt_key,\nverification_token for event handler. media_dir for received media.\ndomain: 'feishu' for China, 'lark' for international.\nstreaming_enabled: enable CardKit streaming card updates for real-time\ntypewriter-style text output.\nauto_collapse_thinking: collapse the reasoning panel when its stream\nfinishes (the panel stays manually collapsible either way).\nshare_session_in_group: if True, all group members share one session;\nif False (default), each member gets an independent session.\nmessage_merge_enabled: merge the text messages of one reply when the\nreply is not streamed.\nmessage_merge_delay_ms: 0 sends the merged text when the reply ends;\na positive value sends it after that many quiet milliseconds.",
     "properties": {
       "enabled": {
         "default": false,
@@ -174,6 +174,24 @@
         "default": false,
         "title": "Auto Collapse Thinking",
         "type": "boolean"
+      },
+      "message_merge_enabled": {
+        "default": false,
+        "title": "Message Merge Enabled",
+        "type": "boolean"
+      },
+      "message_merge_delay_ms": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": 0,
+        "title": "Message Merge Delay Ms"
       }
     },
     "title": "FeishuConfig",
@@ -206,12 +224,15 @@
     "streaming_enabled",
     "share_session_in_group",
     "ignore_mention_all",
-    "auto_collapse_thinking"
+    "auto_collapse_thinking",
+    "message_merge_enabled",
+    "message_merge_delay_ms"
   ],
   "capabilities": [
     "approval_card",
     "channel.generic.v1",
     "channel.management.qrcode.v1",
+    "channel.text_merge.v1",
     "media",
     "reaction",
     "streaming"

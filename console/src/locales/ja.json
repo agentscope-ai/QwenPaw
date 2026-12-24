@@ -1668,6 +1668,7 @@
     "feishuScanLogin": "スキャンしてボットを作成",
     "feishuGetQrcode": "Feishu QRコードを取得",
     "feishuScanHint": "上のQRコードをFeishuでスキャンしてください。認証後、App IDとApp Secretが自動入力されます。",
+    "feishuMessageMergeTooltip": "1回の返信に含まれる複数のテキストメッセージを統合し、長いタスクでの通知を減らします。遅延が0の場合、テキストは返信の終了時に1つのメッセージとして送信されます。画像とファイルはすぐに送信されます。ストリーミング返信には影響しません。",
     "feishuAuthSuccess": "Feishuボットが作成されました。App IDとApp Secretが自動入力されました。",
     "feishuQrcodeExpired": "QRコードの有効期限が切れました。再取得してください。",
     "feishuQrcodeFailed": "Feishu QRコードの取得に失敗しました。もう一度お試しください。",

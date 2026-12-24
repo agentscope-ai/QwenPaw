@@ -3646,6 +3646,7 @@
     "feishuRegionTooltip": "Chọn Feishu cho Trung Quốc hoặc Lark cho quốc tế",
     "feishuScanGuide": "Quét bằng Feishu để tạo ứng dụng bot và tự điền App ID / App Secret.",
     "feishuScanHint": "Quét bằng Feishu. App ID và App Secret sẽ được điền sau khi cấp quyền.",
+    "feishuMessageMergeTooltip": "Gộp các tin nhắn văn bản của một phản hồi để tác vụ dài gửi ít thông báo hơn. Với độ trễ 0, văn bản được gửi thành một tin nhắn khi phản hồi kết thúc. Hình ảnh và tệp được gửi ngay. Không ảnh hưởng đến phản hồi dạng luồng.",
     "feishuScanLogin": "Quét để tạo bot",
     "filterAll": "Tất cả",
     "filterByChannel": "Lọc theo kênh",

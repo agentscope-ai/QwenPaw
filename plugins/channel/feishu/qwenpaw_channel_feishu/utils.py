@@ -7,7 +7,9 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
-from .constants import FEISHU_SESSION_ID_SUFFIX_LEN
+from qwenpaw.app.channels.utils import split_text
+
+from .constants import FEISHU_CONTENT_MAX_BYTES, FEISHU_SESSION_ID_SUFFIX_LEN
 
 
 def short_session_id_from_full_id(full_id: str) -> str:
@@ -624,3 +626,38 @@ def prepare_feishu_text(
         if any(element[f"tag"] == f"table" for element in elements):
             return f"", _card_chunks(elements)
     return _render_markdown(lines), []
+
+
+_MIN_SPLIT_LEN = 500
+
+
+def _content_bytes(content: str) -> int:
+    """Measure content as the escaped JSON string sent to Feishu."""
+    return len(json.dumps(content, ensure_ascii=False).encode("utf-8"))
+
+
+def prepare_feishu_messages(
+    text: str,
+    *,
+    allow_table_card: bool,
+) -> list[tuple[str, str]]:
+    """Render text as (message type, content) pairs within the size limit."""
+    max_len = len(text)
+    while True:
+        messages = []
+        for piece in split_text(text, max_len=max_len):
+            body, cards = prepare_feishu_text(
+                piece,
+                allow_table_card=allow_table_card,
+            )
+            if cards:
+                messages.extend(("interactive", card) for card in cards)
+                continue
+            post = {"zh_cn": {"content": [[{"tag": "md", "text": body}]]}}
+            messages.append(("post", json.dumps(post, ensure_ascii=False)))
+        if max_len <= _MIN_SPLIT_LEN or all(
+            _content_bytes(content) <= FEISHU_CONTENT_MAX_BYTES
+            for _, content in messages
+        ):
+            return messages
+        max_len = max(max_len // 2, _MIN_SPLIT_LEN)

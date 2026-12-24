@@ -2098,6 +2098,7 @@
     "feishuRegionTooltip": "Pilih Feishu untuk Tiongkok atau Lark untuk wilayah lain",
     "feishuScanGuide": "Pindai dengan Feishu untuk membuat aplikasi bot dan mengisi App ID / App Secret otomatis.",
     "feishuScanHint": "Pindai dengan Feishu. App ID dan App Secret akan diisi setelah otorisasi.",
+    "feishuMessageMergeTooltip": "Gabungkan pesan teks dari satu balasan agar tugas panjang mengirim lebih sedikit notifikasi. Dengan jeda 0, teks dikirim sebagai satu pesan saat balasan selesai. Gambar dan file langsung dikirim. Tidak memengaruhi balasan streaming.",
     "feishuScanLogin": "Pindai untuk membuat bot",
     "filterAll": "Semua",
     "groupPolicy": "Kebijakan grup",

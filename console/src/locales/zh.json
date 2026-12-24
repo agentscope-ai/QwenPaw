@@ -2229,6 +2229,7 @@
     "feishuScanLogin": "扫码创建机器人",
     "feishuGetQrcode": "获取飞书二维码",
     "feishuScanHint": "请使用飞书扫描上方二维码，完成授权后 App ID 与 App Secret 将自动填入。",
+    "feishuMessageMergeTooltip": "将一次回复中的多条文本消息合并发送，减少长任务产生的通知。延时为 0 时，文本会在回复结束后合并为一条消息发送。图片和文件会立即发送。不影响流式输出的回复。",
     "feishuAuthSuccess": "飞书机器人创建成功，App ID 与 App Secret 已自动填入",
     "feishuQrcodeExpired": "二维码已过期，请重新获取",
     "feishuQrcodeFailed": "获取飞书二维码失败，请稍后重试",

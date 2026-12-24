@@ -191,10 +191,20 @@ class FeishuDriver(SharedResponseDriver):
 
     def response_policy(self, response_handle: str) -> ResponsePolicy:
         attrs = self._route_attrs(response_handle)
+        streaming = bool(self._config.get("streaming_enabled")) and not bool(
+            json.loads(attrs["session_ctx"]).get("thread_id"),
+        )
+        delay = None
+        # A streamed reply already updates one card in place.
+        if self._config.get("message_merge_enabled") and not streaming:
+            delay = self._config.get("message_merge_delay_ms") or 0
         return ResponsePolicy(
-            streaming=bool(self._config.get("streaming_enabled"))
-            and not bool(json.loads(attrs["session_ctx"]).get("thread_id")),
+            streaming=streaming,
             completion_reaction=True,
+            text_merge_delay_ms=delay,
+            text_merge_flush_before_media=delay is None,
+            text_merge_separator_newlines=1 if delay is None else 3,
+            text_merge_format_on_flush=delay is not None,
         )
 
     def _session(self, sender, meta):

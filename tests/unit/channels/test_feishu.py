@@ -12,8 +12,24 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 import pytest_asyncio
-from qwenpaw.channel_protocol.models import SendParams
-from tests.channel_support.driver import bind, module
+from qwenpaw.app.channels.isolated_proxy import IsolatedChannelProxy
+from qwenpaw.app.channels.process_supervisor import LaunchSpec
+from qwenpaw.channel_protocol.models import (
+    ReactionParams,
+    ResponseFinishParams,
+    SendParams,
+)
+from qwenpaw.channel_protocol.shared import SharedChannelDescriptor
+from qwenpaw.schemas import (
+    AgentResponse,
+    FileContent,
+    Message,
+    MessageType,
+    Role,
+    RunStatus,
+    TextContent,
+)
+from tests.channel_support.driver import ROOT, bind, module
 
 pytestmark = pytest.mark.asyncio
 
@@ -1549,3 +1565,325 @@ async def test_build_interactive_content_chunks_accepts_plain_markdown():
     assert utils.build_interactive_content_chunks(text) == [
         utils.build_interactive_content(text),
     ]
+
+
+def merge_turn(*events):
+    """Return a runtime process that emits completed messages in order."""
+
+    async def process(_request):
+        for index, content in enumerate(events):
+            item = Message(
+                id=f"m{index}",
+                type=MessageType.MESSAGE,
+                role=Role.ASSISTANT,
+                content=[content],
+                status=RunStatus.Completed,
+            )
+            item.object = f"message"
+            yield item
+        response = AgentResponse(
+            id=f"response",
+            session_id=f"session",
+            status=RunStatus.Completed,
+            output=[],
+        )
+        response.object = f"response"
+        yield response
+
+    return process
+
+
+def host_proxy(rt, monkeypatch, process=None):
+    """Connect the real host proxy to the real Feishu driver."""
+    code_root = ROOT / "plugins" / "channel" / "feishu"
+    descriptor_path = code_root / "channel.json"
+    descriptor = SharedChannelDescriptor.load(descriptor_path)
+    proxy = IsolatedChannelProxy(
+        process,
+        descriptor=descriptor,
+        launch_spec=LaunchSpec(
+            python_executable=sys.executable,
+            support_root=ROOT,
+            code_root=code_root,
+            descriptor_path=descriptor_path,
+            source_revision="test",
+            descriptor=descriptor,
+            requirements=(),
+            qwenpaw_version="1.0.0",
+            config={
+                "bot_prefix": rt.driver._config.get("bot_prefix", ""),
+            },
+            **rt.identity,
+        ),
+    )
+    proxy.enabled = True
+    models = {
+        "channel.reaction": ReactionParams,
+        "channel.send": SendParams,
+        "channel.response.finish": ResponseFinishParams,
+    }
+
+    async def call(method, params, **_kwargs):
+        model = models.get(method)
+        if model is not None:
+            params = model.from_mapping(params)
+        return await rt.peer.methods[method](params, None)
+
+    monkeypatch.setattr(proxy.channel_process, "call", call)
+    monkeypatch.setattr(
+        proxy.channel_process,
+        "health_snapshot",
+        lambda: {
+            "state": "ready",
+            "platform_state": "connected",
+            **rt.identity,
+        },
+    )
+    monkeypatch.setattr(proxy, "_commit_turn_usage", AsyncMock())
+    return proxy
+
+
+async def run_turn(proxy, event):
+    payload = {
+        "sender_id": "ou_alice",
+        "session_id": event["metadata"]["session_id"],
+        "content_parts": [TextContent(text="hi")],
+        "meta": {"response_handle": event["response_handle"]},
+    }
+    async for _ in proxy._stream_with_tracker(payload):
+        pass
+
+
+def created(rt):
+    return [row for row in rt.rows if row["kind"] in {"create", "reply"}]
+
+
+@pytest.mark.parametrize(
+    ("native", "expected"),
+    [
+        ({"streaming_enabled": False}, None),
+        (
+            {"streaming_enabled": False, "message_merge_delay_ms": 500},
+            None,
+        ),
+        ({"streaming_enabled": False, "message_merge_enabled": True}, 0),
+        (
+            {
+                "streaming_enabled": False,
+                "message_merge_enabled": True,
+                "message_merge_delay_ms": None,
+            },
+            0,
+        ),
+        (
+            {
+                "streaming_enabled": False,
+                "message_merge_enabled": True,
+                "message_merge_delay_ms": 500,
+            },
+            500,
+        ),
+        ({"streaming_enabled": True, "message_merge_enabled": True}, None),
+    ],
+    indirect=["native"],
+)
+async def test_text_merge_policy_follows_config(native, expected):
+    event = await ingress(native, message("policy"))
+    policy = native.driver.response_policy(event["response_handle"])
+    assert policy.text_merge_delay_ms == expected
+    assert policy.text_merge_flush_before_media is (expected is None)
+    assert policy.completion_reaction
+
+
+@pytest.mark.parametrize(
+    ("native", "count"),
+    [
+        ({"streaming_enabled": False}, 3),
+        ({"streaming_enabled": False, "message_merge_enabled": True}, 1),
+    ],
+    indirect=["native"],
+)
+async def test_text_merge_sends_one_message_per_turn(
+    native,
+    monkeypatch,
+    count,
+):
+    event = await ingress(native, message("turn"))
+    texts = ["Checking the logs.", "Found the error.", "It is fixed."]
+    process = merge_turn(*(TextContent(text=text) for text in texts))
+    await run_turn(host_proxy(native, monkeypatch, process), event)
+    rows = created(native)
+    assert len(rows) == count
+    sent = "".join(row["content"] for row in rows)
+    positions = [sent.index(text) for text in texts]
+    assert positions == sorted(positions)
+    # "Typing" on arrival, then "DONE" on the delivered reply.
+    assert [row["kind"] for row in native.rows].count("reaction") == 2
+
+
+@pytest.mark.parametrize(
+    "native",
+    [{"streaming_enabled": True, "message_merge_enabled": True}],
+    indirect=True,
+)
+async def test_text_merge_covers_threads_that_cannot_stream(
+    native,
+    monkeypatch,
+):
+    event = await ingress(native, message("threaded", thread="omt_topic"))
+    process = merge_turn(TextContent(text="one"), TextContent(text="two"))
+    await run_turn(host_proxy(native, monkeypatch, process), event)
+    (row,) = created(native)
+    assert "one" in row["content"] and "two" in row["content"]
+
+
+@pytest.mark.parametrize(
+    "native",
+    [{"streaming_enabled": False, "message_merge_enabled": True}],
+    indirect=True,
+)
+async def test_text_merge_sends_media_without_waiting_for_text(
+    native,
+    monkeypatch,
+    tmp_path,
+):
+    report = tmp_path / "report.txt"
+    report.write_text("data", encoding="utf-8")
+    event = await ingress(native, message("media"))
+    process = merge_turn(
+        TextContent(text="before"),
+        FileContent(file_url=report.as_uri()),
+        TextContent(text="after"),
+    )
+    await run_turn(host_proxy(native, monkeypatch, process), event)
+    media, text = created(native)
+    assert media["msg_type"] == "file"
+    assert "before" in text["content"] and "after" in text["content"]
+
+
+@pytest.mark.parametrize(
+    "native",
+    [{"streaming_enabled": False, "message_merge_enabled": True}],
+    indirect=True,
+)
+async def test_text_merge_does_not_hold_back_approval_cards(
+    native,
+    monkeypatch,
+):
+    event = await ingress(native, message("approval"))
+    handle = event["response_handle"]
+    meta = {"response_handle": handle}
+    proxy = host_proxy(native, monkeypatch)
+
+    async def create(text, **fields):
+        await proxy._send_operation(
+            handle,
+            meta,
+            "message.create",
+            content_parts=[{"type": "text", "text": text}],
+            **fields,
+        )
+
+    await create("I need permission.")
+    assert not created(native)
+    await create(
+        "Run the command?",
+        approval={
+            "request_id": "request",
+            "tool_name": "shell",
+            "severity": "high",
+        },
+    )
+    assert [row["msg_type"] for row in created(native)] == [
+        "post",
+        "interactive",
+    ]
+
+
+@pytest.mark.parametrize(
+    "native",
+    [
+        {
+            "streaming_enabled": False,
+            "message_merge_enabled": True,
+            "message_merge_delay_ms": 20,
+        },
+    ],
+    indirect=True,
+)
+async def test_text_merge_delay_sends_before_the_turn_ends(
+    native,
+    monkeypatch,
+):
+    event = await ingress(native, message("window"))
+    handle = event["response_handle"]
+    meta = {"response_handle": handle}
+    proxy = host_proxy(native, monkeypatch)
+    for text in ("one", "two"):
+        await proxy._send_operation(
+            handle,
+            meta,
+            "message.create",
+            content_parts=[{"type": "text", "text": text}],
+        )
+    async with asyncio.timeout(5):
+        while not created(native):
+            await asyncio.sleep(0.01)
+    (row,) = created(native)
+    assert "one" in row["content"] and "two" in row["content"]
+
+
+@pytest.mark.parametrize("thread", ["", "omt_topic"])
+@pytest.mark.parametrize(
+    "native",
+    [{"streaming_enabled": False, "message_merge_enabled": True}],
+    indirect=True,
+)
+async def test_text_merge_splits_replies_above_the_feishu_limit(
+    native,
+    monkeypatch,
+    thread,
+):
+    """Feishu rejects posts and cards above 30 KB with error 230025."""
+    event = await ingress(native, message("long", thread=thread))
+    steps = [
+        f"step-{index:03d} " + "\u65e5\u5fd7" * 200 for index in range(60)
+    ]
+    code = "\n".join(f"line_{index} = {index}" for index in range(2000))
+    texts = [
+        *steps,
+        f"{FENCE}python\n{code}\n{FENCE}",
+        "| a | b |\n| - | - |\n" + "| 1 | 2 |\n" * 2000,
+        "Final answer.",
+    ]
+    process = merge_turn(*(TextContent(text=text) for text in texts))
+    await run_turn(host_proxy(native, monkeypatch, process), event)
+    rows = created(native)
+    sent = "".join(row["content"] for row in rows)
+    for row in rows:
+        body = json.dumps({"content": row["content"]}, ensure_ascii=False)
+        assert len(body.encode("utf-8")) < 30 * 1000
+    for index in range(60):
+        assert sent.count(f"step-{index:03d} ") == 1
+    for index in range(2000):
+        assert f"line_{index} = {index}\\n" in sent
+    assert "Final answer." in rows[-1]["content"]
+
+
+@pytest.mark.parametrize(
+    "native",
+    [
+        {
+            "streaming_enabled": False,
+            "message_merge_enabled": True,
+            "bot_prefix": "[BOT]",
+        },
+    ],
+    indirect=True,
+)
+async def test_text_merge_adds_the_bot_prefix_once(native, monkeypatch):
+    event = await ingress(native, message("prefix"))
+    process = merge_turn(TextContent(text="one"), TextContent(text="two"))
+    await run_turn(host_proxy(native, monkeypatch, process), event)
+    (row,) = created(native)
+    assert row["content"].count("[BOT]") == 1

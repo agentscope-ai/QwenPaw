@@ -53,7 +53,7 @@ from .utils import (
     extract_post_text,
     has_broadcast_mention,
     normalize_feishu_md,
-    prepare_feishu_text,
+    prepare_feishu_messages,
 )
 
 
@@ -1262,47 +1262,30 @@ class LarkOapiPlatform:
         *,
         reply_message_id: str = "",
     ) -> list[str]:
-        body, cards = prepare_feishu_text(
-            body,
-            allow_table_card=not reply_message_id,
-        )
-        if cards:
-            message_ids = []
-            try:
-                for chunk in cards:
-                    message_ids.append(
-                        await self._create_message(
-                            receive_id_type,
-                            receive_id,
-                            "interactive",
-                            chunk,
-                        ),
-                    )
-            except FeishuDeliveryError as exc:
-                raise FeishuDeliveryError(
-                    exc.reason_code,
-                    side_effect_possible=(
-                        bool(message_ids) or exc.side_effect_possible
+        message_ids: list[str] = []
+        try:
+            for message_type, content in prepare_feishu_messages(
+                body,
+                allow_table_card=not reply_message_id,
+            ):
+                message_ids.append(
+                    await self._create_message(
+                        receive_id_type,
+                        receive_id,
+                        message_type,
+                        content,
+                        reply_message_id=reply_message_id,
                     ),
-                    retryable=exc.retryable,
-                ) from exc
-            return message_ids
-        post = {
-            "zh_cn": {
-                "content": [
-                    [{f"tag": f"md", f"text": body}],
-                ],
-            },
-        }
-        return [
-            await self._create_message(
-                receive_id_type,
-                receive_id,
-                "post",
-                json.dumps(post, ensure_ascii=False),
-                reply_message_id=reply_message_id,
-            ),
-        ]
+                )
+        except FeishuDeliveryError as exc:
+            raise FeishuDeliveryError(
+                exc.reason_code,
+                side_effect_possible=(
+                    bool(message_ids) or exc.side_effect_possible
+                ),
+                retryable=exc.retryable,
+            ) from exc
+        return message_ids
 
     async def _send_image_part(
         self,

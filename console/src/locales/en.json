@@ -2401,6 +2401,7 @@
     "feishuScanLogin": "Scan to Create Bot",
     "feishuGetQrcode": "Get Feishu QR Code",
     "feishuScanHint": "Scan the QR code above with Feishu. App ID and App Secret will be filled in automatically after authorization.",
+    "feishuMessageMergeTooltip": "Merge the text messages of one reply into fewer messages, so a long task sends fewer notifications. With a delay of 0, the text is sent as one message when the reply ends. Images and files are sent at once. This does not change streamed replies.",
     "feishuAuthSuccess": "Feishu bot created. App ID and App Secret have been filled in.",
     "feishuQrcodeExpired": "QR code expired, please get a new one.",
     "feishuQrcodeFailed": "Failed to get Feishu QR code. Please try again.",

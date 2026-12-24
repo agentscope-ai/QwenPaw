@@ -7,6 +7,10 @@ FEISHU_TOKEN_REFRESH_BEFORE_SECONDS = 60
 # Max size for Feishu file upload (30MB)
 FEISHU_FILE_MAX_BYTES = 30 * 1024 * 1024
 
+# Feishu rejects post and card requests above 30 KB (error 230025). Keep room
+# for the request envelope and the style tags that Feishu adds.
+FEISHU_CONTENT_MAX_BYTES = 28 * 1000
+
 # Dedup cache max size
 FEISHU_PROCESSED_IDS_MAX = 1000
 

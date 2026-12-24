@@ -238,16 +238,18 @@
 
 **飞书专属字段说明：**
 
-| 字段                     | 类型   | 默认值       | 说明                                                                                 |
-| ------------------------ | ------ | ------------ | ------------------------------------------------------------------------------------ |
-| `app_id`                 | string | `""`（必填） | 飞书应用 App ID                                                                      |
-| `app_secret`             | string | `""`（必填） | 飞书应用 App Secret                                                                  |
-| `domain`                 | string | `"feishu"`   | `"feishu"`（国内）或 `"lark"`（国际版）                                              |
-| `encrypt_key`            | string | `""`         | 消息加密密钥（可选，WebSocket 模式可不填）                                           |
-| `verification_token`     | string | `""`         | 验证 Token（可选，WebSocket 模式可不填）                                             |
-| `share_session_in_group` | bool   | `false`      | 为 `true` 时群成员共享一个会话；为 `false` 时每个成员独立会话                        |
-| `ignore_mention_all`     | bool   | `false`      | 忽略含有 @所有人 且未单独 @ 机器人的群消息。可在 **频道 → 飞书 → 高级设置** 中切换。 |
-| `media_dir`              | string | `null`       | 媒体文件下载目录（留空则不保存）                                                     |
+| 字段                     | 类型   | 默认值       | 说明                                                                                                                                                                  |
+| ------------------------ | ------ | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app_id`                 | string | `""`（必填） | 飞书应用 App ID                                                                                                                                                       |
+| `app_secret`             | string | `""`（必填） | 飞书应用 App Secret                                                                                                                                                   |
+| `domain`                 | string | `"feishu"`   | `"feishu"`（国内）或 `"lark"`（国际版）                                                                                                                               |
+| `encrypt_key`            | string | `""`         | 消息加密密钥（可选，WebSocket 模式可不填）                                                                                                                            |
+| `verification_token`     | string | `""`         | 验证 Token（可选，WebSocket 模式可不填）                                                                                                                              |
+| `share_session_in_group` | bool   | `false`      | 为 `true` 时群成员共享一个会话；为 `false` 时每个成员独立会话                                                                                                         |
+| `ignore_mention_all`     | bool   | `false`      | 忽略含有 @所有人 且未单独 @ 机器人的群消息。可在 **频道 → 飞书 → 高级设置** 中切换。                                                                                  |
+| `message_merge_enabled`  | bool   | `false`      | 将一次回复中的多条文本消息合并发送。仅在回复不使用流式输出时生效；话题内的回复始终不使用流式输出。                                                                    |
+| `message_merge_delay_ms` | int    | `0`          | 与 `message_merge_enabled` 配合使用。`0` 表示回复结束后合并为一条消息发送；正数表示在该毫秒数内没有新文本时发送。图片和文件会立即发送，因此可能先于合并后的文本到达。 |
+| `media_dir`              | string | `null`       | 媒体文件下载目录（留空则不保存）                                                                                                                                      |
 
 > **提示：** 其他字段（encrypt_key、verification_token、media_dir）可选，WebSocket 模式可不填，有默认值。
 

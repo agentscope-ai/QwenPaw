@@ -53,6 +53,8 @@ export interface FeishuConfig extends BaseChannelConfig {
   share_session_in_group?: boolean;
   ignore_mention_all?: boolean;
   auto_collapse_thinking?: boolean;
+  message_merge_enabled?: boolean;
+  message_merge_delay_ms?: number | null;
 }
 
 export interface QQConfig extends BaseChannelConfig {

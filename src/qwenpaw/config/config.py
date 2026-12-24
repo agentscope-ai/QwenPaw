@@ -427,6 +427,10 @@ class FeishuConfig(BaseChannelConfig):
     finishes (the panel stays manually collapsible either way).
     share_session_in_group: if True, all group members share one session;
     if False (default), each member gets an independent session.
+    message_merge_enabled: merge the text messages of one reply when the
+    reply is not streamed.
+    message_merge_delay_ms: 0 sends the merged text when the reply ends;
+    a positive value sends it after that many quiet milliseconds.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -457,6 +461,8 @@ class FeishuConfig(BaseChannelConfig):
     # Auto-collapse the reasoning panel once a stream finishes. The panel is
     # always collapsible by hand; this only controls the automatic collapse.
     auto_collapse_thinking: bool = False
+    message_merge_enabled: bool = False
+    message_merge_delay_ms: Optional[int] = Field(default=0, ge=0)
 
 
 class QQConfig(BaseChannelConfig):

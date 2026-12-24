@@ -336,6 +336,61 @@ export function ChannelDrawer({
 
   // ── Builtin channel-specific fields ─────────────────────────────────────
 
+  const renderMessageMergeFields = (tooltip: string) => (
+    <>
+      <Form.Item
+        name="message_merge_enabled"
+        label={t("channels.wechatMessageMerge")}
+        valuePropName="checked"
+        tooltip={tooltip}
+      >
+        <Switch />
+      </Form.Item>
+      <Form.Item
+        noStyle
+        shouldUpdate={(prev, cur) =>
+          prev.message_merge_enabled !== cur.message_merge_enabled
+        }
+      >
+        {({ getFieldValue }) =>
+          getFieldValue("message_merge_enabled") ? (
+            <Form.Item
+              name="message_merge_delay_ms"
+              label={t("channels.wechatMessageMergeDelayMs")}
+              tooltip={t("channels.wechatMessageMergeDelayMsTooltip")}
+              initialValue={0}
+              rules={[
+                {
+                  validator: (_: unknown, value: unknown) => {
+                    if (value === null || value === undefined || value === "") {
+                      return Promise.resolve();
+                    }
+                    const num = Number(value);
+                    if (!Number.isInteger(num) || num < 0) {
+                      return Promise.reject(
+                        new Error(
+                          t("channels.wechatMessageMergeDelayMsValidation"),
+                        ),
+                      );
+                    }
+                    return Promise.resolve();
+                  },
+                },
+              ]}
+            >
+              <InputNumber
+                min={0}
+                step={100}
+                style={{ width: "100%" }}
+                placeholder="0"
+              />
+            </Form.Item>
+          ) : null
+        }
+      </Form.Item>
+    </>
+  );
+
   const renderKnownChannelFields = (key: ChannelKey) => {
     switch (key) {
       case "matrix":
@@ -783,6 +838,7 @@ export function ChannelDrawer({
             >
               <Switch />
             </Form.Item>
+            {renderMessageMergeFields(t("channels.feishuMessageMergeTooltip"))}
           </>
         );
 
@@ -1481,62 +1537,7 @@ export function ChannelDrawer({
             <Form.Item name="media_dir" label={t("channels.wechatMediaDir")}>
               <Input placeholder={defaultMediaDir} />
             </Form.Item>
-            <Form.Item
-              name="message_merge_enabled"
-              label={t("channels.wechatMessageMerge")}
-              valuePropName="checked"
-              tooltip={t("channels.wechatMessageMergeTooltip")}
-            >
-              <Switch />
-            </Form.Item>
-            <Form.Item
-              noStyle
-              shouldUpdate={(prev, cur) =>
-                prev.message_merge_enabled !== cur.message_merge_enabled
-              }
-            >
-              {({ getFieldValue }) =>
-                getFieldValue("message_merge_enabled") ? (
-                  <Form.Item
-                    name="message_merge_delay_ms"
-                    label={t("channels.wechatMessageMergeDelayMs")}
-                    tooltip={t("channels.wechatMessageMergeDelayMsTooltip")}
-                    initialValue={0}
-                    rules={[
-                      {
-                        validator: (_: unknown, value: unknown) => {
-                          if (
-                            value === null ||
-                            value === undefined ||
-                            value === ""
-                          ) {
-                            return Promise.resolve();
-                          }
-                          const num = Number(value);
-                          if (!Number.isInteger(num) || num < 0) {
-                            return Promise.reject(
-                              new Error(
-                                t(
-                                  "channels.wechatMessageMergeDelayMsValidation",
-                                ),
-                              ),
-                            );
-                          }
-                          return Promise.resolve();
-                        },
-                      },
-                    ]}
-                  >
-                    <InputNumber
-                      min={0}
-                      step={100}
-                      style={{ width: "100%" }}
-                      placeholder="0"
-                    />
-                  </Form.Item>
-                ) : null
-              }
-            </Form.Item>
+            {renderMessageMergeFields(t("channels.wechatMessageMergeTooltip"))}
           </>
         );
 
