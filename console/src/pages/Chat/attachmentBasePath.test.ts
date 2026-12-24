@@ -48,6 +48,14 @@ describe("attachment paths under a runtime mount", () => {
     },
   );
 
+  it("reads an unmounted preview from history under a different mount", () => {
+    meta.content = "/app/files/preview";
+    document.head.append(meta);
+    const url = "/api/files/preview/tmp/a%23b%2520.txt?size=small#page=2";
+    expect(toStoredName(url)).toBe("/tmp/a#b%20.txt");
+    expect(filePathFromPreviewUrl(url)).toBe("/tmp/a#b%20.txt");
+  });
+
   it("preserves a drive letter when the mount contains the preview route", () => {
     meta.content = "/api/files/preview/site";
     document.head.append(meta);

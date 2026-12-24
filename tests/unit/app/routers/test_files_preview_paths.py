@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """URL path handling for the real file preview ASGI route."""
 
+import sys
 from urllib.parse import quote
 
 import httpx
@@ -12,7 +13,19 @@ from qwenpaw.app.routers import files
 
 @pytest.mark.parametrize(
     "directory",
-    ["media#1", "media?1", "media%201", "media 1", "media"],
+    [
+        "media#1",
+        pytest.param(
+            "media?1",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32",
+                reason="Windows filenames cannot contain a question mark",
+            ),
+        ),
+        "media%201",
+        "media 1",
+        "media",
+    ],
 )
 async def test_preview_decodes_encoded_filesystem_path_once(
     tmp_path,
@@ -32,7 +45,8 @@ async def test_preview_decodes_encoded_filesystem_path_once(
     )
     app = FastAPI()
     app.include_router(files.router, prefix="/api")
-    request_path = f"/api/files/preview{quote(str(target), safe='/')}"
+    encoded = quote(target.as_posix().lstrip("/"), safe="/:")
+    request_path = f"/api/files/preview/{encoded}"
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),

@@ -393,6 +393,16 @@ describe("toDisplayUrl", () => {
     );
   });
 
+  it.each([
+    ["file:///tmp/report.pdf#page=2", "/tmp/report.pdf"],
+    ["file:///tmp/a%3Fb%23c.txt?download=1#page=2", "/tmp/a?b#c.txt"],
+    ["file:///tmp/100%.txt?size=small", "/tmp/100%.txt"],
+    ["/tmp/raw?#%20.txt", "/tmp/raw?#%20.txt"],
+  ])("resolves only the file URI pathname for %s", (url, path) => {
+    expect(toDisplayUrl(url)).toBe(`http://localhost:8000${path}`);
+    expect(chatApi.filePreviewUrl).toHaveBeenCalledWith(path);
+  });
+
   it("decodes a file:// URI exactly once before preview encoding", () => {
     expect(toDisplayUrl("file:///tmp/a%20b%2520.txt")).toBe(
       "http://localhost:8000/tmp/a b%20.txt",
