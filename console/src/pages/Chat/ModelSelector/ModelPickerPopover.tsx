@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
 import styles from "./index.module.less";
 
 const BottomSheet = lazy(() => import("@/components/interaction/BottomSheet"));
+const HARNESS_PICKER_WIDTH = 676; // Includes the popover padding and border.
 
 /** Keep the menu anchored and its scroll viewport stable while browsing. */
 export function ModelPickerPopover({
@@ -32,6 +33,7 @@ export function ModelPickerPopover({
   const { t } = useTranslation();
   const anchor = useRef<HTMLSpanElement>(null);
   const [layout, setLayout] = useState({
+    left: 0,
     height: 480,
     above: false,
     mobile: window.innerWidth <= 600,
@@ -46,7 +48,11 @@ export function ModelPickerPopover({
       const top = viewport?.offsetTop ?? 0;
       const above = rect.top - top - 48;
       const below = top + height - rect.bottom - 48;
+      // Switching Harnesses moves the trigger when Loop appears or disappears.
+      // Keep the opening position until the viewport changes.
+      const maxLeft = window.innerWidth - HARNESS_PICKER_WIDTH - 12;
       setLayout({
+        left: Math.max(12, Math.min(rect.left, maxLeft)),
         height: Math.min(480, Math.max(above, below)),
         above: above > below,
         mobile: window.innerWidth <= 600,
@@ -82,7 +88,7 @@ export function ModelPickerPopover({
       }}
       className={styles.pickerViewport}
       style={{
-        width: withHarness ? "min(650px, calc(100vw - 24px))" : 360,
+        width: withHarness ? "100%" : 360,
         borderRadius: 20,
         background: "var(--app-surface)",
         height: withHarness
@@ -112,7 +118,24 @@ export function ModelPickerPopover({
         trigger="click"
         placement={layout.above ? "topLeft" : "bottomLeft"}
         transitionName="qwenpaw-picker-fade"
-        align={{ overflow: { adjustX: true, adjustY: true, shiftX: true } }}
+        align={{
+          overflow: {
+            adjustX: !withHarness,
+            adjustY: true,
+            shiftX: !withHarness,
+          },
+        }}
+        styles={
+          withHarness
+            ? {
+                root: {
+                  width: HARNESS_PICKER_WIDTH,
+                  left: layout.left,
+                  right: "auto",
+                },
+              }
+            : undefined
+        }
         classNames={{ root: styles.pickerOverlay }}
         destroyOnHidden
         content={panel}

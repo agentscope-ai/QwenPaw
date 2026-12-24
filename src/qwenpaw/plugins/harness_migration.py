@@ -19,6 +19,7 @@ from ..constant import CONFIG_FILE, PLUGINS_DIR, WORKING_DIR
 from ..installation_origin import read_plugin_origin
 from ..utils.io_utils import run_sync_io
 from .dependency_gate import SharedDependencyError
+from .install_receipts import INSTALL_COMMIT
 from .loader import PluginLoader
 from .settings import is_plugin_enabled, read_plugin_intent
 
@@ -28,7 +29,8 @@ _LEGACY_PLUGINS = {
 }
 _CODEX_ID = _LEGACY_PLUGINS["codex"]
 BUNDLED_CODEX_SOURCE = f"bundled:{_CODEX_ID}"
-_CODEX_RELEASE_FILES = (
+_CODEX_FRONTEND = "frontend/dist/index.js"
+_CODEX_FILES = (
     "__init__.py",
     "adapter.py",
     "app_server.py",
@@ -38,30 +40,49 @@ _CODEX_RELEASE_FILES = (
     "plugin.json",
     "projection.py",
     "requirements.txt",
+    _CODEX_FRONTEND,
+    "README.md",
 )
-# Official Codex 1.0.1 backend, as shipped by upstream c12cda143.
+# Every file of the published qwenpaw-harness-codex-1.0.1.zip, whose sha256
+# is d494e457dfc93b45338321786924fe8a24011411461230851863a37e21f7f58d.
 _CODEX_1_0_1_HASH = (
-    "181b797f738d1b78d1083bae9c781349e6c1377270d2c68193a26946db4ff268"
+    "390f33d08f7eb2d94cdd850884aad2c20a85f7a412978e2c93f10b62e8a3c7ed"
 )
-_CODEX_FRONTEND = "frontend/dist/index.js"
-_CODEX_FILES = (*_CODEX_RELEASE_FILES, _CODEX_FRONTEND, "README.md")
 _CODEX_BUNDLE = Path(__file__).resolve().parent / "bundled/optional/codex"
 
 
 def _matches_old_codex(installed: Path) -> bool:
-    """Recognize supported releases without trusting manifest branding."""
+    """Recognize an unmodified release. Anything else belongs to the user."""
     if installed.is_symlink() or read_plugin_intent(
         _CODEX_ID,
         plugins_dir=installed.parent,
     ):
         return False
-    digest = hashlib.sha256()
-    for name in _CODEX_RELEASE_FILES:
-        path = installed / name
-        if path.is_symlink() or not path.is_file():
+    files = set()
+    try:
+        for path in installed.rglob("*"):
+            if path.is_symlink():
+                return False
+            if path.is_dir():
+                continue
+            if not path.is_file():
+                return False
+            name = path.relative_to(installed).as_posix()
+            if name == INSTALL_COMMIT or (
+                path.parent.name == "__pycache__" and path.suffix == ".pyc"
+            ):
+                continue
+            files.add(name)
+        if files != set(_CODEX_FILES):
             return False
-        data = path.read_bytes().replace(b"\r\n", b"\n")
-        digest.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
+        digest = hashlib.sha256()
+        for name in _CODEX_FILES:
+            data = (installed / name).read_bytes().replace(b"\r\n", b"\n")
+            digest.update(
+                name.encode() + b"\0" + hashlib.sha256(data).digest()
+            )
+    except OSError:
+        return False
     return digest.hexdigest() == _CODEX_1_0_1_HASH
 
 

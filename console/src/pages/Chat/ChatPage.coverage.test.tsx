@@ -461,7 +461,7 @@ vi.mock("@/hooks/useBackgroundTaskWatcher", () => ({
 }));
 
 vi.mock("@/hooks/useAgentRunningConfigApprovalLevel", () => ({
-  useAgentRunningConfigApprovalLevel: vi.fn(() => "standard"),
+  useAgentRunningConfigApprovalLevel: vi.fn(() => "AUTO"),
 }));
 
 vi.mock("@/stores/messageQueueStore", async (importOriginal) => {
@@ -552,19 +552,8 @@ vi.mock("./ModelSelector/SessionModelPicker", () => ({
   SessionModelPicker: ({
     backendChoices,
   }: {
-    backendChoices: React.ReactElement<{ onSelect: (backend: string) => void }>;
-  }) => (
-    <div data-testid="harness-model">
-      <button
-        data-testid="select-native"
-        onClick={() => backendChoices.props.onSelect("qwenpaw")}
-      />
-      <button
-        data-testid="select-claude"
-        onClick={() => backendChoices.props.onSelect("claude-agent")}
-      />
-    </div>
-  ),
+    backendChoices: React.ReactNode;
+  }) => <div data-testid="harness-model">{backendChoices}</div>,
 }));
 
 vi.mock("./replayFastForward", () => ({
@@ -990,21 +979,39 @@ describe("ChatPage coverage", () => {
     vi
       .spyOn(Modal, "confirm")
       .mockReturnValue({ destroy: vi.fn(), update: vi.fn() });
-  function mockSwitchPreview(approvals: object, plan = {}) {
+  function mockSwitchPreview(approvals: {
+    source_approval: string | null;
+    target_approval: string | null;
+  }) {
     vi.mocked(fetch).mockImplementation(async (url, init) => {
-      const { source, target } = JSON.parse(String(init?.body ?? "{}"));
-      return Response.json(
-        String(url).endsWith("/chats/harness/preview")
-          ? { ...plan, expected_switch: { source, target, ...approvals } }
-          : {
-              status: "idle",
-              backend_id: "claude-agent",
-              settings: {},
-              needs_handoff: true,
-            },
+      const { source, target, backend_id } = JSON.parse(
+        String(init?.body ?? "{}"),
       );
+      if (String(url).endsWith("/chats/harness/preview")) {
+        return Response.json({
+          expected_switch: {
+            source,
+            target,
+            ...approvals,
+            ...(target === "qwenpaw" && { target_approval: null }),
+          },
+        });
+      }
+      return Response.json({
+        status: "idle",
+        backend_id,
+        settings: {},
+        needs_handoff: true,
+      });
     });
   }
+  const clickHarness = async (label: string) => {
+    const button = screen.getByText(label).closest("button")!;
+    await waitFor(() =>
+      expect(button).toHaveAttribute("aria-disabled", "false"),
+    );
+    fireEvent.click(button);
+  };
   const draft = () => pendingBackend("default", "new");
   const saveDraft = (update: SessionBackendUpdate) =>
     saveBackend("default", "new", null, draft() ?? defaultBackendView, update);
@@ -4841,8 +4848,43 @@ describe("ChatPage coverage", () => {
     expect(capturedOptions?.theme?.rightHeader).toBeTruthy();
   });
 
+  it("switches from Codex in one click without permission labels in the picker", async () => {
+    const confirm = spyConfirm();
+    setupCodex();
+    harnessRegistry.syncCatalog([
+      harness("codex"),
+      harness("qwenpaw", {}, "QwenPaw"),
+    ]);
+    const approvals = {
+      source_approval: "read-only",
+      target_approval: null,
+    };
+    mockSwitchPreview(approvals);
+    await openPage();
+    await waitFor(() =>
+      expect(screen.getByText("QwenPaw").closest("button")).toHaveAttribute(
+        "aria-disabled",
+        "false",
+      ),
+    );
+    expect(screen.getByText("QwenPaw").closest("button")).toHaveTextContent(
+      /^QwenPaw$/,
+    );
+    expect(screen.queryByText(/Switch to the agent default/)).toBeNull();
+    await clickHarness("QwenPaw");
+    const writes = vi
+      .mocked(fetch)
+      .mock.calls.filter(([, init]) => init?.method === "PUT");
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(String(writes[0][1]?.body))).toEqual({
+      backend_id: "qwenpaw",
+      expected_switch: { source: "codex", target: "qwenpaw", ...approvals },
+    });
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
   it.each(["explicit", "inherited"])(
-    "preserves a draft with %s permissions until the user confirms a reset",
+    "keeps a draft's read-only choice on an %s Harness when switching",
     async (origin) => {
       const confirm = spyConfirm();
       mockRequiresQwenPawModel.mockReturnValue(false);
@@ -4860,7 +4902,6 @@ describe("ChatPage coverage", () => {
         harness("qwenpaw", {}),
       ]);
       const kept = {
-        chat_mode: "read-only",
         source_approval: "read",
         target_approval: "read",
       };
@@ -4873,51 +4914,41 @@ describe("ChatPage coverage", () => {
       await saveDraft({
         backend_id: previous,
         preferences_only: true,
-        approvalMode: "read-only",
         settings: { approval_preset: "read", model: "test-model" },
       });
       await openPage("/chat");
-      fireEvent.click(screen.getByTestId("select-claude"));
+      await clickHarness("claude-agent");
       await waitFor(() => expect(draft()?.backend_id).toBe("claude-agent"));
-      expect(confirm).not.toHaveBeenCalled();
-      mockSwitchPreview(
-        { ...kept, target_approval: null },
-        { reset: true, requires_confirmation: true },
+      expect(screen.getByText("qwenpaw").closest("button")).toHaveTextContent(
+        /^qwenpaw$/,
       );
-      fireEvent.click(screen.getByTestId("select-native"));
-      await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
-      const [{ content, onOk }] = confirm.mock.calls[0];
-      renderWithProviders(<>{content}</>);
-      expect(
-        screen.getByText(
-          /When you return to claude-agent, the default will be “Read only”/,
-        ),
-      ).toBeInTheDocument();
-      expect(draft()).toMatchObject({
-        backend_id: "claude-agent",
-        approval_mode: "read-only",
+      mockRequiresQwenPawModel.mockReturnValue(true);
+      await clickHarness("qwenpaw");
+      await waitFor(() => expect(draft()?.backend_id).toBe("qwenpaw"));
+      expect(confirm).not.toHaveBeenCalled();
+      expect(draft()?.settings).toEqual({
+        [previous]: { model: "test-model", approval_preset: "read" },
       });
-      await act(async () => onOk?.());
-      expect(draft()).toMatchObject({
-        backend_id: "qwenpaw",
-        approval_mode: null,
+      expect(mockApprovalLevelToggle.mock.lastCall?.[0]).toMatchObject({
+        sessionControl: { selected: undefined },
       });
-      expect(draft()?.settings[previous]).toEqual({ model: "test-model" });
       expect(mockRuntimeSubmit).not.toHaveBeenCalled();
     },
   );
 
-  it("keeps a read-only draft and its attachment before a chat ID exists", async () => {
+  it("keeps a draft and its attachment if the selected permission was removed", async () => {
     queueFeature.MESSAGE_QUEUE_ENABLED = false;
-    mockSwitchPreview({
-      chat_mode: "read-only",
-      source_approval: "unavailable",
-      target_approval: null,
-    });
+    mockRequiresQwenPawModel.mockReturnValue(false);
+    harnessRegistry.syncCatalog([
+      harness("codex", {
+        session_handoff: true,
+        approval_presets: [
+          { id: "ask", name: "Ask", is_default: true, settings: {} },
+        ],
+      }),
+    ]);
     await saveDraft({
       backend_id: "codex",
-      preferences_only: true,
-      approvalMode: "read-only",
       settings: { approval_preset: "read-only" },
     });
     await openPage("/chat");
@@ -4926,20 +4957,21 @@ describe("ChatPage coverage", () => {
     const input = { query: "review", attachments: [file] };
     expect(await capturedOptions.sender.beforeSubmit(input)).toBe(false);
     expect(input.attachments).toEqual([file]);
-    expect(draft()?.approval_mode).toBe("read-only");
+    expect(draft()?.settings.codex.approval_preset).toBe("read-only");
     expect(mockRuntimeSubmit).not.toHaveBeenCalled();
   });
 
-  it("keeps a next-turn choice local until idle, then requires permission consent", async () => {
+  it("applies the next-turn choice only after idle without another prompt", async () => {
     const confirm = spyConfirm();
     queueFeature.MESSAGE_QUEUE_ENABLED = false;
     harnessRegistry.syncCatalog([
       harness("claude-agent", undefined, "Claude Agent"),
+      harness("qwenpaw", {}, "QwenPaw"),
     ]);
-    mockSwitchPreview(
-      { chat_mode: null, source_approval: null, target_approval: null },
-      { requires_confirmation: true },
-    );
+    mockSwitchPreview({
+      source_approval: null,
+      target_approval: null,
+    });
     const writes = () =>
       vi
         .mocked(fetch)
@@ -4951,27 +4983,22 @@ describe("ChatPage coverage", () => {
       );
     await openPage();
     await run("running");
-    fireEvent.click(screen.getByTestId("select-claude"));
+    await clickHarness("Claude Agent");
     expect(
       await capturedOptions.sender.beforeSubmit({ query: "next turn" }),
     ).toBe(false);
     expect(mockRuntimeSubmit).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId("select-native"));
+    await clickHarness("QwenPaw");
     await run("idle");
     expect(confirm).not.toHaveBeenCalled();
     await run("running");
-    fireEvent.click(screen.getByTestId("select-claude"));
-    expect(confirm).not.toHaveBeenCalled();
-    await run("idle");
-    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    await clickHarness("Claude Agent");
     expect(writes()).toEqual([]);
-    const notice =
-      /On your next turn, Claude Agent will receive additional chat context as needed/;
-    expect(screen.queryByText(notice)).toBeNull();
-    await act(async () => confirm.mock.calls[0][0].onOk?.());
-    expect(await screen.findByText(notice)).toBeVisible();
-    await run("running");
-    expect(screen.queryByText(notice)).toBeNull();
+    expect(confirm).not.toHaveBeenCalled();
+    await run("idle");
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    expect(confirm).not.toHaveBeenCalled();
+    expect(capturedOptions.sender.beforeUI).toBeUndefined();
     expect(writes()).toEqual([
       expect.objectContaining({
         backend_id: "claude-agent",

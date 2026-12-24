@@ -10,7 +10,6 @@ Defines different approval strategies for tool execution:
 from __future__ import annotations
 
 from enum import Enum
-from pathlib import Path
 
 
 class ToolExecutionLevel(str, Enum):
@@ -65,45 +64,10 @@ class ToolExecutionLevel(str, Enum):
         if not value:
             return cls.AUTO
 
-        if value.strip().upper() == "EDITS":
-            # Drivers and non-file tools never receive the edit exception.
-            return cls.STRICT
         try:
             return cls(value.lower().strip())
         except ValueError:
             return cls.AUTO
-
-    @classmethod
-    def for_edit(cls, tool, params) -> "ToolExecutionLevel":
-        """Relax only ordinary built-in edits in the primary project.
-
-        AUTO still applies guard rules, including protected paths and DENY.
-        A tool name alone is never sufficient to opt into this exception.
-        """
-        from ...agents.tools.file_io import (
-            _effective_project_roots,
-            _resolve_file_path,
-            edit_file,
-            write_file,
-        )
-
-        if tool is not edit_file and tool is not write_file:
-            return cls.STRICT
-        path = params.get("file_path")
-        if not isinstance(path, str) or not path:
-            return cls.STRICT
-        try:
-            root = _effective_project_roots()[0].resolve(strict=True)
-            target = Path(_resolve_file_path(path)).resolve()
-            if not target.is_relative_to(root):
-                return cls.STRICT
-            if target.exists() and (
-                not target.is_file() or target.stat().st_nlink > 1
-            ):
-                return cls.STRICT
-        except (ValueError, RuntimeError, OSError):
-            return cls.STRICT
-        return cls.AUTO
 
     def requires_approval_for_all_tools(self) -> bool:
         """Check if this level requires approval for all tools."""

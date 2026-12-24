@@ -67,8 +67,7 @@
 .choices button,
 .addChoice,
 .back,
-.effortOpen,
-.scope button {
+.effortOpen {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -121,24 +120,14 @@
 .defaultBadge {
   font-weight: 400;
 }
-.permission {
-  display: block;
-}
 .scope {
   grid-column: 1 / 3;
   grid-row: 2;
   min-height: 32px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 4px;
   padding: 3px 12px;
   border-top: 1px solid var(--app-border-subtle);
-  button {
-    width: auto;
-    color: var(--app-accent);
-  }
 }
 .done {
   grid-area: 2 / 3;

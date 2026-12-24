@@ -70,6 +70,7 @@ class CodexStatus(HarnessStatus):
 @dataclass(frozen=True)
 class _CodexPreparedTurn(HarnessPreparedTurn):
     model: str | None = None
+    configured_effort: str | None = None
 
 
 def _cached_window(model):
@@ -323,14 +324,44 @@ class CodexBackend:
         context: HarnessCallContext,
     ) -> tuple[HarnessModel, ...]:
         """Return the complete Codex model picker catalog."""
-        del context
         await self._client.start()
+        return await self._read_models(self._client, context.cwd)
+
+    async def _turn_effort(self, client, cwd, model, effort, prepared):
+        """Send the level shown in the picker, without another CLI process.
+
+        Codex does not validate a level. An omitted one keeps the level of the
+        previous turn, or uses a CLI setting that the model may not support.
+        """
+        if not model:
+            return effort
+        try:
+            models = await self._read_models(client, cwd, prepared)
+        except CodexAppServerError:
+            return effort
+        for item in models:
+            if item.id == model and effort not in item.reasoning_efforts:
+                return item.default_reasoning_effort
+        return effort
+
+    async def _read_models(self, client, cwd, prepared=None):
+        # An omitted turn effort inherits the CLI setting before the model
+        # recommendation. Only expose it on models that support the level.
+        if prepared:
+            configured = getattr(prepared, "configured_effort", None)
+        else:
+            try:
+                config = await self._read_config(client, cwd)
+                configured = config.get("model_reasoning_effort")
+            except CodexAppServerError:
+                configured = None
         models: list[HarnessModel] = []
         cursor: str | None = None
         while True:
-            result = await self._client.request(
+            result = await client.request(
                 "model/list",
                 {"cursor": cursor, "includeHidden": False},
+                start_if_needed=not prepared,
             )
             for item in (result or {}).get("data", []):
                 efforts = [
@@ -351,9 +382,9 @@ class CodexBackend:
                         is_default=bool(item.get("isDefault")),
                         reasoning_efforts=tuple(efforts),
                         default_reasoning_effort=(
-                            str(item["defaultReasoningEffort"])
-                            if item.get("defaultReasoningEffort")
-                            else None
+                            configured
+                            if configured in efforts
+                            else item.get("defaultReasoningEffort")
                         ),
                     ),
                 )
@@ -714,12 +745,29 @@ class CodexBackend:
                     raise CodexAppServerError(
                         "Codex did not prepare the requested worktree",
                     )
+            # Verify the effective policy before sending history or user input.
+            requested = self._sandbox_policy(options.get("sandbox"))
+            if requested and (
+                opened.get("approvalsReviewer", "user")
+                != options["approvalsReviewer"]
+                or opened.get("approvalPolicy", options["approvalPolicy"])
+                != options["approvalPolicy"]
+                or (
+                    "sandbox" in opened
+                    and opened["sandbox"].get("type") != requested["type"]
+                )
+            ):
+                raise CodexAppServerError(
+                    "Codex could not apply the selected permissions. "
+                    "Check the CLI version and workspace policy.",
+                )
             # Continuing an old local mapping does not attest its historical account.
             yield _CodexPreparedTurn(
                 None if binding and binding.legacy else namespace,
                 thread["id"],
                 client,
                 model=opened.get("model"),
+                configured_effort=config.get("model_reasoning_effort"),
                 handoff_budget=lambda prompt: _history_budget(
                     client,
                     thread["id"],
@@ -765,18 +813,21 @@ class CodexBackend:
             == Path(os.path.normpath(cwd)),
         )
 
+    @staticmethod
+    async def _read_config(client, cwd):
+        result = await client.request(
+            "config/read",
+            {"cwd": str(cwd), "includeLayers": False},
+        )
+        return (result or {}).get("config") or {}
+
     async def _current_profile(self, client, cwd):
         account = await client.request("account/read", {"refreshToken": False})
         if account.get("requiresOpenaiAuth") and not account.get("account"):
             raise CodexAppServerError(
                 "Sign in to Codex before switching to this backend",
             )
-        config = (
-            await client.request(
-                "config/read",
-                {"cwd": str(cwd), "includeLayers": False},
-            )
-        ).get("config") or {}
+        config = await self._read_config(client, cwd)
         return (
             self._account_namespace(account.get("account") or {}, config),
             config,
@@ -880,14 +931,17 @@ class CodexBackend:
             }
             if settings.get("model"):
                 params["model"] = settings["model"]
-            if settings.get("reasoning_effort"):
-                params["effort"] = settings["reasoning_effort"]
-            params["summary"] = settings.get("reasoning_summary") or "auto"
-            if settings.get("approval_policy"):
-                params["approvalPolicy"] = settings["approval_policy"]
-            params["approvalsReviewer"] = (
-                settings.get("approvals_reviewer") or "user"
+            effort = await self._turn_effort(
+                client,
+                cwd,
+                settings.get("model") or getattr(prepared, "model", None),
+                settings.get("reasoning_effort"),
+                prepared,
             )
+            if effort:
+                params["effort"] = effort
+            params["summary"] = settings.get("reasoning_summary") or "auto"
+            params.update(self._approval_options(settings))
             sandbox_policy = self._sandbox_policy(settings.get("sandbox"))
             if sandbox_policy:
                 params["sandboxPolicy"] = sandbox_policy
@@ -943,7 +997,7 @@ class CodexBackend:
                 event = self._convert_notification(
                     message,
                     model=model,
-                    read_only=self._hard_read_only(settings),
+                    read_only=settings.get("sandbox") == "read-only",
                 )
                 if event is not None:
                     yield event
@@ -1172,7 +1226,10 @@ class CodexBackend:
                 if loaded_key not in self._loaded_threads:
                     await client.request(
                         "thread/resume",
-                        {"threadId": thread_id},
+                        {
+                            "threadId": thread_id,
+                            **self._approval_options(settings),
+                        },
                     )
                     self._loaded_threads.add(loaded_key)
                     return thread_id
@@ -1189,21 +1246,23 @@ class CodexBackend:
             return thread_id
 
     @staticmethod
-    def _hard_read_only(settings):
-        # Supervision starts read-only too, but may ask the user to elevate.
-        return (
-            settings.get("sandbox") == "read-only"
-            and settings.get("approval_policy") != "untrusted"
-        )
-
-    @staticmethod
-    def _thread_options(cwd, settings):
-        params = {
-            "cwd": str(cwd),
-            "sandbox": settings.get("sandbox") or "workspace-write",
-            "approvalPolicy": settings.get("approval_policy") or "on-request",
-            "approvalsReviewer": settings.get("approvals_reviewer") or "user",
+    def _approval_options(settings):
+        # Leave an unconfigured session to Codex. Older Agent settings
+        # specified a sandbox/policy only and used manual review.
+        policy = settings.get("approval_policy")
+        reviewer = settings.get("approvals_reviewer")
+        if not (reviewer or policy or settings.get("sandbox")):
+            return {}
+        return {
+            "approvalPolicy": policy or "on-request",
+            "approvalsReviewer": reviewer or "user",
         }
+
+    @classmethod
+    def _thread_options(cls, cwd, settings):
+        params = {"cwd": str(cwd), **cls._approval_options(settings)}
+        if "approvalPolicy" in params:
+            params["sandbox"] = settings.get("sandbox") or "workspace-write"
         if settings.get("model"):
             params["model"] = settings["model"]
         return params
@@ -1284,7 +1343,7 @@ class CodexBackend:
         if context is None or (owner is not None and context is not owner):
             return denied
         # A read-only turn must never be upgraded by a native approval.
-        if self._hard_read_only(context.settings):
+        if context.settings.get("sandbox") == "read-only":
             return denied
         key = (str(params.get("threadId") or ""), id(context))
         receipt = self._accepted_turns.get(key)
@@ -1317,9 +1376,6 @@ class CodexBackend:
                     description=command
                     or str(params.get("reason") or "")
                     or name,
-                    severity=(
-                        "high" if is_command or is_permissions else "medium"
-                    ),
                     parameters={
                         "provider": "codex",
                         "provider_item_id": params.get("itemId"),

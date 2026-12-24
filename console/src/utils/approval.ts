@@ -1,29 +1,12 @@
 import type { TFunction } from "i18next";
 
-export const NATIVE_APPROVAL_MODES = {
-  STRICT: "ask",
-  EDITS: "workspace-ask",
-  AUTO: "auto",
-  SMART: null,
-  JEV: null,
-  OFF: "full-access",
-} as const;
-export type ToolExecutionLevel = keyof typeof NATIVE_APPROVAL_MODES;
+export type ToolExecutionLevel = (typeof LEVELS)[number];
 
 export function nativeApprovalName(t: TFunction, level: ToolExecutionLevel) {
-  const mode = NATIVE_APPROVAL_MODES[level];
-  if (mode) return t(`harnessSettings.permissions.${mode}.name`);
   return t(`agentConfig.toolExecutionLevel.${level.toLowerCase()}`, level);
 }
 
-export const LEVELS: readonly ToolExecutionLevel[] = [
-  "STRICT",
-  "EDITS",
-  "AUTO",
-  "SMART",
-  "JEV",
-  "OFF",
-];
+export const LEVELS = ["STRICT", "SMART", "JEV", "AUTO", "OFF"] as const;
 
 export function approvalStorageKey(sessionId: string): string {
   return `approval_level-${sessionId}`;

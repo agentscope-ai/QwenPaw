@@ -111,6 +111,7 @@ class CodexProcess:
     """JSON lines at the process boundary, consumed by the real RPC client."""
 
     email, injection_error = "a@example.test", None
+    reviewer_override = None
 
     def __init__(self, args, environment, threads=None):
         self.threads = {} if threads is None else threads
@@ -170,8 +171,24 @@ class CodexProcess:
             }
         elif method == "account/login/start":
             response = {"authUrl": "https://login.example.test"}
+        elif method == "config/read":
+            response = {"config": {"model_reasoning_effort": "high"}}
         elif method == "model/list":
-            response = {"data": [{"model": "gpt-test"}]}
+            response = {
+                "data": [
+                    {
+                        "model": name,
+                        "defaultReasoningEffort": "medium",
+                        "supportedReasoningEfforts": [
+                            {"reasoningEffort": level} for level in levels
+                        ],
+                    }
+                    for name, levels in (
+                        ("gpt-test", ["medium", "high"]),
+                        ("gpt-mini", ["low", "medium"]),
+                    )
+                ],
+            }
         elif method == "skills/list":
             response = {
                 "data": [{"skills": [{"name": "docs", "scope": "user"}]}],
@@ -225,6 +242,12 @@ class CodexProcess:
                 turn = {"id": self.current["turnId"], "status": "inProgress"}
                 thread["turns"].append(turn)
             response = {"turn": {"id": self.current["turnId"]}}
+        if method in {"thread/start", "thread/resume"}:
+            response[
+                "approvalsReviewer"
+            ] = self.reviewer_override or params.get(
+                "approvalsReviewer",
+            )
         self.emit({"id": message["id"], "result": response})
         if method == "turn/start":
             self.start_turn(params["input"][0]["text"])
@@ -431,7 +454,10 @@ async def test_discovery_accounts_and_models(runtime):
         "authUrl"
     ] == "https://login.example.test"
     models = await backend.models(call)
-    assert [model.id for model in models] == ["gpt-test"]
+    assert [(m.id, m.default_reasoning_effort) for m in models] == [
+        ("gpt-test", "high"),
+        ("gpt-mini", "medium"),
+    ]
     missing = CodexBackend(
         runtime.context,
         binary=str(runtime.binary.parent / "missing"),
@@ -495,6 +521,30 @@ async def test_turn_settings_attachments_and_protocol_events(runtime, failed):
         {"type": "localImage", "path": str(image)},
         {"type": "text", "text": f"Attached file notes.txt: {document}"},
     ]
+
+
+@pytest.mark.parametrize(
+    "model, effort, sent",
+    [
+        ("gpt-mini", "low", "low"),
+        ("gpt-mini", "high", "medium"),  # unsupported by this model
+        ("gpt-mini", None, "medium"),  # so is the CLI setting
+        ("gpt-test", None, "high"),
+        ("gpt-hidden", "high", "high"),  # not in the picker catalog
+        (None, "high", "high"),
+    ],
+)
+async def test_turn_sends_the_effort_shown_for_its_model(
+    runtime,
+    model,
+    effort,
+    sent,
+):
+    settings = {"model": model, "reasoning_effort": effort}
+    backend, call = runtime.backend(), runtime.call()
+    await collect(backend, replace(call, settings=settings), "Review")
+    [process] = runtime.processes
+    assert dict(process.requests)["turn/start"].get("effort") == sent
 
 
 async def test_scoped_skills_and_mcp_projection(runtime):
@@ -808,7 +858,7 @@ async def test_approval_and_other_rpc_can_progress(runtime, outcome, expected):
         await asyncio.gather(task, return_exceptions=True)
 
 
-async def test_chat_review_modes_apply_to_each_turn(runtime):
+async def test_chat_review_modes_apply_to_each_turn(runtime, monkeypatch):
     from plugins.harness.codex.main import plugin
 
     register = Mock()
@@ -818,25 +868,49 @@ async def test_chat_review_modes_apply_to_each_turn(runtime):
     backend = runtime.backend()
     approve = AsyncMock(return_value="approved")
     call = runtime.call(_request_approval=approve)
-    for preset, prompt, reviewer, policy in (
-        ("auto", "ok", "auto_review", "on-request"),
-        ("ask", "ok", "user", "on-request"),
-        ("read-only", "approve", "user", "on-request"),
-        ("supervised", "approve", "user", "untrusted"),
-    ):
+    expected = {
+        "ask": ("workspaceWrite", "on-request", "user"),
+        "auto": ("workspaceWrite", "on-request", "auto_review"),
+        "full-access": ("dangerFullAccess", "never", "user"),
+    }
+    assert list(presets) == list(expected)
+    binding = None
+    for preset in ("auto", "ask", "full-access"):
+        sandbox, policy, reviewer = expected[preset]
         call = replace(call, settings=presets[preset].settings)
-        await collect(backend, call, prompt)
-        requests = dict(runtime.processes[-1].requests)
-        turn = requests["turn/start"]
-        assert turn["approvalsReviewer"] == reviewer
-        assert turn["approvalPolicy"] == policy
-        if preset == "auto":
-            assert requests["thread/start"]["approvalsReviewer"] == reviewer
-    assert turn["sandboxPolicy"] == {"type": "readOnly"}
-    # Supervision may elevate a request. A read-only turn is never asked.
-    approve.assert_awaited_once()
+        async with backend.prepare_turn(call, binding) as prepared:
+            prompt = "approve" if preset == "ask" else "ok"
+            request = HarnessRunRequest(prompt, prepared=prepared)
+            events = [e async for e in backend.run_turn(call, request)]
+            assert events[-1].kind == HarnessEventKind.COMPLETED
+            requests = dict(runtime.processes[-1].requests)
+            thread = requests["thread/resume" if binding else "thread/start"]
+            turn = requests["turn/start"]
+            assert turn["sandboxPolicy"]["type"] == sandbox
+            for params in (thread, turn):
+                assert params["approvalPolicy"] == policy
+                assert params["approvalsReviewer"] == reviewer
+            binding = HarnessThreadBinding(
+                prepared.namespace,
+                prepared.thread_id,
+                runtime.processes[-1].current["turnId"],
+            )
+    # Even during auto review, a request sent to the client needs a human.
+    call = replace(call, settings=presets["auto"].settings)
+    await collect(backend, call, "approve")
+    assert approve.await_count == 2
+    call = replace(call, settings={"sandbox": "read-only"})
+    await collect(backend, call, "approve")
     decisions = [d["decision"] for p in runtime.processes for d in p.decisions]
-    assert decisions == ["decline", "accept"]
+    assert decisions == ["accept", "accept", "decline"]
+
+    # A CLI that ignored a request for human review must not receive input.
+    monkeypatch.setattr(CodexProcess, "reviewer_override", "auto_review")
+    call = replace(call, settings=presets["ask"].settings)
+    with pytest.raises(CodexAppServerError, match="selected permissions"):
+        async with backend.prepare_turn(call, binding):
+            pytest.fail("Unexpected reviewer accepted")
+    assert "turn/start" not in methods(runtime.processes[-1])
 
 
 def test_interrupted_codex_tip_must_match_id_and_status(tmp_path):
@@ -970,6 +1044,15 @@ async def test_prepared_turn_stores_quoted_history_and_names_its_model(
         request = HarnessRunRequest("Review", prepared=prepared)
         events = [event async for event in backend.run_turn(call, request)]
     params = dict(runtime.processes[-1].requests)["thread/inject_items"]
+    assert methods(runtime.processes[-1]).count("config/read") == 1
+    for method in ("thread/start", "turn/start"):
+        options = dict(runtime.processes[-1].requests)[method]
+        assert {
+            "approvalsReviewer",
+            "approvalPolicy",
+            "sandbox",
+            "sandboxPolicy",
+        }.isdisjoint(options)
     assert params["threadId"] == prepared.thread_id
     kinds = {"user": "input_text", "assistant": "output_text"}
     assert params["items"] == [

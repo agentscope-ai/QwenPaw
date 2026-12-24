@@ -110,7 +110,7 @@ class HarnessCommand:
 
 @dataclass(frozen=True)
 class HarnessApprovalPreset:
-    """An optional shared mode maps a chat choice across managed Harnesses."""
+    """A Harness's own permission preset. Mode compares choices within it."""
 
     id: str
     name: str

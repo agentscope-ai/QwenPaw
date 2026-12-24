@@ -3,11 +3,13 @@ import type { HarnessApprovalPreset } from "@/api/modules/harness";
 import { request } from "@/api/request";
 import { chatApi } from "@/api/modules/chat";
 
-// "ask" is a plugin-local ID. The declared mode distinguishes asking
-// before every change from asking only for elevated access.
-export function approvalText(t: TFunction, preset: HarnessApprovalPreset) {
-  if (!preset.mode) return preset;
-  const key = `harnessSettings.permissions.${preset.mode}`;
+// Shared modes are for switching only. Labels belong to the plugin's preset.
+export function approvalText(
+  t: TFunction,
+  backend: string,
+  preset: HarnessApprovalPreset,
+) {
+  const key = `harnessSettings.permissions.${backend}.${preset.id}`;
   return {
     name: t(`${key}.name`, { defaultValue: preset.name }),
     description: t(`${key}.description`, {
@@ -16,9 +18,16 @@ export function approvalText(t: TFunction, preset: HarnessApprovalPreset) {
   };
 }
 
-export function approvalName(t: TFunction, preset?: HarnessApprovalPreset) {
+export function approvalName(
+  t: TFunction,
+  backend: string,
+  preset?: HarnessApprovalPreset,
+  selected?: string | null,
+) {
+  if (selected === "inherited") return t("agent.backend.defaultBadge");
+  if (selected === "unavailable") return t("harnessSettings.choosePermission");
   return preset
-    ? approvalText(t, preset).name
+    ? approvalText(t, backend, preset).name
     : t("agent.backend.customApproval");
 }
 
@@ -32,7 +41,6 @@ export interface SessionBackendView {
   backend_id: string | null;
   effective_harness?: string;
   effective_approval?: string | null;
-  approval_mode?: string | null;
   delivery_notice?: "unknown" | "not_sent" | null;
   needs_handoff?: boolean;
   settings: Record<string, HarnessPreferences>;
@@ -41,15 +49,12 @@ export interface SessionBackendView {
 interface SwitchExpectation {
   source: string;
   source_approval: string | null;
-  chat_mode: string | null;
   target: string;
   target_approval: string | null;
 }
 
-interface SwitchPreview {
+export interface SwitchPreview {
   expected_switch: SwitchExpectation;
-  reset: boolean;
-  requires_confirmation: boolean;
 }
 
 export function previewBackend(
@@ -68,7 +73,6 @@ export function previewBackend(
       ...(chat
         ? { chat_id: chat }
         : {
-            chat_mode: view.approval_mode,
             draft_presets: Object.fromEntries(
               Object.entries(view.settings).flatMap(([name, prefs]) =>
                 prefs.approval_preset ? [[name, prefs.approval_preset]] : [],
@@ -88,9 +92,10 @@ export function displayedApproval(
   if (view.effective_approval !== undefined)
     return view.effective_approval ?? undefined;
   const explicit = view.settings[backend]?.approval_preset;
-  if (explicit) return explicit;
-  // Never infer a different plugin's permissions from a local draft.
-  if (view.approval_mode) return "unavailable";
+  if (explicit)
+    return presets.length && !presets.some((p) => p.id === explicit)
+      ? "unavailable"
+      : explicit;
   return agentDefault ?? presets.find((p) => p.is_default)?.id;
 }
 
@@ -101,8 +106,6 @@ export interface SessionBackendUpdate {
   preferences_only?: true;
   expected_switch?: SwitchExpectation;
   migrate_approval?: true;
-  /** Mode of the chosen preset. Only a draft stores it, never the request. */
-  approvalMode?: string | null;
 }
 
 export const defaultBackendView: SessionBackendView = {
@@ -190,7 +193,6 @@ export async function loadBackend(
   agent: string,
   session: string,
   chat?: string | null,
-  agentDefault = "qwenpaw",
 ) {
   const draft = pendingBackend(agent, session);
   const saved = chat ? await chatApi.getChatHarness(chat, agent) : null;
@@ -201,17 +203,24 @@ export async function loadBackend(
     const oldKey = `harness-approval-${backend}-${session}`;
     const preset = localStorage.getItem(oldKey);
     if (preset && saved.effective_approval !== "unavailable") {
-      const result =
-        saved.approval_mode || saved.settings[backend]?.approval_preset
-          ? saved
-          : await saveBackend(agent, session, chat, saved, {
-              backend_id: backend,
-              settings: { approval_preset: preset },
-              preferences_only: true,
-              migrate_approval: true,
-            });
-      // An unranked Agent policy needs an explicit reset before sending.
-      if (result.effective_approval?.startsWith("custom:"))
+      const result = saved.settings[backend]?.approval_preset
+        ? saved
+        : await saveBackend(agent, session, chat, saved, {
+            backend_id: backend,
+            settings: { approval_preset: preset },
+            preferences_only: true,
+            migrate_approval: true,
+          }).catch((error) => {
+            // A removed preset cannot be replaced by a more permissive default.
+            if (error?.status === 422)
+              return { ...saved, effective_approval: "unavailable" };
+            throw error;
+          });
+      if (
+        result.effective_approval === "unavailable" ||
+        result.effective_approval === "inherited" ||
+        result.effective_approval?.startsWith("custom:")
+      )
         return { ...result, effective_approval: "unavailable" };
       if (localStorage.getItem(oldKey) === preset)
         localStorage.removeItem(oldKey);
@@ -233,16 +242,6 @@ export async function loadBackend(
   }
   // The first request can allocate the chat just before its selection is persisted.
   if (!draft || saved?.backend_id) return saved ?? defaultBackendView;
-  const active = draft.backend_id ?? agentDefault;
-  if (draft.approval_mode && !draft.settings[active]?.approval_preset) {
-    // Ask the host to map the previous Harness's restriction. The target
-    // preview can include a reset that the user has not approved.
-    const plan = await previewBackend(agent, null, draft, active, active);
-    return {
-      ...draft,
-      effective_approval: plan.expected_switch.source_approval,
-    };
-  }
   return draft;
 }
 
@@ -253,16 +252,9 @@ export async function saveBackend(
   current: SessionBackendView,
   update: SessionBackendUpdate,
 ) {
-  const { approvalMode, ...body } = update;
   const { backend_id: backend, settings: changes } = update;
   const settings = { ...current.settings };
   const changesApproval = !!changes && "approval_preset" in changes;
-  if (changesApproval) {
-    for (const [id, values] of Object.entries(settings)) {
-      settings[id] = { ...values };
-      delete settings[id].approval_preset;
-    }
-  }
   if (backend && changes) {
     const merged = { ...settings[backend], ...changes };
     settings[backend] = Object.fromEntries(
@@ -271,7 +263,6 @@ export async function saveBackend(
   }
   const next = {
     ...current,
-    ...(changesApproval && { approval_mode: approvalMode || null }),
     backend_id: update.preferences_only ? current.backend_id : backend,
     settings,
   };
@@ -289,7 +280,7 @@ export async function saveBackend(
     {
       method: "PUT",
       headers: { "X-Agent-Id": agent },
-      body: JSON.stringify(body),
+      body: JSON.stringify(update),
     },
   );
   if (update.migrate_approval) return result;

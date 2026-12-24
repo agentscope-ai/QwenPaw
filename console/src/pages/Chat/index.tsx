@@ -29,11 +29,14 @@ import {
 } from "@/features/session-settings/pendingSessionSettings";
 import { setPendingThinking } from "@/features/thinking/sessionThinkingApi";
 import { SessionModelPicker } from "./ModelSelector/SessionModelPicker";
-import { SessionBackendChoices } from "./components/SessionBackendChoices";
+import {
+  SessionBackendChoices,
+  type HarnessChoice,
+} from "./components/SessionBackendChoices";
 import { useSessionBackend } from "@/features/session-settings/useSessionBackend";
 import {
   approvalName,
-  approvalText,
+  previewBackend,
   displayedApproval,
   type HarnessPreferences,
 } from "@/features/session-settings/sessionBackend";
@@ -203,6 +206,7 @@ import {
 } from "../../plugins/registry/types";
 import { ChatScalar, ChatList } from "../../plugins/registry/slotKeys";
 import { HostResponseCard } from "./HostBubbles";
+import { HandoffPreview } from "./HandoffBoundary";
 import { HistoryMessageWindowCard } from "./HistoryMessageWindow";
 import { ChatUserMessageNavigation } from "./ChatUserMessageNavigation";
 import {
@@ -373,8 +377,6 @@ import ComposerToolsMenu from "./components/ComposerToolsMenu";
 import { useAgentRunningConfigApprovalLevel } from "../../hooks/useAgentRunningConfigApprovalLevel";
 import {
   normalizeLevel,
-  nativeApprovalName,
-  NATIVE_APPROVAL_MODES,
   savedApprovalLevel,
   type ToolExecutionLevel,
 } from "../../utils/approval";
@@ -1479,7 +1481,6 @@ export default function ChatPage() {
   const {
     view: backendView,
     update: updateBackend,
-    preview: previewBackend,
     busy: backendWriting,
     ready: backendReady,
     refreshSelection,
@@ -1507,14 +1508,12 @@ export default function ChatPage() {
         : undefined,
   });
   const useSessionControls = backendRow?.capabilities.session_handoff === true;
-  const savePreferences = useMemoizedFn(
-    (settings: HarnessPreferences, approvalMode?: string | null) =>
-      updateBackend({
-        backend_id: selectedAgentBackend,
-        settings,
-        preferences_only: true,
-        approvalMode,
-      }),
+  const savePreferences = useMemoizedFn((settings: HarnessPreferences) =>
+    updateBackend({
+      backend_id: selectedAgentBackend,
+      settings,
+      preferences_only: true,
+    }),
   );
   const usesQwenPawBackend = requiresQwenPawModel(selectedAgentBackend);
   // An Advisor conversation runs two models, so its pill shows the pair.
@@ -1537,7 +1536,6 @@ export default function ChatPage() {
     approvalDefault,
   );
   const inheritedApproval =
-    !backendView.approval_mode &&
     !backendView.settings[selectedAgentBackend]?.approval_preset;
   const supportsAttachments = supportsAgentAttachments(
     selectedAgentBackend,
@@ -1653,9 +1651,9 @@ export default function ChatPage() {
   // approvals and all model controls bound to the current Harness.
   const [preselection, setPreselection] = useState<{
     visit: typeof queueVisit;
-    backend: string | null;
     source: string;
     target: string;
+    choice?: HarnessChoice;
   }>();
   const nextHarness =
     preselection?.visit === queueVisit ? preselection : undefined;
@@ -5473,113 +5471,70 @@ export default function ChatPage() {
     inheritedApproval
       ? "harnessSettings.harnessDefault"
       : "harnessSettings.chatPermission",
-    { name: harnessName, label: approvalName(t, activePreset) },
+    {
+      name: harnessName,
+      label: approvalName(
+        t,
+        selectedAgentBackend,
+        activePreset,
+        effectiveApproval,
+      ),
+    },
   );
-  const selectBackend = useMemoizedFn(async (backend: string | null) => {
-    const target = backend ?? agentDefault;
-    if (target === selectedAgentBackend) {
-      if (backend === null && backendView.backend_id)
-        void updateBackend({ backend_id: null });
-      return;
-    }
-    const row = backendCatalog.find((item) => item.id === target);
-    const targetName = row?.label ?? target;
-    const visit = queueVisitRef.current;
-    const plan = await previewBackend(selectedAgentBackend, target);
-    if (!plan || visit !== queueVisitRef.current) return;
-    const { expected_switch: expected, reset } = plan;
-    if (
-      !expected ||
-      expected.source !== selectedAgentBackend ||
-      expected.source_approval !== (effectiveApproval ?? null) ||
-      expected.chat_mode !== (backendView.approval_mode ?? null) ||
-      expected.target !== target
-    ) {
-      message.warning(t("harnessSettings.permissionChanged"));
-      void refreshSelection();
-      return;
-    }
-    const preset = row?.capabilities.approval_presets?.find(
-      (item) => item.id === expected.target_approval,
-    );
-    const nativeLevel = () =>
-      savedApprovalLevel(queueKey) ?? runningConfigApprovalLevel;
-    const native = nativeLevel();
-    const nativeChoice = usesQwenPawBackend
-      ? expected.source_approval
-      : expected.target_approval;
-    const selected = nativeChoice ? normalizeLevel(nativeChoice) : native;
-    const level =
-      selected === "JEV" && decisionModelConfigured === false
-        ? "STRICT"
-        : selected;
-    const nativeLabel = nativeApprovalName(t, level);
-    const before = usesQwenPawBackend
-      ? nativeLabel
-      : approvalName(t, activePreset);
-    const after = target === "qwenpaw" ? nativeLabel : approvalName(t, preset);
-    const apply = () => {
-      if (visit !== queueVisitRef.current) return;
-      if (nativeLevel() !== native) {
+  const nativeSwitchLevel = useMemoizedFn((preset: string | null) => {
+    const level = preset
+      ? normalizeLevel(preset)
+      : savedApprovalLevel(queueKey) ?? runningConfigApprovalLevel;
+    return level === "JEV" && decisionModelConfigured === false
+      ? "STRICT"
+      : level;
+  });
+  const previewChoice = useCallback(
+    async (target: string): Promise<HarnessChoice> => {
+      const plan = await previewBackend(
+        selectedAgent,
+        backendChatId,
+        backendView,
+        selectedAgentBackend,
+        target,
+      );
+      if (target !== "qwenpaw") return plan;
+      return {
+        ...plan,
+        nativeLevel: nativeSwitchLevel(plan.expected_switch.target_approval),
+      };
+    },
+    [
+      selectedAgent,
+      backendChatId,
+      backendView,
+      selectedAgentBackend,
+      nativeSwitchLevel,
+    ],
+  );
+  const selectBackend = useMemoizedFn(
+    (target: string, choice?: HarnessChoice) => {
+      if (target === selectedAgentBackend) return;
+      const expected = choice?.expected_switch;
+      if (
+        !choice ||
+        !expected ||
+        expected.source !== selectedAgentBackend ||
+        expected.source_approval !== (effectiveApproval ?? null) ||
+        expected.target !== target ||
+        (choice.nativeLevel &&
+          choice.nativeLevel !== nativeSwitchLevel(expected.target_approval))
+      ) {
         message.warning(t("harnessSettings.permissionChanged"));
+        void refreshSelection();
         return;
       }
-      return updateBackend({
-        backend_id: backend,
-        ...(reset && { settings: { approval_preset: null } }),
+      void updateBackend({
+        backend_id: target,
         expected_switch: expected,
       });
-    };
-    if (!plan.requires_confirmation) {
-      void apply();
-      return;
-    }
-    const rule =
-      target === "qwenpaw"
-        ? level === "STRICT"
-          ? t("harnessSettings.strictRule")
-          : t(`agentConfig.toolExecutionLevel.${level.toLowerCase()}Desc`, "")
-        : preset
-        ? approvalText(t, preset).description
-        : t("harnessSettings.customRule");
-    const returnPreset = approvalPresets.find((item) =>
-      approvalDefault ? item.id === approvalDefault : item.is_default,
-    );
-    Modal.confirm({
-      title: t("harnessSettings.confirmSwitch", { name: targetName }),
-      content: (
-        <>
-          <p>
-            {harnessName} · {before} → {targetName} · {after}
-          </p>
-          <p>{rule}</p>
-          {reset && (
-            <p>
-              {t("harnessSettings.switchReset")}
-              {!usesQwenPawBackend &&
-                " " +
-                  t(
-                    returnPreset
-                      ? "harnessSettings.switchBackPreset"
-                      : "harnessSettings.switchBackDefault",
-                    {
-                      name: harnessName,
-                      label: approvalName(t, returnPreset),
-                    },
-                  )}
-            </p>
-          )}
-        </>
-      ),
-      okText: t(
-        reset
-          ? "harnessSettings.resetAndSwitch"
-          : "harnessSettings.switchHarnessConfirmed",
-      ),
-      cancelText: t("common.cancel"),
-      onOk: apply,
-    });
-  });
+    },
+  );
   useEffect(() => {
     if (
       !nextHarness ||
@@ -5593,20 +5548,16 @@ export default function ChatPage() {
       return;
     const controller = new AbortController();
     const { signal } = controller;
-    const { visit, backend, source, target } = nextHarness;
+    const { visit, source, target, choice } = nextHarness;
     // Streaming can end before TaskTracker releases the server's idle guard.
     void waitForChatStatusIdle(backendChatId, signal, selectedAgent)
       .catch(() => false)
       .then((idle) => {
         if (signal.aborted || queueVisitRef.current !== visit) return;
         setPreselection(undefined);
-        // Use normal selection so a broader permission still requires consent.
-        if (
-          idle &&
-          source === selectedAgentBackend &&
-          target === (backend ?? agentDefault)
-        )
-          void selectBackend(backend);
+        // Revalidate the permission captured when this choice was made.
+        if (idle && source === selectedAgentBackend)
+          selectBackend(target, choice);
         else message.warning(t("harnessSettings.preselectionChanged"));
       });
     return () => controller.abort();
@@ -5620,23 +5571,13 @@ export default function ChatPage() {
     backendChatId,
     selectedAgent,
     selectedAgentBackend,
-    agentDefault,
     selectBackend,
     message,
     t,
   ]);
 
-  const handoffNotice =
-    backendView.needs_handoff &&
-    !harnessLocked &&
-    !backendSaving &&
-    !isSessionTransition &&
-    (selectedAgentBackend === "qwenpaw" || useSessionControls)
-      ? t("harnessSettings.handoffPending", { name: harnessName })
-      : undefined;
-  const senderNotice = preselectionNotice ?? handoffNotice;
   const showSenderBeforeUI =
-    isQueueOnlyTab || hasQueueItems || bgTaskCount > 0 || !!senderNotice;
+    isQueueOnlyTab || hasQueueItems || bgTaskCount > 0 || !!preselectionNotice;
   const options = useMemo(() => {
     const i18nConfig = getDefaultConfig(t);
     const hostCommands: CommandSuggestion[] = [
@@ -6260,8 +6201,8 @@ export default function ChatPage() {
         allowSpeech: whisperChecked && !whisperEnabled,
         beforeUI: showSenderBeforeUI ? (
           <>
-            {senderNotice && (
-              <Alert type="info" banner message={senderNotice} />
+            {preselectionNotice && (
+              <Alert type="info" banner message={preselectionNotice} />
             )}
             {isQueueOnlyTab && (
               <Alert
@@ -6317,13 +6258,7 @@ export default function ChatPage() {
                     <SessionBackendChoices
                       catalog={backendCatalog}
                       existingChat={Boolean(backendChatId)}
-                      selected={
-                        backendView.backend_id ??
-                        (selectedAgentBackend !== agentDefault
-                          ? selectedAgentBackend
-                          : null)
-                      }
-                      agentDefault={agentDefault}
+                      selected={selectedAgentBackend}
                       saving={backendSaving}
                       disabled={
                         !backendReady ||
@@ -6332,31 +6267,20 @@ export default function ChatPage() {
                       }
                       setupHarness={setupHarness}
                       lockReason={lockReason}
-                      permissionSummary={
-                        !useSessionControls ||
-                        usesQwenPawBackend ||
-                        !effectiveApproval
-                          ? undefined
-                          : effectiveApproval === "unavailable"
-                          ? t("chat.approvalUnavailable")
-                          : approvalSummary
-                      }
-                      handoffNotice={handoffNotice}
                       onConfigure={(id) =>
                         leaveForSetup(harnessSettingsPath(id))
                       }
-                      onSelect={(backend) => {
-                        if (!turnRunning) return selectBackend(backend);
-                        const target = backend ?? agentDefault;
+                      preview={previewChoice}
+                      onSelect={(target, choice) => {
+                        if (!turnRunning) return selectBackend(target, choice);
                         setPreselection(
-                          target === selectedAgentBackend &&
-                            (backend !== null || !backendView.backend_id)
+                          target === selectedAgentBackend
                             ? undefined
                             : {
                                 visit: queueVisit,
-                                backend,
                                 source: selectedAgentBackend,
                                 target,
+                                choice,
                               },
                         );
                       }}
@@ -6424,7 +6348,8 @@ export default function ChatPage() {
                   />
                 </ComposerResponsiveItem>
               )}
-              {effectiveApproval === "unavailable" ? (
+              {effectiveApproval === "unavailable" &&
+              !(useSessionControls && approvalPresets.length) ? (
                 <ComposerResponsiveItem id="approval">
                   <Button
                     size="small"
@@ -6452,10 +6377,7 @@ export default function ChatPage() {
                         : undefined,
                       disabled: !backendReady || backendSaving || turnRunning,
                       save: (level) =>
-                        void savePreferences(
-                          { approval_preset: level },
-                          NATIVE_APPROVAL_MODES[level],
-                        ),
+                        void savePreferences({ approval_preset: level }),
                     }}
                     runningConfigApprovalLevel={runningConfigApprovalLevel}
                     decisionModelConfigured={decisionModelConfigured}
@@ -6475,11 +6397,7 @@ export default function ChatPage() {
                             selected: effectiveApproval,
                             summary: approvalSummary,
                             save: (preset) =>
-                              void savePreferences(
-                                { approval_preset: preset },
-                                approvalPresets.find((p) => p.id === preset)
-                                  ?.mode,
-                              ),
+                              void savePreferences({ approval_preset: preset }),
                           }
                         : undefined
                     }
@@ -6990,13 +6908,12 @@ export default function ChatPage() {
     selectedAgent,
     selectedAgentBackend,
     backendCatalog,
-    backendView.backend_id,
-    agentDefault,
+    previewChoice,
+    selectBackend,
     waitingForApproval,
     turnRunning,
     queueVisit,
     lockReason,
-    handoffNotice,
     setupHarness,
     harnessName,
     backendReady,
@@ -7024,7 +6941,6 @@ export default function ChatPage() {
     hasQueueItems,
     isQueueOnlyTab,
     showSenderBeforeUI,
-    senderNotice,
     preselectionNotice,
     showDetachedRunStop,
     stoppingDetachedRun,
@@ -7156,11 +7072,21 @@ export default function ChatPage() {
                 >
                   {!isAgentTransition && (
                     <ExpansionContext.Provider value={queueVisit.expansion}>
-                      <AgentScopeRuntimeWebUI
-                        ref={chatRef}
-                        key={refreshKey}
-                        options={options}
-                      />
+                      <HandoffPreview
+                        enabled={
+                          !!backendView.needs_handoff &&
+                          backendReady &&
+                          !backendSaving &&
+                          !isSessionTransition &&
+                          (usesQwenPawBackend || useSessionControls)
+                        }
+                      >
+                        <AgentScopeRuntimeWebUI
+                          ref={chatRef}
+                          key={refreshKey}
+                          options={options}
+                        />
+                      </HandoffPreview>
                     </ExpansionContext.Provider>
                   )}
                 </ChatSessionTransition>

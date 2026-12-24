@@ -1,12 +1,10 @@
 import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { Form, Input, Select } from "antd";
 import { harnessApi, type HarnessModel } from "@/api/modules/harness";
-import { Blocks, Check, PawPrint, SquareTerminal } from "lucide-react";
+import { Blocks, Check } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import {
-  harnessMarketPath,
-  harnessSettingsPath,
-} from "@/features/harness/navigation";
+import { HarnessIcon } from "@/features/harness/HarnessIcon";
+import { harnessSettingsPath } from "@/features/harness/navigation";
 import { findHarnessModel } from "@/features/harness/modelCatalog";
 import { Link } from "react-router-dom";
 
@@ -124,6 +122,13 @@ export function AgentBackendFields({ form, open }: AgentBackendFieldsProps) {
     else setShowPlugins(false);
   }, [open]);
   const selected = rows.find((row) => row.id === backend);
+  // Chats choose these themselves on a Harness that can be switched. Keep the
+  // fields for one that cannot, and for a default saved by an older version.
+  const showModel =
+    selected?.capabilities.model_selection === true &&
+    (selected.capabilities.session_handoff !== true ||
+      !!settings.model ||
+      !!settings.reasoning_effort);
   const settingsProps = {
     backendId: backend,
     value: settings,
@@ -167,7 +172,7 @@ export function AgentBackendFields({ form, open }: AgentBackendFieldsProps) {
           onClick={() => select("qwenpaw")}
         >
           <span className={styles.typeIcon}>
-            <PawPrint size={20} />
+            <HarnessIcon id="qwenpaw" size={20} />
           </span>
           <span className={styles.typeCopy}>
             <strong>{t("agent.backend.nativeTitle")}</strong>
@@ -220,7 +225,7 @@ export function AgentBackendFields({ form, open }: AgentBackendFieldsProps) {
                   onClick={() => select(row.id)}
                 >
                   <span className={styles.providerIcon}>
-                    <SquareTerminal size={18} />
+                    <HarnessIcon id={row.id} size={18} />
                   </span>
                   <span className={styles.providerCopy}>
                     <strong>{row.label}</strong>
@@ -239,14 +244,6 @@ export function AgentBackendFields({ form, open }: AgentBackendFieldsProps) {
               ))}
           </div>
           <Link
-            to={harnessMarketPath}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {t("harnessSettings.add")}
-          </Link>
-          {" · "}
-          <Link
             to={
               backend === "qwenpaw"
                 ? "/settings/harness"
@@ -255,7 +252,7 @@ export function AgentBackendFields({ form, open }: AgentBackendFieldsProps) {
             target="_blank"
             rel="noopener noreferrer"
           >
-            {t("harnessSettings.title")}
+            {t("harnessSettings.manage")}
           </Link>
           {backend !== "qwenpaw" && selected?.status !== "available" && (
             <p role="status">
@@ -277,7 +274,7 @@ export function AgentBackendFields({ form, open }: AgentBackendFieldsProps) {
               ) : (
                 <HarnessSettings {...settingsProps} />
               )}
-              {selected.capabilities.model_selection === true && (
+              {showModel && (
                 <AgentModelFields
                   {...settingsProps}
                   effort={selected.capabilities.reasoning_effort === true}

@@ -602,7 +602,6 @@ class ChatManager:  # pylint: disable=too-many-public-methods
         *,
         preferences=None,
         draft_settings=None,
-        approval_mode=...,
         preferences_only=False,
         if_unset=False,
     ):
@@ -627,11 +626,7 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 return existing
             if not preferences_only:
                 runtime.update(backend=backend, backend_initialized=True)
-            if approval_mode is not ...:
-                # A chat has one permission choice, even across providers.
-                runtime["harness_approval"] = approval_mode
-                for values in by_backend.values():
-                    values.pop("approval_preset", None)
+            runtime.pop("harness_approval", None)
             updates = dict(draft_settings or {})
             if backend and preferences:
                 updates[backend] = preferences
@@ -647,7 +642,7 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 )
             }
             # A cleared choice is removed, not stored as an empty one.
-            for key in ("backend", "harness_approval", "harness_settings"):
+            for key in ("backend", "harness_settings"):
                 if not runtime.get(key):
                     runtime.pop(key, None)
             meta["runtime_context"] = runtime

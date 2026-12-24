@@ -15,7 +15,6 @@ from ...plugins.harnesses import HarnessApprovalMode, HarnessApprovalPreset
 # SMART and JEV use native-specific risk and decision-model policies.
 _NATIVE_MODES: dict[str, HarnessApprovalMode | None] = {
     "STRICT": "ask",
-    "EDITS": "workspace-ask",
     "AUTO": "auto",
     "OFF": "full-access",
     "SMART": None,
@@ -32,7 +31,7 @@ NATIVE_PRESETS = tuple(
 )
 
 
-# Only these declared relationships are portable. Unknown modes are not ordered.
+# Compare only presets of the same Harness during admission and migration.
 _NARROWER = {
     "full-access": ("auto", "workspace-ask", "workspace", "ask", "read-only"),
     "auto": ("workspace-ask", "ask", "read-only"),
@@ -83,19 +82,11 @@ def resolve_approval(
     runtime=None,
 ) -> Approval | None:
     """Use only permission fields. Never expose arbitrary Agent settings."""
-    runtime = runtime or {}
-    intent = runtime.get("harness_approval")
-    saved = (runtime.get("harness_settings") or {}).get(backend, {})
-    if selected := saved.get("approval_preset"):
+    saved = (runtime or {}).get("harness_settings") or {}
+    if selected := saved.get(backend, {}).get("approval_preset"):
         for preset in presets:
-            if preset.id == selected and (not intent or preset.mode == intent):
+            if preset.id == selected:
                 return Approval(preset.id, preset.settings, preset)
-        return Approval("unavailable", {})
-    if intent:
-        for mode in (intent, *_NARROWER.get(intent, ())):
-            for preset in presets:
-                if preset.mode == mode:
-                    return Approval(preset.id, preset.settings, preset)
         return Approval("unavailable", {})
     if backend == "qwenpaw" or not presets:
         return None
@@ -105,6 +96,9 @@ def resolve_approval(
     for key in {k for preset in presets for k in preset.settings}:
         if settings.get(key) not in (None, ""):
             effective[key] = settings[key]
+    if not effective and default is None:
+        # Let the native runtime resolve its own defaults and managed policy.
+        return Approval("inherited", {})
     for preset in presets:
         if preset.settings == effective:
             return Approval(preset.id, effective, preset)
@@ -146,45 +140,20 @@ def chat_approval(
 def preview_switch(config, capabilities_for, runtime, source, target):
     """Resolve both sides without starting a CLI or modifying a chat."""
 
-    def resolve(backend, settings):
-        return chat_approval(
+    def resolve(backend):
+        approval = chat_approval(
             config,
             backend,
-            settings,
+            runtime,
             capabilities_for(backend),
         )
+        return approval.key if approval else None
 
-    before = resolve(source, runtime)
-    after = resolve(target, runtime)
-    # Native risk thresholds and decision models have no portable mode.
-    # Never carry one of these over as a grant for a different Harness.
-    local_only = before and before.preset and before.preset.mode is None
-    reset = bool(
-        (after and after.key == "unavailable")
-        or (local_only and source != target),
-    )
-    if reset:
-        after = resolve(target, {})
-
-    previous = before.preset.mode if before and before.preset else None
-    following = after.preset.mode if after and after.preset else None
-    portable = previous is not None and (
-        previous == following or following in _NARROWER.get(previous, ())
-    )
-    if before is None and source == "qwenpaw":
-        # Neither policy grants unattended edits. Legacy local overrides
-        # cannot be inferred when switching in the opposite direction.
-        portable = following in ("read-only", "ask")
-    if after is None and target == "qwenpaw":
-        portable = previous == "full-access"
     return {
         "expected_switch": {
             "source": source,
-            "source_approval": before.key if before else None,
-            "chat_mode": runtime.get("harness_approval"),
+            "source_approval": resolve(source),
             "target": target,
-            "target_approval": after.key if after else None,
+            "target_approval": resolve(target),
         },
-        "reset": reset,
-        "requires_confirmation": reset or not portable,
     }

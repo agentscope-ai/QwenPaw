@@ -3,7 +3,10 @@ import { Dropdown, Tooltip } from "antd";
 import type { MenuProps } from "antd";
 import { Check, ChevronDown, ShieldCheck, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { approvalText } from "@/features/session-settings/sessionBackend";
+import {
+  approvalName,
+  approvalText,
+} from "@/features/session-settings/sessionBackend";
 
 import type { HarnessApprovalPreset } from "@/api/modules/harness";
 import { useIsMobile } from "../../../hooks/useIsMobile";
@@ -42,8 +45,12 @@ export default function BackendApprovalToggle({
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const localized = useMemo(
-    () => presets.map((preset) => ({ ...preset, ...approvalText(t, preset) })),
-    [presets, t],
+    () =>
+      presets.map((preset) => ({
+        ...preset,
+        ...approvalText(t, backend, preset),
+      })),
+    [backend, presets, t],
   );
   const defaultPreset = localized[0];
   const [selectedId, setSelectedId] = useState(defaultPreset?.id ?? "");
@@ -99,7 +106,9 @@ export default function BackendApprovalToggle({
     : options;
 
   if (!presets.length) return null;
-  const label = selected?.name ?? t("agent.backend.customApproval");
+  const label =
+    selected?.name ??
+    approvalName(t, backend, undefined, sessionControl?.selected);
   const tooltip = [
     sessionControl ? sessionControl.summary : t("agent.backend.approvalMode"),
     selected?.description,

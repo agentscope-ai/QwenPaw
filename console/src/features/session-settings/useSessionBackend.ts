@@ -10,7 +10,6 @@ import {
   defaultBackendView,
   loadBackend,
   pendingBackend,
-  previewBackend,
   saveBackend,
   type SessionBackendUpdate,
   type SessionBackendView,
@@ -57,9 +56,7 @@ export function useSessionBackend(
       .getState()
       .refreshAgents()
       .catch(() => {});
-    const next = await loadBackend(agent, session, chat, agentDefault).catch(
-      () => null,
-    );
+    const next = await loadBackend(agent, session, chat).catch(() => null);
     if (next && owner.current === identity && version.current === revision)
       setLoaded({ key: identity, view: next });
   });
@@ -70,7 +67,7 @@ export function useSessionBackend(
       if (activeWrite.current === identity) return;
       const read = ++reads;
       const revision = version.current;
-      void loadBackend(agent, session, chat, agentDefault)
+      void loadBackend(agent, session, chat)
         .then((view) => {
           if (active && read === reads && revision === version.current)
             setLoaded({ key: identity, view });
@@ -104,15 +101,17 @@ export function useSessionBackend(
       window.removeEventListener("focus", refresh);
     };
   }, [agent, session, chat, agentDefault, identity, message, shouldRead]);
-  async function withSelection<T>(operation: () => Promise<T>) {
+  const update = useMemoizedFn(async (change: SessionBackendUpdate) => {
     if (!ready || activeWrite.current === identity) return;
     activeWrite.current = identity;
-    setWriting(identity);
+    // A draft is saved synchronously in sessionStorage. Only a persisted chat
+    // needs an intermediate render while waiting for the server.
+    if (chat) setWriting(identity);
     const revision = ++version.current;
     try {
-      const result = await operation();
+      const next = await saveBackend(agent, session, chat, view, change);
       if (owner.current === identity && version.current === revision)
-        return result;
+        setLoaded({ key: identity, view: next });
     } catch (error) {
       if (owner.current === identity && version.current === revision) {
         reportError(error);
@@ -123,20 +122,10 @@ export function useSessionBackend(
       if (activeWrite.current === identity) activeWrite.current = "";
       if (owner.current === identity) setWriting("");
     }
-  }
-  const update = useMemoizedFn(async (change: SessionBackendUpdate) => {
-    const next = await withSelection(() =>
-      saveBackend(agent, session, chat, view, change),
-    );
-    if (next) setLoaded({ key: identity, view: next });
   });
-  const preview = useMemoizedFn((source: string, target: string) =>
-    withSelection(() => previewBackend(agent, chat, view, source, target)),
-  );
   return {
     view,
     update,
-    preview,
     ready,
     refreshSelection,
     busy: writing === identity,

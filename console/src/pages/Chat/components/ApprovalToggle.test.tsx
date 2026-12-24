@@ -65,12 +65,12 @@ describe("compact approval controls", () => {
   });
 
   it.each([
-    [false, "STRICT", "ask", "EDITS", /workspace-ask.name$/],
-    [true, "STRICT", "ask", "EDITS", /workspace-ask.name$/],
-    [false, undefined, "auto", "SMART", "SMART"],
+    [false, "AUTO", "STRICT"],
+    [true, "AUTO", "STRICT"],
+    [false, undefined, "AUTO"],
   ] as const)(
-    "shows and saves the chat permission instead of an old local override (mobile=%s, %s)",
-    async (mobile, selected, shown, saved, choice) => {
+    "distinguishes the selected permission from the Agent default (mobile=%s, %s)",
+    async (mobile, selected, defaultLevel) => {
       mockUseIsMobile.mockReturnValue(mobile);
       if (selected) localStorage.setItem("approval_level-existing", "OFF");
       const user = userEvent.setup();
@@ -79,16 +79,16 @@ describe("compact approval controls", () => {
       renderWithProviders(
         <ApprovalLevelToggle
           sessionId="existing"
-          runningConfigApprovalLevel="AUTO"
+          runningConfigApprovalLevel={defaultLevel}
           sessionControl={{ selected, save, disabled: false }}
           onChange={changed}
         />,
       );
-      await user.click(
-        screen.getByText(`harnessSettings.permissions.${shown}.name`),
-      );
-      await user.click(await screen.findByText(choice));
-      expect(save).toHaveBeenCalledWith(saved);
+      await user.click(screen.getByText(selected ?? defaultLevel));
+      const badge = await screen.findByText("agent.backend.defaultBadge");
+      expect(badge.parentElement).toHaveTextContent(defaultLevel);
+      await user.click(screen.getByText("SMART"));
+      expect(save).toHaveBeenCalledWith("SMART");
       expect(changed).toHaveBeenLastCalledWith(selected ?? null);
     },
   );
@@ -120,7 +120,7 @@ describe("compact approval controls", () => {
           backend="codex"
           sessionId="test"
           onChange={vi.fn()}
-          sessionControl={{ selected: "Read", save }}
+          sessionControl={{ selected: "unavailable", save }}
           presets={["Read", "Write"].map((name) => ({
             id: name,
             name,
@@ -129,7 +129,7 @@ describe("compact approval controls", () => {
           }))}
         />,
       );
-      await user.click(screen.getByText("Read"));
+      await user.click(screen.getByText("harnessSettings.choosePermission"));
       // jsdom does not position Ant's animated portal. Check the menu
       // content and exercise the selection in both the menu and drawer.
       expect(

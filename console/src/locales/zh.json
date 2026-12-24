@@ -3949,8 +3949,6 @@
     "toolExecutionLevel": {
       "title": "工具审批模式",
       "alertMessage": "配置工具调用前的审批策略；文件防护规则独立生效",
-      "edits": "自动接受编辑",
-      "editsDesc": "项目内的普通文件编辑自动通过。其他工具调用和项目外的修改仍需审批。",
       "strict": "严格模式",
       "strictDesc": "每次工具调用和外部文件访问前均需审批",
       "smart": "智能模式",
@@ -3962,8 +3960,8 @@
       "decisionModelConnected": "已配置决策模型提供商",
       "decisionModelNotConnected": "尚未配置决策模型。可在模型页面配置本地 Piccolo 或 TypeSafe 决策模型。",
       "decisionModelConfigure": "配置决策模型提供商",
-      "auto": "自动审批",
-      "autoDesc": "仅命中工具和文件审批规则的操作需审批（默认）",
+      "auto": "自动模式",
+      "autoDesc": "仅命中工具和文件审批规则的操作需审批",
       "off": "关闭模式",
       "offDesc": "关闭工具和文件审批"
     },
@@ -4328,7 +4326,6 @@
     "regenerateDescription": "将重新回答原问题，输入框中的草稿不会发送。",
     "regenerateAction": "新开线程并重新生成",
     "regenerateWith": "用 {{harness}} 重新生成并替换这条回复",
-    "replyForkUnsupported": "{{harness}} 不支持从此回复分叉",
     "stepsReadOnly": "只读模式拦截了操作，写入需先切换权限 · {{count}} 个步骤",
     "stepsDeclined": "{{count}} 个步骤中有操作被拒绝",
     "stepsWithFailure": "{{count}} 个步骤中有操作失败",
@@ -4348,6 +4345,8 @@
     "forkPreparing": "正在准备分叉",
     "forkUnavailable": "此轮对话无法分叉",
     "forkUnsupported": "当前智能体后端不支持分叉",
+    "contextHandoffPending": "上下文待交接",
+    "contextHandoff": "上下文交接",
     "forkBoundaryMissing": "此轮缺少已完成的原生分叉边界，暂时无法分叉",
     "openingConversation": "正在打开 {{name}}…",
     "openingConversationShort": "正在打开…",
@@ -6872,7 +6871,7 @@
     "continueSetup": "继续配置 {{name}}",
     "waitApproval": "处理当前审批后即可切换。",
     "waitTurn": "本轮回复和审批保持不变。可在此预选下一轮的 Harness。",
-    "preselected": "已预选 {{name}}。本轮结束后切换，如需放宽权限会先询问。选择当前 Harness 可取消。",
+    "preselected": "已预选 {{name}}。本轮结束后切换，选择当前 Harness 可取消。",
     "preselectionChanged": "无法确认当前聊天状态，预选未生效。请重新选择 Harness。",
     "waitForNextTurn": "草稿已保留。请等本轮结束、切换完成后发送。",
     "installZip": "从 ZIP 安装插件",
@@ -6880,59 +6879,34 @@
     "unsavedProbe": "设置尚未保存，检测结果仅供参考",
     "draftChanged": "原草稿已更换。",
     "checkConnection": "检查连接 · {{name}}",
-    "nextTurn": "下一条消息将由 {{name}} 接手",
-    "handoffPending": "下次对话时，系统将为 {{name}} 按需补充聊天上下文。",
-    "followEffort": "跟随 {{name}} 设置",
-    "agentEffort": "跟随 Agent · {{level}}",
     "effortReset": "新模型无法沿用 {{level}}，推理强度已恢复默认。",
     "permissions": {
-      "read-only": {
-        "name": "只读",
-        "description": "只能查看文件。需要修改时，请先在此切换到可写权限。"
-      },
-      "ask": {
-        "name": "监督模式",
-        "description": "允许常规读取，修改文件前需要确认。"
-      },
-      "workspace-ask": {
-        "name": "自动接受编辑",
-        "description": "允许在工作区内修改文件，申请更高权限时需要确认。"
-      },
-      "auto": {
-        "name": "自动审批",
-        "description": "由当前 Harness 评估操作风险，可自动批准权限请求。"
-      },
-      "workspace": {
-        "name": "工作区可写",
-        "description": "允许直接读写工作区，不申请提权。"
-      },
-      "full-access": {
-        "name": "完全访问",
-        "description": "允许在本机执行不受沙箱限制的操作，无需确认。"
+      "codex": {
+        "ask": {
+          "name": "请求批准",
+          "description": "编辑外部文件和使用互联网时始终询问"
+        },
+        "auto": {
+          "name": "帮我批准",
+          "description": "仅对检测到的风险操作请求批准"
+        },
+        "full-access": {
+          "name": "完全访问权限",
+          "description": "可不受限制地访问互联网和你电脑上的任何文件"
+        }
       }
     },
     "chatPermission": "{{label}} · 本聊天设置",
-    "strictRule": "每次工具调用都要先询问你。批准后可以修改文件。",
     "permissionChanged": "权限已变化，请核对后重新切换。",
-    "switchHarnessConfirmed": "确认切换",
-    "resetAndSwitch": "清除聊天权限并切换",
-    "customRule": "请核对目标 Harness 的自定义权限，允许的操作可能不同。",
-    "confirmSwitch": "切换到 {{name}} 并更改权限？",
-    "switchReset": "当前权限无法沿用，切换后会清除本聊天的权限选择。",
-    "switchBackPreset": "下次切回 {{name}} 时，默认权限为“{{label}}”。",
-    "switchBackDefault": "下次切回 {{name}} 时，将使用智能体的默认权限。",
+    "choosePermission": "选择权限",
     "permissionScope": "选择后立即对本聊天生效",
     "harnessDefault": "{{label}} · {{name}} 的 Agent 默认值",
-    "unpin": "取消固定，跟随智能体设置",
-    "loopNativeOnly": "Loop 和上下文用量仅在 QwenPaw 下显示，切回时恢复。",
-    "chatOnly": "仅此聊天",
-    "restore": "切换到智能体默认的 {{name}}",
     "chooseForChat": "选择本聊天的 Harness，当前为 {{name}}",
     "chooseHarnessAndModel": "选择 Harness 和模型",
-    "switchScope": "切换后沿用本聊天的记录和项目目录。权限放宽或无法沿用时会先请你确认。",
     "unavailableModel": "{{name}} 已不可用。",
     "emptyModels": "此 Harness 尚未提供模型。",
     "defaultHarness": "默认 Harness",
+    "manage": "管理 Harness",
     "installedHarness": "已接入的 Harness",
     "busy": "Harness 正在检测连接或执行任务。完成后可以再次保存，刚才的修改会保留。",
     "native": "在模型设置中连接模型服务商，选择 QwenPaw 使用的模型。",

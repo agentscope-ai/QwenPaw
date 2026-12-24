@@ -5,7 +5,13 @@ import { useTranslation } from "react-i18next";
 import type { HarnessBackendDescriptor } from "@/plugins/harnesses";
 import { harnessApi } from "@/api/modules/harness";
 import { HarnessIcon } from "@/features/harness/HarnessIcon";
+import type { SwitchPreview } from "@/features/session-settings/sessionBackend";
+import type { ToolExecutionLevel } from "@/utils/approval";
 import styles from "./BackendModelSelector.module.less";
+
+export type HarnessChoice = SwitchPreview & {
+  nativeLevel?: ToolExecutionLevel;
+};
 
 /** Browsing a list with arrows moves focus. Enter or Space commits a choice. */
 export function navigateChoices(event: KeyboardEvent<HTMLElement>) {
@@ -31,38 +37,31 @@ export function navigateChoices(event: KeyboardEvent<HTMLElement>) {
 
 export function SessionBackendChoices({
   catalog,
-  selected,
-  agentDefault,
+  selected: effective,
   existingChat,
   disabled,
   saving,
+  preview,
   onSelect,
   onOpenPluginMarket,
   setupHarness,
   onConfigure,
   lockReason,
-  permissionSummary,
-  handoffNotice,
 }: {
   catalog: HarnessBackendDescriptor[];
-  selected: string | null;
-  agentDefault: string;
+  selected: string;
   existingChat?: boolean;
   disabled: boolean;
   saving: boolean;
-  onSelect: (backend: string | null) => void;
+  preview?: (target: string) => Promise<HarnessChoice>;
+  onSelect: (backend: string, choice?: HarnessChoice) => void;
   onOpenPluginMarket?: () => void;
   setupHarness?: string;
   onConfigure?: (id: string) => void;
   lockReason?: string;
-  permissionSummary?: string;
-  handoffNotice?: string;
 }) {
   const { t } = useTranslation();
-  const effective = selected ?? agentDefault;
-  const defaultRow = catalog.find((row) => row.id === agentDefault);
   const effectiveRow = catalog.find((row) => row.id === effective);
-  const [requested, setRequested] = useState<string | null>();
   const candidate = catalog.find(
     (row) =>
       row.id === setupHarness &&
@@ -70,6 +69,32 @@ export function SessionBackendChoices({
       row.status === "available",
   );
   const [needsSetup, setNeedsSetup] = useState<string>();
+  // Keep the snapshot from when the picker opened for validation on save.
+  const [plans, setPlans] = useState<Record<string, HarnessChoice | null>>({});
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!preview) return;
+    let active = true;
+    setPlans({});
+    for (const row of catalog) {
+      if (
+        row.id === effective ||
+        row.status !== "available" ||
+        (existingChat &&
+          row.id !== "qwenpaw" &&
+          !row.capabilities.session_handoff)
+      )
+        continue;
+      void preview(row.id)
+        .catch(() => null)
+        .then((plan) => {
+          if (active) setPlans((prev) => ({ ...prev, [row.id]: plan }));
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [catalog, effective, existingChat, preview, retry]);
   useEffect(() => {
     setNeedsSetup(undefined);
     if (!candidate) return;
@@ -98,12 +123,13 @@ export function SessionBackendChoices({
       window.removeEventListener("focus", check);
     };
   }, [candidate]);
-  function canChoose(row?: HarnessBackendDescriptor) {
+  function canChoose(row: HarnessBackendDescriptor) {
     return (
       !disabled &&
       !saving &&
-      row?.status === "available" &&
+      row.status === "available" &&
       needsSetup !== row.id &&
+      (!preview || row.id === effective || plans[row.id] !== undefined) &&
       (!existingChat ||
         row.id === effective ||
         row.id === "qwenpaw" ||
@@ -111,10 +137,12 @@ export function SessionBackendChoices({
     );
   }
   // An unavailable choice stays focusable, so its click has to be ignored.
-  function choose(id: string | null, row?: HarnessBackendDescriptor) {
+  function choose(row: HarnessBackendDescriptor) {
     if (!canChoose(row)) return;
-    setRequested(id);
-    onSelect(id);
+    if (!preview || row.id === effective) return onSelect(row.id);
+    const plan = plans[row.id];
+    if (!plan) return setRetry((n) => n + 1);
+    onSelect(row.id, plan);
   }
   return (
     <>
@@ -132,13 +160,14 @@ export function SessionBackendChoices({
               key={row.id}
               aria-pressed={effective === row.id}
               aria-disabled={!canChoose(row)}
-              onClick={() => choose(row.id, row)}
+              onClick={() => choose(row)}
             >
               <HarnessIcon id={row.id} />
               <span>
                 <span className={styles.choiceLabel} title={row.label}>
                   {row.label}
                 </span>
+                {plans[row.id] === null && <small>{t("common.retry")}</small>}
                 {row.status !== "available" && (
                   <small>{t(`agent.backend.states.${row.status}`)}</small>
                 )}
@@ -178,46 +207,7 @@ export function SessionBackendChoices({
         )}
       </div>
       <div className={styles.scope} aria-live="polite">
-        <span>
-          {lockReason ||
-            handoffNotice ||
-            (saving
-              ? t("common.saving")
-              : requested === selected
-              ? t("harnessSettings.nextTurn", {
-                  name: effectiveRow?.label ?? effective,
-                })
-              : selected !== null
-              ? t("harnessSettings.chatOnly")
-              : null)}
-          {!lockReason && !saving && (
-            <span className={styles.permission}>
-              {t("harnessSettings.switchScope")}
-            </span>
-          )}
-          {!lockReason && !saving && effective !== "qwenpaw" && (
-            <span className={styles.permission}>
-              {t("harnessSettings.loopNativeOnly")}
-            </span>
-          )}
-          {!lockReason && !saving && permissionSummary && (
-            <span className={styles.permission}>{permissionSummary}</span>
-          )}
-        </span>
-        {selected !== null && (
-          <button
-            type="button"
-            aria-disabled={!canChoose(defaultRow)}
-            onClick={() => choose(null, defaultRow)}
-          >
-            {t(
-              selected === agentDefault
-                ? "harnessSettings.unpin"
-                : "harnessSettings.restore",
-              { name: defaultRow?.label ?? agentDefault },
-            )}
-          </button>
-        )}
+        {lockReason || (saving && t("common.saving"))}
       </div>
     </>
   );

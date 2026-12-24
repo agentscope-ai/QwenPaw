@@ -111,8 +111,6 @@ def _guarded_tool_resolve_execution_level(self: Any) -> str:
     if is_f1_active_for_session(session_id):
         return ToolExecutionLevel.STRICT.value
     session_raw = request_ctx.get("approval_level") if request_ctx else None
-    if session_raw == "EDITS":
-        return session_raw
     if session_raw:
         return ToolExecutionLevel.from_config(session_raw).value
 
@@ -204,15 +202,7 @@ async def _guarded_tool_check_permissions(
     # ``self`` IS the tool (GuardedFunctionTool subclasses FunctionTool).
     tool_name = getattr(self, "name", None) or ""
     input_data = input_data or {}
-    exec_level = (
-        await asyncio.to_thread(
-            ToolExecutionLevel.for_edit,
-            self._qp_tool_func,
-            input_data,
-        )
-        if level == "EDITS"
-        else ToolExecutionLevel.from_config(level)
-    )
+    exec_level = ToolExecutionLevel.from_config(level)
     engine = get_guard_engine()
 
     # JEV cannot treat an unavailable deterministic baseline as permission.

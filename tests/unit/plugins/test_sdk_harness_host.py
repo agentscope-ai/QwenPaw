@@ -123,6 +123,9 @@ async def test_offline_migration_prepares_saved_harness_without_execution(
         ("disabled", None),
         ("uninstalled", None),
         ("modified", None),
+        ("modified-ui", None),
+        ("added-file", None),
+        ("cache-file", None),
         ("race", "changed before"),
         ("missing", "Invalid bundled"),
         ("rollback", "interrupted while preparing"),
@@ -140,6 +143,7 @@ async def test_bundled_codex_upgrade_is_conditional_and_preserves_state(
         write_plugin_origin,
     )
     from qwenpaw.plugins import harness_migration as migration
+    from qwenpaw.plugins.install_receipts import write_install_commit
     from qwenpaw.plugins.settings import record_plugin_uninstall
 
     plugin_id = "qwenpaw-harness-codex"
@@ -158,10 +162,29 @@ async def test_bundled_codex_upgrade_is_conditional_and_preserves_state(
         adapter = installed / "adapter.py"
         adapter.write_bytes(b"# upstream code\n")
         write_plugin_origin(plugins, plugin_id, origin("1.0.0"))
-        digest = hashlib.sha256(adapter.read_bytes()).digest()
-        fingerprint = hashlib.sha256(b"adapter.py\0" + digest).hexdigest()
-        monkeypatch.setattr(migration, "_CODEX_RELEASE_FILES", ("adapter.py",))
-        monkeypatch.setattr(migration, "_CODEX_1_0_1_HASH", fingerprint)
+        old_ui = installed / migration._CODEX_FRONTEND
+        old_ui.parent.mkdir(parents=True)
+        old_ui.write_bytes(b"// upstream UI\n")
+        # The host and Python add these. They are not local changes.
+        write_install_commit(installed, plugin_id)
+        (installed / "__pycache__").mkdir()
+        (installed / "__pycache__/adapter.pyc").write_bytes(b"cache")
+        names = [
+            "adapter.py",
+            "main.py",
+            "plugin.json",
+            migration._CODEX_FRONTEND,
+        ]
+        fingerprint = hashlib.sha256()
+        for name in names:
+            digest = hashlib.sha256((installed / name).read_bytes()).digest()
+            fingerprint.update(name.encode() + b"\0" + digest)
+        monkeypatch.setattr(migration, "_CODEX_FILES", names)
+        monkeypatch.setattr(
+            migration,
+            "_CODEX_1_0_1_HASH",
+            fingerprint.hexdigest(),
+        )
 
         bundled = package(tmp_path, plugin_id)
         manifest = bundled / "plugin.json"
@@ -174,13 +197,21 @@ async def test_bundled_codex_upgrade_is_conditional_and_preserves_state(
             frontend.write_text("export {};")
         if case == "modified":
             adapter.write_text("# local changes")
+        if case == "modified-ui":
+            old_ui.write_text("// local changes")
+        if case == "added-file":
+            (installed / "custom.py").write_text("# local file")
+        note = installed / "__pycache__" / "notes.txt"
+        if case == "cache-file":
+            note.write_text("local notes")
+        local = old_ui.read_bytes()
         if case == "uninstalled":
             record_plugin_uninstall(plugin_id, plugins_dir=plugins)
 
         @asynccontextmanager
         async def source():
             if case == "race":
-                adapter.write_text("# changed by a concurrent plugin update")
+                old_ui.write_text("// changed by a concurrent plugin update")
             yield bundled
 
         async def fail_after_swap(*_args, **_kwargs):
@@ -213,6 +244,10 @@ async def test_bundled_codex_upgrade_is_conditional_and_preserves_state(
             assert not await upgrade()  # nothing is left to replace
         current = "1.1.2" if case == "official" else "1.0.0"
         assert version(installed) == current
+        if not error and case != "official":
+            assert old_ui.read_bytes() == local
+            assert note.exists() == (case == "cache-file")
+            assert (installed / "custom.py").exists() == (case == "added-file")
         assert read_plugin_origin(plugins, plugin_id) == origin(current)
         assert binding.read_text() == '{"test":"original-thread"}'
         after = config.read_bytes() if config.is_file() else None

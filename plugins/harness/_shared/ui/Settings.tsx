@@ -7,6 +7,7 @@ import {
   ExternalLink,
   LogOut,
   Network,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
@@ -104,8 +105,9 @@ export function Settings({
     : kind === "chatgpt"
     ? text.chatGptAuthenticated
     : text.cliAuthenticated.replace("{{type}}", providerName);
-  const runtime = (
-    <>
+  return (
+    <div className={`harness-settings harness-${backendId}-settings`}>
+      <style>{settingsCss}</style>
       <div className="binaryField">
         <label className="binaryLabel" htmlFor={binaryId}>
           {text.binary}
@@ -132,6 +134,21 @@ export function Settings({
               ...value,
               binary: event.target.value.trim() || undefined,
             })
+          }
+          suffix={
+            <Button
+              type="text"
+              size="small"
+              aria-label={text.detect}
+              icon={
+                <RefreshCw size={14} aria-hidden="true" focusable="false" />
+              }
+              loading={checking}
+              disabled={connecting}
+              onClick={() => void check()}
+            >
+              <span className="detectLabel">{text.detect}</span>
+            </Button>
           }
         />
       </div>
@@ -170,11 +187,6 @@ export function Settings({
           {text.notFound}
         </p>
       )}
-    </>
-  );
-  return (
-    <div className={`harness-settings harness-${backendId}-settings`}>
-      <style>{settingsCss}</style>
       <div className="accountRow">
         <div className="accountState">
           <strong className="accountLabel">{text.account}</strong>
@@ -194,19 +206,10 @@ export function Settings({
               ? text.checking
               : error || !status
               ? text.unconfirmed
-              : !status.installed
-              ? text.notFound
               : text.notConnected}
           </span>
         </div>
         <div className="accountAction">
-          <Button
-            loading={checking}
-            disabled={connecting}
-            onClick={() => void check()}
-          >
-            {text.detect}
-          </Button>
           {connecting && <Button onClick={cancelLogin}>{text.cancel}</Button>}
           {!status?.authenticated && (
             <Button
@@ -233,13 +236,6 @@ export function Settings({
       {!status?.authenticated && status?.installed && (
         <p className="authHint">{text.authHint}</p>
       )}
-      <details
-        className="runtimeDetails"
-        open={(status && !status.installed) || error ? true : undefined}
-      >
-        <summary>{text.binary}</summary>
-        {runtime}
-      </details>
       {status?.authenticated && (
         <p className="chatSettingsHint">{text.chatSettingsHint}</p>
       )}

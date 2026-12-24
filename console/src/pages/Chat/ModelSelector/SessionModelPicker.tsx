@@ -4,6 +4,8 @@ import { useTranslation } from "react-i18next";
 
 import { AdvisorSetupPanel } from "@/components/LoopInput/AdvisorSetupPopover";
 import { HarnessIcon } from "@/features/harness/HarnessIcon";
+import { compactModelLabel } from "@/features/harness/modelCatalog";
+import { useHandoffTarget } from "../handoffContext";
 import {
   useSessionThinking,
   type SessionThinkingScope,
@@ -42,22 +44,16 @@ export function SessionModelPicker({
   const native = useSessionThinking(scope, isNative);
   const hasExternalModels = externalBackend?.capabilities?.model_selection;
   const external = useBackendModelSettings(
-    hasExternalModels
-      ? { ...externalBackend, backendLabel, disabled: locked }
-      : undefined,
+    hasExternalModels ? { ...externalBackend, disabled: locked } : undefined,
     open,
   );
   const harnessId = externalBackend?.backendId ?? "qwenpaw";
   const fullModel = externalBackend ? external.label : native.label;
-  const modelLabel =
-    harnessId === "codex" && /^gpt[- ]\d/i.test(fullModel)
-      ? fullModel
-          .slice(4)
-          .replace(
-            /-([a-z])/gi,
-            (_, letter: string) => " " + letter.toUpperCase(),
-          )
-      : fullModel;
+  const modelLabel = compactModelLabel(harnessId, fullModel);
+  useHandoffTarget(
+    harnessId,
+    advisor || fullModel === t("modelSelector.selectModel") ? "" : modelLabel,
+  );
   const effort = external.effort;
   const effortLabel =
     effort === "xhigh"
@@ -70,11 +66,7 @@ export function SessionModelPicker({
     : externalBackend
     ? external.label
     : t("thinkingControl.title");
-  const selection = [
-    backendLabel ?? harnessId,
-    advisor ? undefined : fullModel,
-    effortLabel,
-  ]
+  const selection = [advisor ? undefined : fullModel, effortLabel]
     .filter(Boolean)
     .join(" · ");
   const content = isNative ? (
@@ -143,9 +135,6 @@ export function SessionModelPicker({
           <HarnessIcon id={harnessId} />
         )}
         <span className={styles.selection} data-composer-collapse-content>
-          {backendChoices && backendLabel && backendLabel !== modelLabel && (
-            <strong>{backendLabel} · </strong>
-          )}
           {advisor ? <AdvisorPairLabel /> : modelLabel}
           {effortLabel && <small> {effortLabel}</small>}
         </span>

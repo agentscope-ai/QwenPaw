@@ -64,33 +64,21 @@ class Plugin:
                     approval_presets=(
                         HarnessApprovalPreset(
                             "ask",
-                            "Workspace write · ask to elevate",
-                            "Allow workspace changes and ask before "
-                            "elevated actions.",
+                            "Ask for approval",
+                            "Always ask to edit external files and use "
+                            "the internet",
                             {
                                 "sandbox": "workspace-write",
                                 "approval_policy": "on-request",
                                 "approvals_reviewer": "user",
                             },
                             mode="workspace-ask",
-                            is_default=True,
-                        ),
-                        HarnessApprovalPreset(
-                            "supervised",
-                            "Supervised",
-                            "Ask before edits and untrusted commands.",
-                            {
-                                "sandbox": "read-only",
-                                "approval_policy": "untrusted",
-                                "approvals_reviewer": "user",
-                            },
-                            mode="ask",
                         ),
                         HarnessApprovalPreset(
                             "auto",
-                            "Auto",
-                            "Allow workspace edits and let Codex review "
-                            "requests for additional permissions.",
+                            "Approve for me",
+                            "Only ask for actions detected as potentially "
+                            "unsafe",
                             {
                                 "sandbox": "workspace-write",
                                 "approval_policy": "on-request",
@@ -99,32 +87,10 @@ class Plugin:
                             mode="auto",
                         ),
                         HarnessApprovalPreset(
-                            "read-only",
-                            "Read only",
-                            "Inspect files without changing them.",
-                            {
-                                "sandbox": "read-only",
-                                "approval_policy": "on-request",
-                                "approvals_reviewer": "user",
-                            },
-                            mode="read-only",
-                        ),
-                        HarnessApprovalPreset(
-                            "workspace",
-                            "Workspace access",
-                            "Allow workspace changes without confirmation.",
-                            {
-                                "sandbox": "workspace-write",
-                                "approval_policy": "never",
-                                "approvals_reviewer": "user",
-                            },
-                            mode="workspace",
-                        ),
-                        HarnessApprovalPreset(
                             "full-access",
                             "Full access",
-                            "Allow unrestricted local execution "
-                            "without confirmation.",
+                            "Unrestricted access to the internet and any "
+                            "file on your computer",
                             {
                                 "sandbox": "danger-full-access",
                                 "approval_policy": "never",

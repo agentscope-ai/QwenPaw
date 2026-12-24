@@ -18,6 +18,7 @@ from qwenpaw.app.chats.api import (
     get_chat_harness,
     get_harness_admission,
     preview_chat_harness,
+    save_session_backend,
     set_chat_harness,
 )
 from qwenpaw.app.chats.manager import ChatManager
@@ -28,6 +29,7 @@ from qwenpaw.app.workspace.workspace import Workspace
 from qwenpaw.plugins.harnesses import (
     HarnessApprovalPreset,
     HarnessCapabilities,
+    HarnessModel,
     HarnessSpec,
 )
 from qwenpaw.runtime.backends.approval import resolve_approval
@@ -67,6 +69,18 @@ def specs():
             ),
         ),
     )
+    registered["unrestricted"] = HarnessSpec(
+        id="unrestricted",
+        label="Unrestricted",
+        create=lambda *_: None,
+        capabilities=HarnessCapabilities(
+            session_handoff=True,
+            verified_resume=True,
+            approval_presets=(
+                HarnessApprovalPreset("all", "All", mode="full-access"),
+            ),
+        ),
+    )
     return registered
 
 
@@ -81,9 +95,14 @@ def test_partial_agent_settings_custom_values_and_menu_order(specs):
     def resolve():
         return resolve_approval(profile, "codex", presets)
 
-    assert resolve().key == "ask"
+    assert resolve().key == "inherited"
+    assert resolve().settings == {}
     settings["sandbox"] = "read-only"
-    assert resolve().key == "read-only"
+    assert resolve().key.startswith("custom:")
+    assert resolve().settings == {"sandbox": "read-only"}
+    removed = {"harness_settings": {"codex": {"approval_preset": "read-only"}}}
+    prior = resolve_approval(profile, "codex", presets, removed)
+    assert prior.key == "unavailable"
     settings["approval_policy"] = "never"
     custom = resolve().key
     assert custom.startswith("custom:")
@@ -139,7 +158,11 @@ async def chat(tmp_path, monkeypatch, specs):
     workspace._service_manager.services.update(chat_manager=manager)
     workspace._config = SimpleNamespace(
         backend="codex",
-        backend_settings={"sandbox": "read-only"},
+        backend_settings={
+            "sandbox": "workspace-write",
+            "approval_policy": "on-request",
+            "approvals_reviewer": "user",
+        },
     )
     monkeypatch.setattr(
         "qwenpaw.app.workspace.workspace.load_agent_config_async",
@@ -168,15 +191,20 @@ async def test_old_browser_permission_can_only_restrict_a_chat(chat):
 
     before = await chat.view()
     assert await migrate("full-access") == before
-    chat.workspace.config.backend_settings = {}
-    assert (await chat.view())["effective_approval"] == "ask"
-    restored = await migrate("read-only")
+    with pytest.raises(HTTPException) as removed:
+        await migrate("read-only")
+    assert removed.value.status_code == 422
+    assert await chat.view() == before
+    settings = chat.workspace.config.backend_settings
+    settings["approvals_reviewer"] = "auto_review"
+    assert (await chat.view())["effective_approval"] == "auto"
+    restored = await migrate("ask")
     assert restored["backend_id"] is None
-    assert restored["approval_mode"] == "read-only"
+    assert restored["settings"]["codex"]["approval_preset"] == "ask"
     assert await migrate("full-access") == restored
     # A late migration must not undo a more recent explicit selection.
-    changed = await chat.choose("codex", approval_preset="ask")
-    assert await migrate("read-only") == changed
+    changed = await chat.choose("codex", approval_preset="auto")
+    assert await migrate("ask") == changed
 
 
 async def test_switch_previews_the_gap_until_the_target_catches_up(
@@ -202,123 +230,75 @@ async def test_switch_previews_the_gap_until_the_target_catches_up(
 
 
 @pytest.mark.parametrize(
-    "source,preset,target,result,confirm,reset",
+    "source,preset,target,result",
     [
-        ("codex", "ask", "reviewer", "ask", False, False),
-        ("reviewer", "ask", "codex", "supervised", False, False),
-        ("codex", "read-only", "reviewer", "read-only", False, False),
-        ("codex", "read-only", "qwenpaw", None, True, True),
-        ("codex", None, "reviewer", "ask", True, False),
-        ("qwenpaw", None, "codex", "read-only", False, False),
-        ("qwenpaw", None, "reviewer", "ask", False, False),
-        ("qwenpaw", "JEV", "codex", "read-only", True, True),
-        ("qwenpaw", "SMART", "codex", "read-only", True, True),
+        ("codex", "full-access", "reviewer", "ask"),
+        ("codex", "ask", "qwenpaw", None),
+        ("reviewer", "read-only", "codex", "ask"),
+        ("qwenpaw", "STRICT", "codex", "ask"),
+        ("qwenpaw", "SMART", "codex", "ask"),
+        ("qwenpaw", "OFF", "codex", "ask"),
     ],
 )
-async def test_preview_matches_draft_and_saved_switch_without_running_a_plugin(
+async def test_first_switch_uses_the_targets_own_defaults(
     chat,
     source,
     preset,
     target,
     result,
-    confirm,
-    reset,
 ):
-    view = await chat.choose(source)
-    if preset:
-        view = await chat.choose(source, approval_preset=preset)
+    await chat.choose(source)
+    view = await chat.choose(source, approval_preset=preset)
     launch = chat.workspace.backend_runtime.call = AsyncMock()
     plan = await chat.preview(
         target,
         chat_id=None,
         source=source,
-        chat_mode=view["approval_mode"],
-        draft_presets={source: preset} if preset else {},
+        draft_presets={source: preset},
     )
-    # Persisted choices, even on another tab, override all draft input.
-    assert await chat.preview(target, chat_mode="full-access") == plan
+    # A persisted chat ignores another tab's stale local settings.
+    assert (
+        await chat.preview(target, draft_presets={target: "full-access"})
+        == plan
+    )
     assert await chat.view() == view
-    assert plan["requires_confirmation"] is confirm
-    assert plan["reset"] is reset
     assert plan["expected_switch"]["target_approval"] == result
-    switched = await chat.save(
-        target,
-        expected_switch=plan["expected_switch"],
-        settings={"approval_preset": None} if reset else None,
-    )
+    switched = await chat.save(target, expected_switch=plan["expected_switch"])
     assert switched["effective_approval"] == result
+    assert switched["settings"] == view["settings"]
+    assert (await chat.choose(source))["effective_approval"] == preset
     launch.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    "native, codex, mode",
-    [
-        ("STRICT", "supervised", "ask"),
-        ("EDITS", "ask", "workspace-ask"),
-        ("AUTO", "auto", "auto"),
-        ("OFF", "full-access", "full-access"),
-    ],
-)
-async def test_chat_permission_round_trip(
-    chat,
-    native,
-    codex,
-    mode,
-    monkeypatch,
+async def test_chat_permissions_round_trip_and_reset_independently(
+    chat, monkeypatch
 ):
-    # A new choice replaces the one saved for another Harness.
-    await chat.choose("codex", approval_preset="full-access")
-    await chat.choose("qwenpaw")
-    view = await chat.choose("qwenpaw", approval_preset=native)
-    assert view["approval_mode"] == mode
-    for target, expected in (("codex", codex), ("qwenpaw", native)):
-        plan = await chat.preview(target)
-        assert not plan["requires_confirmation"] and not plan["reset"]
-        view = await chat.choose(target)
-        assert view["effective_approval"] == expected
-        assert view["approval_mode"] == mode
+    choices = {
+        "codex": "full-access",
+        "reviewer": "read-only",
+        "qwenpaw": "STRICT",
+    }
+    for target, value in choices.items():
+        await chat.choose(target)
+        await chat.choose(target, approval_preset=value)
+    for target, value in choices.items():
+        assert (await chat.choose(target))["effective_approval"] == value
 
     async def run(self, request):
         yield request.request_context["approval_level"]
 
     monkeypatch.setattr("qwenpaw.app.workspace.workspace.Runtime.run", run)
-    context = {"expected_approval": native, "approval_level": "OFF"}
-    assert await chat.dispatch(**context) == [native]
-    if native != "OFF":
-        await chat.choose("qwenpaw", approval_preset="OFF")
-        with pytest.raises(ValueError, match="permissions changed"):
-            await chat.dispatch(**context)
-
-
-async def test_switch_and_reset_require_the_confirmed_chat_permissions(chat):
-    view = await chat.view()
-    assert view["effective_approval"] == "read-only"
-    assert not view["settings"] and not view["approval_mode"]
-    view = await chat.choose("codex", approval_preset="read-only")
-    current = (await chat.preview("qwenpaw"))["expected_switch"]
-    assert current == {
-        "source": "codex",
-        "source_approval": "read-only",
-        "chat_mode": "read-only",
-        "target": "qwenpaw",
-        "target_approval": None,
+    context = {"expected_approval": "STRICT", "approval_level": "OFF"}
+    assert await chat.dispatch(**context) == ["STRICT"]
+    await chat.choose("qwenpaw", approval_preset="OFF")
+    with pytest.raises(ValueError, match="permissions changed"):
+        await chat.dispatch(**context)
+    view = await chat.choose("qwenpaw", approval_preset=None)
+    assert view["effective_approval"] is None
+    assert view["settings"] == {
+        "codex": {"approval_preset": "full-access"},
+        "reviewer": {"approval_preset": "read-only"},
     }
-    stale = {**current, "source_approval": "ask", "chat_mode": "workspace-ask"}
-    reset = {"approval_preset": None}
-    for unconfirmed in (None, stale):
-        with pytest.raises(HTTPException) as blocked:
-            await chat.save(
-                "qwenpaw",
-                settings=reset,
-                expected_switch=unconfirmed,
-            )
-        assert blocked.value.status_code == 409
-        assert blocked.value.detail["code"] == "harness_switch_changed"
-        assert await chat.view() == view
-    view = await chat.save("qwenpaw", settings=reset, expected_switch=current)
-    assert view["effective_harness"] == "qwenpaw"
-    assert not view["approval_mode"] and not view["settings"]
-    # Without a choice of its own, the chat inherits the agent's level.
     await chat.admit("inherited")
     await chat.choose("qwenpaw", approval_preset="STRICT")
     with pytest.raises(HTTPException) as blocked:
@@ -326,16 +306,131 @@ async def test_switch_and_reset_require_the_confirmed_chat_permissions(chat):
     assert blocked.value.status_code == 409
 
 
+async def test_switch_requires_the_previewed_chat_permissions(chat):
+    view = await chat.choose("codex", approval_preset="ask")
+    current = (await chat.preview("qwenpaw"))["expected_switch"]
+    assert current == {
+        "source": "codex",
+        "source_approval": "ask",
+        "target": "qwenpaw",
+        "target_approval": None,
+    }
+    for settings, expected in (
+        (None, None),
+        (None, {**current, "source_approval": "full-access"}),
+        (None, {**current, "target_approval": "STRICT"}),
+        ({"approval_preset": None}, current),
+        ({"approval_preset": "OFF"}, current),
+    ):
+        with pytest.raises(HTTPException) as blocked:
+            await chat.save(
+                "qwenpaw", settings=settings, expected_switch=expected
+            )
+        assert blocked.value.status_code == 409
+        assert blocked.value.detail["code"] == "harness_switch_changed"
+        assert await chat.view() == view
+
+
+async def test_first_message_persists_all_draft_choices(chat, monkeypatch):
+    chat.workspace._service_manager.services.update(
+        session=SimpleNamespace(ensure_legacy_migrated=AsyncMock()),
+    )
+    monkeypatch.setattr(
+        "qwenpaw.app.chats.api._chat_fork_state",
+        AsyncMock(return_value={"has_history": False, "binding": None}),
+    )
+    await save_session_backend(
+        chat.workspace,
+        await chat.workspace.chat_manager.get_chat(chat.id),
+        SessionBackendUpdate(
+            backend_id="codex",
+            settings={"approval_preset": "auto"},
+            draft_settings={"qwenpaw": {"approval_preset": "STRICT"}},
+        ),
+        if_unset=True,
+    )
+    assert (await chat.view())["effective_approval"] == "auto"
+    assert (await chat.choose("qwenpaw"))["effective_approval"] == "STRICT"
+
+
+async def test_removed_permission_blocks_sending_until_changed(chat):
+    await chat.workspace.chat_manager.set_session_backend(
+        chat.id,
+        "unrestricted",
+        preferences={"approval_preset": "retired"},
+    )
+    view = await chat.view()
+    assert view["effective_approval"] == "unavailable"
+    with pytest.raises(HTTPException) as blocked:
+        await chat.admit("unavailable")
+    assert blocked.value.detail["code"] == "harness_approval_unavailable"
+    with pytest.raises(ValueError, match="cannot apply"):
+        await chat.dispatch(expected_approval="unavailable")
+    view = await chat.choose("unrestricted", approval_preset="all")
+    assert view["effective_approval"] == "all"
+
+
+@pytest.mark.parametrize(
+    "levels, sent, after_agent_change",
+    [
+        # The Agent's "high" does not exist on this model.
+        (("low",), None, None),
+        # A compatible level is saved with the model, so later changes to
+        # the Agent cannot send an unsupported one.
+        (("low", "high"), "high", "high"),
+    ],
+)
+async def test_chat_model_only_keeps_a_supported_agent_effort(
+    chat,
+    monkeypatch,
+    levels,
+    sent,
+    after_agent_change,
+):
+    config = chat.workspace.config
+    config.backend_settings = {"model": "large", "reasoning_effort": "high"}
+    monkeypatch.setattr(
+        "qwenpaw.config.config.load_agent_config_async",
+        AsyncMock(return_value=config),
+    )
+    models = [
+        HarnessModel("small", "Small", reasoning_efforts=levels),
+        HarnessModel("large", "Large", reasoning_efforts=("low", "high")),
+    ]
+    catalog = chat.workspace.backend_runtime.call = AsyncMock(
+        return_value=models,
+    )
+
+    async def stream(backend, request, settings, **kwargs):
+        yield settings["model"], settings.get("reasoning_effort")
+
+    chat.workspace.backend_runtime.stream = stream
+    assert await chat.dispatch() == [("large", "high")]
+    view = await chat.choose("codex", model="small")
+    assert view["settings"]["codex"].get("reasoning_effort") == sent
+    assert await chat.dispatch() == [("small", sent)]
+    config.backend_settings["reasoning_effort"] = "ultra"
+    assert await chat.dispatch() == [("small", after_agent_change)]
+    # Clearing the level does not bring the Agent's one back.
+    await chat.choose("codex", reasoning_effort=None)
+    assert await chat.dispatch() == [("small", None)]
+    # Following the Agent's model again also restores its level.
+    await chat.choose("codex", model=None)
+    assert await chat.dispatch() == [("large", "ultra")]
+    # Only saving a model reads the catalog, never a send.
+    catalog.assert_awaited_once()
+
+
 async def test_dispatch_uses_tighter_current_permissions_even_with_controls(
     chat,
 ):
     context = {
         "expected_session_backend": "codex",
-        "expected_approval": "ask",
+        "expected_approval": "auto",
         "backend_controls": "full-access",
     }
-    result = await chat.admit("ask", expected="codex")
-    assert result["effective_approval"] == "read-only"
+    result = await chat.admit("auto", expected="codex")
+    assert result["effective_approval"] == "ask"
 
     async def stream(backend, request, settings, **kwargs):
         yield settings
@@ -343,7 +438,7 @@ async def test_dispatch_uses_tighter_current_permissions_even_with_controls(
     chat.workspace.backend_runtime.stream = stream
     assert await chat.dispatch(**context) == [
         {
-            "sandbox": "read-only",
+            "sandbox": "workspace-write",
             "approval_policy": "on-request",
             "approvals_reviewer": "user",
         },
@@ -395,7 +490,7 @@ async def test_broader_permissions_block_post_before_dispatch(
     during_admission,
 ):
     async def widen(*args, **kwargs):
-        await chat.choose("codex", approval_preset="ask")
+        await chat.choose("codex", approval_preset="auto")
 
     if during_admission:
         runtime = chat.workspace.backend_runtime
@@ -407,10 +502,10 @@ async def test_broader_permissions_block_post_before_dispatch(
     # and widened again just before the tracker registers this run.
     stream = AsyncMock()
     with pytest.raises(HTTPException) as blocked:
-        await post("ask" if during_admission else "read-only", stream)
+        await post("auto" if during_admission else "ask", stream)
     assert blocked.value.status_code == 409
     assert blocked.value.detail["code"] == "harness_approval_changed"
-    assert blocked.value.detail["effective_approval"] == "ask"
+    assert blocked.value.detail["effective_approval"] == "auto"
     stream.assert_not_called()
 
 
@@ -432,11 +527,11 @@ async def test_console_preflights_once_and_rechecks_local_binding_at_send(
     admission = await get_harness_admission(
         chat.id,
         "codex",
-        "read-only",
+        "ask",
         chat.workspace,
     )
     assert not admission["issue"]
-    response = await post("read-only", stream)
+    response = await post("ask", stream)
     sent = [item async for item in response.body_iterator]
     assert sent == ["data: done\n\n"]
     assert checks == [("codex", True), ("codex", False)]

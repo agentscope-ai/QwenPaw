@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import {
   ArrowLeft,
   Check,
@@ -23,7 +23,6 @@ import styles from "./BackendModelSelector.module.less";
 
 export interface BackendModelSettings {
   backendId: string;
-  backendLabel?: string;
   capabilities?: Partial<HarnessCapabilities>;
   disabled?: boolean;
   sessionControl?: {
@@ -33,7 +32,6 @@ export interface BackendModelSettings {
 }
 
 interface ModelOptions {
-  key: string;
   models: HarnessModel[];
   error?: string;
 }
@@ -41,18 +39,27 @@ interface ModelOptions {
 // Share display names between tabs without starting a CLI to restore a chat.
 // Never send cached labels to the plugin. Reopening the picker refreshes them.
 const LABEL_LIFETIME = 24 * 60 * 60 * 1000;
-function modelLabelHint(key: string, name?: string): string | null {
+function modelLabelHint(key: string, name?: string, defaultEffort?: string) {
   try {
     if (name) {
-      localStorage.setItem(key, JSON.stringify({ name, time: Date.now() }));
-      return name;
+      localStorage.setItem(
+        key,
+        JSON.stringify({ name, defaultEffort, time: Date.now() }),
+      );
+      return null;
     }
     const hint = JSON.parse(localStorage.getItem(key) ?? "null");
     if (
       typeof hint?.name === "string" &&
       Date.now() - hint.time < LABEL_LIFETIME
     ) {
-      return hint.name;
+      return {
+        name: hint.name as string,
+        defaultEffort:
+          typeof hint.defaultEffort === "string"
+            ? hint.defaultEffort
+            : undefined,
+      };
     }
   } catch {
     // Storage can be unavailable in private browsing.
@@ -70,7 +77,12 @@ export function useBackendModelSettings(
   const { selectedAgent, agents } = useAgentStore();
   const agent = agents.find((item) => item.id === selectedAgent);
   const key = JSON.stringify([selectedAgent, backendId]);
-  const [catalog, setCatalog] = useState<ModelOptions>();
+  const [catalogs, setCatalogs] = useState<
+    Record<string, ModelOptions | undefined>
+  >({});
+  const requests = useRef(
+    new Map<string, ReturnType<typeof harnessApi.listModels>>(),
+  );
   const [retry, setRetry] = useState(0);
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState({ key, text: "" });
@@ -82,44 +94,47 @@ export function useBackendModelSettings(
   const agentModel =
     inherited?.model ?? (isAgentHarness ? agent?.backend_model : undefined);
   const modelId = sessionControl?.values.model ?? agentModel;
-  const current = catalog?.key === key ? catalog : undefined;
+  const current = catalogs[key];
   const models = current?.models ?? [];
   const recommended = findHarnessModel(models);
   const defaultModel = findHarnessModel(models, agentModel);
   const model = findHarnessModel(models, modelId);
-  const inheritedEffort =
-    inherited?.reasoning_effort ??
-    (isAgentHarness ? agent?.backend_reasoning_effort : undefined);
+  const agentEffort = capabilities?.reasoning_effort
+    ? inherited?.reasoning_effort ??
+      (isAgentHarness ? agent?.backend_reasoning_effort : undefined)
+    : undefined;
+  // The Agent's level is only inherited together with the Agent's model.
+  const inheritedEffort = modelId === agentModel ? agentEffort : undefined;
   const options = capabilities?.reasoning_effort
     ? model?.reasoning_efforts ?? []
     : [];
   const explicitEffort = sessionControl?.values.reasoning_effort;
-  // The catalog describes the model recommendation. Omitting effort lets
-  // the CLI use its own configuration, which can differ from that value.
-  const effort = explicitEffort ?? inheritedEffort;
-  const follow = inheritedEffort
-    ? t("harnessSettings.agentEffort", { level: inheritedEffort })
-    : t("harnessSettings.followEffort", {
-        name: settings?.backendLabel ?? backendId,
-      });
+  const supported = (levels: (string | null | undefined)[]) =>
+    levels.find((level) => level && options.includes(level)) ?? undefined;
+  const defaultEffort = supported([
+    inheritedEffort,
+    model?.default_reasoning_effort,
+  ]);
+  const effort = supported([explicitEffort, defaultEffort]);
+  const defaultLabel = t("agent.backend.defaultBadge");
   const labelKey = JSON.stringify([
     "harness-model-label",
     key,
     modelId ?? null,
   ]);
-  const label =
-    model?.name ??
-    (backendId && (!current || current.error)
-      ? modelLabelHint(labelKey)
-      : null) ??
-    modelId ??
-    t("agent.backend.defaultBadge");
+  const hint =
+    backendId && (!current || current.error) ? modelLabelHint(labelKey) : null;
+  const label = model?.name ?? hint?.name ?? modelId ?? defaultLabel;
+  // Cache only the model default. A chat's override stays in its own settings.
+  const modelDefault = options.find(
+    (level) => level === model?.default_reasoning_effort,
+  );
   useEffect(() => {
-    if (model?.name) modelLabelHint(labelKey, model.name);
-  }, [labelKey, model?.name]);
+    if (model?.name) modelLabelHint(labelKey, model.name, modelDefault);
+  }, [labelKey, model?.name, modelDefault]);
   const query = search.key === key ? search.text : "";
   const defaultBadge = (item: HarnessModel) =>
-    item === recommended ? t("agent.backend.defaultBadge") : undefined;
+    item === recommended ? defaultLabel : undefined;
   const filtered = models.filter((item) =>
     [item.name, item.id, defaultBadge(item)]
       .join(" ")
@@ -130,19 +145,35 @@ export function useBackendModelSettings(
   const pageKey = JSON.stringify([key, model?.id]);
 
   useEffect(() => {
-    if (!open || !backendId) return;
+    // List models once per visited Harness while open. Reopening refreshes
+    // the list in place, without starting CLIs for unselected Harnesses.
+    const loads = requests.current;
+    if (!open) {
+      loads.clear();
+      return;
+    }
+    if (!backendId) return;
     let active = true;
     setSearch({ key, text: "" });
     setEffortPage("");
-    setCatalog(undefined);
-    harnessApi.listModels(backendId).then(
+    setCatalogs((prev) =>
+      prev[key]?.error ? { ...prev, [key]: undefined } : prev,
+    );
+    const request = loads.get(key) ?? harnessApi.listModels(backendId);
+    loads.set(key, request);
+    request.then(
       (result) => {
         if (!active) return;
-        setCatalog({ key, models: result.models });
+        setCatalogs((prev) => ({ ...prev, [key]: { models: result.models } }));
         if (result.message) message.warning(result.message);
       },
       (error) => {
-        if (active) setCatalog({ key, models: [], error: String(error) });
+        if (loads.get(key) === request) loads.delete(key);
+        if (active)
+          setCatalogs((prev) => ({
+            ...prev,
+            [key]: { models: [], error: String(error) },
+          }));
       },
     );
     return () => {
@@ -207,21 +238,11 @@ export function useBackendModelSettings(
   }
   const selectModel = (id: string | null): HarnessPreferences => {
     const next = findHarnessModel(models, id ?? agentModel);
-    const reset =
-      capabilities?.reasoning_effort &&
-      explicitEffort &&
-      (next?.id !== model?.id || id === null) &&
-      !next?.reasoning_efforts?.includes(explicitEffort);
-    return {
-      model: id,
-      // Resetting to the Agent model clears effort on the server by
-      // default. Preserve an explicitly selected, compatible level.
-      ...(reset
-        ? { reasoning_effort: null }
-        : id === null && explicitEffort
-        ? { reasoning_effort: explicitEffort }
-        : {}),
-    };
+    const inherits = (id ?? agentModel) === agentModel;
+    const level = explicitEffort ?? (inherits ? undefined : agentEffort);
+    if (level && next?.reasoning_efforts?.includes(level))
+      return { model: id, reasoning_effort: level };
+    return { model: id, ...(explicitEffort && { reasoning_effort: null }) };
   };
   const resetLabel = [
     agentModel
@@ -315,7 +336,7 @@ export function useBackendModelSettings(
             className={styles.effortOpen}
             onClick={(event) => turnPage(event, pageKey, "[data-effort-back]")}
           >
-            {t("agent.backend.reasoningEffort")} · {explicitEffort ?? follow}{" "}
+            {t("agent.backend.reasoningEffort")} · {effort ?? defaultLabel}{" "}
             <ChevronRight size={14} />
           </button>
         )}
@@ -340,13 +361,18 @@ export function useBackendModelSettings(
             aria-label={t("agent.backend.reasoningEffort")}
             onKeyDown={navigateChoices}
           >
-            {choice("inherit", follow, !explicitEffort, {
-              reasoning_effort: null,
-            })}
+            {!defaultEffort &&
+              choice("inherit", defaultLabel, !effort, {
+                reasoning_effort: null,
+              })}
             {options.map((level) =>
-              choice(level, level, explicitEffort === level, {
-                reasoning_effort: level,
-              }),
+              choice(
+                level,
+                level,
+                effort === level,
+                { reasoning_effort: level === defaultEffort ? null : level },
+                level === defaultEffort ? defaultLabel : undefined,
+              ),
             )}
           </div>
         </div>
@@ -355,7 +381,11 @@ export function useBackendModelSettings(
   );
   return {
     label,
-    effort: capabilities?.reasoning_effort ? effort : undefined,
+    effort: capabilities?.reasoning_effort
+      ? current && !current.error
+        ? effort
+        : explicitEffort ?? inheritedEffort ?? hint?.defaultEffort
+      : undefined,
     panel,
   };
 }

@@ -26,7 +26,7 @@ function permissionLabel(harness: string, key: string) {
   const preset = catalogRow(harness)?.capabilities?.approval_presets?.find(
     (item) => item.id === key,
   );
-  return preset ? approvalText(i18n.t.bind(i18n), preset).name : key;
+  return preset ? approvalText(i18n.t.bind(i18n), harness, preset).name : key;
 }
 
 function confirm(

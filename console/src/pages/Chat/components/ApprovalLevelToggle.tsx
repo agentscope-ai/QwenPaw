@@ -34,7 +34,6 @@ const LEVEL_META: Record<
   { color: string; icon: React.ReactNode }
 > = {
   STRICT: { color: "#ff4d4f", icon: <Ban size={12} /> },
-  EDITS: { color: "var(--app-accent-text)", icon: <Shield size={12} /> },
   SMART: { color: "#faad14", icon: <AlertTriangle size={12} /> },
   JEV: { color: "#722ed1", icon: <AlertTriangle size={12} /> },
   AUTO: { color: "var(--app-accent-text)", icon: <Shield size={12} /> },
@@ -81,16 +80,14 @@ const ApprovalLevelToggle: React.FC<ApprovalLevelToggleProps> = ({
     setSessionLevel(savedApprovalLevel(sessionId));
   }, [sessionId]);
 
+  const availableLevel = (level: ToolExecutionLevel) =>
+    level === "JEV" && decisionModelConfigured === false ? "STRICT" : level;
+  const defaultLevel = availableLevel(runningConfigApprovalLevel);
   const sessionLevel = sessionControl?.selected ?? localLevel;
   const requestedLevel = sessionLevel ?? runningConfigApprovalLevel;
-  const effectiveLevel =
-    requestedLevel === "JEV" && decisionModelConfigured === false
-      ? "STRICT"
-      : requestedLevel;
+  const effectiveLevel = availableLevel(requestedLevel);
   const effectiveOverride =
-    requestedLevel === "JEV" && decisionModelConfigured === false
-      ? "STRICT"
-      : sessionLevel;
+    effectiveLevel === requestedLevel ? sessionLevel : effectiveLevel;
   const meta = LEVEL_META[effectiveLevel];
 
   useEffect(() => {
@@ -112,19 +109,27 @@ const ApprovalLevelToggle: React.FC<ApprovalLevelToggleProps> = ({
     [decisionModelConfigured, sessionId, sessionControl],
   );
 
-  const levelName = useCallback(
-    (level: ToolExecutionLevel) =>
-      sessionControl
-        ? nativeApprovalName(t, level)
-        : t(`agentConfig.toolExecutionLevel.${level.toLowerCase()}`, level),
-    [sessionControl, t],
+  const optionName = useCallback(
+    (level: ToolExecutionLevel) => (
+      <>
+        {nativeApprovalName(t, level)}
+        {level === defaultLevel && (
+          <small
+            style={{ marginInlineStart: 8, color: "var(--app-text-secondary)" }}
+          >
+            {t("agent.backend.defaultBadge")}
+          </small>
+        )}
+      </>
+    ),
+    [defaultLevel, t],
   );
   const menuItems: MenuProps["items"] = useMemo(() => {
     const items: MenuProps["items"] = [];
 
     for (const lv of LEVELS) {
       const m = LEVEL_META[lv];
-      const name = levelName(lv);
+      const name = optionName(lv);
       const desc = t(
         `agentConfig.toolExecutionLevel.${lv.toLowerCase()}Desc`,
         "",
@@ -174,7 +179,7 @@ const ApprovalLevelToggle: React.FC<ApprovalLevelToggleProps> = ({
           },
         ]
       : items;
-  }, [decisionModelConfigured, handleSelect, levelName, sessionControl, t]);
+  }, [decisionModelConfigured, handleSelect, optionName, sessionControl, t]);
 
   const trigger = (
     <button
@@ -206,7 +211,7 @@ const ApprovalLevelToggle: React.FC<ApprovalLevelToggleProps> = ({
       {!compact && (
         <>
           <span data-composer-collapse-content>
-            {levelName(effectiveLevel)}
+            {nativeApprovalName(t, effectiveLevel)}
           </span>
           <ChevronDown data-composer-collapse-content size={12} />
         </>
@@ -253,7 +258,7 @@ const ApprovalLevelToggle: React.FC<ApprovalLevelToggleProps> = ({
             <div className={drawerStyles.optionList} role="listbox">
               {LEVELS.map((level) => {
                 const levelMeta = LEVEL_META[level];
-                const name = levelName(level);
+                const name = optionName(level);
                 const description = t(
                   `agentConfig.toolExecutionLevel.${level.toLowerCase()}Desc`,
                   "",

@@ -616,7 +616,7 @@ class BackendExecution:
                 # project them for a known writable policy. The read-only
                 # history reader is bound separately in _run_prepared.
                 presets = entry.spec.capabilities.approval_presets
-                if running and any(p.mode == "read-only" for p in presets):
+                if running and any(p.mode for p in presets):
                     if not any(
                         p.mode
                         and p.mode != "read-only"

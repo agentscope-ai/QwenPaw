@@ -136,19 +136,17 @@ describe("AgentBackendFields", () => {
     vi.restoreAllMocks();
   });
 
-  it("offers native creation and installation without probing absent vendors", async () => {
+  it("offers one management link without probing absent vendors", async () => {
     renderWithProviders(<BackendForm />);
 
     expect(screen.getByText("agent.backend.nativeTitle")).toBeInTheDocument();
     fireEvent.click(
       screen.getByRole("button", { name: /harnessSettings.installedHarness/ }),
     );
-    expect(
-      screen.getByRole("link", { name: "harnessSettings.add" }),
-    ).toHaveAttribute(
-      "href",
-      "/market?tab=plugins&view=official&category=harness",
-    );
+    const manage = screen.getByRole("link");
+    expect(manage).toHaveAccessibleName("harnessSettings.manage");
+    expect(manage).toHaveAttribute("href", "/settings/harness");
+    expect(manage).toHaveAttribute("target", "_blank");
     expect(screen.queryByText("Codex")).not.toBeInTheDocument();
     expect(screen.queryByText("Qoder")).not.toBeInTheDocument();
     await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
@@ -230,6 +228,39 @@ describe("AgentBackendFields", () => {
     expect(currentForm.getFieldValue("backend")).toBe("second");
   });
 
+  it.each([
+    ["chat-level", { session_handoff: true }, {}, false],
+    ["an older default", { session_handoff: true }, { model: "old" }, true],
+    ["Agent-only", {}, {}, true],
+  ])(
+    "offers the Agent model and effort only where chats cannot replace them: %s",
+    async (_, managed, settings, shown) => {
+      const capabilities = {
+        model_selection: true,
+        reasoning_effort: true,
+        ...managed,
+      };
+      rows = [{ ...descriptor("external", "first-owner"), capabilities }];
+      harnessRegistry.syncCatalog(rows);
+      harnessRegistry.register("first-owner", {
+        backendId: "external",
+        SettingsComponent: () => null,
+      });
+      renderWithProviders(
+        <BackendForm backend="external" settings={settings} />,
+      );
+      expect(
+        await screen.findByRole("link", { name: "harnessSettings.manage" }),
+      ).toBeVisible();
+      const fields = [
+        screen.queryByLabelText("agent.backend.model"),
+        screen.queryByLabelText("agent.backend.reasoningEffort"),
+      ];
+      expect(fields.map(Boolean)).toEqual([shown, shown]);
+      expect(currentForm.getFieldValue("backend_settings")).toEqual(settings);
+    },
+  );
+
   it("submits edits to both backends after switching the default there and back", async () => {
     rows = [descriptor("codex", "first-owner")];
     harnessRegistry.syncCatalog(rows);
@@ -246,6 +277,10 @@ describe("AgentBackendFields", () => {
       fireEvent.click(screen.getByRole("button", { name }));
     press(/harnessSettings.installedHarness/);
     press(/^codex$/);
+    expect(screen.getByRole("link")).toHaveAttribute(
+      "href",
+      "/settings/harness?harness=codex",
+    );
     press(/Executable/);
     press(/agent.backend.nativeTitle/);
     expect(screen.queryByRole("button", { name: /Executable/ })).toBeNull();
@@ -288,13 +323,12 @@ describe("AgentBackendFields", () => {
       });
       const edited = { ...saved, binary: `/custom/${backend}` };
       const binaryInput = screen.getByRole("textbox", { name: binaryLabel });
-      const details = binaryInput.closest("details")!;
-      if (!details.open) fireEvent.click(details.querySelector("summary")!);
+      expect(binaryInput).toBeVisible();
       fireEvent.change(binaryInput, {
         target: { value: edited.binary },
       });
       expect(currentForm.getFieldValue("backend_settings")).toEqual(edited);
-      fireEvent.click(await screen.findByRole("button", { name: /Detect$/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Detect" }));
       await waitFor(() =>
         expect(vendorFetch).toHaveBeenLastCalledWith(
           `/harnesses/${backend}/status`,

@@ -589,6 +589,9 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 backend,
                 {},
             )
+            # The Agent's level may not exist on the model this chat selected.
+            if saved.get("model") not in (None, settings.get("model")):
+                settings.pop("reasoning_effort", None)
             for key in ("model", "reasoning_effort"):
                 if saved.get(key):
                     settings[key] = saved[key]

@@ -9,7 +9,6 @@ Replaces the GuardedFunctionTool. Each tool call goes through two layers:
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import uuid
 from typing import Any, Optional
@@ -328,15 +327,8 @@ async def _policy_tool_check_permissions(
 
     _f1_session_id = request_ctx.get("session_id") or get_current_session_id()
     f1_active = is_f1_active_for_session(_f1_session_id)
-    editing = request_ctx.get("approval_level") == "EDITS"
     if f1_active:
         effective_level = ToolExecutionLevel.STRICT
-    elif editing:
-        effective_level = await asyncio.to_thread(
-            ToolExecutionLevel.for_edit,
-            self._qp_tool_func,
-            input_data or {},
-        )
 
     if (
         effective_level is None
@@ -361,12 +353,9 @@ async def _policy_tool_check_permissions(
 
     # Sync effective approval_level to the governor's policy
     # so the three-phase evaluation uses the correct threshold.
-    # F1 and edit decisions are local to this tool call.
-    if (
-        governor is not None
-        and effective_level is not None
-        and not (f1_active or editing)
-    ):
+    # Skipped while F1 is active: F1's STRICT is applied per-evaluation
+    # below (set + restore) so it cannot leak into later requests.
+    if governor is not None and effective_level is not None and not f1_active:
         governor.policy.execution_level = effective_level.value
 
     if governor is None:
@@ -401,12 +390,12 @@ async def _policy_tool_check_permissions(
         else governor.policy.execution_level
     )
 
-    if f1_active or editing:
-        # Apply the level for this evaluation only, then restore
+    if f1_active:
+        # Temporarily force STRICT for this evaluation only, then restore
         # the previous level (assert_policy is synchronous, so this
         # set/restore is atomic within the event loop).
         prev_level = governor.policy.execution_level
-        governor.policy.execution_level = effective_level.value
+        governor.policy.execution_level = ToolExecutionLevel.STRICT.value
         try:
             decision = governor.assert_policy(tc_spec)
         finally:

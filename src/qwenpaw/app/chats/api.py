@@ -2165,7 +2165,6 @@ class HarnessSwitchExpectation(BaseModel):
 
     source: str
     source_approval: str | None
-    chat_mode: str | None
     target: str
     target_approval: str | None
 
@@ -2176,7 +2175,6 @@ class HarnessSwitchPreview(BaseModel):
     chat_id: str | None = None
     source: str = Field(min_length=1, max_length=128)
     target: str = Field(min_length=1, max_length=128)
-    chat_mode: str | None = None
     draft_presets: dict[str, str] = Field(default_factory=dict)
 
 
@@ -2192,7 +2190,6 @@ async def preview_chat_harness(
     else:
         source = body.source
         runtime = {
-            "harness_approval": body.chat_mode,
             "harness_settings": {
                 name: {"approval_preset": preset}
                 for name, preset in body.draft_presets.items()
@@ -2230,11 +2227,6 @@ async def _backend_preference_catalog(workspace, backend_id, preferences):
     try:
         runtime = workspace.backend_runtime
         capabilities = runtime.require_session_handoff(backend_id)
-        if preferences.get("approval_preset"):
-            runtime.approval_preset_settings(
-                backend_id,
-                preferences["approval_preset"],
-            )
         if preferences.get("model") and not capabilities.model_selection:
             raise HTTPException(
                 422,
@@ -2255,14 +2247,14 @@ async def _backend_preference_catalog(workspace, backend_id, preferences):
         config = await load_agent_config_async(workspace.agent_id)
         defaults = agent_backend_settings(config, backend_id)
         models = await runtime.call(backend_id, "models", defaults)
-        return models, defaults.get("model")
+        return models, defaults
     except SDKError as exc:
         raise HTTPException(409, str(exc)) from exc
 
 
 def _check_preferred_model(catalog, preferences):
-    models, default_model = catalog
-    selected = preferences.get("model") or default_model
+    models, defaults = catalog
+    selected = preferences.get("model") or defaults.get("model")
     model = (
         next((m for m in models if m.id == selected), None)
         if selected
@@ -2276,6 +2268,7 @@ def _check_preferred_model(catalog, preferences):
     effort = preferences.get("reasoning_effort")
     if effort and effort not in model.reasoning_efforts:
         raise HTTPException(422, "Unsupported reasoning effort for this model")
+    return model
 
 
 async def save_session_backend(workspace, chat, choice, *, if_unset=False):
@@ -2323,18 +2316,11 @@ async def save_session_backend(workspace, chat, choice, *, if_unset=False):
         updates[target] = choice.settings
 
     patches = {}
-    approval_mode = ...
     catalogs = {}
     for backend, settings in updates.items():
         patch = settings.model_dump(exclude_unset=True) if settings else {}
         if "model" in patch and patch["model"] is None:
             patch.setdefault("reasoning_effort", None)
-        if "approval_preset" in patch:
-            if approval_mode is not ...:
-                raise HTTPException(422, "Select one approval mode per chat")
-            approval_mode = None
-            if patch["approval_preset"] is None:
-                patch.pop("approval_preset")
         if backend == "qwenpaw" and set(patch) == {"approval_preset"}:
             if choice.migrate_approval:
                 raise HTTPException(422, "Expected a plugin permission")
@@ -2359,7 +2345,6 @@ async def save_session_backend(workspace, chat, choice, *, if_unset=False):
             )
             if not preset:
                 raise HTTPException(422, "Unknown chat permission")
-            approval_mode = preset.mode
         if patch:
             patches[backend] = patch
 
@@ -2397,7 +2382,7 @@ async def save_session_backend(workspace, chat, choice, *, if_unset=False):
             # A browser preference is only an upper bound. Never overwrite a
             # decision saved by another tab or relax the current Agent policy.
             saved = (runtime.get("harness_settings") or {}).get(source, {})
-            if runtime.get("harness_approval") or saved.get("approval_preset"):
+            if saved.get("approval_preset"):
                 return current
             active = _effective_approval(workspace, current, source)
             prior = Approval(preset.id, preset.settings, preset)
@@ -2422,7 +2407,9 @@ async def save_session_backend(workspace, chat, choice, *, if_unset=False):
                 choice.expected_switch is None
                 or choice.expected_switch.model_dump()
                 != plan["expected_switch"]
-                or approval_mode is not (None if plan["reset"] else ...)
+                or any(
+                    "approval_preset" in patch for patch in patches.values()
+                )
             ):
                 raise HTTPException(
                     409,
@@ -2434,13 +2421,22 @@ async def save_session_backend(workspace, chat, choice, *, if_unset=False):
         saved = runtime.get("harness_settings") or {}
         for backend, catalog in catalogs.items():
             combined = {**saved.get(backend, {}), **patches[backend]}
-            _check_preferred_model(catalog, combined)
+            model = _check_preferred_model(catalog, combined)
+            # The Agent's level is only inherited together with its model.
+            # Save a compatible one with a model that the chat selects.
+            _, defaults = catalog
+            inherited = defaults.get("reasoning_effort")
+            if (
+                model.id != defaults.get("model")
+                and "reasoning_effort" not in combined
+                and inherited in model.reasoning_efforts
+            ):
+                patches[backend]["reasoning_effort"] = inherited
         updated = await workspace.chat_manager.set_session_backend(
             chat.id,
             target,
             preferences=patches.pop(target, None),
             draft_settings=patches,
-            approval_mode=approval_mode,
             preferences_only=choice.preferences_only,
             if_unset=if_unset,
         )
@@ -2473,7 +2469,6 @@ async def _chat_harness_view(workspace, chat):
         "backend_id": runtime.get("backend"),
         "effective_harness": backend,
         "effective_approval": approval.key if approval else None,
-        "approval_mode": runtime.get("harness_approval"),
         "settings": runtime.get("harness_settings") or {},
         "delivery_notice": notice,
         "needs_handoff": needs_handoff,

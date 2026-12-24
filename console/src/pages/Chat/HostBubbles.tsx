@@ -2,6 +2,7 @@ import { ResponseExpansionId } from "../../components/Chat/expansionState";
 import { getHistoryContentFragment } from "./sessionApi/historyFragments";
 import { contentToRequestParts, type CopyableResponse } from "./utils";
 import { ForkBoundary } from "./ForkBoundary";
+import { HandoffBoundary } from "./HandoffBoundary";
 import { LastResponseId } from "./TurnRegenerateAction";
 import {
   projectTurnTimeline,
@@ -55,8 +56,6 @@ import { useChatAnywhereOptions } from "@agentscope-ai/chat/lib/AgentScopeRuntim
 import { Avatar, Button, Flex, Spin } from "antd";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle } from "lucide-react";
-import { HarnessIcon } from "@/features/harness/HarnessIcon";
-import { useHarnessCatalog } from "@/plugins/harnesses";
 import { hasTruncatedModelOutput } from "./completionNotice";
 import { AssistantMarkdown } from "./AssistantMarkdown";
 import { useEffectiveFontSize } from "@/contexts/FontSizeContext";
@@ -433,46 +432,6 @@ function EmptyResponseFork({ data }: { data: IAgentScopeRuntimeResponse }) {
   ) : null;
 }
 
-function replyHarness(data: CopyableResponse) {
-  for (const item of data.output ?? []) {
-    const position = item.metadata?.qwenpaw_transcript_position;
-    if (position && typeof position === "object" && "harness" in position) {
-      const { harness } = position;
-      if (typeof harness === "string" && harness !== "qwenpaw") {
-        const model = data.output?.find(
-          (message) => typeof message.metadata?.model_name === "string",
-        )?.metadata?.model_name;
-        return {
-          id: harness,
-          model: typeof model === "string" ? model : undefined,
-        };
-      }
-    }
-  }
-  // Empty failures have no output message to carry the transcript position.
-  const id = data.metadata?.harness;
-  if (typeof id === "string" && id && id !== "qwenpaw") return { id };
-}
-
-function ReplyHarness({ id, model }: { id: string; model?: string }) {
-  const { t } = useTranslation();
-  const row = useHarnessCatalog().find((item) => item.id === id);
-  return (
-    <span
-      className={styles.replyHarness}
-      title={
-        row?.capabilities.fork_mode === "none"
-          ? t("chat.replyForkUnsupported", { harness: row.label })
-          : undefined
-      }
-    >
-      <HarnessIcon id={id} />
-      <strong>{row?.label ?? id}</strong>
-      {model && <small>{model}</small>}
-    </span>
-  );
-}
-
 function DefaultHostResponseCard({
   data,
   messageId,
@@ -489,9 +448,6 @@ function DefaultHostResponseCard({
   contentAppend?: React.ReactNode;
 }) {
   const { t } = useTranslation();
-  // Only the recorded turn identifies the responder. The picker controls
-  // the next turn and may already point at a different Harness.
-  const harness = replyHarness(data as unknown as CopyableResponse);
   const avatar = useChatAnywhereOptions((options) => options.welcome?.avatar);
   const nick = useChatAnywhereOptions((options) => options.welcome?.nick);
   const nickNode =
@@ -552,12 +508,10 @@ function DefaultHostResponseCard({
 
   return (
     <div style={{ width: "100%", minWidth: 0 }}>
-      {avatar || harness ? (
-        <Flex align="center" wrap gap={8} style={{ marginBottom: 8 }}>
-          {harness ? <ReplyHarness {...harness} /> : <Avatar src={avatar} />}
-          {nickNode ? (
-            <span className={harness && styles.replyAgent}>{nickNode}</span>
-          ) : null}
+      {avatar ? (
+        <Flex align="center" gap={8} style={{ marginBottom: 8 }}>
+          <Avatar src={avatar} />
+          {nickNode ? <span>{nickNode}</span> : null}
         </Flex>
       ) : null}
       {contentPrepend}
@@ -1028,6 +982,11 @@ export function HostResponseCard(props: {
           </LastResponseId.Provider>
         </ResponseExpansionId.Provider>
         <ForkBoundary data={props.data as unknown as CopyableResponse} />
+        <HandoffBoundary
+          id={props.id}
+          data={props.data as unknown as CopyableResponse}
+          isLast={props.isLast}
+        />
       </ToolCallTurnBoundary>
     </MessageWindowStateContext.Provider>
   );

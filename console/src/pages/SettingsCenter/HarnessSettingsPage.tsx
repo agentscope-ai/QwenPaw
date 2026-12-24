@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { useRequest } from "ahooks";
 import { Button } from "antd";
-import { PawPrint, Plus, SquareTerminal } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { HarnessIcon } from "@/features/harness/HarnessIcon";
 import {
   HarnessReturnLink,
   harnessMarketPath,
@@ -251,11 +252,7 @@ export default function HarnessSettingsPage() {
                   )
                 }
               >
-                {row.id === "qwenpaw" ? (
-                  <PawPrint size={18} aria-hidden="true" />
-                ) : (
-                  <SquareTerminal size={18} aria-hidden="true" />
-                )}
+                <HarnessIcon id={row.id} size={18} />
                 <span>
                   <strong>{row.label}</strong>
                   <small>

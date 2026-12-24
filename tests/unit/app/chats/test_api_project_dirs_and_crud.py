@@ -64,7 +64,7 @@ async def test_first_turn_validates_model_for_selected_harness(monkeypatch):
         preferences,
     )
     chats_api._check_preferred_model(catalog, preferences)
-    assert catalog[1] == "agent-model"
+    assert catalog[1] == settings["codex"]
 
 
 def _mgr(**overrides) -> SimpleNamespace:

@@ -23,11 +23,11 @@ beforeEach(() => {
 
 const saveDraft = (update: SessionBackendUpdate, view = defaultBackendView) =>
   saveBackend("agent", "new", null, view, update);
-const preferences = (
-  backend_id: string,
-  settings: HarnessPreferences,
-  approvalMode?: string,
-) => ({ backend_id, settings, approvalMode, preferences_only: true as const });
+const preferences = (backend_id: string, settings: HarnessPreferences) => ({
+  backend_id,
+  settings,
+  preferences_only: true as const,
+});
 const switchPlan = (
   source: string,
   target: string,
@@ -39,7 +39,6 @@ const switchPlan = (
     target,
     source_approval,
     target_approval,
-    chat_mode: "read-only",
   },
 });
 const lastBody = () =>
@@ -76,7 +75,6 @@ it("moves a legacy permission to the same chat only after a guarded save succeed
   };
   const saved = {
     ...inherited,
-    approval_mode: "read-only",
     effective_approval: "read-only",
     settings: { codex: { approval_preset: "read-only" } },
   };
@@ -102,6 +100,11 @@ it("moves a legacy permission to the same chat only after a guarded save succeed
   expect(request).toHaveBeenCalledTimes(5);
 
   localStorage.setItem(key, "read-only");
+  vi.mocked(request)
+    .mockResolvedValueOnce(inherited)
+    .mockRejectedValueOnce({ status: 422 });
+  expect((await load()).effective_approval).toBe("unavailable");
+  expect(localStorage.getItem(key)).toBe("read-only");
   vi.mocked(request).mockResolvedValue({
     ...inherited,
     effective_approval: "custom:42",
@@ -153,7 +156,7 @@ it("retains draft preferences of a following chat for whichever backend answers 
   expect(pendingBackend("agent", "new")).toBeNull();
 });
 
-it("uses Agent permissions on first send and retains one explicit choice across switches", async () => {
+it("keeps each Harness's own draft permission through the first send and reset", async () => {
   const presets = ["write", "ask", "read"].map((id) => ({
     id,
     name: id,
@@ -162,54 +165,49 @@ it("uses Agent permissions on first send and retains one explicit choice across 
     is_default: id === "ask",
   }));
   expect(displayedApproval(defaultBackendView, "a", presets)).toBe("ask");
-  expect(displayedApproval(defaultBackendView, "a", presets, "read")).toBe(
-    "read",
-  );
-  const draft = await saveDraft(
-    preferences("a", { model: "m", approval_preset: "read" }, "read-only"),
-  );
+  const a = { model: "m", approval_preset: "read" };
+  const draft = await saveDraft(preferences("a", a));
   expect(displayedApproval(draft, "a", presets, "write")).toBe("read");
-  const plan = switchPlan("a", "b", "read", "read");
+  expect(displayedApproval(draft, "b", presets, "write")).toBe("write");
+  const plan = switchPlan("a", "b", "read", "write");
   vi.mocked(request).mockResolvedValueOnce(plan);
   expect(await previewBackend("agent", null, draft, "a", "b")).toEqual(plan);
   expect(lastBody()).toEqual({
     source: "a",
     target: "b",
-    chat_mode: "read-only",
     draft_presets: { a: "read" },
   });
   const selected = await saveDraft({ backend_id: "b", ...plan }, draft);
-  expect(displayedApproval(selected, "b", presets, "write")).toBe("read");
+  expect(displayedApproval(selected, "b", presets)).toBe("write");
+  const b = { approval_preset: "ask" };
+  const changed = await saveDraft(preferences("b", b), selected);
+  expect(displayedApproval(changed, "b", presets, "write")).toBe("ask");
   expect(withPendingBackend({}, "agent", "new")).toEqual({
     request_context: {
-      session_backend: { backend_id: "b", draft_settings: draft.settings },
+      session_backend: { backend_id: "b", settings: b, draft_settings: { a } },
     },
   });
-  const changed = await saveDraft(
-    preferences("b", { approval_preset: "ask" }, "ask"),
-    selected,
+  const back = await saveDraft(
+    { backend_id: "a", ...switchPlan("b", "a", "ask", "read") },
+    changed,
   );
-  expect(changed.settings.a).toEqual({ model: "m" });
-  expect(displayedApproval(changed, "b", presets, "write")).toBe("ask");
-  const custom = { ...changed, effective_approval: "custom:abc" };
+  const reset = await saveDraft(
+    preferences("a", { approval_preset: null }),
+    back,
+  );
+  expect(reset.settings).toEqual({ a: { model: "m" }, b });
+  expect(displayedApproval(reset, "a", presets, "write")).toBe("write");
+  const custom = { ...reset, effective_approval: "custom:abc" };
   expect(displayedApproval(custom, "a", presets)).toBe("custom:abc");
 });
 
-it("keeps an incompatible draft blocked even if a reset would allow writes", async () => {
-  const draft = {
-    backend_id: "b",
-    settings: { a: { approval_preset: "read" } },
-    approval_mode: "read-only",
-    effective_approval: "old-preset",
-  };
-  sessionStorage.setItem(
-    JSON.stringify(["qwenpaw-session-backend", "agent", "new"]),
-    JSON.stringify(draft),
+it("restores a draft without mapping another Harness's settings", async () => {
+  const smart = await saveDraft(
+    preferences("qwenpaw", { approval_preset: "SMART" }),
   );
-  vi.mocked(request).mockResolvedValueOnce(
-    switchPlan("b", "b", "unavailable", "write"),
-  );
+  await saveDraft({ backend_id: "codex" }, smart);
   const restored = await loadBackend("agent", "new", null);
-  expect(restored).toEqual({ ...draft, effective_approval: "unavailable" });
-  expect(displayedApproval(restored, "b", [])).toBe("unavailable");
+  expect(displayedApproval(restored, "codex", [], "ask")).toBe("ask");
+  expect(displayedApproval(restored, "qwenpaw", [])).toBe("SMART");
+  expect(request).not.toHaveBeenCalled();
 });

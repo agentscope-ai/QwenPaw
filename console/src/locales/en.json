@@ -4121,8 +4121,6 @@
     "toolExecutionLevelTitle": "Tool Approval Mode",
     "toolExecutionLevelTooltip": "Approval Mode",
     "toolExecutionLevel": {
-      "edits": "Auto-accept edits",
-      "editsDesc": "Allow ordinary edits in the project. Other tools and edits outside the project still require approval.",
       "title": "Tool Approval Mode",
       "alertMessage": "Configure approval before tool calls. File Guard rules apply independently.",
       "strict": "Strict Mode",
@@ -4136,8 +4134,8 @@
       "decisionModelConnected": "Decision model provider configured",
       "decisionModelNotConnected": "No decision model configured. Configure a local Piccolo or TypeSafe decision model in Model settings.",
       "decisionModelConfigure": "Configure Decision Model Provider",
-      "auto": "Auto review",
-      "autoDesc": "Only operations matching tool and file approval rules require approval (default)",
+      "auto": "Auto Mode",
+      "autoDesc": "Only operations matching tool and file approval rules require approval",
       "off": "Off Mode",
       "offDesc": "Tool and file approvals are disabled"
     },
@@ -4502,7 +4500,6 @@
     "regenerateDescription": "The original question will be answered again. Your draft will not be sent.",
     "regenerateAction": "Start new thread and regenerate",
     "regenerateWith": "Regenerate with {{harness}} and replace this reply",
-    "replyForkUnsupported": "{{harness}} cannot fork from this reply",
     "stepsReadOnly": "Blocked in read-only mode. Change permissions to write · {{count}} steps",
     "stepsDeclined": "Action declined · {{count}} steps",
     "stepsWithFailure": "Action failed · {{count}} steps",
@@ -4522,6 +4519,8 @@
     "forkPreparing": "Preparing fork",
     "forkUnavailable": "This turn cannot be forked",
     "forkUnsupported": "This agent backend does not support forking",
+    "contextHandoffPending": "Context handoff pending",
+    "contextHandoff": "Context handoff",
     "forkBoundaryMissing": "This turn has no completed native fork boundary and cannot be forked yet",
     "openingConversation": "Opening {{name}}…",
     "openingConversationShort": "Opening…",
@@ -6857,7 +6856,7 @@
     "continueSetup": "Continue setting up {{name}}",
     "waitApproval": "You can switch after the approval is resolved.",
     "waitTurn": "This reply and its approvals stay unchanged. Choose a Harness for the next turn.",
-    "preselected": "{{name}} is next. We’ll ask before expanding permissions after this reply. Select the current Harness to cancel.",
+    "preselected": "{{name}} is next. Select the current Harness to cancel.",
     "preselectionChanged": "The chat state could not be confirmed. Choose the next Harness again.",
     "waitForNextTurn": "Your draft is kept. Send it after the current reply and Harness switch finish.",
     "installZip": "Install from ZIP",
@@ -6865,59 +6864,34 @@
     "unsavedProbe": "Unsaved settings · test results only",
     "draftChanged": "The original draft has changed.",
     "checkConnection": "Check connection · {{name}}",
-    "nextTurn": "Next message: {{name}}",
-    "handoffPending": "On your next turn, {{name}} will receive additional chat context as needed.",
-    "followEffort": "Use {{name}} settings",
-    "agentEffort": "Agent default · {{level}}",
     "effortReset": "The new model cannot keep {{level}}. Reasoning effort returned to its default.",
     "permissions": {
-      "read-only": {
-        "name": "Read only",
-        "description": "View files only. To edit files, select a writable mode here first."
-      },
-      "ask": {
-        "name": "Supervised",
-        "description": "Allow ordinary reads and ask before editing files."
-      },
-      "workspace-ask": {
-        "name": "Auto-accept edits",
-        "description": "Allow workspace changes and ask before elevated actions."
-      },
-      "auto": {
-        "name": "Auto review",
-        "description": "The current Harness evaluates risks and can approve permission requests automatically."
-      },
-      "workspace": {
-        "name": "Workspace access",
-        "description": "Allow workspace changes without requesting elevation."
-      },
-      "full-access": {
-        "name": "Full access",
-        "description": "Allow unrestricted local execution without confirmation."
+      "codex": {
+        "ask": {
+          "name": "Ask for approval",
+          "description": "Always ask to edit external files and use the internet"
+        },
+        "auto": {
+          "name": "Approve for me",
+          "description": "Only ask for actions detected as potentially unsafe"
+        },
+        "full-access": {
+          "name": "Full access",
+          "description": "Unrestricted access to the internet and any file on your computer"
+        }
       }
     },
     "chatPermission": "{{label}} · Chat setting",
-    "strictRule": "Each tool call needs your approval. Approved actions can change files.",
     "permissionChanged": "Permissions changed. Review them before switching again.",
-    "switchHarnessConfirmed": "Confirm switch",
-    "resetAndSwitch": "Reset chat permission and switch",
-    "customRule": "Review the custom permissions. Allowed actions may differ.",
-    "confirmSwitch": "Switch to {{name}} and change permissions?",
-    "switchReset": "Switching clears this chat’s permission override.",
-    "switchBackPreset": "When you return to {{name}}, the default will be “{{label}}”.",
-    "switchBackDefault": "When you return to {{name}}, the agent’s default permissions will apply.",
+    "choosePermission": "Choose permissions",
     "permissionScope": "Changes apply immediately to this chat",
     "harnessDefault": "{{label}} · Agent default for {{name}}",
-    "unpin": "Unpin and follow the agent",
-    "loopNativeOnly": "Loop and context usage are shown only in QwenPaw. They return when you switch back.",
-    "chatOnly": "This chat only",
-    "restore": "Switch to the agent default ({{name}})",
     "chooseForChat": "Choose a Harness for this chat, currently {{name}}",
     "chooseHarnessAndModel": "Choose a Harness and model",
-    "switchScope": "Switching keeps this chat’s history and project directory. You’ll be asked before permissions expand or if they can’t carry over.",
     "unavailableModel": "{{name}} is no longer available.",
     "emptyModels": "This Harness returned no models.",
     "defaultHarness": "Default Harness",
+    "manage": "Manage Harness",
     "installedHarness": "Installed Harness",
     "busy": "The harness is checking its connection or running a task. Your changes are here. Save again once it finishes.",
     "native": "Connect a model service and select a model for QwenPaw in Models.",

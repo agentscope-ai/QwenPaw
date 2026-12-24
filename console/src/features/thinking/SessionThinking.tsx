@@ -43,7 +43,7 @@ export function useSessionThinking(
 ) {
   const { t } = useTranslation();
   const { message } = useAppMessage();
-  const [view, setView] = useState<ThinkingView>();
+  const [view, setView] = useState<ThinkingView | null>();
   const [choosing, setChoosing] = useState(false);
   const [preview, setPreview] = useState<ThinkingPreference>();
   const [busy, setBusy] = useState(false);
@@ -55,13 +55,14 @@ export function useSessionThinking(
   const scope = sessionThinkingScope(agentId, sessionId, chatId);
   const identityRef = useRef(identity);
   identityRef.current = identity;
+  // Keep this chat's last confirmed model visible while switching back.
+  useEffect(() => setView(undefined), [identity]);
   useEffect(() => {
     generation.current += 1;
     if (enabled) onDecisionConfiguredChange?.(undefined);
     setChoosing(false);
-    setView(undefined);
     setPreview(undefined);
-    setBusy(false);
+    setBusy(true);
     setSaving(false);
     revision.current += 1;
     if (!enabled) return;
@@ -100,8 +101,10 @@ export function useSessionThinking(
         .getState()
         .setActiveMaxInputLength(next.effective_max_input_length ?? null);
     } catch (error) {
-      if (identityRef.current === identity && revision.current === version)
+      if (identityRef.current === identity && revision.current === version) {
+        setView((current) => current ?? null);
         message.error(String(error));
+      }
     } finally {
       if (identityRef.current === identity && revision.current === version) {
         setBusy(false);
@@ -199,7 +202,9 @@ export function useSessionThinking(
     view?.model_name ||
     (view?.provider_id !== "hub-managed" ? view?.model : undefined) ||
     t("modelSelector.selectModel");
-  const showPicker = choosing || !view?.model;
+  // Mounting the full catalog also publishes a model change. Wait until the
+  // active model lookup has finished before offering the empty-state picker.
+  const showPicker = choosing || (view !== undefined && !view?.model);
   return {
     label: modelLabel,
     indicator:

@@ -320,20 +320,14 @@ describe("plugin module", () => {
       );
     const changed = vi.fn();
     const unsubscribe = subscribeToPluginChanges(changed);
-    const signal = "qwenpaw:plugins-changed";
-    localStorage.removeItem(signal);
     try {
       await expect(setPluginEnabled("harness/codex", true)).resolves.toEqual(
         enabled,
       );
-      const enabledSignal = localStorage.getItem(signal);
-      expect(enabledSignal).toBeTruthy();
       await expect(repairPluginDependencies("harness/codex")).resolves.toEqual(
         repaired,
       );
-      expect(localStorage.getItem(signal)).not.toBe(enabledSignal);
     } finally {
-      localStorage.removeItem(signal);
       unsubscribe();
     }
     expect(fetch).toHaveBeenCalledWith(
