@@ -16,6 +16,10 @@ current_run_streams: ContextVar["_RunStreams | None"] = ContextVar(
     "sdk_run_stream_tasks",
     default=None,
 )
+current_acp_turn_token_counts: ContextVar[dict[str, int] | None] = ContextVar(
+    "acp_turn_token_counts",
+    default=None,
+)
 
 
 def detached_turn_context() -> Context:
@@ -23,4 +27,5 @@ def detached_turn_context() -> Context:
     context = copy_context()
     context.run(current_provider_turn.set, None)
     context.run(current_run_streams.set, None)
+    context.run(current_acp_turn_token_counts.set, None)
     return context

@@ -164,6 +164,15 @@ class ProviderBinding:
             async with self.connect(model.id):
                 pass
 
+    async def after_restore(self) -> None:
+        """Run provider startup work that must follow selected-model restore."""
+        callback = self.spec.after_restore
+        if callback is None:
+            return
+        result = callback()
+        if inspect.isawaitable(result):
+            await result
+
     @asynccontextmanager
     async def invocation(self, provider, deadline=None, *, owner=None):
         from ..config.context import get_current_session_id
@@ -340,7 +349,7 @@ def register_native(context, spec):
                 finally:
                     await run_async_to_completion(model.client.aclose())
 
-    class Adapter(LocalDecisionProviderMixin, OpenAIProvider):
+    class Adapter(OpenAIProvider):
         _sdk_binding: ClassVar[ProviderBinding] = binding
         connection_check_requires_activation: ClassVar[bool] = (
             spec.connect is not None or spec.check_connection is not None
@@ -357,11 +366,6 @@ def register_native(context, spec):
         @staticmethod
         def _create_chat_model(**kwargs):
             return Model(**kwargs)
-
-        @staticmethod
-        def _create_decision_model(**kwargs):
-            binding.guard()
-            return DecisionModel(**kwargs)
 
         async def check_model_connection(self, model_id, timeout=5):
             try:
@@ -471,11 +475,26 @@ def register_native(context, spec):
                     )
                 return result.success, result.message
 
+    provider_class = Adapter
+    if (
+        context.plugin_id == "local-llamacpp"
+        and spec.id == "qwenpaw-local"
+        and spec.is_local
+    ):
+        # Only the managed llama.cpp runtime implements native SystemOne.
+        class ManagedLocalAdapter(LocalDecisionProviderMixin, Adapter):
+            @staticmethod
+            def _create_decision_model(**kwargs):
+                binding.guard()
+                return DecisionModel(**kwargs)
+
+        provider_class = ManagedLocalAdapter
+
     context._guard()
     registration = context._register_contribution(
         context._api.register_provider,
         spec.id,
-        Adapter,
+        provider_class,
         label=spec.label,
         base_url=spec.base_url,
         require_api_key=spec.require_api_key,
@@ -784,7 +803,9 @@ def restore_selected_providers(registry):
     """Schedule selected endpoint preparation after plugin activation."""
     for registration in registry.get_all_providers().values():
         binding = getattr(registration.provider_class, "_sdk_binding", None)
-        if binding is None or binding.spec.connect is None:
+        if binding is None or (
+            binding.spec.connect is None and binding.spec.after_restore is None
+        ):
             continue
 
         async def restore(current=binding):
@@ -793,6 +814,13 @@ def restore_selected_providers(registry):
             except Exception:
                 current.context.logger.exception(
                     "Could not prepare selected model",
+                    fields={"provider_id": current.spec.id},
+                )
+            try:
+                await current.after_restore()
+            except Exception:
+                current.context.logger.exception(
+                    "Could not run post-restore provider startup work",
                     fields={"provider_id": current.spec.id},
                 )
 

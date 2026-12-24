@@ -16,6 +16,7 @@ import { api, agentsApi } from "@/api";
 import type { EmbeddingModelConfig } from "@/api/types/agent";
 import { useAppMessage } from "@/hooks/useAppMessage";
 import { useAgentStore } from "@/stores/agentStore";
+import { isMemoryReindexConflict } from "@/utils/error";
 import {
   getEmbeddingConfigFingerprint,
   isEmbeddingEnabled,
@@ -112,11 +113,15 @@ export function EmbeddingModelCard() {
           setNeedsReindex(false);
           message.success(t("agentConfig.rebuildEmbeddingIndexSuccess"));
         } catch (error) {
-          message.error(
-            t("agentConfig.rebuildEmbeddingIndexFailed", {
-              error: error instanceof Error ? error.message : String(error),
-            }),
-          );
+          if (isMemoryReindexConflict(error)) {
+            message.error(t("agentConfig.memoryIndexMaintenanceConflict"));
+          } else {
+            message.error(
+              t("agentConfig.rebuildEmbeddingIndexFailed", {
+                error: error instanceof Error ? error.message : String(error),
+              }),
+            );
+          }
           throw error;
         } finally {
           setReindexing(false);
@@ -148,11 +153,15 @@ export function EmbeddingModelCard() {
           setNeedsReindex(false);
           message.success(t("agentConfig.undoEmbeddingChangeSuccess"));
         } catch (error) {
-          message.error(
-            t("agentConfig.undoEmbeddingChangeFailed", {
-              error: error instanceof Error ? error.message : String(error),
-            }),
-          );
+          if (isMemoryReindexConflict(error)) {
+            message.error(t("agentConfig.memoryIndexMaintenanceConflict"));
+          } else {
+            message.error(
+              t("agentConfig.undoEmbeddingChangeFailed", {
+                error: error instanceof Error ? error.message : String(error),
+              }),
+            );
+          }
           throw error;
         } finally {
           setReindexing(false);

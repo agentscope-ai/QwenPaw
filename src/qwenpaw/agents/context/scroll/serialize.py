@@ -77,6 +77,19 @@ def extract_headline(text: str | None) -> str | None:
     return None
 
 
+def is_headline_only(text: str) -> bool:
+    """Recognize one nonempty index line, including a missing end fence."""
+    line = text.strip()
+    match = _HEADLINE_RE.fullmatch(line)
+    if match:
+        body = match.group(1)
+    elif _TRAILING_HEADLINE_RE.fullmatch(line):
+        body = re.split(_OPEN, line, maxsplit=1)[1]
+    else:
+        return False
+    return bool(body.strip()) and not re.search(rf"{_OPEN}|{_CLOSE}", body)
+
+
 def strip_headline(text: str | None) -> str | None:
     """Remove Scroll's headline protocol line for display.
 

@@ -2,6 +2,7 @@
 // Types
 // ---------------------------------------------------------------------------
 import { chatApi } from "../../api/modules/chat";
+import { encodedPreviewPath } from "../../utils/filePreview";
 export type CopyableContent = {
   type?: string;
   text?: string;
@@ -173,23 +174,11 @@ function decodeUriPathSegments(path: string): string {
 
 /** Convert file URL to stored path for backend: keep full path after `/files/preview/`. */
 export function toStoredName(v: string): string {
-  const marker = "/files/preview/";
-  const idx = v.indexOf(marker);
-  if (idx !== -1) {
-    let rest = v.slice(idx + marker.length);
-    const q = rest.indexOf("?");
-    if (q !== -1) rest = rest.slice(0, q);
-    const h = rest.indexOf("#");
-    if (h !== -1) rest = rest.slice(0, h);
-    if (rest) {
-      const decoded = decodeUriPathSegments(rest);
-      // Windows absolute path: C:\... or C:/...
-      const isWindowsAbsolute = /^[a-zA-Z]:[\\/]/.test(decoded);
-      if (isWindowsAbsolute) return decoded;
-      return decoded.startsWith("/") ? decoded : `/${decoded}`;
-    }
-  }
-  return v;
+  const path = encodedPreviewPath(v);
+  if (!path) return v;
+  const decoded = decodeUriPathSegments(path);
+  if (/^[a-zA-Z]:[\\/]/.test(decoded)) return decoded;
+  return decoded.startsWith("/") ? decoded : `/${decoded}`;
 }
 
 /** Convert content part URLs to stored name format. */
@@ -216,6 +205,49 @@ export function toDisplayUrl(url: string | undefined): string {
   if (url.startsWith("data:")) return url;
   if (url.startsWith("file://")) url = url.replace("file://", "");
   return chatApi.filePreviewUrl(url.startsWith("/") ? url : `/${url}`);
+}
+
+function resolveContentItemUrl(
+  c: Record<string, unknown>,
+): Record<string, unknown> {
+  if (c.type === "image" && c.image_url) {
+    return { ...c, image_url: toDisplayUrl(c.image_url as string) };
+  }
+  if (c.type === "audio" && c.data) {
+    return { ...c, data: toDisplayUrl(c.data as string) };
+  }
+  if (c.type === "video" && c.video_url) {
+    return { ...c, video_url: toDisplayUrl(c.video_url as string) };
+  }
+  if (c.type === "file" && (c.file_url || c.file_id)) {
+    return {
+      ...c,
+      file_url: toDisplayUrl((c.file_url as string) || (c.file_id as string)),
+      file_name: (c.filename as string) || (c.file_name as string) || "file",
+    };
+  }
+  return c;
+}
+
+/** Map backend message content to request card content (text + image + file). */
+export function contentToRequestParts(
+  content: unknown,
+): Array<Record<string, unknown>> {
+  if (typeof content === "string") {
+    return [{ type: "text", text: content, status: "created" }];
+  }
+  if (!Array.isArray(content)) {
+    return [{ type: "text", text: String(content || ""), status: "created" }];
+  }
+  const parts = (content as Array<Record<string, unknown>>)
+    .map(resolveContentItemUrl)
+    .map((c) => ({ ...c, status: "created" }));
+
+  if (parts.length === 0) {
+    return [{ type: "text", text: "", status: "created" }];
+  }
+
+  return parts;
 }
 
 // ---------------------------------------------------------------------------

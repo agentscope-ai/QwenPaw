@@ -99,7 +99,10 @@ class Driver(ChannelDriver):
 
     async def websocket(self, request):
         await self.authorize(request)
-        ws = web.WebSocketResponse()
+        ws = web.WebSocketResponse(protocols=("ingress-v1",))
+        ws.headers["X-Worker-Workspace"] = self.ch.workspace_id
+        ws.headers["Date"] = "Fri, 01 Jan 1999 00:00:00 GMT"
+        ws.headers["Server"] = "ingress-worker"
         await ws.prepare(request)
         self.sockets.add(ws)
         try:

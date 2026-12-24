@@ -22,6 +22,7 @@ from schemas.assets import (
     TranscriptSegment,
     TranscriptWord,
 )
+from .entity_kind import normalize_entity_kind
 
 
 _MODALITIES = ("visual", "asr", "ocr", "audio")
@@ -199,6 +200,22 @@ def build_source_intelligence_index(
         SourceEntity,
         optional_range | {"kind", "label", "description"},
     )
+    normalized_entities = []
+    for entity in entities:
+        try:
+            normalized = entity.model_copy(
+                update={
+                    "kind": normalize_entity_kind(
+                        entity.kind,
+                        entity.label,
+                        entity.description,
+                    ),
+                },
+            )
+        except (TypeError, ValueError):
+            normalized = entity
+        normalized_entities.append(normalized)
+    entities = normalized_entities
     semantic = records(
         "semanticEntries",
         SemanticIndexEntry,

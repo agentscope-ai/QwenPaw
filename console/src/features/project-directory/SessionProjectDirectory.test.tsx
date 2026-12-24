@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders } from "@/test/common_setup";
@@ -115,6 +115,25 @@ describe("SessionProjectDirectory", () => {
         name: "projectDirectory.agentTitle",
       }),
     );
+
+  it("lets a failed initial directory read recover without a new chat", async () => {
+    mockGetSessionDirectory.mockRejectedValueOnce(new Error("offline"));
+    renderWithProviders(<SessionProjectDirectory scope={scope} />);
+    const button = await screen.findByRole("button", {
+      name: "projectDirectory.agentTitle",
+    });
+    await waitFor(() =>
+      expect(button).toHaveAttribute("title", "common.retry"),
+    );
+    expect(button.querySelector(".lucide-loader-circle")).toBeNull();
+    await userEvent.click(button);
+    await waitFor(() =>
+      expect(mockGetSessionDirectory).toHaveBeenCalledTimes(2),
+    );
+    await waitFor(() =>
+      expect(button).not.toHaveAttribute("title", "common.retry"),
+    );
+  });
 
   it("renders a single icon trigger in compact mode", async () => {
     renderWithProviders(
@@ -253,11 +272,15 @@ describe("SessionProjectDirectory", () => {
         name: "projectDirectory.createDirectory",
       }),
     );
-    await user.type(
-      screen.getByPlaceholderText("projectDirectory.directoryNamePlaceholder"),
-      "reports",
+    const folderName = screen.getByPlaceholderText(
+      "projectDirectory.directoryNamePlaceholder",
     );
-    await user.click(screen.getByRole("button", { name: "common.confirm" }));
+    await user.type(folderName, "reports");
+    await user.click(
+      within(
+        folderName.closest("[class*='createDirectoryForm']") as HTMLElement,
+      ).getByRole("button", { name: "projectDirectory.createDirectory" }),
+    );
 
     await waitFor(() => {
       expect(mockCreateDirectory).toHaveBeenCalledWith("/projects", "reports");
@@ -627,6 +650,268 @@ describe("SessionProjectDirectory new-task Agent default", () => {
     expect(trigger).toHaveTextContent("projectDirectory.sessionSource");
   });
 
+  it.each([
+    {
+      source: "agent" as const,
+      response: {
+        project_dirs: [
+          {
+            path: "/projects/default",
+            label: null,
+            exists: true,
+            nested_with: null,
+            is_workspace: false,
+          },
+        ],
+        source: "agent",
+        workspace_dir: "/projects/workspace",
+      },
+      expectedDefault: "/projects/default",
+    },
+    {
+      source: "workspace_fallback" as const,
+      response: {
+        project_dirs: [],
+        source: "workspace_fallback",
+        workspace_dir: "/projects/workspace",
+      },
+      expectedDefault: "/projects/workspace",
+    },
+  ])(
+    "merges a directory added during new-session retry ($source) and keeps it primary",
+    async ({ response, expectedDefault }) => {
+      let resolveRetry!: (value: unknown) => void;
+      mockGetAgentDirs
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveRetry = resolve;
+            }),
+        );
+      const user = userEvent.setup();
+      renderWithProviders(<SessionProjectDirectory scope={newSessionScope} />);
+
+      await user.click(await screen.findByTitle("common.retry"));
+      expect(mockGetAgentDirs).toHaveBeenCalledTimes(2);
+
+      await user.type(
+        await screen.findByPlaceholderText("projectDirectory.pathPlaceholder"),
+        "/home/demo",
+      );
+      await user.click(
+        screen.getByRole("button", { name: "projectDirectory.add" }),
+      );
+
+      await act(async () => {
+        resolveRetry(response);
+      });
+
+      const rows = await screen.findAllByRole("listitem");
+      expect(rows).toHaveLength(2);
+      expect(within(rows[0]).getByTitle("/home/demo")).toBeInTheDocument();
+      expect(rows[0]).toHaveAttribute("data-primary", "true");
+      expect(within(rows[1]).getByTitle(expectedDefault)).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "common.apply" }));
+      await waitFor(() => {
+        expect(getPendingProjectDirs("default", "new-session")).toEqual({
+          dirs: [
+            { path: "/home/demo", label: null },
+            { path: expectedDefault, label: null },
+          ],
+        });
+      });
+    },
+  );
+
+  it("merges a directory added while the initial new-session lookup is still loading", async () => {
+    let resolveInitial!: (value: unknown) => void;
+    mockGetAgentDirs.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveInitial = resolve;
+        }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<SessionProjectDirectory scope={newSessionScope} />);
+
+    await openNewSessionPanel(user);
+    await user.type(
+      await screen.findByPlaceholderText("projectDirectory.pathPlaceholder"),
+      "/home/demo",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "projectDirectory.add" }),
+    );
+
+    await act(async () => {
+      resolveInitial({
+        project_dirs: [
+          {
+            path: "/projects/default",
+            label: null,
+            exists: true,
+            nested_with: null,
+            is_workspace: false,
+          },
+        ],
+        source: "agent",
+        workspace_dir: "/projects/workspace",
+      });
+    });
+
+    const rows = await screen.findAllByRole("listitem");
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]).getByTitle("/home/demo")).toBeInTheDocument();
+    expect(within(rows[1]).getByTitle("/projects/default")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "common.apply" }));
+    await waitFor(() => {
+      expect(getPendingProjectDirs("default", "new-session")).toEqual({
+        dirs: [
+          { path: "/home/demo", label: null },
+          { path: "/projects/default", label: null },
+        ],
+      });
+    });
+  });
+
+  it("deduplicates when retry returns the same path added during retry", async () => {
+    let resolveRetry!: (value: unknown) => void;
+    mockGetAgentDirs
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRetry = resolve;
+          }),
+      );
+    const user = userEvent.setup();
+    renderWithProviders(<SessionProjectDirectory scope={newSessionScope} />);
+
+    await user.click(await screen.findByTitle("common.retry"));
+    await user.type(
+      await screen.findByPlaceholderText("projectDirectory.pathPlaceholder"),
+      "/home/demo",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "projectDirectory.add" }),
+    );
+
+    await act(async () => {
+      resolveRetry({
+        project_dirs: [
+          {
+            path: "/home/demo",
+            label: null,
+            exists: true,
+            nested_with: null,
+            is_workspace: false,
+          },
+        ],
+        source: "agent",
+        workspace_dir: "/projects/workspace",
+      });
+    });
+
+    const rows = await screen.findAllByRole("listitem");
+    expect(rows).toHaveLength(1);
+    expect(within(rows[0]).getByTitle("/home/demo")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "common.apply" }));
+    await waitFor(() => {
+      expect(getPendingProjectDirs("default", "new-session")).toEqual({
+        dirs: [{ path: "/home/demo", label: null }],
+      });
+    });
+  });
+
+  it("discards merged retry edits when the panel is dismissed without applying", async () => {
+    let resolveRetry!: (value: unknown) => void;
+    mockGetAgentDirs
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRetry = resolve;
+          }),
+      );
+    const user = userEvent.setup();
+    renderWithProviders(<SessionProjectDirectory scope={newSessionScope} />);
+
+    await user.click(await screen.findByTitle("common.retry"));
+    await user.type(
+      await screen.findByPlaceholderText("projectDirectory.pathPlaceholder"),
+      "/home/demo",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "projectDirectory.add" }),
+    );
+
+    await act(async () => {
+      resolveRetry({
+        project_dirs: [
+          {
+            path: "/projects/default",
+            label: null,
+            exists: true,
+            nested_with: null,
+            is_workspace: false,
+          },
+        ],
+        source: "agent",
+        workspace_dir: "/projects/workspace",
+      });
+    });
+    expect(await screen.findAllByRole("listitem")).toHaveLength(2);
+
+    await openNewSessionPanel(user);
+    expect(getPendingProjectDirs("default", "new-session")).toBeNull();
+
+    await openNewSessionPanel(user);
+    await waitFor(() => {
+      const lists = screen.getAllByRole("list");
+      const activeList = lists[lists.length - 1];
+      const rows = within(activeList).getAllByRole("listitem");
+      expect(rows).toHaveLength(1);
+      expect(
+        within(rows[0]).getByTitle("/projects/default"),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("does not carry unsaved edits across a scope change", async () => {
+    const user = userEvent.setup();
+    const { rerender } = renderWithProviders(
+      <SessionProjectDirectory scope={newSessionScope} inline />,
+    );
+    await screen.findByTitle("/projects/default");
+    await user.type(
+      screen.getByPlaceholderText("projectDirectory.pathPlaceholder"),
+      "/home/demo",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "projectDirectory.add" }),
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+
+    rerender(
+      <SessionProjectDirectory
+        scope={{ ...newSessionScope, sessionId: "other-session" }}
+        inline
+      />,
+    );
+
+    await waitFor(() => {
+      const rows = screen.getAllByRole("listitem");
+      expect(rows).toHaveLength(1);
+      expect(
+        within(rows[0]).getByTitle("/projects/default"),
+      ).toBeInTheDocument();
+    });
+  });
+
   it("keeps the Agent default unchanged when the checkbox is unchecked", async () => {
     const user = userEvent.setup();
     renderWithProviders(<SessionProjectDirectory scope={newSessionScope} />);
@@ -772,6 +1057,52 @@ describe("SessionProjectDirectory new-task Agent default", () => {
       expect(beforeChange).toHaveBeenCalled();
     });
     expect(mockSetAgentDirs).not.toHaveBeenCalled();
+  });
+
+  it("protects inline Agent defaults until retry restores all bindings", async () => {
+    const user = userEvent.setup();
+    const paths = ["/projects/alpha", "/projects/beta"];
+    mockGetAgentDirs
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({
+        project_dirs: paths.map((path) => ({
+          path,
+          label: null,
+          exists: true,
+          nested_with: null,
+          is_workspace: false,
+        })),
+        source: "agent",
+        workspace_dir: "/projects/workspace",
+      });
+    renderWithProviders(
+      <SessionProjectDirectory
+        scope={{ kind: "agent", agentId: "default" }}
+        multiAgentDefault
+        inline
+      />,
+    );
+
+    const retry = await screen.findByRole("button", { name: "common.retry" });
+    expect(
+      screen.queryByPlaceholderText("projectDirectory.pathPlaceholder"),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "common.apply" })).toBeNull();
+    expect(mockSetAgentDirs).not.toHaveBeenCalled();
+    await user.click(retry);
+    const list = within(await screen.findByRole("list"));
+    for (const path of paths)
+      expect(list.getByTitle(path)).toHaveTextContent(path);
+    await user.type(
+      screen.getByPlaceholderText("projectDirectory.pathPlaceholder"),
+      "/projects/custom{Enter}",
+    );
+    await waitFor(() =>
+      expect(mockSetAgentDirs).toHaveBeenCalledWith(
+        ["/projects/custom", ...paths].map((path) => ({ path, label: null })),
+      ),
+    );
+    expect(mockSetAgentDirs).toHaveBeenCalledTimes(1);
   });
 
   it("renders the Agent default editor inline without another trigger", async () => {
@@ -952,6 +1283,272 @@ describe("SessionProjectDirectory session scope direct path input (#7588)", () =
 
   const getPathInput = async () =>
     screen.findByPlaceholderText("projectDirectory.pathPlaceholder");
+
+  it("blocks stale session saves while reopening after a failed refresh", async () => {
+    const user = userEvent.setup();
+    let finish!: () => void;
+    mockGetProjectDirs
+      .mockResolvedValueOnce({
+        project_dirs: boundDirs.slice(0, 1),
+        source: "session",
+      })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () =>
+              resolve({ project_dirs: boundDirs, source: "session" });
+          }),
+      );
+    renderWithProviders(<SessionProjectDirectory scope={sessionScope} />);
+    await screen.findByText("alpha");
+    await act(async () => notifyProjectDirectoryChanged(sessionScope));
+    await user.click(await screen.findByTitle("common.retry"));
+    expect(mockGetProjectDirs).toHaveBeenCalledTimes(3);
+    expect(
+      screen.queryByPlaceholderText("projectDirectory.pathPlaceholder"),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "common.apply" })).toBeNull();
+    expect(mockSetProjectDirs).not.toHaveBeenCalled();
+
+    await act(async () => finish());
+    await user.type(await getPathInput(), "/projects/custom{Enter}");
+    expect(mockSetProjectDirs).toHaveBeenCalledWith("chat-1", [
+      { path: "/projects/custom", label: null },
+      { path: "/projects/alpha", label: null },
+      { path: "/projects/beta", label: null },
+    ]);
+  });
+
+  it.each(["session", "agent"])(
+    "keeps local edits and external additions after a failed %s refresh",
+    async (kind) => {
+      const user = userEvent.setup();
+      const agent = kind === "agent";
+      const target = agent ? scope : sessionScope;
+      const getDirs = agent ? mockGetAgentDirs : mockGetProjectDirs;
+      const setDirs = agent ? mockSetAgentDirs : mockSetProjectDirs;
+      const updated = [
+        { ...boundDirs[0], label: "Renamed" },
+        boundDirs[1],
+        { ...boundDirs[0], path: "/projects/external" },
+      ];
+      let finish!: () => void;
+      getDirs
+        .mockResolvedValueOnce({ project_dirs: boundDirs, source: kind })
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finish = () => resolve({ project_dirs: updated, source: kind });
+            }),
+        );
+      renderWithProviders(
+        <SessionProjectDirectory
+          scope={target}
+          multiAgentDefault={agent}
+          inline
+        />,
+      );
+      await user.click(
+        (
+          await screen.findAllByRole("button", {
+            name: "projectDirectory.remove",
+          })
+        )[1],
+      );
+      await user.type(await getPathInput(), "/projects/custom");
+      await act(async () =>
+        notifyProjectDirectoryChanged(target, { preserveTabs: true }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "common.retry" }),
+      );
+      expect(screen.queryByRole("button", { name: "common.apply" })).toBeNull();
+      expect(setDirs).not.toHaveBeenCalled();
+      await act(async () => finish());
+      expect(await getPathInput()).toHaveValue("/projects/custom");
+      await user.click(screen.getByRole("button", { name: "common.apply" }));
+      const expected = [
+        { path: "/projects/alpha", label: "Renamed" },
+        { path: "/projects/external", label: null },
+        { path: "/projects/custom", label: null },
+      ];
+      expect(setDirs).toHaveBeenCalledWith(
+        ...(agent ? [expected] : ["chat-1", expected]),
+      );
+    },
+  );
+
+  it.each([
+    { edit: "none", remote: "BA", expected: "BA" },
+    { edit: "append", remove: "C", remote: "BA", expected: "BA" },
+    { edit: "append", remote: "BA", expected: "BAC" },
+    { edit: "append", remote: "BCA", expected: "BCA" },
+    { edit: "promote", remote: "ABD", expected: "BAD" },
+    { edit: "promote", remote: "DA", expected: "DA" },
+    { edit: "none", remove: "A", remote: "DAB", expected: "DB" },
+    { edit: "promote", remove: "B", remote: "DAB", expected: "DA" },
+  ])(
+    "merges server order on retry ($edit, remove $remove, $remote -> $expected)",
+    async ({ edit, remove, remote, expected }) => {
+      const user = userEvent.setup();
+      const paths: Record<string, string> = {
+        A: "/projects/alpha",
+        B: "/projects/beta",
+        C: "/projects/custom",
+        D: "/projects/external",
+      };
+      renderWithProviders(
+        <SessionProjectDirectory scope={sessionScope} inline />,
+      );
+      const input = await getPathInput();
+      if (edit === "append") {
+        await user.type(input, paths.C);
+        await user.click(
+          screen.getByRole("button", { name: "projectDirectory.add" }),
+        );
+      }
+      if (edit === "promote") {
+        await user.click(
+          screen.getByRole("button", { name: "projectDirectory.makePrimary" }),
+        );
+      }
+      if (remove) {
+        const row = screen.getByTitle(paths[remove]).closest("li")!;
+        await user.click(
+          within(row).getByRole("button", { name: "projectDirectory.remove" }),
+        );
+      }
+      mockGetProjectDirs
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce({
+          project_dirs: [...remote].map((key) => ({
+            ...boundDirs[0],
+            path: paths[key],
+          })),
+          source: "session",
+        });
+      await act(async () =>
+        notifyProjectDirectoryChanged(sessionScope, { preserveTabs: true }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "common.retry" }),
+      );
+      const rows = await screen.findAllByRole("listitem");
+      expect(rows).toHaveLength(expected.length);
+      rows.forEach((row, i) =>
+        expect(within(row).getByTitle(paths[expected[i]])).toBeInTheDocument(),
+      );
+      await user.click(screen.getByRole("button", { name: "common.apply" }));
+      if (expected === remote) {
+        expect(mockSetProjectDirs).not.toHaveBeenCalled();
+      } else {
+        expect(mockSetProjectDirs).toHaveBeenCalledWith(
+          "chat-1",
+          [...expected].map((key) => ({ path: paths[key], label: null })),
+        );
+      }
+    },
+  );
+
+  it("cancels a save if the directory list changes during confirmation", async () => {
+    const user = userEvent.setup();
+    let confirm!: () => void;
+    const beforeChange = () =>
+      new Promise<boolean>((resolve) => {
+        confirm = () => resolve(true);
+      });
+    renderWithProviders(
+      <SessionProjectDirectory
+        scope={sessionScope}
+        beforeChange={beforeChange}
+        inline
+      />,
+    );
+    await user.type(await getPathInput(), "/projects/custom{Enter}");
+    mockGetProjectDirs.mockResolvedValueOnce({
+      project_dirs: boundDirs.slice(0, 1),
+      source: "session",
+    });
+    await act(async () => notifyProjectDirectoryChanged(sessionScope));
+    await act(async () => confirm());
+    expect(mockSetProjectDirs).not.toHaveBeenCalled();
+    expect(await getPathInput()).toHaveValue("/projects/custom");
+  });
+
+  it("keeps all merged paths visible until the user resolves an overflow", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <SessionProjectDirectory scope={sessionScope} inline />,
+    );
+    await user.type(await getPathInput(), "/projects/custom");
+    await user.click(
+      screen.getByRole("button", { name: "projectDirectory.add" }),
+    );
+    const external = Array.from({ length: 8 }, (_, index) => ({
+      ...boundDirs[0],
+      path: `/projects/external-${index}`,
+    }));
+    mockGetProjectDirs.mockResolvedValueOnce({
+      project_dirs: [...boundDirs, ...external],
+      source: "session",
+    });
+    await act(async () =>
+      notifyProjectDirectoryChanged(sessionScope, { preserveTabs: true }),
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(11);
+    const apply = screen.getByRole("button", { name: "common.apply" });
+    expect(apply).toBeDisabled();
+    await user.type(await getPathInput(), "/projects/beta{Enter}");
+    expect(mockSetProjectDirs).not.toHaveBeenCalled();
+    await user.click(
+      screen.getAllByRole("button", { name: "projectDirectory.remove" })[1],
+    );
+    expect(apply).toBeEnabled();
+  });
+
+  it("blocks edits until a failed session read succeeds in the open panel", async () => {
+    mockGetProjectDirs
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("still offline"));
+    const user = userEvent.setup();
+    renderWithProviders(<SessionProjectDirectory scope={sessionScope} />);
+
+    await user.click(await screen.findByTitle("common.retry"));
+    const retry = await screen.findByRole("button", { name: "common.retry" });
+    expect(
+      screen.queryByPlaceholderText("projectDirectory.pathPlaceholder"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "common.apply" })).toBeNull();
+    await user.click(retry);
+    expect(await screen.findByTitle("/projects/beta")).toHaveTextContent(
+      "/projects/beta",
+    );
+    expect(mockSetProjectDirs).not.toHaveBeenCalled();
+  });
+
+  it("restores bound session directories on retry and keeps them on save", async () => {
+    mockGetProjectDirs.mockRejectedValueOnce(new Error("offline"));
+    const user = userEvent.setup();
+    renderWithProviders(<SessionProjectDirectory scope={sessionScope} />);
+
+    await user.click(await screen.findByTitle("common.retry"));
+    const list = within(await screen.findByRole("list"));
+    expect(list.getAllByRole("listitem")).toHaveLength(2);
+    for (const { path } of boundDirs) {
+      expect(list.getByTitle(path)).toHaveTextContent(path);
+    }
+
+    await user.type(await getPathInput(), "/projects/custom{Enter}");
+    await waitFor(() =>
+      expect(mockSetProjectDirs).toHaveBeenCalledWith("chat-1", [
+        { path: "/projects/custom", label: null },
+        { path: "/projects/alpha", label: null },
+        { path: "/projects/beta", label: null },
+      ]),
+    );
+  });
 
   it.each(["remove", "make primary", "add"])(
     "keeps an unsaved %s when the first message confirms directories",

@@ -2,10 +2,17 @@
 """Resolve conversation model and thinking without mutating agent defaults."""
 
 from ..config.config import ModelSlotConfig, load_agent_config
+from ..exceptions import AppBaseException
 from ..providers.provider_manager import ProviderManager
 from ..providers.provider import Provider
+from ..providers.typesafe_provider import (
+    TypeSafeEvaluationError,
+    resolve_decision_model,
+)
 from ..providers.model_selection import (
+    global_default_model_slot,
     request_model_override,
+    resolve_disabled_provider_fallback,
     resolve_model_slot_override,
 )
 from ..providers.dashscope_provider import DashScopeProvider
@@ -19,6 +26,7 @@ from ..providers.adapters.anthropic import (
 )
 from ..providers.hub_managed import (
     PROVIDER_ID,
+    HubModelUnavailableError,
     hub_mode,
     managed_provider,
     managed_slot,
@@ -150,7 +158,7 @@ def session_preference(
     return ThinkingPreference.model_validate(raw) if raw is not None else None
 
 
-def _with_session_model(config, selected):
+def _with_session_model(config, selected, *, source: str | None = None):
     """Keep agent reasoning defaults attached to the agent's own model."""
     if selected is None:
         return config
@@ -160,15 +168,75 @@ def _with_session_model(config, selected):
     update = {f"active_model": selected}
     if default != selected:
         update.update(thinking_level=f"inherit", thinking_budget=None)
-    return config.model_copy(update=update)
+    copied = config.model_copy(update=update)
+    record_source = getattr(copied, f"record_active_model_source", None)
+    if callable(record_source):
+        record_source(source or f"session")
+    return copied
 
 
 def decision_model_configured(config) -> bool:
     """Whether the agent has an explicit or inherited decision model."""
-    return config.backend == "qwenpaw" and bool(
-        config.decision_model
-        or ProviderManager.get_instance().default_models["decision"],
+    if config.backend != "qwenpaw":
+        return False
+    try:
+        provider, model = resolve_decision_model(config.decision_model)
+        provider.validate_model_selection(model, "decision")
+    except (AppBaseException, TypeSafeEvaluationError):
+        return False
+    return True
+
+
+def _resolve_hub_slot_and_provider(slot, *, explicit: bool):
+    """Resolve a Hub-managed slot and provider, returning ``(None, None)``."""
+    try:
+        resolved, catalog = managed_slot(slot, explicit=explicit)
+    except HubModelUnavailableError:
+        return None, None
+    if resolved is None:
+        return None, None
+    return resolved, managed_provider(catalog)
+
+
+def _resolve_view_slot_and_provider(
+    manager,
+    *,
+    active_model,
+    from_agent: bool,
+    model_source: str,
+    is_hub: bool,
+):
+    """Resolve the active slot, provider, and source for ``thinking_view``."""
+    slot = active_model or global_default_model_slot(manager, is_hub=is_hub)
+    if is_hub and slot and slot.provider_id == PROVIDER_ID:
+        resolved, provider = _resolve_hub_slot_and_provider(
+            slot,
+            explicit=True,
+        )
+        return resolved, provider, model_source
+    if not slot:
+        return None, None, model_source
+    provider = manager.get_provider(slot.provider_id)
+    if provider is None:
+        return None, None, model_source
+    if provider.enabled:
+        return slot, provider, model_source
+    if not from_agent:
+        return None, None, model_source
+    fallback_slot, fallback_provider = resolve_disabled_provider_fallback(
+        manager,
+        is_hub=is_hub,
+        hub_provider_id=PROVIDER_ID,
     )
+    if fallback_slot is None:
+        return None, None, model_source
+    if is_hub and fallback_slot.provider_id == PROVIDER_ID:
+        resolved, hub_provider = _resolve_hub_slot_and_provider(
+            fallback_slot,
+            explicit=False,
+        )
+        return resolved, hub_provider, f"global"
+    return fallback_slot, fallback_provider, f"global"
 
 
 async def thinking_view(
@@ -195,35 +263,52 @@ async def thinking_view(
 
     def model_view():
         if config.backend != f"qwenpaw":
-            return None, None, ThinkingControl(), None, None, None
-        manager = ProviderManager.get_instance()
-        slot = config.active_model or manager.get_active_model()
-        if hub_mode() and slot and slot.provider_id == PROVIDER_ID:
-            slot, catalog = managed_slot(slot, explicit=True)
-            if slot is None:
-                return None, None, ThinkingControl(), None, None, None
-            provider = managed_provider(catalog)
-        else:
-            if not slot:
-                return None, None, ThinkingControl(), None, None, None
-            provider = manager.get_provider(slot.provider_id)
-            if provider is None or not provider.enabled:
-                return None, None, ThinkingControl(), None, None, None
-        info = provider.get_model_info(slot.model)
-        if info is None or getattr(info, "model_type", "chat") == "decision":
-            return None, None, ThinkingControl(), None, None, None
-        name = info.name
+            return (
+                None,
+                None,
+                ThinkingControl(),
+                None,
+                None,
+                None,
+                model_source,
+            )
+        slot, provider, resolved_source = _resolve_view_slot_and_provider(
+            ProviderManager.get_instance(),
+            active_model=config.active_model,
+            from_agent=(
+                model_override is None and config.active_model is not None
+            ),
+            model_source=model_source,
+            is_hub=hub_mode(),
+        )
+        info = provider.get_model_info(slot.model) if provider else None
+        if (
+            slot is None
+            or provider is None
+            or info is None
+            or getattr(info, f"model_type", f"chat") == f"decision"
+        ):
+            return (
+                None,
+                None,
+                ThinkingControl(),
+                None,
+                None,
+                None,
+                resolved_source,
+            )
         return (
             slot.provider_id,
             slot.model,
             provider.thinking_control(slot.model),
             provider.get_context_size(slot.model),
-            name,
+            info.name,
             (
                 _model_default_thinking(provider, slot.model)
                 if inherited.level == f"inherit"
                 else None
             ),
+            resolved_source,
         )
 
     (
@@ -233,6 +318,7 @@ async def thinking_view(
         context_size,
         model_name,
         model_default,
+        model_source,
     ) = await run_sync_io(model_view)
     model_key = f"{provider_id}:{model}" if model else f""
     if override is None and meta is not None:
@@ -333,14 +419,28 @@ async def get_session_chat(ctx, *, chat=None):
 
 async def apply_chat_model_settings(config, meta=None, *, model_override=None):
     """Resolve thinking for the final model: request > session > defaults."""
-    selected, _source = select_chat_model(meta, model_override=model_override)
-    config = await run_sync_io(_with_session_model, config, selected)
+    selected, source = select_chat_model(meta, model_override=model_override)
+    config = await run_sync_io(
+        lambda: _with_session_model(config, selected, source=source),
+    )
     if meta:
 
         def selected_key():
-            slot = config.active_model or (
-                ProviderManager.get_instance().get_active_model()
-            )
+            manager = ProviderManager.get_instance()
+            is_hub = hub_mode()
+            slot = config.active_model
+            if slot is None:
+                slot = global_default_model_slot(manager, is_hub=is_hub)
+            elif selected is None and not (
+                is_hub and slot.provider_id == PROVIDER_ID
+            ):
+                provider = manager.get_provider(slot.provider_id)
+                if provider is not None and not provider.enabled:
+                    slot, _ = resolve_disabled_provider_fallback(
+                        manager,
+                        is_hub=is_hub,
+                        hub_provider_id=PROVIDER_ID,
+                    )
             return f"{slot.provider_id}:{slot.model}" if slot else f""
 
         model_key = await run_sync_io(selected_key)

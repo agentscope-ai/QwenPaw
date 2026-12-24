@@ -92,13 +92,19 @@ class TelegramDriver(SharedResponseDriver):
         if separator:
             thread = thread.lstrip("0")
             if not (thread.isascii() and thread.isdecimal()):
-                raise ValueError("OUTBOUND_TARGET_UNKNOWN")
+                raise TelegramDeliveryError(
+                    f"OUTBOUND_TARGET_UNKNOWN",
+                    side_effect_possible=False,
+                )
             if thread == "1":
                 thread = ""
         chat = meta.get("chat_id") or chat
         if not str(chat).strip():
             logger.warning(f"Telegram outbound chat is missing")
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
+            raise TelegramDeliveryError(
+                f"OUTBOUND_TARGET_UNKNOWN",
+                side_effect_possible=False,
+            )
         return {
             "chat_id": str(chat),
             "message_thread_id": str(
@@ -117,12 +123,14 @@ class TelegramDriver(SharedResponseDriver):
     async def _open(self, params, request):
         self._identity(params)
         self._require_connected()
-        handle = "telegram:reply:" + uuid.uuid4().hex
-        await self._persist_route(
-            handle,
-            self._target(params["to_handle"], params.get("meta") or {}),
-        )
-        return {"response_handle": handle}
+        handle = f"telegram:reply:{uuid.uuid4().hex}"
+        with self.target_resolution():
+            route = self._target(
+                params[f"to_handle"],
+                params.get(f"meta") or {},
+            )
+        await self._persist_route(handle, route)
+        return {f"response_handle": handle}
 
     async def _message(self, value):
         self._require_connected()

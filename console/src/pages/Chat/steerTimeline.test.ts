@@ -49,13 +49,19 @@ describe("steer timeline ownership", () => {
       append_seq: 1,
       revision: 1,
       status: "accepted",
-      created_at: 1_700_000_000,
+      created_at: Date.parse(persistedAt) / 1000,
     };
     const before = projectTurnTimeline(
       [msg("a", "assistant", 0, "u1")],
       [receipt],
       "t",
     );
+    const applying = projectTurnTimeline(
+      [msg("a", "assistant", 0, "u1"), msg("s1", "user", 1)],
+      [receipt],
+      "t",
+    );
+    expect(applying[1].createdAt).toBe(receipt.created_at);
     const after = projectTurnTimeline(
       [
         msg("a", "assistant", 0, "u1"),
@@ -70,6 +76,12 @@ describe("steer timeline ownership", () => {
     expect(after[1].createdAt).toBe(Date.parse(persistedAt) / 1000);
     expect(after.filter((r) => r.kind === "user")).toHaveLength(1);
     expect(after[1].status).toBe("applied");
+    const history = projectTurnTimeline(
+      after.flatMap((row) => row.messages),
+      [],
+      "t",
+    );
+    expect(history[1].createdAt).toBe(receipt.created_at);
   });
 });
 
@@ -82,6 +94,7 @@ it("recovers committed text from receipts and preserves same-batch input order",
     append_seq: n,
     revision: 2,
     status: "applied",
+    created_at: 1_700_000_000 + n,
     message: msg(`s${n}`, "user", n),
   }));
   const output = [
@@ -90,6 +103,9 @@ it("recovers committed text from receipts and preserves same-batch input order",
   ];
   const recovered = projectTurnTimeline(output, receipts, "t");
   expect(recovered.map((r) => r.key)).toEqual(["t:u1", "c-s1", "c-s2", "t:s2"]);
+  expect(
+    recovered.filter((r) => r.kind === "user").map((r) => r.createdAt),
+  ).toEqual(receipts.map((r) => r.created_at));
   const full = projectTurnTimeline(
     [...output, ...receipts.map((r) => r.message)],
     receipts,

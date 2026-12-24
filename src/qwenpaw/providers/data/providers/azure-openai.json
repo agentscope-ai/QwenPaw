@@ -3,6 +3,14 @@
   "remote_id": null,
   "template_owner": false,
   "default_model_ids": [
+    "gpt-6.2-sol",
+    "gpt-6-astra",
+    "gpt-6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.4",
+    "gpt-5.4-mini",
+    "gpt-5.4-nano",
+    "gpt-5.2",
     "gpt-5-chat",
     "gpt-5-mini",
     "gpt-5-nano",
@@ -13,6 +21,586 @@
     "gpt-4o-mini"
   ],
   "models": [
+    {
+      "id": "gpt-6.2-sol",
+      "name": "GPT-6.2 Sol",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": false,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1050000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "released_at": "2026-11-17",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24",
+          "note": "This model is sold directly by Azure; pricing is deployment-dependent."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-21"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning",
+          "updated_at": "2026-12-21",
+          "note": "Azure OpenAI provider uses Chat Completions; GPT-6 function tool calling requires the Responses API."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 922000,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog"
+    },
+    {
+      "id": "gpt-6-astra",
+      "name": "GPT-6 Astra",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": false,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1050000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "released_at": "2026-09-04",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24",
+          "note": "This model is sold directly by Azure; pricing is deployment-dependent."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-21"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning",
+          "updated_at": "2026-12-21",
+          "note": "Azure OpenAI provider uses Chat Completions; GPT-6 function tool calling requires the Responses API."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 922000,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog"
+    },
+    {
+      "id": "gpt-6-luna",
+      "name": "GPT-6 Luna",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": false,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1050000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "released_at": "2026-09-22",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24",
+          "note": "This model is sold directly by Azure; pricing is deployment-dependent."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-21"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning",
+          "updated_at": "2026-12-21",
+          "note": "Azure OpenAI provider uses Chat Completions; gpt-6-luna defaults to reasoning_effort=medium where tool calling fails and only allows non-reasoning tool calling when reasoning_effort=none is explicitly set. Kept false by default; use Responses API for reasoning with tools."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 922000,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog"
+    },
+    {
+      "id": "gpt-5.6-sol",
+      "name": "GPT-5.6 Sol",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1050000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "released_at": "2026-07-09",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24",
+          "note": "This model is sold directly by Azure; pricing is deployment-dependent."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23",
+          "note": "Azure Chat Completions supports function tools when reasoning_effort is omitted or set to none. Explicit low, medium, high, or xhigh requires the Responses API. See https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 922000,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog"
+    },
+    {
+      "id": "gpt-5.4",
+      "name": "GPT-5.4",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1050000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "released_at": "2026-03-05",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24",
+          "note": "This model is sold directly by Azure; pricing is deployment-dependent."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 922000,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog"
+    },
+    {
+      "id": "gpt-5.4-mini",
+      "name": "GPT-5.4 Mini",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 400000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "released_at": "2026-03-17",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24",
+          "note": "This model is sold directly by Azure; pricing is deployment-dependent."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 272000,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog"
+    },
+    {
+      "id": "gpt-5.4-nano",
+      "name": "GPT-5.4 Nano",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 400000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "released_at": "2026-03-17",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24",
+          "note": "This model is sold directly by Azure; pricing is deployment-dependent."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 272000,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog"
+    },
+    {
+      "id": "gpt-5.2",
+      "name": "GPT-5.2",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 400000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "released_at": "2025-12-11",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24",
+          "note": "This model is sold directly by Azure; pricing is deployment-dependent."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-21"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-23"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 272000,
+      "input_token_limit_source": "catalog",
+      "max_output_length": 128000,
+      "max_output_length_source": "catalog"
+    },
     {
       "id": "gpt-5-chat",
       "name": "GPT-5 Chat",

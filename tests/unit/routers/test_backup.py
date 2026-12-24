@@ -8,11 +8,12 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from qwenpaw.app.multi_agent_manager import MultiAgentManager
 from qwenpaw.app.routers import backup as backup_router
 from qwenpaw.backup import manager as manager_module
 from qwenpaw.backup._ops.create import BackupCancelled
 from qwenpaw.backup.manager import BackupManager
-from qwenpaw.backup.models import BackupJobStatus
+from qwenpaw.backup.models import BackupJobStatus, BackupMeta
 
 
 def _payload() -> dict:
@@ -112,4 +113,58 @@ async def test_restore_is_rejected_while_create_is_running(
         backup_app.state.backup_manager,
         job_id,
         BackupJobStatus.COMPLETED,
+    )
+
+
+async def test_restore_route_wires_agent_restore_guard(
+    backup_app,
+    monkeypatch,
+):
+    agent_manager = MultiAgentManager()
+    backup_app.state.multi_agent_manager = agent_manager
+    captured: dict[str, object] = {}
+
+    async def fake_execute_restore(
+        _backup_id,
+        _req,
+        **kwargs,
+    ) -> BackupMeta:
+        captured.update(kwargs)
+        restore_guard_fn = kwargs[f"restore_guard_fn"]
+        assert restore_guard_fn is not None
+        with restore_guard_fn([f"default"], False):
+            assert agent_manager.is_agent_restoring(f"default")
+        assert not agent_manager.is_agent_restoring(f"default")
+        return BackupMeta(id=f"bk-1", name=f"Router Restore")
+
+    monkeypatch.setattr(
+        backup_router,
+        f"execute_restore",
+        fake_execute_restore,
+    )
+    monkeypatch.setattr(
+        backup_router,
+        f"backup_contains_global_config",
+        lambda _bid: False,
+    )
+
+    transport = ASGITransport(app=backup_app)
+    async with AsyncClient(
+        transport=transport,
+        base_url=f"http://test",
+    ) as client:
+        response = await client.post(
+            f"/api/backups/bk-1/restore",
+            json={
+                f"include_agents": True,
+                f"agent_ids": [f"default"],
+                f"include_secrets": False,
+                f"include_skill_pool": False,
+            },
+        )
+
+    assert response.status_code == 200
+    assert (
+        captured[f"list_running_agent_ids_fn"]
+        == agent_manager.list_active_agent_ids
     )

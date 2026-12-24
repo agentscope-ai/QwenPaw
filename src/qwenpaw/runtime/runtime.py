@@ -27,6 +27,7 @@ from .._session_signals import (
     TURN_COMMIT_KEY,
 )
 from ..constant import (
+    EXTERNAL_USER_QUERY_MESSAGE_TAG,
     QWENPAW_MESSAGE_TAG_KEY,
     RUNTIME_CONTEXT_MESSAGE_TAG,
 )
@@ -647,6 +648,8 @@ class Runtime:
             detail = "The tool call was cancelled by the user."
         elif cancel_reason == "timeout":
             detail = "The tool call was cancelled due to timeout."
+        elif cancel_reason == "task_timeout":
+            detail = "The tool call was cancelled because the task timed out."
         elif cancel_reason == "agent":
             detail = "The tool call was cancelled by the agent."
         elif cancel_reason == "shutdown":
@@ -685,6 +688,11 @@ class Runtime:
         session_id = request.session_id
         root_session_id = getattr(request, "root_session_id", "") or session_id
         root_agent_id = getattr(request, "root_agent_id", "") or agent_id
+        # Only in-process callers can set a trusted message tag (currently the
+        # background-task notifier). The request validator strips the private
+        # attribute from any client-supplied body, so a remote caller cannot
+        # make its own message render as a synthetic one.
+        trusted_tag = getattr(request, "_trusted_tag", None)
 
         return HookContext(
             request=request,
@@ -695,7 +703,10 @@ class Runtime:
             workspace_dir=workspace_dir,
             workspace=self.workspace,
             app_services=self.app_services,
-            input_msgs=_request_input_to_msgs(request.input),
+            input_msgs=_request_input_to_msgs(
+                request.input,
+                default_tag=(trusted_tag or EXTERNAL_USER_QUERY_MESSAGE_TAG),
+            ),
         )
 
     @staticmethod

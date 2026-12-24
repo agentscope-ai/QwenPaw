@@ -271,6 +271,7 @@ export function ChannelDrawer({
   );
   const formInitialValues: Record<string, unknown> = {
     ...(activeKey !== "console" ? { no_text_debounce: true } : {}),
+    ...(activeKey === "feishu" ? { ignore_mention_all: false } : {}),
     ...(activeKey === "sip" ? { sip_mode: "dev", sip_transport: "UDP" } : {}),
     ...(activeKey === "mqtt" ? { transport: "tcp", qos: "2" } : {}),
     ...initialValues,
@@ -2450,6 +2451,16 @@ export function ChannelDrawer({
                       {" "}
                       {CHANNELS_WITH_ACCESS_CONTROL.includes(activeKey) &&
                         renderAccessControlFields()}
+                      {activeKey === "feishu" && (
+                        <Form.Item
+                          name="ignore_mention_all"
+                          label={t("channels.ignoreMentionAll")}
+                          valuePropName="checked"
+                          tooltip={t("channels.ignoreMentionAllTooltip")}
+                        >
+                          <Switch />
+                        </Form.Item>
+                      )}
                       {activeKey !== "console" && (
                         <Form.Item
                           className={styles.noTextDebounceItem}

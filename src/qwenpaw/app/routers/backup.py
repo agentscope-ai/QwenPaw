@@ -411,6 +411,17 @@ async def restore_backup(
 ):
     backup_manager = _get_backup_manager(request)
     agent_manager = getattr(request.app.state, "multi_agent_manager", None)
+    restore_guard_fn = None
+    if agent_manager is not None:
+
+        def _restore_guard(agent_ids: list[str], all_agents: bool):
+            return agent_manager.restore_guard(
+                agent_ids,
+                all_agents=all_agents,
+            )
+
+        restore_guard_fn = _restore_guard
+
     try:
         with backup_manager.reserve_restore():
             meta = await execute_restore(
@@ -425,8 +436,11 @@ async def restore_backup(
                     agent_manager.preload_agent if agent_manager else None
                 ),
                 list_running_agent_ids_fn=(
-                    agent_manager.list_loaded_agents if agent_manager else None
+                    agent_manager.list_active_agent_ids
+                    if agent_manager
+                    else None
                 ),
+                restore_guard_fn=restore_guard_fn,
             )
     except BackupOperationConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
