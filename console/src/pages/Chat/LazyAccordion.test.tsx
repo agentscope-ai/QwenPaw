@@ -1,6 +1,13 @@
 import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { createPortal } from "react-dom";
+import {
+  createExpansionState,
+  ExpansionContext,
+  ResponseExpansionId,
+} from "../../components/Chat/expansionState";
+import ToolCardShell from "../../components/Chat/ToolCards/shared/ToolCardShell";
 import LazyAccordion from "./LazyAccordion";
 
 vi.mock("@agentscope-ai/chat", () => ({
@@ -133,4 +140,86 @@ describe("LazyAccordion", () => {
     expect(scroller.scrollTop).toBe(100);
     getBoundingClientRect.mockRestore();
   });
+});
+
+it("shares the outer group and tool across a retained portal, scoped to this visit", () => {
+  const visit = createExpansionState();
+  const card = (id: string) => (
+    <ResponseExpansionId.Provider value={id}>
+      <LazyAccordion
+        title={"steps " + id}
+        stateKey={id + ":group"}
+        renderChildren={() => (
+          <ToolCardShell
+            icon={<span />}
+            title="run"
+            content={{
+              type: "tool_call",
+              id: "call-1",
+              name: "test",
+              params: {},
+              status: "done",
+              result: "output",
+            }}
+          >
+            result
+          </ToolCardShell>
+        )}
+      />
+    </ResponseExpansionId.Provider>
+  );
+  const target = document.createElement("div");
+  const tree = (show: boolean, state = visit) => (
+    <ExpansionContext.Provider value={state}>
+      {card("A")}
+      {show &&
+        createPortal(
+          <>
+            {card("A")}
+            {card("B")}
+          </>,
+          target,
+        )}
+    </ExpansionContext.Provider>
+  );
+  const view = render(tree(false));
+  fireEvent.click(screen.getByRole("button", { name: "steps A" }));
+  const live = view.container.querySelector("details")!;
+  live.open = true;
+  fireEvent(live, new Event("toggle"));
+  view.rerender(tree(true));
+  const copy = target.querySelector("details")!;
+  expect(copy.open).toBe(true);
+  expect(target.querySelectorAll("details")).toHaveLength(1);
+  copy.open = false;
+  fireEvent(copy, new Event("toggle"));
+  expect(live.open).toBe(false);
+  view.rerender(tree(false, createExpansionState()));
+  expect(view.container.querySelector("details")).toBeNull();
+});
+
+it("retains explicit choices on overlapping steps without affecting other groups", () => {
+  const visit = createExpansionState();
+  const group = (keys: string[]) => (
+    <ExpansionContext.Provider value={visit}>
+      <LazyAccordion
+        key={keys.join()}
+        title="Steps"
+        defaultOpen
+        stateKey={keys}
+        renderChildren={() => <span>tool</span>}
+      />
+    </ExpansionContext.Provider>
+  );
+  const view = render(group(["call"]));
+  fireEvent.click(screen.getByRole("button", { name: "Steps" }));
+  view.rerender(group(["earlier", "call", "later"]));
+  expect(screen.queryByText("tool")).toBeNull();
+  view.rerender(group(["independent"]));
+  expect(screen.getByText("tool")).toBeVisible();
+  view.rerender(group(["call", "later"]));
+  expect(screen.queryByText("tool")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Steps" }));
+  view.rerender(group(["earlier", "call"]));
+  expect(screen.getByText("tool")).toBeVisible();
 });

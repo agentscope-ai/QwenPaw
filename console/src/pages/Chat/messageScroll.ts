@@ -193,7 +193,66 @@ export function needsHistoryFill(scroller: HTMLElement): boolean {
   );
 }
 
+// Reflow can add a line above the reader and remove one below. Measure
+// the same character in the retained suffix before falling back to height.
+export function captureTextPosition(row: HTMLElement, viewport: DOMRect) {
+  const rect = row.getBoundingClientRect();
+  const x = rect.left + rect.width / 2;
+  const y =
+    Math.max(rect.top, viewport.top) + Math.min(100, viewport.height / 4);
+  const range = document.caretRangeFromPoint?.(x, y);
+  const node = range?.startContainer;
+  if (
+    !range ||
+    !(node instanceof Text) ||
+    !row.contains(node) ||
+    range.startOffset >= node.length
+  )
+    return;
+  range.setEnd(node, range.startOffset + 1);
+  const top = range.getBoundingClientRect().top;
+  if (top < viewport.top || top >= viewport.bottom) return;
+  // Prepending does not change the amount of text after the anchor.
+  // Count DOM characters so matching paragraphs and inline spans remain distinct.
+  const nodes = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+  nodes.currentNode = node;
+  let fromEnd = node.length - range.startOffset;
+  for (let next = nodes.nextNode(); next; next = nodes.nextNode())
+    fromEnd += next.nodeValue?.length ?? 0;
+  return {
+    suffix: node.data.slice(range.startOffset, range.startOffset + 48),
+    fromEnd,
+    top: top - viewport.top,
+  };
+}
+
+function restoredTextTop(
+  row: HTMLElement,
+  text: NonNullable<MessageScrollAnchor["text"]>,
+) {
+  const nodes = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+  let remaining = text.fromEnd;
+  for (let node = nodes.lastChild(); node; node = nodes.previousNode()) {
+    const value = node.nodeValue ?? "";
+    if (remaining > value.length) {
+      remaining -= value.length;
+      continue;
+    }
+    const start = value.length - remaining;
+    // Re-parsed markdown can change node boundaries. Fall back to the
+    // height delta if the original text no longer occupies this position.
+    if (!value.startsWith(text.suffix, start)) return;
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, start + 1);
+    return range.getBoundingClientRect().top;
+  }
+}
+
 export interface MessageScrollAnchor {
+  row?: { id: string; offset: number; height: number };
+  text?: ReturnType<typeof captureTextPosition>;
+  height?: number;
   id: string;
   offsetTop: number;
 }
@@ -230,7 +289,32 @@ export function captureMessageScrollAnchor(
     );
   const anchor = visible[0];
   if (!anchor) return null;
+  // A nested output or content block survives a prepend inside one bubble.
+  const rows = Array.from(
+    anchor.querySelectorAll<HTMLElement>("[data-window-row]"),
+  );
+  let row: HTMLElement | undefined;
+  for (const item of rows) {
+    if (row && !row.contains(item)) break;
+    const rect = item.getBoundingClientRect();
+    if (
+      rect.height > 0 &&
+      rect.bottom > scrollerRect.top &&
+      rect.top < scrollerRect.bottom
+    )
+      row = item;
+  }
+  const rect = row?.getBoundingClientRect();
   return {
+    ...(row && rect
+      ? {
+          row: {
+            id: row.dataset.windowRow!,
+            offset: rect.top - scrollerRect.top,
+            height: rect.height,
+          },
+        }
+      : {}),
     id: anchor.id,
     offsetTop: anchor.getBoundingClientRect().top - scrollerRect.top,
   };
@@ -245,9 +329,24 @@ export function restoreMessageScrollAnchor(
     scroller.querySelectorAll<HTMLElement>("[id][data-role]"),
   ).find((item) => item.id === anchor.id);
   if (!element) return false;
-  const offsetTop =
-    element.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-  scroller.scrollTop += offsetTop - anchor.offsetTop;
+  const row =
+    anchor.row &&
+    Array.from(element.querySelectorAll<HTMLElement>("[data-window-row]")).find(
+      (node) => node.dataset.windowRow === anchor.row?.id,
+    );
+  const target = row ?? element;
+  const rect = target.getBoundingClientRect();
+  const textTop = anchor.text && restoredTextTop(target, anchor.text);
+  const prefix =
+    anchor.height !== undefined && (row || !anchor.row)
+      ? rect.height - anchor.height
+      : 0;
+  const offset = row && anchor.row ? anchor.row.offset : anchor.offsetTop;
+  const delta =
+    (textTop !== undefined && anchor.text
+      ? textTop - anchor.text.top
+      : rect.top + prefix - offset) - scroller.getBoundingClientRect().top;
+  if (Math.abs(delta) > 0.5) scroller.scrollTop += delta;
   return true;
 }
 

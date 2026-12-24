@@ -1,3 +1,8 @@
+import {
+  ExpansionContext,
+  createExpansionState,
+} from "../../components/Chat/expansionState";
+import { partialPageOwner, retainReadingWindow } from "./retainReadingWindow";
 import { TurnForkAction } from "./TurnForkAction";
 import {
   sessionSwitch,
@@ -29,7 +34,6 @@ import {
   IAgentScopeRuntimeWebUIOptions,
   type IAgentScopeRuntimeRequest,
   type IAgentScopeRuntimeWebUIInputData,
-  type IAgentScopeRuntimeWebUIMessage,
   type IAgentScopeRuntimeWebUISession,
   type IAgentScopeRuntimeWebUISenderActionInfo,
   type IAgentScopeRuntimeWebUISenderBeforeSubmitResult,
@@ -78,6 +82,8 @@ import {
   hasPendingLiveTurn,
   hasUncapturedLiveTurn,
   historyPagingId,
+  historyAnchorId,
+  responseTurnId,
   reconcileHistorySnapshot,
 } from "./chatHistoryRefresh";
 import { rotatePendingComposer, useChatInputDraft } from "./chatInputDraft";
@@ -176,6 +182,7 @@ import {
   HISTORY_MESSAGE_WINDOW_CARD,
   historyMessageWindow,
   splitHistoryMessagesIntoTurnRows,
+  olderBoundary,
   boundHistoryRows,
   type HistoryNavigationMode,
 } from "./historyMessageWindowStore";
@@ -871,6 +878,9 @@ function createActiveRunSync(key: string, visit: object | null) {
     resumeAttempted: false,
     awaitingHeaders: 0,
     executionRevision: 0,
+    disconnected: undefined as
+      | { writer: PendingHistoryWriter; revision: number; latest?: string }
+      | undefined,
     recovery: { attempts: 0, notified: false },
     sawOffline: !navigator.onLine,
   };
@@ -1247,6 +1257,7 @@ export default function ChatPage() {
         id: string,
         session: IAgentScopeRuntimeWebUISession,
         disconnectedWriter?: PendingHistoryWriter,
+        directory?: boolean,
       ) => IAgentScopeRuntimeWebUISession
     >();
   const sdkSessionAdapter = useMemo(
@@ -1454,6 +1465,7 @@ export default function ChatPage() {
     setRefreshKey((version) => version + 1);
   }, [retryRouteResolution]);
   const chatRef = useRef<IAgentScopeRuntimeWebUIRef>(null);
+  const activeRunSyncRef = useRef(createActiveRunSync("", null));
   const applyRefreshedHistory = useCallback(
     (
       sessionId: string,
@@ -1470,21 +1482,27 @@ export default function ChatPage() {
       // The SDK allocates its request and response before invoking fetch.
       // Keep that short preparation window intact until capture is possible.
       if (hasUncapturedLiveTurn(previous, preparing)) return;
-      const stableSession = {
-        ...session,
-        messages: reconcileHistorySnapshot(
+      const sync = activeRunSyncRef.current;
+      const last = session.messages[session.messages.length - 1];
+      sync.disconnected = disconnectedWriter?.receipt
+        ? {
+            writer: disconnectedWriter,
+            revision: sync.executionRevision,
+            latest: last && responseTurnId(last),
+          }
+        : undefined;
+      const history =
+        transformHistorySessionRef.current?.(
+          sessionId,
+          session,
+          disconnectedWriter,
+        )?.messages ??
+        reconcileHistorySnapshot(
           previous,
           session.messages,
           true,
           disconnectedWriter,
-        ),
-      };
-      const history =
-        transformHistorySessionRef.current?.(
-          sessionId,
-          stableSession,
-          disconnectedWriter,
-        )?.messages ?? stableSession.messages;
+        );
       sdk.setSessionMessages(sessionId, history);
       return history;
     },
@@ -1504,7 +1522,10 @@ export default function ChatPage() {
   queueKeyRef.current = queueKey;
   // A -> new -> A is a new visit even when its queue key is identical. Late
   // async completions from the first visit must not replace the new timer.
-  const queueVisit = useMemo(() => ({}), [queueKey, selectedAgent]);
+  const queueVisit = useMemo(
+    () => ({ expansion: createExpansionState() }),
+    [queueKey, selectedAgent],
+  );
   const queueVisitRef = useRef(queueVisit);
   queueVisitRef.current = queueVisit;
   const queueExecutionScopeRef = useRef(new AbortController());
@@ -1576,9 +1597,6 @@ export default function ChatPage() {
     [],
   );
 
-  const historyTurnRowsRef = useRef<IAgentScopeRuntimeWebUIMessage[][] | null>(
-    null,
-  );
   const [historyViewActive, setHistoryViewActive] = useState(false);
   const latestViewRef = useRef(false);
   const pendingLatestScrollRef = useRef<string>();
@@ -1586,7 +1604,7 @@ export default function ChatPage() {
     const visibleSessionId = chatIdRef.current;
     if (!visibleSessionId) return;
     if (scrollToBottom) latestViewRef.current = true;
-    if (historyTurnRowsRef.current === null) {
+    if (!historyMessageWindow.getSnapshot()) {
       // SDK reading is already preserved by its viewport controller. Keep
       // terminal snapshots in this outlet without changing its scroll intent.
       latestViewRef.current = true;
@@ -1600,8 +1618,8 @@ export default function ChatPage() {
       (!historyScroll ||
         distanceFromBottom(historyScroll) > BOTTOM_THRESHOLD_PX ||
         historyMessageWindow.getSnapshot()?.loading ||
-        sessionApi.isBrowsingHistory(visibleSessionId) ||
-        historyMessageWindow.getSnapshot()?.canLoadNewer === true)
+        (historyMessageWindow.getSnapshot()?.canLoadNewer ??
+          sessionApi.isBrowsingHistory(visibleSessionId)))
     ) {
       // A queued/new run must not replace the history the reader is viewing.
       historyMessageWindow.setReturnToLatest(visibleSessionId, () =>
@@ -1621,7 +1639,7 @@ export default function ChatPage() {
     const latest = sessionApi.showLatestHistory(visibleSessionId);
     const previous =
       chatRef.current?.messages.getSessionMessages(visibleSessionId) ?? [];
-    historyTurnRowsRef.current = null;
+
     pendingLatestScrollRef.current = visibleSessionId;
     historyLoadAbortRef.current?.abort();
     // The portal and the SDK CSS visibility must change in the same commit.
@@ -2188,7 +2206,7 @@ export default function ChatPage() {
       setStoppingVisit((visit) => (visit === queueVisit ? null : visit));
     }
   }, [backendChatId, message, queueSessionId, queueVisit, selectedAgent, t]);
-  const activeRunSyncRef = useRef(createActiveRunSync("", null));
+
   const notifyRecoveryExhaustedRef = useRef(() => {});
   notifyRecoveryExhaustedRef.current = () => {
     message.error(t("chat.recoveryExhausted"));
@@ -2269,7 +2287,7 @@ export default function ChatPage() {
       }
       // Decide from the visible outlet after the await, before replacing
       // messages. A hidden SDK anchor does not represent the reader's intent.
-      if (session.generating && historyTurnRowsRef.current !== null)
+      if (session.generating && historyMessageWindow.getSnapshot())
         restoreLatestHistory();
       const applied = applyRefreshedHistory(
         queueSessionId,
@@ -4281,7 +4299,7 @@ export default function ChatPage() {
     historyLoadFailedRef.current = false;
     replayRecoveryRef.current?.abort();
     replayRecoveryRef.current = null;
-    historyTurnRowsRef.current = null;
+
     latestViewRef.current = false;
     historyMessageWindow.end();
     setHistoryViewActive(false);
@@ -4312,7 +4330,7 @@ export default function ChatPage() {
         return;
       const boundaryMessage =
         mode === "append-newer"
-          ? (historyTurnRowsRef.current ?? [])
+          ? (historyMessageWindow.getSnapshot()?.turnRows ?? [])
               .flat()
               .reverse()
               .find((item) => item.role === "user")
@@ -4324,7 +4342,7 @@ export default function ChatPage() {
       historyLoadAbortRef.current?.abort();
       const controller = new AbortController();
       historyLoadAbortRef.current = controller;
-      if (historyTurnRowsRef.current === null) {
+      if (!historyMessageWindow.getSnapshot()) {
         sessionApi.syncVisibleHistory(
           sessionId,
           chatRef.current?.messages.getSessionMessages(sessionId) ?? [],
@@ -4343,7 +4361,7 @@ export default function ChatPage() {
           mode,
           isLatestTarget,
         )
-        .then(({ messages, noMore }) => {
+        .then(({ messages, noMore, pendingForwardFill }) => {
           if (controller.signal.aborted || chatIdRef.current !== sessionId) {
             return;
           }
@@ -4353,18 +4371,23 @@ export default function ChatPage() {
           }
           if (mode === "replace")
             historyMessageWindow.setCanLoadNewer(sessionId, !isLatestTarget);
-          if (historyTurnRowsRef.current === null) {
+          if (!historyMessageWindow.getSnapshot()) {
             const messagesApi = chatRef.current?.messages;
             if (messagesApi) {
               const isRunning = runtimeLoadingBridgeRef.current?.getLoading?.();
               latestViewRef.current = false;
-              const session = transformHistorySessionRef.current?.(sessionId, {
-                id: sessionId,
-                name: sessionId,
-                messages,
-                historyPage: { has_more: !noMore },
-              } as IAgentScopeRuntimeWebUISession);
-              if (session && historyTurnRowsRef.current !== null) {
+              const session = transformHistorySessionRef.current?.(
+                sessionId,
+                {
+                  id: sessionId,
+                  name: sessionId,
+                  messages,
+                  historyPage: { has_more: !noMore },
+                } as IAgentScopeRuntimeWebUISession,
+                undefined,
+                true,
+              );
+              if (session && historyMessageWindow.getSnapshot()) {
                 // Keep the response card owned by the active stream mounted.
                 messagesApi.setSessionMessages(
                   sessionId,
@@ -4398,7 +4421,7 @@ export default function ChatPage() {
             mode === "append-newer"
               ? splitHistoryMessagesIntoTurnRows(
                   mergeHistoryMessages(
-                    (historyTurnRowsRef.current ?? []).flat(),
+                    (historyMessageWindow.getSnapshot()?.turnRows ?? []).flat(),
                     messages,
                   ),
                 )
@@ -4423,7 +4446,7 @@ export default function ChatPage() {
                 )
               : 1,
           );
-          historyTurnRowsRef.current = turnRows;
+
           historyMessageWindow.setTurnRows(
             sessionId,
             turnRows,
@@ -4431,6 +4454,10 @@ export default function ChatPage() {
               ? currentWindow.canLoadOlder ||
                   turnRows.length < allTurnRows.length
               : !noMore,
+            pendingForwardFill,
+            mode === "append-newer"
+              ? currentWindow?.olderContinuation
+              : undefined,
           );
         })
         .catch((error) => {
@@ -4475,17 +4502,31 @@ export default function ChatPage() {
       const sessionId = chatIdRef.current;
       if (!sessionId || historyLoadRef.current || historyLoadFailedRef.current)
         return;
-      const alreadyInHistory = historyTurnRowsRef.current !== null;
-      const oldestUser = historyTurnRowsRef.current?.[0]?.find(
-        (item) => item.role === "user",
-      );
-      const beforeMessageId = historyPagingId(oldestUser);
-      if (oldestUser && !beforeMessageId) return;
+      const snapshot = historyMessageWindow.getSnapshot();
+      const cursor = snapshot?.olderContinuation;
+      const continuation =
+        cursor &&
+        snapshot.turnRows.some((row) =>
+          row.some((item) => item.id === cursor.id),
+        )
+          ? cursor.before
+          : undefined;
+      const user =
+        snapshot && !continuation
+          ? olderBoundary(snapshot.turnRows)
+          : undefined;
+      const beforeMessageId = historyPagingId(user);
+      if (
+        user &&
+        !beforeMessageId &&
+        (!snapshot?.canLoadOlder || (user as { history?: boolean }).history)
+      )
+        return;
       const messagesApi = chatRef.current?.messages;
       if (!messagesApi) return;
       // During a route switch, getMessages() can still belong to the old chat.
       const visibleHistory = messagesApi.getSessionMessages(sessionId);
-      if (!alreadyInHistory) {
+      if (!snapshot) {
         sessionApi.syncVisibleHistory(sessionId, visibleHistory);
       }
       const controller = new AbortController();
@@ -4498,84 +4539,130 @@ export default function ChatPage() {
           controller.signal,
           accumulate,
           beforeMessageId,
+          ...(continuation ? [continuation] : []),
         )
-        .then(({ messages: olderMessages, noMore }) => {
+        .then(({ messages, pageMessages, noMore, nextBefore }) => {
           if (
             controller.signal.aborted ||
             historyLoadSessionRef.current !== sessionId
-          ) {
+          )
             return;
-          }
-          if (olderMessages.length === 0) {
-            if (alreadyInHistory) {
+          const current = historyMessageWindow.getSnapshot();
+          const prefix = pageMessages ?? messages;
+          if (!prefix.length) {
+            if (current)
               historyMessageWindow.setTurnRows(
                 sessionId,
-                historyTurnRowsRef.current ?? [],
+                current.turnRows,
                 !noMore,
+                current.pendingForwardFill,
+                current.olderContinuation,
               );
-            }
             return;
           }
-          if (!alreadyInHistory) {
-            const isRunning = runtimeLoadingBridgeRef.current?.getLoading?.();
-            const hasLiveMessages = visibleHistory.some(
-              (item) => !(item as { history?: boolean }).history,
-            );
-            const retainLive =
-              isRunning ||
-              hasLiveMessages ||
-              hasPendingLiveTurn(visibleHistory);
-            const turnRows = splitHistoryMessagesIntoTurnRows(
-              mergeHistoryMessages(olderMessages, visibleHistory),
-            );
-            historyTurnRowsRef.current = turnRows;
-            historyMessageWindow.begin({
+          const live = messagesApi.getSessionMessages(sessionId);
+          const existing = current?.turnRows.flat() ?? live;
+          const sync = activeRunSyncRef.current;
+          const pending = sync.disconnected;
+          const running = runtimeLoadingBridgeRef.current?.getLoading?.();
+          const eligible =
+            pending &&
+            !running &&
+            pending.revision === sync.executionRevision &&
+            pending.writer.owner.visit === queueVisitRef.current;
+          const merged = mergeHistoryMessages(prefix, existing, "prepend");
+          const recovered =
+            eligible &&
+            sessionApi.confirmDisconnectedHistory(
               sessionId,
-              liveVisit: queueVisitRef.current,
+              live,
+              merged,
+              pending.writer,
+            );
+          const tail = merged[merged.length - 1];
+          const newer = Boolean(
+            recovered && tail && responseTurnId(tail) !== pending.latest,
+          );
+          if (recovered) {
+            sync.disconnected = undefined;
+            sync.executionRevision++;
+            sync.sawRunning = false;
+            sync.resumeAttempted = false;
+            sync.recovery = { attempts: 0, notified: false };
+          }
+          const all = splitHistoryMessagesIntoTurnRows(merged);
+          const boundary = current?.turnRows[0]?.[0];
+          const keep = boundary
+            ? all.findIndex((row) => row.some((m) => m.id === boundary.id)) + 1
+            : 0;
+          const turnRows = boundHistoryRows(
+            all,
+            "oldest",
+            Math.max(keep, splitHistoryMessagesIntoTurnRows(prefix).length + 1),
+          );
+          const owner = partialPageOwner(prefix[0], turnRows);
+          const olderContinuation =
+            nextBefore && owner ? { id: owner, before: nextBefore } : undefined;
+          const trimmed = turnRows.length < all.length;
+          if (current) {
+            historyMessageWindow.setTurnRows(
+              sessionId,
               turnRows,
-              focusOnMount: target.contains(document.activeElement),
-              initialScrollAnchor:
-                distanceFromBottom(target) > BOTTOM_THRESHOLD_PX
-                  ? captureMessageScrollAnchor(target) ?? undefined
-                  : undefined,
-              canLoadOlder: !noMore,
-              userMessages: [],
-              onLoadOlder: loadOlderHistory,
-              onFillOlder: (scrollTarget) => {
-                loadOlderHistory(scrollTarget);
-              },
-              onNavigateToUserMessage: navigateToHistoryUserMessage,
-              onCancelPending: cancelPendingHistoryInteraction,
-              onReturnToLatest: retainLive
+              !noMore,
+              current.pendingForwardFill,
+              olderContinuation,
+            );
+            if (recovered) {
+              messagesApi.setSessionMessages(sessionId, [
+                createHistoryMessageWindowCard(sessionId),
+              ]);
+              historyMessageWindow.setReturnToLatest(
+                sessionId,
+                newer ? () => restoreLatestHistory(true) : undefined,
+              );
+              historyMessageWindow.setCanLoadNewer(sessionId, newer || trimmed);
+            } else if (trimmed)
+              historyMessageWindow.setCanLoadNewer(sessionId, true);
+            return;
+          }
+          const retainLive =
+            !recovered &&
+            (running ||
+              hasPendingLiveTurn(live) ||
+              live.some((m) => !(m as { history?: boolean }).history));
+          const anchor =
+            distanceFromBottom(target) > BOTTOM_THRESHOLD_PX
+              ? captureMessageScrollAnchor(target)
+              : null;
+          historyMessageWindow.begin({
+            sessionId,
+            liveVisit: queueVisitRef.current,
+            turnRows,
+            focusOnMount: target.contains(document.activeElement),
+            initialScrollAnchor: anchor
+              ? { ...anchor, id: historyAnchorId(anchor.id, live, merged) }
+              : undefined,
+            canLoadOlder: !noMore,
+            canLoadNewer:
+              trimmed || newer ? true : recovered ? false : undefined,
+            olderContinuation,
+            livePending: Boolean(
+              running || (!recovered && hasPendingLiveTurn(live)),
+            ),
+            onLoadOlder: loadOlderHistory,
+            onFillOlder: (scroll) => loadOlderHistory(scroll),
+            onNavigateToUserMessage: navigateToHistoryUserMessage,
+            onCancelPending: cancelPendingHistoryInteraction,
+            onReturnToLatest:
+              retainLive || newer
                 ? () => restoreLatestHistory(true)
                 : undefined,
-            });
-            messagesApi.setSessionMessages(sessionId, [
-              createHistoryMessageWindowCard(sessionId),
-              // SSE updates must keep their response card mounted while the
-              // user browses history, just as with directory navigation.
-              ...(retainLive ? messagesApi.getSessionMessages(sessionId) : []),
-            ]);
-            setHistoryViewActive(true);
-          } else {
-            const currentTurnRows = historyTurnRowsRef.current ?? [];
-            const oldestTurn = currentTurnRows[0] ?? [];
-            const prependedTurns = splitHistoryMessagesIntoTurnRows(
-              mergeHistoryMessages(olderMessages, oldestTurn),
-            );
-            const allTurnRows = splitHistoryMessagesIntoTurnRows(
-              mergeHistoryMessages(olderMessages, currentTurnRows.flat()),
-            );
-            const turnRows = boundHistoryRows(
-              allTurnRows,
-              "oldest",
-              prependedTurns.length,
-            );
-            if (turnRows.length < allTurnRows.length)
-              historyMessageWindow.setCanLoadNewer(sessionId, true);
-            historyTurnRowsRef.current = turnRows;
-            historyMessageWindow.setTurnRows(sessionId, turnRows, !noMore);
-          }
+          });
+          messagesApi.setSessionMessages(sessionId, [
+            createHistoryMessageWindowCard(sessionId),
+            ...(retainLive ? live : []),
+          ]);
+          setHistoryViewActive(true);
         })
         .catch((error) => {
           if (
@@ -4612,11 +4699,11 @@ export default function ChatPage() {
     requestedId,
     session,
     disconnectedWriter,
+    directory = false,
   ) => {
     const visibleSessionId = chatIdRef.current;
     if (
       !visibleSessionId ||
-      session.messages.length === 0 ||
       sessionApi.getEffectiveSessionId(requestedId, null) !==
         sessionApi.getEffectiveSessionId(visibleSessionId, null)
     ) {
@@ -4630,24 +4717,51 @@ export default function ChatPage() {
       true,
       disconnectedWriter,
     );
+    if (!session.messages.length) return { ...session, messages };
+    const page = (
+      session as {
+        historyPage?: { has_more?: boolean; next_before?: string | null };
+      }
+    ).historyPage;
+    const current = historyMessageWindow.getSnapshot();
+    const scroller =
+      !current && chatMessagesAreaRef.current
+        ? getMessageScroller(chatMessagesAreaRef.current)
+        : null;
+    const initialScrollAnchor =
+      scroller && distanceFromBottom(scroller) > BOTTOM_THRESHOLD_PX
+        ? captureMessageScrollAnchor(scroller) ?? undefined
+        : undefined;
+    const retained =
+      !directory &&
+      page?.has_more &&
+      initialScrollAnchor &&
+      !sessionApi.isBrowsingHistory(requestedId)
+        ? retainReadingWindow(previous, messages, initialScrollAnchor)
+        : undefined;
     if (
-      historyTurnRowsRef.current === null &&
-      (latestViewRef.current || session.generating)
+      !current &&
+      (latestViewRef.current || session.generating) &&
+      !retained
     ) {
-      historyMessageWindow.end(visibleSessionId);
       setHistoryViewActive(false);
       return { ...session, messages };
     }
+    const projected = {
+      ...session,
+      messages: [createHistoryMessageWindowCard(visibleSessionId), ...messages],
+    };
     if (
-      historyTurnRowsRef.current !== null &&
+      current &&
       (sessionApi.isBrowsingHistory(requestedId) ||
-        historyMessageWindow.getSnapshot()?.onReturnToLatest)
+        current.onReturnToLatest ||
+        current.initialScrollAnchor ||
+        current.loading)
     ) {
-      const rows = historyTurnRowsRef.current;
-      const confirmed = rows.map((row) =>
-        row.map((message) =>
+      const confirmed = current.turnRows.map((row) =>
+        row.map((m) =>
           confirmHistoryResponse(
-            message,
+            m,
             previous,
             messages,
             queueVisitRef.current,
@@ -4656,55 +4770,54 @@ export default function ChatPage() {
         ),
       );
       if (
-        confirmed.some((row, i) => row.some((item, j) => item !== rows[i][j]))
+        confirmed.some((row, i) =>
+          row.some((m, j) => m !== current.turnRows[i][j]),
+        )
       ) {
-        historyTurnRowsRef.current = confirmed;
         historyMessageWindow.setTurnRows(
           visibleSessionId,
           confirmed,
-          historyMessageWindow.getSnapshot()?.canLoadOlder ?? false,
+          current.canLoadOlder,
+          current.pendingForwardFill,
+          current.olderContinuation,
         );
       }
-      historyMessageWindow.setCanLoadNewer(visibleSessionId, true);
-      historyMessageWindow.setReturnToLatest(visibleSessionId, () =>
-        restoreLatestHistory(true),
-      );
-      return {
-        ...session,
-        messages: [
-          createHistoryMessageWindowCard(visibleSessionId),
-          ...messages,
-        ],
-      };
+      const tail = current.turnRows[current.turnRows.length - 1]?.slice(-1)[0];
+      const last = messages[messages.length - 1];
+      const advanced = Boolean(last && last.id !== tail?.id);
+      if (advanced || session.generating || hasPendingLiveTurn(messages)) {
+        historyMessageWindow.setCanLoadNewer(visibleSessionId, true);
+        historyMessageWindow.setReturnToLatest(visibleSessionId, () =>
+          restoreLatestHistory(true),
+        );
+      }
+      return projected;
     }
-    const turnRows = splitHistoryMessagesIntoTurnRows(session.messages);
-    if (turnRows.length === 0) return session;
-    const liveScroller = chatMessagesAreaRef.current
-      ? getMessageScroller(chatMessagesAreaRef.current)
-      : null;
-    const initialScrollAnchor =
-      liveScroller && distanceFromBottom(liveScroller) > BOTTOM_THRESHOLD_PX
-        ? captureMessageScrollAnchor(liveScroller) ?? undefined
-        : undefined;
-    historyTurnRowsRef.current = turnRows;
+    const turnRows =
+      retained?.turnRows ??
+      splitHistoryMessagesIntoTurnRows(directory ? session.messages : messages);
+    if (!turnRows.length) return session;
+    if (retained) historyLoadAbortRef.current?.abort();
     historyMessageWindow.begin({
       sessionId: visibleSessionId,
       liveVisit: queueVisitRef.current,
       turnRows,
       initialScrollAnchor,
-      canLoadOlder: Boolean(
-        (
-          session as IAgentScopeRuntimeWebUISession & {
-            historyPage?: { has_more?: boolean };
-          }
-        ).historyPage?.has_more,
-      ),
+      canLoadOlder: Boolean(page?.has_more),
+      canLoadNewer: retained?.canLoadNewer,
+      livePending: Boolean(session.generating || hasPendingLiveTurn(messages)),
+      olderContinuation:
+        retained?.partialId && page?.next_before
+          ? { id: retained.partialId, before: page.next_before }
+          : undefined,
       userMessages: [],
       onLoadOlder: loadOlderHistory,
       onFillOlder: (target) => loadOlderHistory(target),
       onNavigateToUserMessage: navigateToHistoryUserMessage,
       onCancelPending: cancelPendingHistoryInteraction,
       onReturnToLatest:
+        session.generating ||
+        retained?.canLoadNewer ||
         runtimeLoadingBridgeRef.current?.getLoading?.() ||
         hasPendingLiveTurn(messages)
           ? () => restoreLatestHistory(true)
@@ -4712,14 +4825,12 @@ export default function ChatPage() {
     });
     historyMessageWindow.setLoading(visibleSessionId, false);
     setHistoryViewActive(true);
-    return {
-      ...session,
-      messages: [createHistoryMessageWindowCard(visibleSessionId), ...messages],
-    };
+    return projected;
   };
 
   const handleHistoryScroll = useCallback(
     (event: React.UIEvent<HTMLDivElement>) => {
+      if (historyMessageWindow.getSnapshot()) return;
       const target = event.target;
       const oldestLoadedMessage = chatRef.current?.messages.getMessages()?.[0];
       const oldestLoadedElement = oldestLoadedMessage?.id
@@ -4933,8 +5044,8 @@ export default function ChatPage() {
 
   useLayoutEffect(() => {
     const root = chatMessagesAreaRef.current;
-    if (root) return preserveReverseMessageViewport(root);
-  }, [queueKey]);
+    if (root && !historyViewActive) return preserveReverseMessageViewport(root);
+  }, [queueKey, historyViewActive]);
 
   useEffect(() => {
     const root = chatMessagesAreaRef.current;
@@ -6316,11 +6427,13 @@ export default function ChatPage() {
                   onRetry={retrySession}
                 >
                   {!isAgentTransition && (
-                    <AgentScopeRuntimeWebUI
-                      ref={chatRef}
-                      key={refreshKey}
-                      options={options}
-                    />
+                    <ExpansionContext.Provider value={queueVisit.expansion}>
+                      <AgentScopeRuntimeWebUI
+                        ref={chatRef}
+                        key={refreshKey}
+                        options={options}
+                      />
+                    </ExpansionContext.Provider>
                   )}
                 </ChatSessionTransition>
               </RichFileReferenceInputProvider>

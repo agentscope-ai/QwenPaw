@@ -74,6 +74,36 @@ describe("measured message window", () => {
     },
   );
 
+  it("uses measured short blocks for a newly prepended virtual prefix", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        return new DOMRect(
+          0,
+          0,
+          600,
+          this.hasAttribute("data-window-row") ? 24 : 500,
+        );
+      },
+    );
+    const viewFor = (start: number) => (
+      <MeasuredMessageWindow
+        fragmented
+        estimate={120}
+        ids={Array.from({ length: 80 - start }, (_, i) => String(i + start))}
+      >
+        {(index) => <article>{index + start}</article>}
+      </MeasuredMessageWindow>
+    );
+    const view = render(viewFor(40));
+    view.rerender(viewFor(0));
+    const first =
+      view.container.querySelector<HTMLElement>("[data-window-row]")!;
+    expect(first.dataset.windowRow).toBe("40");
+    expect((first.previousElementSibling as HTMLElement).style.height).toBe(
+      "960px",
+    );
+  });
+
   it("fills a tall viewport with short steps after measurement without another scroll", () => {
     vi.useFakeTimers();
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(
