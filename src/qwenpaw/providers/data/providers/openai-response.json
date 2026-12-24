@@ -2435,6 +2435,17 @@
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
           "updated_at": "2026-12-22"
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api",
+          "updated_at": "2026-12-24",
+          "note": "Healthcare configurations are available only through the Responses API."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -2488,6 +2499,17 @@
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
           "updated_at": "2026-12-22"
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api",
+          "updated_at": "2026-12-24",
+          "note": "Healthcare configurations are available only through the Responses API."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -2541,6 +2563,17 @@
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
           "updated_at": "2026-12-22"
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api",
+          "updated_at": "2026-12-24",
+          "note": "Healthcare configurations are available only through the Responses API."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -2594,6 +2627,17 @@
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
           "updated_at": "2026-12-22"
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api",
+          "updated_at": "2026-12-24",
+          "note": "Healthcare configurations are available only through the Responses API."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -2647,6 +2691,17 @@
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
           "updated_at": "2026-12-22"
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api",
+          "updated_at": "2026-12-24",
+          "note": "Healthcare configurations are available only through the Responses API."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -2700,6 +2755,17 @@
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6-astra",
           "updated_at": "2026-12-22"
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api",
+          "updated_at": "2026-12-24",
+          "note": "Healthcare configurations are available only through the Responses API."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -2753,6 +2819,17 @@
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6-luna",
           "updated_at": "2026-12-22"
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.openai.com/en/articles/20001656-healthcare-model-configurations-in-the-openai-api",
+          "updated_at": "2026-12-24",
+          "note": "Healthcare configurations are available only through the Responses API."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://developers.openai.com/api/docs/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     }

@@ -313,7 +313,7 @@
     },
     "dashscope": {
       "path": "providers/dashscope.json",
-      "sha256": "b3d3842d1665bd27a4fdb5a26b59714320c9644fe2a430fa6b073471df13159c",
+      "sha256": "48fb6c4818362539699f4128c3535184bb93a3e66004d3c7c23e3ec2cae6c61b",
       "api_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
       ],
@@ -5425,7 +5425,7 @@
     },
     "kilo": {
       "path": "providers/kilo.json",
-      "sha256": "cff77cf86af2fb2b908b7856d0900dc3552c2d99dde292085b525c34f870bbef",
+      "sha256": "57cd9f47901eadc0f54a97ff3f7ef20fa0df4768b404d98bb09efa5ce3aaea93",
       "api_urls": [
         "https://api.kilo.ai/api/gateway"
       ],
@@ -5539,6 +5539,26 @@
                 "reference": "https://api.kilo.ai/api/gateway/models",
                 "updated_at": "2026-12-21",
                 "note": "Gateway does not declare an independent input token limit for openrouter/free."
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
               }
             }
           },
@@ -6135,7 +6155,7 @@
     },
     "openai": {
       "path": "providers/openai.json",
-      "sha256": "78c52504171dae738c92114d89e7840c7afd767a7c074514033aa1c6df2ad917",
+      "sha256": "f9dd3af387ebbd9dbc7c914c73cf28ff6fdfc0258a1089fb4a514e98968547d7",
       "api_urls": [
         "https://api.openai.com/v1"
       ],
@@ -6170,14 +6190,7 @@
         "gpt-5.6-terra",
         "gpt-5.5",
         "gpt-4o-2024-11-20",
-        "gpt-6-sol",
-        "gpt-6.3-astra-healthcare",
-        "gpt-6.2-sol-healthcare",
-        "gpt-6.2-astra-healthcare",
-        "gpt-6.1-terra-healthcare",
-        "gpt-6.1-sol-healthcare",
-        "gpt-6-astra-healthcare",
-        "gpt-6-luna-healthcare"
+        "gpt-6-sol"
       ],
       "defaults": {
         "api_urls": [
@@ -8004,7 +8017,7 @@
     },
     "openai-response": {
       "path": "providers/openai-response.json",
-      "sha256": "b1bf13701a80a73d3bfb06f912dbf463bf3d2036c53453f414db1020b0ec0ca9",
+      "sha256": "4e0f1d2bb5b841cba28e255c483c32cf5581fc67c6aa67b3347fe1e574731ae6",
       "api_urls": [
         "https://api.openai.com/v1"
       ],
@@ -14139,7 +14152,7 @@
     },
     "siliconflow-intl": {
       "path": "providers/siliconflow-intl.json",
-      "sha256": "899c8711dad354d322136826137304330e04ff2c2d6f0fcc2190d3086d8c509d",
+      "sha256": "3107482fcc7069d298128b8097c4af03a25aa4cb2b585ded550d242f856ea1fa",
       "api_urls": [
         "https://api.siliconflow.com/v1"
       ],

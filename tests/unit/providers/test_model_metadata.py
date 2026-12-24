@@ -661,18 +661,22 @@ def test_dashscope_flash_and_prime_provenance():
         assert flash[field][f"source"] == f"documentation"
         assert flash[field][f"reference"] == f"{base}/deepseek-v4-1-flash"
 
-    older = models[f"deepseek-v4-flash-0731"].capability_provenance
+    flash_0731 = models[f"deepseek-v4-flash-0731"]
+    assert flash_0731.supports_tool_calling is True
+    older = flash_0731.capability_provenance
     releases = f"{base}/newly-released-models"
     assert older[f"max_input_length"][f"reference"] == releases
-    assert older[f"max_output_length"][f"source"] == f"documentation"
-    assert older[f"max_output_length"][f"reference"] == f"{base}/deepseek-api"
+    for field in (f"max_output_length", f"supports_tool_calling"):
+        assert older[field][f"source"] == f"documentation"
+        assert older[field][f"reference"] == f"{base}/deepseek-api"
 
-    assert models[f"deepseek-v4-flash-0731"].input_token_limit == 1_000_000
+    assert flash_0731.input_token_limit == 1_000_000
     assert older[f"input_token_limit"][f"reference"] == (
         f"{base}/tpm-reservation-long-input"
     )
     original = models[f"kimi-k3.1-pro"]
     prime = models[f"kimi-k3.1-pro-prime"]
+    assert prime.released_at == f"2026-11-19"
     billing = prime.capability_provenance[f"billing"]
     assert billing[f"source"] == f"documentation"
     assert billing[f"reference"] == f"{base}/model-pricing"
@@ -836,28 +840,35 @@ def test_siliconflow_model_references():
     )
     for key, ids in cases.items():
         models = {m.id: m for m in catalog.providers[key].models}
-        fields = (f"supports_image", f"supports_tool_calling")
-        if key == f"siliconflow-cn":
-            fields = (
-                *fields,
-                f"max_input_length",
-                f"input_token_limit",
-                f"max_output_length",
-            )
+        fields = (
+            f"supports_image",
+            f"supports_tool_calling",
+            f"max_input_length",
+            f"input_token_limit",
+            f"max_output_length",
+        )
         for model_id in ids:
+            model = models[model_id]
+            provenance = model.capability_provenance
+            assert model.input_token_limit is None
+            assert provenance[f"input_token_limit"][f"status"] == f"unknown"
             if key == f"siliconflow-cn":
-                model = models[model_id]
                 assert model.max_output_length is None
-                for field in (f"input_token_limit", f"max_output_length"):
-                    origin = model.capability_provenance[field]
-                    assert origin[f"status"] == f"unknown"
+                output = provenance[f"max_output_length"]
+                assert output[f"status"] == f"unknown"
                 slug = model_id.replace(f"/", f"%2F")
                 url = f"https://www.siliconflow.cn/models/{slug}"
             else:
+                window = (
+                    262_144
+                    if model_id == f"moonshotai/Kimi-K2.7-Code"
+                    else 1_048_576
+                )
+                assert model.max_input_length == window
                 slug = model_id.split(f"/")[-1].lower().replace(f".", f"-")
                 url = f"https://www.siliconflow.com/models/{slug}"
             for field in fields:
-                origin = models[model_id].capability_provenance[field]
+                origin = provenance[field]
                 assert origin[f"source"] == f"documentation"
                 assert origin[f"reference"] == url
 
@@ -873,10 +884,8 @@ def test_siliconflow_intl_output_limits():
         f"deepseek-ai/DeepSeek-V4-Flash-Vision-Exp": 393_216,
         f"deepseek-ai/DeepSeek-V4-Pro-0813": 393_216,
         f"meituan-longcat/LongCat-2.0": 131_072,
-        f"stepfun-ai/Step-3.5-Flash": 65_536,
         f"Qwen/Qwen3.5-27B": 262_144,
         f"Qwen/Qwen3.5-35B-A3B": 262_144,
-        f"tencent/Hy3": 262_144,
         f"Qwen/Qwen3.8-2.4T-A95B": 131_072,
         f"MiniMaxAI/MiniMax-M3": 131_072,
     }
@@ -886,13 +895,19 @@ def test_siliconflow_intl_output_limits():
         (key,),
     )
     models = {m.id: m for m in catalog.providers[key].models}
+    retired = {
+        f"stepfun-ai/Step-3.5-Flash",
+        f"tencent/Hy3",
+        f"google/gemma-4-12B-it",
+        f"Qwen/Qwen3-VL-30B-A3B-Thinking",
+        f"Qwen/Qwen3-Coder-480B-A35B-Instruct",
+    }
+    assert retired.isdisjoint(models)
     for model_id, limit in limits.items():
         model = models[model_id]
         assert model.max_output_length == limit
         if model_id.startswith(f"Qwen/Qwen3.5-"):
             assert model.supports_image is True
-        if model_id.startswith(f"deepseek-ai/"):
-            assert model.max_input_length == 1_048_576
         origin = model.capability_provenance[f"max_output_length"]
         slug = model_id.split(f"/")[-1].lower().replace(f".", f"-")
         assert origin[f"source"] == f"documentation"
@@ -908,7 +923,7 @@ def test_siliconflow_intl_output_limits():
     ],
 )
 def test_free_gateway_model_provenance(key, url):
-    """Concrete free models use the serving gateway's own catalog."""
+    """Free model capabilities cite the serving gateway catalog."""
     catalog = model_catalog._read_document(
         model_catalog.PACKAGED_CATALOG_PATH,
         (key,),
@@ -917,7 +932,7 @@ def test_free_gateway_model_provenance(key, url):
     for model in provider.models:
         if model.id not in provider.default_model_ids:
             continue
-        if model.id in (f"kilo-auto/free", f"openrouter/free"):
+        if model.id == f"kilo-auto/free":
             continue
         for field in (
             f"max_input_length",
@@ -1106,6 +1121,39 @@ def test_thinking_control_references():
             assert origin[f"reference"] == url
 
 
+def test_openai_healthcare_responses_only():
+    """Healthcare configurations are specific to the Responses API."""
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        (f"openai", f"openai-response"),
+    )
+    chat_ids = {m.id for m in catalog.providers[f"openai"].models}
+    responses = {m.id: m for m in catalog.providers[f"openai-response"].models}
+    sources = {
+        f"model_card": (
+            f"https://help.openai.com/en/articles/"
+            f"20001656-healthcare-model-configurations-in-the-openai-api"
+        ),
+        f"billing": f"https://developers.openai.com/api/docs/pricing",
+    }
+    for model_id in (
+        f"gpt-6.3-astra-healthcare",
+        f"gpt-6.2-sol-healthcare",
+        f"gpt-6.2-astra-healthcare",
+        f"gpt-6.1-terra-healthcare",
+        f"gpt-6.1-sol-healthcare",
+        f"gpt-6-astra-healthcare",
+        f"gpt-6-luna-healthcare",
+    ):
+        assert model_id not in chat_ids
+        model = responses[model_id]
+        assert model.billing == f"paid"
+        for field, url in sources.items():
+            origin = model.capability_provenance[field]
+            assert origin[f"source"] == f"documentation"
+            assert origin[f"reference"] == url
+
+
 def test_openai_undeclared_input_limits():
     """Context minus max output is not a documented input limit."""
     keys = (f"openai", f"openai-response")
@@ -1115,7 +1163,7 @@ def test_openai_undeclared_input_limits():
     )
     for key in keys:
         models = {m.id: m for m in catalog.providers[key].models}
-        for model_id in (
+        ids = (
             f"gpt-5.4",
             f"gpt-5.4-mini",
             f"gpt-5.6",
@@ -1129,11 +1177,15 @@ def test_openai_undeclared_input_limits():
             f"gpt-6-astra",
             f"gpt-6-luna",
             f"gpt-6.1-sol",
-            f"gpt-6.1-terra-healthcare",
-            f"gpt-6.1-sol-healthcare",
-            f"gpt-6-astra-healthcare",
-            f"gpt-6-luna-healthcare",
-        ):
+        )
+        if key == f"openai-response":
+            ids += (
+                f"gpt-6.1-terra-healthcare",
+                f"gpt-6.1-sol-healthcare",
+                f"gpt-6-astra-healthcare",
+                f"gpt-6-luna-healthcare",
+            )
+        for model_id in ids:
             model = models[model_id]
             assert model.input_token_limit is None
             assert model.input_token_limit_source == f"unknown"
@@ -1215,7 +1267,6 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         (f"openai-response", f"gpt-5.6-terra"),
         (f"openai", f"gpt-6-sol"),
         (f"openai-response", f"gpt-6-sol"),
-        (f"openai", f"gpt-6.3-astra-healthcare"),
         (f"openai-response", f"gpt-6.3-astra-healthcare"),
         (f"volcengine-cn-codingplan", f"glm-5.3"),
         (f"volcengine-cn-codingplan", f"glm-5.4"),
@@ -1303,7 +1354,6 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         snapshot = before[(f"dashscope", model_id)]
         assert snapshot[3] == 1_048_576
         assert snapshot[5] is True
-    assert before[(f"openai", f"gpt-6.3-astra-healthcare")][7] is False
     assert before[(f"openai-response", f"gpt-6.3-astra-healthcare")][7] is True
     for key in (f"openai", f"openai-response"):
         assert before[(key, f"gpt-5.4")][:4] == (
@@ -1350,10 +1400,7 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         },
         f"siliconflow": {
             f"models": {
-                f"moonshotai/Kimi-K3": {
-                    **text_only,
-                    f"limit": {f"output": 262_000},
-                },
+                f"moonshotai/Kimi-K3": corrupt_row_with_input,
             },
         },
         f"alibaba-token-plan-cn": {
@@ -1472,15 +1519,7 @@ def test_remote_update_preserves_documented_capabilities_consistency(
                 f"gpt-5.6-luna": corrupt_row_with_input,
                 f"gpt-5.6-terra": corrupt_row_with_input,
                 f"gpt-6-sol": corrupt_row_with_input,
-                f"gpt-6.3-astra-healthcare": {
-                    f"tool_call": True,
-                    f"modalities": {f"input": [f"text"]},
-                    f"limit": {
-                        f"context": 200_000,
-                        f"input": 100_000,
-                        f"output": 32_768,
-                    },
-                },
+                f"gpt-6.3-astra-healthcare": corrupt_row_with_input,
             },
         },
         f"volcengine-coding-plan": {

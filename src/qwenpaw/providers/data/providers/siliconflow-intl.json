@@ -7,27 +7,6 @@
   "default_model_ids": [],
   "models": [
     {
-      "id": "stepfun-ai/Step-3.5-Flash",
-      "name": "stepfun-ai/Step-3.5-Flash",
-      "max_input_length": 262000,
-      "max_output_length": 65536,
-      "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_image": false,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2026-02-11",
-      "is_free": false,
-      "billing": "paid",
-      "capability_provenance": {
-        "max_output_length": {
-          "source": "documentation",
-          "reference": "https://www.siliconflow.com/models/step-3-5-flash",
-          "updated_at": "2026-12-24"
-        }
-      }
-    },
-    {
       "id": "deepseek-ai/DeepSeek-V3",
       "name": "deepseek-ai/DeepSeek-V3",
       "max_input_length": 164000,
@@ -329,20 +308,6 @@
       "billing": "paid"
     },
     {
-      "id": "Qwen/Qwen3-VL-30B-A3B-Thinking",
-      "name": "Qwen/Qwen3-VL-30B-A3B-Thinking",
-      "max_input_length": 262000,
-      "max_output_length": 262000,
-      "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_image": true,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2025-10-11",
-      "is_free": false,
-      "billing": "paid"
-    },
-    {
       "id": "Qwen/Qwen3.5-27B",
       "name": "Qwen/Qwen3.5-27B",
       "max_input_length": 262144,
@@ -474,20 +439,6 @@
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
         }
       }
-    },
-    {
-      "id": "Qwen/Qwen3-Coder-480B-A35B-Instruct",
-      "name": "Qwen/Qwen3-Coder-480B-A35B-Instruct",
-      "max_input_length": 262000,
-      "max_output_length": 262000,
-      "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_image": false,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2025-07-31",
-      "is_free": false,
-      "billing": "paid"
     },
     {
       "id": "Qwen/Qwen2.5-7B-Instruct",
@@ -782,7 +733,7 @@
     {
       "id": "zai-org/GLM-5.3-Flash",
       "name": "GLM-5.3-Flash",
-      "max_input_length": 1049000,
+      "max_input_length": 1048576,
       "supports_tool_calling": true,
       "supports_image": true,
       "supports_audio": false,
@@ -807,13 +758,26 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/glm-5-3-flash",
           "updated_at": "2026-12-23"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/glm-5-3-flash",
+          "updated_at": "2026-12-24",
+          "note": "SiliconFlow displays 1049K. The catalog represents this rounded window as 1,048,576 tokens."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/glm-5-3-flash",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },
     {
       "id": "zai-org/GLM-5.3",
       "name": "GLM-5.3",
-      "max_input_length": 1049000,
+      "max_input_length": 1048576,
       "supports_tool_calling": true,
       "supports_image": false,
       "supports_audio": false,
@@ -838,6 +802,19 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/glm-5-3",
           "updated_at": "2026-12-23"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/glm-5-3",
+          "updated_at": "2026-12-24",
+          "note": "SiliconFlow displays 1049K. The catalog represents this rounded window as 1,048,576 tokens."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/glm-5-3",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },
@@ -869,6 +846,19 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/kimi-k2-7-code",
           "updated_at": "2026-12-23"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/kimi-k2-7-code",
+          "updated_at": "2026-12-24",
+          "note": "SiliconFlow displays 262K. The catalog represents this rounded window as 262,144 tokens."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/kimi-k2-7-code",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },
@@ -900,6 +890,19 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/kimi-k3",
           "updated_at": "2026-12-23"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/kimi-k3",
+          "updated_at": "2026-12-24",
+          "note": "SiliconFlow displays 1049K. The catalog represents this rounded window as 1,048,576 tokens."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/kimi-k3",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },
@@ -1038,7 +1041,7 @@
     {
       "id": "meituan-longcat/LongCat-2.0",
       "name": "LongCat-2.0",
-      "max_input_length": 1049000,
+      "max_input_length": 1048576,
       "supports_tool_calling": true,
       "supports_image": false,
       "supports_audio": false,
@@ -1063,36 +1066,26 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/longcat-2-0",
           "updated_at": "2026-12-23"
-        }
-      }
-    },
-    {
-      "id": "tencent/Hy3",
-      "name": "Hy3",
-      "max_input_length": 262144,
-      "supports_tool_calling": true,
-      "supports_image": false,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2026-07-06",
-      "max_output_length": 262144,
-      "max_output_length_source": "catalog",
-      "input_token_limit": 192000,
-      "input_token_limit_source": "catalog",
-      "is_free": false,
-      "billing": "paid",
-      "capability_provenance": {
-        "max_output_length": {
+        },
+        "max_input_length": {
           "source": "documentation",
-          "reference": "https://www.siliconflow.com/models/hy3",
-          "updated_at": "2026-12-23"
+          "reference": "https://www.siliconflow.com/models/longcat-2-0",
+          "updated_at": "2026-12-24",
+          "note": "SiliconFlow displays 1049K. The catalog represents this rounded window as 1,048,576 tokens."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/longcat-2-0",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },
     {
       "id": "Qwen/Qwen3.8-2.4T-A95B",
       "name": "Qwen3.8 2.4T A95B",
-      "max_input_length": 1049000,
+      "max_input_length": 1048576,
       "supports_tool_calling": true,
       "supports_image": false,
       "supports_audio": false,
@@ -1117,22 +1110,21 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/qwen3-8-2-4t-a95b",
           "updated_at": "2026-12-23"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-8-2-4t-a95b",
+          "updated_at": "2026-12-24",
+          "note": "SiliconFlow displays 1049K. The catalog represents this rounded window as 1,048,576 tokens."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-8-2-4t-a95b",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
-    },
-    {
-      "id": "google/gemma-4-12B-it",
-      "name": "Gemma 4 12B IT",
-      "max_input_length": 262144,
-      "supports_tool_calling": true,
-      "supports_image": true,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2026-06-09",
-      "max_output_length": 262144,
-      "max_output_length_source": "catalog",
-      "is_free": false,
-      "billing": "paid"
     },
     {
       "id": "MiniMaxAI/MiniMax-M3",
@@ -1162,6 +1154,19 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/minimax-m3",
           "updated_at": "2026-12-23"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/minimax-m3",
+          "updated_at": "2026-12-24",
+          "note": "SiliconFlow displays 1049K. The catalog represents this rounded window as 1,048,576 tokens."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/minimax-m3",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     }
