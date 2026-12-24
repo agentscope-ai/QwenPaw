@@ -1,0 +1,6 @@
+# Preserve exact original evidence bytes, including CRLF/BOM where present.
+*.csv -text whitespace=cr-at-eol
+*.json -text whitespace=cr-at-eol
+*.jsonl -text whitespace=cr-at-eol
+*.gz -text whitespace=cr-at-eol
+*.txt -text whitespace=cr-at-eol

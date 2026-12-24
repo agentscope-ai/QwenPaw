@@ -1,0 +1,67 @@
+{
+  "format": 1,
+  "packages": {
+    "marked": "15.0.12",
+    "@ant-design/x-markdown": "2.9.0",
+    "antd-style": "3.7.1",
+    "@agentscope-ai/design": "1.0.29"
+  },
+  "patchFile": "markdown-v4.patch",
+  "patchSHA256": "29890094f41062fa77b7bccf91fe18891a15d3b19e3f76ca1df58179d4f5cc49",
+  "files": [
+    {
+      "path": "node_modules/marked/lib/marked.esm.js",
+      "beforeExists": true,
+      "beforeSHA256": "29e25cdf1a06075c90e9885af06ddd23fb22a5424ed23a61dda986c73a8af641",
+      "afterSHA256": "a7d22ca5ddcfb91353b51b2cc495229394a730ddd6e6bc66e834dbcf55417236"
+    },
+    {
+      "path": "node_modules/@ant-design/x-markdown/es/XMarkdown/core/balancedRenderCache.js",
+      "beforeExists": false,
+      "beforeSHA256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "afterSHA256": "8a6ec97c744f472c0fd7cdb2fac983fda480aecbff5fbb33e1cd8903252c02a3"
+    },
+    {
+      "path": "node_modules/@ant-design/x-markdown/es/XMarkdown/core/Renderer.js",
+      "beforeExists": true,
+      "beforeSHA256": "49fd5837e9089c606cbdcbf0d56a48a425ab4c1e98237cd0727006af0d811d4e",
+      "afterSHA256": "33da585d521ac85904940ab7d389535ba76db9f010d8e375948e4b484c685e57"
+    },
+    {
+      "path": "node_modules/@ant-design/x-markdown/es/XMarkdown/core/detectUnclosedComponentTags.js",
+      "beforeExists": true,
+      "beforeSHA256": "612d07f940804675b949d07cdf103e64a7ad6735c8ad4d4470d8d933f23c908e",
+      "afterSHA256": "5d32d6d9eb8d6c0b9d8dd46b6ed30afbc6e8bedb50821c69e930636de1afacf2"
+    },
+    {
+      "path": "node_modules/antd-style/es/hooks/useAntdTheme.js",
+      "beforeExists": true,
+      "beforeSHA256": "df3fe784ebfdfdc904ac3d84e432ffd84dc8964b4e7628c6cb9f00f162258d9c",
+      "afterSHA256": "a6f604b2f7e8414051e875c7cf0577f53cb2162a5b194bc089cae1c6b2c6e970"
+    },
+    {
+      "path": "node_modules/antd-style/es/factories/createUseTheme.js",
+      "beforeExists": true,
+      "beforeSHA256": "c91ffecfc03e44c764493198b108e0b3838769854f1187674d67d093194def6e",
+      "afterSHA256": "fd27a34e2a794b4649ed6a845438f3085e59095a3d2431846ad9f6de81d64e8f"
+    },
+    {
+      "path": "node_modules/@agentscope-ai/design/lib/antd/styles/index.style.js",
+      "beforeExists": true,
+      "beforeSHA256": "f532695229966331e5a386359c14e7ac381d43195a6c1a4797b492fb8472f668",
+      "afterSHA256": "975dee43e53359e5345a135aaae7dce3e7ba0ad7b99d568f784362f0ebd560f2"
+    },
+    {
+      "path": "node_modules/@agentscope-ai/design/lib/libs/createStyle/index.js",
+      "beforeExists": true,
+      "beforeSHA256": "ca9da4d068a029ab2fa60f5240bd1f5c3123a62b4d26c984968cee5e1d9221be",
+      "afterSHA256": "29cda2f64fa8b5448fa59c37364def3028115b532497f9d74dcb4be72f0076c3"
+    },
+    {
+      "path": "node_modules/antd-style/es/factories/createGlobalStyle.js",
+      "beforeExists": true,
+      "beforeSHA256": "913d8a8a3b7f9e59d365d02f0c6c6bb32abb2b9f211594125855c95e5e5bd2f1",
+      "afterSHA256": "5781ed36c7044b73d45f7490582340b72192c6d385999843c47716b4fe32e400"
+    }
+  ]
+}

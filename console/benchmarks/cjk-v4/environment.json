@@ -1,0 +1,21 @@
+﻿{
+    "OS":  {
+               "Caption":  "Microsoft Windows 11 家庭版 中文版",
+               "Version":  "10.0.26300",
+               "BuildNumber":  "26300"
+           },
+    "Chrome":  {
+                   "FullName":  "C:\\Users\\bei\u0027che\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe",
+                   "ProductVersion":  "158.0.8127.89"
+               },
+    "PowerPlan":  "电源方案 GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (平衡)",
+    "Computer":  {
+                     "TotalPhysicalMemory":  34056667136
+                 },
+    "CapturedAt":  "2026-12-06T19:35:55.9387334+08:00",
+    "CPU":  {
+                "Name":  "Intel(R) Core(TM) i9-14900HX",
+                "NumberOfCores":  24,
+                "NumberOfLogicalProcessors":  32
+            }
+}
