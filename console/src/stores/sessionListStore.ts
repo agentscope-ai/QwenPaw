@@ -93,6 +93,18 @@ export function findSessionByReference<
     : undefined;
 }
 
+/** Resolve a chat's one-shot composer prefill from the sidebar or route snapshot. */
+export function findSessionPrefillText(
+  sessions: readonly ExtendedSession[],
+  referenceId: string | undefined,
+  resolved?: ExtendedSession | null,
+): string | undefined {
+  if (!referenceId) return undefined;
+  const text = findSessionByReference(sessions, referenceId, resolved)?.meta
+    ?.prefill_text;
+  return typeof text === "string" && text.trim() ? text : undefined;
+}
+
 export const useSessionListStore = create<SessionListStore>((set, get) => ({
   sessions: [],
   loading: true,

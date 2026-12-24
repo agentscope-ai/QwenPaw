@@ -114,7 +114,11 @@ import {
 } from "./ModelSelector/AdvisorModelsPill";
 import { useTheme } from "../../contexts/ThemeContext";
 import { useAgentStore } from "../../stores/agentStore";
-import { syncSessionsGlobal } from "../../stores/sessionListStore";
+import {
+  findSessionPrefillText,
+  syncSessionsGlobal,
+  useSessionListStore,
+} from "../../stores/sessionListStore";
 import {
   beginLoopModeSubmission,
   fetchActiveLoopMode,
@@ -1210,6 +1214,15 @@ export default function ChatPage() {
   const routeAgentId = useMemo(
     () => new URLSearchParams(location.search).get("agent")?.trim(),
     [location.search],
+  );
+  const resolvedRouteSession = useSessionListStore(
+    (state) => state.resolvedRouteSession,
+  );
+  const sessionList = useSessionListStore((state) => state.sessions);
+  const prefillText = useMemo(
+    () =>
+      findSessionPrefillText(sessionList, routeChatId, resolvedRouteSession),
+    [routeChatId, resolvedRouteSession, sessionList],
   );
   const prevSelectedAgentRef = useRef(selectedAgent);
   const [agentTransitionTarget, setAgentTransitionTarget] = useState<{
@@ -2750,6 +2763,7 @@ export default function ChatPage() {
     isChatActivePage && linkedDraft === null,
     selectedAgent,
     routeChatId,
+    prefillText,
   );
   const importedDraftLocation = useRef<string>();
   useEffect(() => {
