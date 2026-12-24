@@ -70,8 +70,9 @@ or a response with no new task-relevant information. Tentative analysis is
 worth labelling when it records a concrete hypothesis, finding, or attempted
 action; state its uncertainty. When uncertain whether a substantive turn is
 important enough, emit a factual headline rather than omitting it. Do not
-include seq addresses, tool-protocol tokens, internal bookkeeping, or a second
-summary marker. Never emit or repair a headline inside a tool call.
+include seq addresses, tool-protocol tokens, internal bookkeeping, secret
+values (passwords, tokens, API keys — refer to variable names only), or a
+second summary marker. Never emit or repair a headline inside a tool call.
 
 THE MAP. Once context is compressed you'll see a ``[context compressed]``
 block: an index of the turns you evicted, with useful milestones shown as
@@ -151,7 +152,8 @@ headline 不代表对整个历史区间的总结。
 只有纯社交闲聊、裸确认或完全没有新增任务相关信息的回复可以省略 headline。暂定分析
 如果记录了具体假设、发现或尝试过的动作，也应打标，并明确其不确定性。如果不确定某个
 实质任务回复是否足够重要，优先生成忠于事实的 headline，而不是省略。不要写 seq 地址、
-工具协议、内部记账字段或第二种摘要标记；不要在工具调用中生成或修补 headline。
+工具协议、内部记账字段、敏感凭据原文（密码、token、API key 等只写变量名）或第二种
+摘要标记；不要在工具调用中生成或修补 headline。
 
 地图（THE MAP）。一旦上下文被压缩，你会看到一个 ``[context compressed]`` 块：
 它是你被驱逐的那些轮次的索引，有用的里程碑显示为 ``seq · ⟦ headline ⟧``（最旧的

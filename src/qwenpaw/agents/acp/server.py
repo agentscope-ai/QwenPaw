@@ -80,6 +80,12 @@ from qwenpaw.schemas import (
 )
 
 from ...__version__ import __version__
+from ..context.scroll.serialize import (
+    HeadlineDeltaState,
+    flush_headline_delta,
+    strip_headline,
+    strip_headline_delta,
+)
 from ...constant import WORKING_DIR
 from ...config.config import (
     AgentProfileConfig,
@@ -231,6 +237,32 @@ class _EnvelopeTracker:
         self._reasoning_msg_ids: set[str] = set()
         self._streamed_text_msg_ids: set[str] = set()
         self._active_tool_calls: dict[str, str] = {}
+        self._headline_states: dict[
+            tuple[str, int, bool],
+            HeadlineDeltaState,
+        ] = {}
+
+    def _flush_headline_keys(
+        self,
+        keys: list[tuple[str, int, bool]],
+    ) -> list[Any]:
+        updates: list[Any] = []
+        for key in keys:
+            state = self._headline_states.pop(key, None)
+            if state is None:
+                continue
+            pending = flush_headline_delta(state)
+            if not pending:
+                continue
+            if key[2]:
+                updates.append(update_agent_thought(text_block(pending)))
+            else:
+                updates.append(update_agent_message(text_block(pending)))
+        return updates
+
+    def flush(self) -> list[Any]:
+        """Release any buffered non-headline delta prefixes at end of turn."""
+        return self._flush_headline_keys(list(self._headline_states))
 
     @staticmethod
     def _tool_raw_input(data: dict[str, Any]) -> Any:
@@ -270,15 +302,41 @@ class _EnvelopeTracker:
 
         if obj == "content":
             text = getattr(event, "text", "") or ""
-            if not text:
-                return []
             msg_id = getattr(event, "msg_id", None)
             is_delta = getattr(event, "delta", False)
             if is_delta and msg_id:
                 self._streamed_text_msg_ids.add(msg_id)
             elif msg_id in self._streamed_text_msg_ids:
+                return self._flush_headline_keys(
+                    [
+                        key
+                        for key in self._headline_states
+                        if key[0] == str(msg_id)
+                    ],
+                )
+            if not text:
                 return []
-            if msg_id in self._reasoning_msg_ids:
+            is_reasoning = msg_id in self._reasoning_msg_ids
+            if is_delta:
+                stream_key = (
+                    str(msg_id or ""),
+                    int(getattr(event, "index", 0) or 0),
+                    is_reasoning,
+                )
+                state = self._headline_states.get(
+                    stream_key,
+                    HeadlineDeltaState(),
+                )
+                text, state = strip_headline_delta(text, state=state)
+                if state.suppressing or state.pending:
+                    self._headline_states[stream_key] = state
+                else:
+                    self._headline_states.pop(stream_key, None)
+            else:
+                text = strip_headline(text) or ""
+            if not text:
+                return []
+            if is_reasoning:
                 return [update_agent_thought(text_block(text))]
             return [update_agent_message(text_block(text))]
 
@@ -965,6 +1023,8 @@ class QwenPawACPAgent(Agent):
                         # Ready, unmapped events need explicit fairness too.
                         events_since_yield = 0
                         await asyncio.sleep(0)
+                for upd in tracker.flush():
+                    await queue.put(("update", upd))
             except asyncio.CancelledError:
                 if consumer_stopped:
                     raise
