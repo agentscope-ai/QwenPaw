@@ -4,10 +4,16 @@ import type { MenuProps } from "antd";
 import { Check, ChevronDown, ShieldCheck, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
-  approvalName,
+  previewApproval,
   approvalText,
 } from "@/features/session-settings/sessionBackend";
 
+import {
+  filesWorkspaceScopeKey,
+  type FilesWorkspaceScope,
+} from "@/features/files-workspace/filesWorkspaceScope";
+import { getPendingProjectDirectory } from "@/features/project-directory/pendingProjectDirectory";
+import { listenForProjectDirectoryChanges } from "@/features/project-directory/projectDirectoryChangeEvent";
 import type { HarnessApprovalPreset } from "@/api/modules/harness";
 import { useIsMobile } from "../../../hooks/useIsMobile";
 import { OsDrawer } from "../../../os/OsOverlay";
@@ -20,8 +26,9 @@ interface BackendApprovalToggleProps {
   presets: HarnessApprovalPreset[];
   onChange: (settings: Record<string, unknown>) => void;
   sessionControl?: {
-    /** Says which permission applies and whether the chat or Agent set it. */
-    summary?: string;
+    inherited?: boolean;
+    scope?: Extract<FilesWorkspaceScope, { kind: "session" }>;
+    model?: string | null;
     selected?: string | null;
     save: (preset: string) => void;
   };
@@ -66,10 +73,52 @@ export default function BackendApprovalToggle({
     onChangeRef.current(selected?.settings ?? {});
   }, [backend, presets, sessionId, sessionControl]);
 
+  const current = sessionControl ? sessionControl.selected : selectedId;
+  const { scope, model } = sessionControl ?? {};
+  const inspect = current === "inherited" || current?.startsWith("custom:");
+  const [preview, setPreview] = useState<{
+    key: string;
+    mode: string | null;
+  }>();
+  const previewKey = JSON.stringify([
+    backend,
+    sessionId,
+    scope?.agentId,
+    scope?.chatId,
+    model,
+    current,
+  ]);
+  useEffect(() => {
+    if (!inspect || !scope) return;
+    let revision = 0;
+    const { agentId, sessionId: session, chatId } = scope;
+    const refresh = () => {
+      const version = ++revision;
+      setPreview(undefined);
+      const dir = chatId
+        ? undefined
+        : getPendingProjectDirectory(agentId, session);
+      void previewApproval(agentId, backend, chatId, dir, model)
+        .catch(() => ({ mode: null }))
+        .then(({ mode }) => {
+          if (version === revision) setPreview({ key: previewKey, mode });
+        });
+    };
+    refresh();
+    const unsubscribe = listenForProjectDirectoryChanges((key) => {
+      if (key === filesWorkspaceScopeKey(scope)) refresh();
+    });
+    return () => {
+      revision++;
+      unsubscribe();
+    };
+  }, [inspect, scope, backend, model, previewKey]);
+
+  const mode =
+    inspect && preview?.key === previewKey ? preview.mode : undefined;
   const selected =
-    localized.find(
-      (item) =>
-        item.id === (sessionControl ? sessionControl.selected : selectedId),
+    localized.find((item) =>
+      mode ? item.mode === mode : item.id === current,
     ) ?? (sessionControl ? undefined : defaultPreset);
   const selectPreset = useCallback(
     (preset: HarnessApprovalPreset) => {
@@ -106,11 +155,23 @@ export default function BackendApprovalToggle({
     : options;
 
   if (!presets.length) return null;
-  const label =
-    selected?.name ??
-    approvalName(t, backend, undefined, sessionControl?.selected);
+  function permissionLabel() {
+    if (selected) return selected.name;
+    if (current === "unavailable") return t("harnessSettings.choosePermission");
+    if (mode === "read-only") return t("harnessSettings.readOnly");
+    if (mode === "workspace") return t("harnessSettings.workspaceWrite");
+    if (inspect && mode === undefined) return t("agent.backend.approvalMode");
+    return current === "inherited"
+      ? t("harnessSettings.permissionUnknown")
+      : t("agent.backend.customApproval");
+  }
+  const label = permissionLabel();
   const tooltip = [
-    sessionControl ? sessionControl.summary : t("agent.backend.approvalMode"),
+    !sessionControl
+      ? t("agent.backend.approvalMode")
+      : sessionControl.inherited || inspect
+      ? label
+      : t("harnessSettings.chatPermission", { label }),
     selected?.description,
   ]
     .filter(Boolean)

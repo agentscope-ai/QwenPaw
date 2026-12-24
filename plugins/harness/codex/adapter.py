@@ -17,6 +17,7 @@ from typing import Any
 
 from qwenpaw.plugins import SDKError
 from qwenpaw.plugins.harnesses import (
+    HarnessApprovalMode,
     HarnessApprovalSummary,
     HarnessAttachment,
     HarnessAttachmentKind,
@@ -318,6 +319,55 @@ class CodexBackend:
         del context
         await self._client.start()
         await self._client.request("account/logout", {})
+
+    async def preview_approval(
+        self,
+        context: HarnessCallContext,
+    ) -> HarnessApprovalMode | None:
+        """Resolve native defaults without resuming, binding or sending a turn."""
+        # config/read omits defaults chosen from project trust and account
+        # policy. Only the thread handshake reports the resolved permissions.
+        client = CodexAppServerClient(
+            binary=self._binary,
+            config_overrides=(
+                "features.hooks=false",
+                "features.apps=false",
+                "features.plugins=false",
+            ),
+        )
+        try:
+            config = await self._read_config(client, context.cwd)
+            opened = await client.request(
+                "thread/start",
+                {
+                    **self._thread_options(context.cwd, context.settings),
+                    "ephemeral": True,
+                    "config": {
+                        "mcp_servers": {
+                            name: {"enabled": False}
+                            for name in config.get("mcp_servers") or {}
+                        },
+                    },
+                },
+            )
+        finally:
+            await client.stop()
+        sandbox = (opened.get("sandbox") or {}).get("type")
+        policy = opened.get("approvalPolicy")
+        reviewer = opened.get("approvalsReviewer")
+        if sandbox == "readOnly":
+            return "read-only"
+        if sandbox == "dangerFullAccess" and policy == "never":
+            return "full-access"
+        if sandbox == "workspaceWrite":
+            if policy == "never":
+                return "workspace"
+            if policy == "on-request":
+                if reviewer == "user":
+                    return "workspace-ask"
+                if reviewer in ("auto_review", "guardian_subagent"):
+                    return "auto"
+        return None
 
     async def models(
         self,

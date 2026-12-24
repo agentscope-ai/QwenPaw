@@ -1,7 +1,9 @@
-import { screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { request } from "@/api/request";
+import { notifyProjectDirectoryChanged } from "@/features/project-directory/projectDirectoryChangeEvent";
 import { migrateChatSessionPreferences } from "../chatSessionPreferences";
 import { renderWithProviders } from "@/test/common_setup";
 import ApprovalLevelToggle from "./ApprovalLevelToggle";
@@ -9,6 +11,11 @@ import BackendApprovalToggle from "./BackendApprovalToggle";
 
 const { mockUseIsMobile } = vi.hoisted(() => ({
   mockUseIsMobile: vi.fn(() => false),
+}));
+
+vi.mock("@/api/request", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/request")>()),
+  request: vi.fn(),
 }));
 
 vi.mock("../../../hooks/useIsMobile", () => ({
@@ -140,6 +147,60 @@ describe("compact approval controls", () => {
       expect(save).toHaveBeenCalledWith("Write");
     },
   );
+
+  it("shows the runtime permission without setting it or reusing a previous project's reply", async () => {
+    const save = vi.fn();
+    const scope = {
+      kind: "session",
+      sessionId: "draft",
+      agentId: "agent",
+    } as const;
+    const props = {
+      backend: "codex",
+      sessionId: "draft",
+      onChange: vi.fn(),
+      presets: [
+        {
+          id: "ask",
+          mode: "workspace-ask",
+          name: "Ask",
+          description: "Ask",
+          settings: {},
+        },
+      ],
+    };
+    let late!: (data: { mode: string }) => void;
+    vi.mocked(request)
+      .mockResolvedValueOnce({ mode: "read-only" })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            late = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ mode: "workspace-ask" });
+    const control = { selected: "inherited", inherited: true, scope, save };
+    const view = renderWithProviders(
+      <BackendApprovalToggle {...props} sessionControl={control} />,
+    );
+    expect(
+      await screen.findByRole("button", { name: "harnessSettings.readOnly" }),
+    ).toHaveTextContent("harnessSettings.readOnly");
+    act(() => notifyProjectDirectoryChanged(scope));
+    act(() => notifyProjectDirectoryChanged(scope));
+    await screen.findByText("Ask");
+    await act(async () => late({ mode: "read-only" }));
+    expect(screen.getByText("Ask")).toBeInTheDocument();
+    expect(save).not.toHaveBeenCalled();
+    expect(props.onChange).not.toHaveBeenCalled();
+    view.rerender(
+      <BackendApprovalToggle
+        {...props}
+        sessionControl={{ ...control, selected: "ask", inherited: false }}
+      />,
+    );
+    expect(request).toHaveBeenCalledTimes(3);
+  });
 
   it("renders only the harness approval icon", () => {
     const { container } = renderWithProviders(

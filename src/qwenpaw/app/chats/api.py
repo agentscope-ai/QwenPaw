@@ -7,7 +7,7 @@ import asyncio
 import logging
 import sys
 from pathlib import Path
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Literal, Optional, get_args
 from uuid import uuid4
 from fastapi import (
     APIRouter,
@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ...config.config import agent_backend_settings
 from ...plugins.errors import SDKError
-from ...plugins.harnesses import HarnessEvent
+from ...plugins.harnesses import HarnessApprovalMode, HarnessEvent
 from ...runtime.backends.approval import (
     NATIVE_PRESETS,
     Approval,
@@ -69,6 +69,7 @@ from ...constant import QWENPAW_CLIENT_MESSAGE_ID_KEY
 from ...utils.io_utils import run_async_to_completion, run_sync_io
 from ...services.project_directory import (
     agent_project_dirs_from_config,
+    normalize_dir_entry,
     resolve_effective_project_dirs,
     session_project_dirs_raw_from_meta,
 )
@@ -2202,6 +2203,68 @@ async def preview_chat_harness(
         source,
         body.target,
     )
+
+
+class HarnessApprovalPreview(BaseModel):
+    backend: str = Field(min_length=1, max_length=128)
+    chat_id: str | None = None
+    project_dir: str | None = None
+    model: str | None = Field(default=None, max_length=256)
+
+
+@router.post("/harness/approval-preview", include_in_schema=False)
+async def preview_chat_approval(
+    body: HarnessApprovalPreview,
+    workspace=Depends(get_workspace),
+):
+    """Display only. Never use native discovery to authorize a switch or turn."""
+    backend = body.backend
+    config = workspace.config
+    chat = None
+    runtime = {}
+    if body.chat_id:
+        chat = await _console_chat(workspace.chat_manager, body.chat_id)
+        if await workspace.chat_harness(config, chat) != backend:
+            return {"mode": None}
+        runtime = (chat.meta or {}).get("runtime_context") or {}
+    approval = chat_approval(
+        config,
+        backend,
+        runtime,
+        workspace.backend_runtime.approval_capabilities(backend),
+    )
+    if not approval or approval.key == "unavailable":
+        return {"mode": None}
+    if approval.preset:
+        return {"mode": approval.preset.mode}
+
+    settings = agent_backend_settings(config, backend)
+    saved = (runtime.get("harness_settings") or {}).get(backend, {})
+    model = saved.get("model") if chat else body.model
+    if model:
+        settings["model"] = model
+    try:
+        if not chat and body.project_dir:
+            directory = await run_sync_io(
+                normalize_dir_entry, body.project_dir
+            )
+            if not directory or not directory.exists:
+                return {"mode": None}
+            cwd = directory.path
+        else:
+            cwd = await workspace.harness_project(config, chat)
+        mode = await asyncio.wait_for(
+            workspace.backend_runtime.call(
+                backend,
+                "preview_approval",
+                settings,
+                cwd=cwd,
+            ),
+            timeout=5,
+        )
+    except (SDKError, OSError, ValueError, asyncio.TimeoutError):
+        return {"mode": None}
+    return {"mode": mode if mode in get_args(HarnessApprovalMode) else None}
 
 
 class SessionBackendUpdate(BaseModel):

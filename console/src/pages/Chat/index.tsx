@@ -35,7 +35,6 @@ import {
 } from "./components/SessionBackendChoices";
 import { useSessionBackend } from "@/features/session-settings/useSessionBackend";
 import {
-  approvalName,
   previewBackend,
   displayedApproval,
   type HarnessPreferences,
@@ -5464,23 +5463,6 @@ export default function ChatPage() {
     : preselectionNotice ??
       (turnRunning ? t("harnessSettings.waitTurn") : undefined);
   const harnessLocked = !backendReady || !!lockReason;
-  const activePreset = approvalPresets.find(
-    (preset) => preset.id === effectiveApproval,
-  );
-  const approvalSummary = t(
-    inheritedApproval
-      ? "harnessSettings.harnessDefault"
-      : "harnessSettings.chatPermission",
-    {
-      name: harnessName,
-      label: approvalName(
-        t,
-        selectedAgentBackend,
-        activePreset,
-        effectiveApproval,
-      ),
-    },
-  );
   const nativeSwitchLevel = useMemoizedFn((preset: string | null) => {
     const level = preset
       ? normalizeLevel(preset)
@@ -6395,7 +6377,10 @@ export default function ChatPage() {
                       useSessionControls
                         ? {
                             selected: effectiveApproval,
-                            summary: approvalSummary,
+                            inherited: inheritedApproval,
+                            scope: backendReady ? sessionScope : undefined,
+                            model:
+                              backendView.settings[selectedAgentBackend]?.model,
                             save: (preset) =>
                               void savePreferences({ approval_preset: preset }),
                           }
@@ -6927,7 +6912,7 @@ export default function ChatPage() {
     backendCommands,
     approvalPresets,
     effectiveApproval,
-    approvalSummary,
+    inheritedApproval,
     usesQwenPawBackend,
     supportsAttachments,
     runningConfigApprovalLevel,

@@ -6852,6 +6852,9 @@
     "resourceMaintainer": "Resource Maintainer"
   },
   "harnessSettings": {
+    "readOnly": "Read-only",
+    "workspaceWrite": "Workspace write",
+    "permissionUnknown": "Permissions unknown",
     "returnSettings": "Return to Harness settings",
     "continueSetup": "Continue setting up {{name}}",
     "waitApproval": "You can switch after the approval is resolved.",
@@ -6885,7 +6888,6 @@
     "permissionChanged": "Permissions changed. Review them before switching again.",
     "choosePermission": "Choose permissions",
     "permissionScope": "Changes apply immediately to this chat",
-    "harnessDefault": "{{label}} · Agent default for {{name}}",
     "chooseForChat": "Choose a Harness for this chat, currently {{name}}",
     "chooseHarnessAndModel": "Choose a Harness and model",
     "unavailableModel": "{{name}} is no longer available.",

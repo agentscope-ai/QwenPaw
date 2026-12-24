@@ -5922,6 +5922,9 @@
     "resourceMaintainer": "Mantenedor do recurso"
   },
   "harnessSettings": {
+    "readOnly": "Somente leitura",
+    "workspaceWrite": "Escrita no espaço de trabalho",
+    "permissionUnknown": "Permissões desconhecidas",
     "returnSettings": "Voltar às configurações de Harness",
     "continueSetup": "Continuar a configurar {{name}}",
     "waitApproval": "Você poderá trocar após resolver a aprovação.",

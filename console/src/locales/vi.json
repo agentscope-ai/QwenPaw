@@ -4942,6 +4942,9 @@
     "resourceMaintainer": "Người bảo trì tài nguyên"
   },
   "harnessSettings": {
+    "readOnly": "Chỉ đọc",
+    "workspaceWrite": "Ghi trong không gian làm việc",
+    "permissionUnknown": "Chưa xác định quyền",
     "returnSettings": "Quay lại cài đặt Harness",
     "continueSetup": "Tiếp tục thiết lập {{name}}",
     "waitApproval": "Bạn có thể chuyển sau khi xử lý yêu cầu phê duyệt.",

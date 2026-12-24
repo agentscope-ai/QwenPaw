@@ -5870,6 +5870,9 @@
     "resourceMaintainer": "リソースメンテナー"
   },
   "harnessSettings": {
+    "readOnly": "読み取り専用",
+    "workspaceWrite": "ワークスペース書き込み可",
+    "permissionUnknown": "権限未確認",
     "returnSettings": "Harness 設定に戻る",
     "continueSetup": "{{name}} の設定を続ける",
     "waitApproval": "承認後に切り替えられます。",

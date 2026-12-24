@@ -12,11 +12,13 @@ import pytest
 from fastapi import HTTPException
 
 from qwenpaw.app.chats.api import (
+    HarnessApprovalPreview,
     HarnessSwitchPreview,
     SessionBackendUpdate,
     check_harness_admission,
     get_chat_harness,
     get_harness_admission,
+    preview_chat_approval,
     preview_chat_harness,
     save_session_backend,
     set_chat_harness,
@@ -178,6 +180,25 @@ async def chat(tmp_path, monkeypatch, specs):
     workspace._backend_runtime = BackendExecution(tmp_path, registry=registry)
     workspace.harness_project = AsyncMock(return_value=tmp_path)
     return SavedChat(workspace, saved.id)
+
+
+async def test_native_preview_is_display_only(chat, tmp_path):
+    ws = chat.workspace
+    ws.config.backend_settings.clear()
+    ws.backend_runtime.call = AsyncMock(return_value="read-only")
+    other = tmp_path / "draft"
+    other.mkdir()
+    draft = HarnessApprovalPreview(backend="codex", project_dir=str(other))
+    assert await preview_chat_approval(draft, ws) == {"mode": "read-only"}
+    assert ws.backend_runtime.call.call_args.kwargs["cwd"] == other
+
+    draft.chat_id = chat.id
+    assert await preview_chat_approval(draft, ws) == {"mode": "read-only"}
+    assert ws.backend_runtime.call.call_args.kwargs["cwd"] == tmp_path
+    assert (await chat.view())["effective_approval"] == "inherited"
+    await chat.choose("codex", approval_preset="auto")
+    assert await preview_chat_approval(draft, ws) == {"mode": "auto"}
+    assert ws.backend_runtime.call.await_count == 2
 
 
 async def test_old_browser_permission_can_only_restrict_a_chat(chat):

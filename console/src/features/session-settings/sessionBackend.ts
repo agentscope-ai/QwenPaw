@@ -18,17 +18,23 @@ export function approvalText(
   };
 }
 
-export function approvalName(
-  t: TFunction,
+// Display only. Never use this result for authorization or save it as a preference.
+export function previewApproval(
+  agent: string,
   backend: string,
-  preset?: HarnessApprovalPreset,
-  selected?: string | null,
+  chat?: string,
+  projectDir?: string | null,
+  model?: string | null,
 ) {
-  if (selected === "inherited") return t("agent.backend.defaultBadge");
-  if (selected === "unavailable") return t("harnessSettings.choosePermission");
-  return preset
-    ? approvalText(t, backend, preset).name
-    : t("agent.backend.customApproval");
+  return request<{ mode: string | null }>("/chats/harness/approval-preview", {
+    method: "POST",
+    headers: { "X-Agent-Id": agent },
+    body: JSON.stringify({
+      backend,
+      chat_id: chat,
+      ...(!chat && { project_dir: projectDir, model }),
+    }),
+  });
 }
 
 export interface HarnessPreferences {

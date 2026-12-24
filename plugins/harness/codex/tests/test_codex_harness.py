@@ -201,6 +201,11 @@ class CodexProcess:
                 cwd=params["cwd"],
             )
             response = {"model": model, "thread": thread}
+            if params.get("ephemeral"):
+                response.update(
+                    sandbox={"type": "readOnly"},
+                    approvalPolicy="on-request",
+                )
         elif method == "thread/fork":
             turns = thread["turns"] if thread else []
             ids = [turn["id"] for turn in turns]
@@ -856,6 +861,20 @@ async def test_approval_and_other_rpc_can_progress(runtime, outcome, expected):
         release.set()
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_native_permission_preview_has_no_turn(runtime):
+    backend = runtime.backend()
+    call = runtime.call()
+    assert await backend.preview_approval(call) == "read-only"
+    process = runtime.processes[-1]
+    params = dict(process.requests)["thread/start"]
+    assert params["ephemeral"] is True and params["cwd"] == str(call.cwd)
+    assert {"approvalPolicy", "sandbox", "approvalsReviewer"}.isdisjoint(
+        params
+    )
+    assert not {"turn/start", "thread/resume"} & set(methods(process))
+    assert process.returncode is not None and not backend._threads
 
 
 async def test_chat_review_modes_apply_to_each_turn(runtime, monkeypatch):

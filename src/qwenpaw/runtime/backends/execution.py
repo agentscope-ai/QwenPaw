@@ -749,6 +749,7 @@ class BackendExecution:
             "status",
             "start_login",
             "logout",
+            "preview_approval",
             "models",
             "discover_skills",
             "discover_mcp",

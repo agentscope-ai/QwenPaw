@@ -5639,6 +5639,9 @@
     "resourceMaintainer": "Pemelihara Sumber Daya"
   },
   "harnessSettings": {
+    "readOnly": "Hanya baca",
+    "workspaceWrite": "Tulis di ruang kerja",
+    "permissionUnknown": "Izin belum diketahui",
     "returnSettings": "Kembali ke pengaturan Harness",
     "continueSetup": "Lanjutkan pengaturan {{name}}",
     "waitApproval": "Anda dapat beralih setelah persetujuan selesai.",

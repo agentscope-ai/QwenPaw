@@ -6867,6 +6867,9 @@
     "resourceMaintainer": "资源维护者"
   },
   "harnessSettings": {
+    "readOnly": "只读",
+    "workspaceWrite": "工作区可写",
+    "permissionUnknown": "权限未确认",
     "returnSettings": "返回 Harness 设置",
     "continueSetup": "继续配置 {{name}}",
     "waitApproval": "处理当前审批后即可切换。",
@@ -6900,7 +6903,6 @@
     "permissionChanged": "权限已变化，请核对后重新切换。",
     "choosePermission": "选择权限",
     "permissionScope": "选择后立即对本聊天生效",
-    "harnessDefault": "{{label}} · {{name}} 的 Agent 默认值",
     "chooseForChat": "选择本聊天的 Harness，当前为 {{name}}",
     "chooseHarnessAndModel": "选择 Harness 和模型",
     "unavailableModel": "{{name}} 已不可用。",
