@@ -2773,6 +2773,43 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                 f"{self._recovery_errors[plugin_id]}",
             )
 
+    async def _selfheal_missing_dependencies(
+        self,
+        record: PluginRecord,
+        manifest: Any,
+    ) -> PluginRecord:
+        """Reinstall dependencies once after a load reports them missing
+        (#9283, #9319).
+
+        A container rebuild or runtime upgrade can recreate the plugin
+        dependency environment, leaving an enabled plugin permanently
+        ``failed`` with the gate's missing-dependency list in its
+        diagnostics and no recovery path. The startup gate itself stays
+        read-only; this runs **after** that check has already failed,
+        reusing the exact user-triggered repair machinery (gate + install
+        + reload) once per boot per plugin. Any repair failure returns
+        today's failed record unchanged.
+        """
+        diagnostics = " ".join(record.diagnostics or [])
+        if "missing dependencies" not in diagnostics:
+            return record
+        if not record.enabled:
+            return record
+        logger.info(
+            "Plugin '%s' failed with missing dependencies; running the "
+            "standard dependency repair once",
+            manifest.id,
+        )
+        try:
+            return await self.repair_dependencies(manifest.id)
+        except Exception as exc:  # noqa: BLE001 - heal is best-effort
+            logger.warning(
+                "Dependency self-heal for '%s' failed: %s",
+                manifest.id,
+                exc,
+            )
+            return record
+
     async def load_all_plugins(
         self,
         configs: Optional[Dict[str, Dict]] = None,
@@ -2871,6 +2908,11 @@ class PluginLoader:  # pylint: disable=too-many-public-methods
                         activate=activate,
                         backend_binding=binding,
                     )
+                    if record.status == "failed":
+                        record = await self._selfheal_missing_dependencies(
+                            record,
+                            manifest,
+                        )
                     if record.status == "failed":
                         self.registry.remember_harness_manifest(
                             manifest.id,
