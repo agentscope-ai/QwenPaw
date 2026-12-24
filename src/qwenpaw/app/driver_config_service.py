@@ -24,11 +24,13 @@ from ..drivers.storage import (
     AsyncDriverCardStore,
     card_path,
 )
+from .driver_connection import DriverConnection
 
 logger = logging.getLogger(__name__)
 _MANAGER_NOT_READY_DETAIL = (
     "Driver manager is not ready yet, please try again later"
 )
+_CONNECTION_WAIT_SECONDS = 3
 
 
 class DriverConfigService:
@@ -130,10 +132,17 @@ class DriverConfigService:
         manager = getattr(self._workspace, "driver_manager", None)
         if manager is None:
             return
+        attempt = DriverConnection(self._workspace, name)
+
+        async def reload_if_current():
+            # A newer save can win before this background task first runs.
+            if self._workspace.driver_connections.get(name) is not attempt:
+                return None
+            return await manager.reload_driver(name)
 
         async def reload_background() -> None:
             try:
-                result = await manager.reload_driver(name)
+                result = await attempt.run(reload_if_current())
                 logger.info(
                     "Driver %r reload finished (status=%s)",
                     name,
@@ -154,6 +163,7 @@ class DriverConfigService:
         task.add_done_callback(self._reload_tasks.discard)
 
     async def delete_driver_best_effort(self, name: str) -> None:
+        getattr(self._workspace, "driver_connections", {}).pop(name, None)
         manager = getattr(self._workspace, "driver_manager", None)
         if manager is not None:
             try:
@@ -167,26 +177,37 @@ class DriverConfigService:
                 )
         await self.card_store.delete(name)
 
-    async def ensure_driver_active(self, name: str, *, protocol: str) -> None:
+    def connection_status(self, name: str) -> tuple[str, str | None]:
+        attempts = getattr(self._workspace, "driver_connections", {})
+        attempt = attempts.get(name)
+        if attempt is not None:
+            if attempt.error:
+                return "failed", attempt.error
+            return "connecting", None
         manager = getattr(self._workspace, "driver_manager", None)
-        if manager is None:
-            raise HTTPException(
-                503,
-                detail=_MANAGER_NOT_READY_DETAIL,
+        if manager is not None and manager.is_driver_active(name):
+            return "active", None
+        return "inactive", None
+
+    async def ensure_driver_active(self, name: str, *, protocol: str) -> None:
+        # Follow replacements within a single timeout for this query.
+        attempts = getattr(self._workspace, "driver_connections", {})
+        try:
+            async with asyncio.timeout(_CONNECTION_WAIT_SECONDS):
+                while (attempt := attempts.get(name)) is not None:
+                    if attempt.finished.is_set():
+                        break
+                    await attempt.changed.wait()
+        except TimeoutError:
+            pass
+        status, error = self.connection_status(name)
+        if status != "active":
+            reason = (
+                f"connection failed ({error})" if error else f"is {status}"
             )
-        drivers = await manager.list_drivers(protocol=protocol)
-        current = next(
-            (item for item in drivers if item.name == name),
-            None,
-        )
-        if current is None or current.status != "active":
-            status = current.status if current is not None else "missing"
             raise HTTPException(
                 503,
-                detail=(
-                    f"{protocol.upper()} client '{name}' is saved but not "
-                    f"active yet (status={status})"
-                ),
+                detail=f"{protocol.upper()} client {reason}",
             )
 
     async def list_driver_capabilities(

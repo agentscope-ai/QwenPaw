@@ -123,6 +123,8 @@ function MCPPage({
     toggleEnabled,
     deleteClient,
     createClient,
+    refreshConnection,
+    reconnectClient,
     updateClient,
     updatePolicy,
     refreshClients,
@@ -540,6 +542,8 @@ function MCPPage({
                           readOnly={readOnly}
                           client={client}
                           onToggle={handleToggleEnabled}
+                          onReconnect={reconnectClient}
+                          onRefreshConnection={refreshConnection}
                           onDelete={handleDelete}
                           onUpdate={updateClient}
                           onUpdatePolicy={updatePolicy}

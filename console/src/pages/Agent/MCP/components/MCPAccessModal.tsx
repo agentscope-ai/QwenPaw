@@ -1,9 +1,11 @@
 import { SharedModal as Modal } from "@/components/interaction/SharedModal";
 import { useAutoSave } from "@/hooks/useAutoSave";
-import React, { useEffect, useMemo, useState } from "react";
-import { Empty } from "@agentscope-ai/design";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Button, Empty } from "@agentscope-ai/design";
+import { useMemoizedFn } from "ahooks";
 import { Spin } from "antd";
 import { useTranslation } from "react-i18next";
+import { parseErrorDetail } from "../../../../utils/error";
 import api from "../../../../api";
 import { useAppMessage } from "../../../../hooks/useAppMessage";
 import type {
@@ -37,6 +39,8 @@ import { MCPAccessToolPanel } from "./MCPAccessToolPanel";
 interface MCPAccessModalProps {
   client: MCPClientInfo;
   open: boolean;
+  onRefreshConnection?: (client: MCPClientInfo) => Promise<void>;
+  onReconnect?: (key: string) => Promise<MCPClientInfo["connection_status"]>;
   onClose: () => void;
   onSave: (policy: MCPAccessPolicy) => Promise<boolean>;
 }
@@ -44,6 +48,8 @@ interface MCPAccessModalProps {
 export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
   client,
   open,
+  onRefreshConnection,
+  onReconnect,
   onClose,
   onSave,
 }) => {
@@ -60,6 +66,8 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [, setSaving] = useState(false);
   const [toolsError, setToolsError] = useState("");
+  const [retryGeneration, setRetryGeneration] = useState(0);
+  const [loadingTools, setLoadingTools] = useState(false);
   const [initialPolicySignature, setInitialPolicySignature] = useState("");
 
   useEffect(() => {
@@ -67,10 +75,8 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
     let cancelled = false;
     const load = async () => {
       setLoading(true);
-      setTools([]);
       setPrincipalOptions([]);
       setChannelSourceValues([...MCP_CHANNEL_SOURCE_VALUES]);
-      setToolsError("");
       try {
         const [savedPolicy, availableChannelValues] = await Promise.all([
           api.getMCPPolicy(client.key),
@@ -95,33 +101,10 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
             setPrincipalOptions([]);
           }
         }
-
-        if (!client.enabled) {
-          if (!cancelled) {
-            setToolsError(t("mcp.access.disabledTools"));
-          }
-          return;
-        }
-
-        try {
-          const currentTools = await api.listMCPTools(client.key);
-          if (!cancelled) {
-            setTools(currentTools);
-          }
-        } catch (err: unknown) {
-          if (!cancelled) {
-            setToolsError(
-              err instanceof Error && err.message
-                ? err.message
-                : t("mcp.toolsLoadError"),
-            );
-          }
-        }
       } catch {
         if (!cancelled) {
           setPolicy(null);
           setInitialPolicySignature("");
-          setToolsError(t("mcp.access.loadError"));
         }
       } finally {
         if (!cancelled) {
@@ -133,7 +116,79 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, client.key, client.enabled, t]);
+  }, [open, client.key]);
+
+  const status = client.connection_status;
+  const connecting = status === "connecting";
+  const failed = status === "failed";
+  const previousStatus = useRef(status);
+  useEffect(() => {
+    // Startup can finish between a timed-out tools request and the status read.
+    if (
+      open &&
+      previousStatus.current === "inactive" &&
+      status === "active" &&
+      toolsError
+    ) {
+      setRetryGeneration((value) => value + 1);
+    }
+    previousStatus.current = open ? status : undefined;
+  }, [open, status, toolsError]);
+
+  // Listing tools starts a dormant workspace. Sync after that request so
+  // the inactive-to-active transition does not fetch tools twice.
+  const syncAfterStartup = useMemoizedFn(() => {
+    if (client.connection_status === "inactive") {
+      void onRefreshConnection?.(client);
+    }
+  });
+  useEffect(() => {
+    if (!open) return;
+    setTools([]);
+    setToolsError("");
+    setLoadingTools(false);
+    if (!client.enabled || connecting || failed) return;
+    setLoadingTools(true);
+    let cancelled = false;
+    api.listMCPTools(client.key).then(
+      (items) => {
+        if (cancelled) return;
+        setTools(items);
+        setLoadingTools(false);
+        syncAfterStartup();
+      },
+      (error: unknown) => {
+        if (cancelled) return;
+        setLoadingTools(false);
+        syncAfterStartup();
+        const detail = parseErrorDetail(error);
+        setToolsError(
+          typeof detail === "string"
+            ? detail
+            : (error instanceof Error && error.message) ||
+                t("mcp.toolsLoadError"),
+        );
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    open,
+    client.key,
+    client.enabled,
+    connecting,
+    failed,
+    syncAfterStartup,
+    retryGeneration,
+    t,
+  ]);
+
+  const toolsMessage = !client.enabled
+    ? t("mcp.access.disabledTools")
+    : failed
+    ? t(`mcp.connection.${client.connection_error || status}`)
+    : toolsError;
 
   const groups = useMemo(
     () => (policy ? buildMCPAccessToolGroups(tools, policy) : []),
@@ -261,10 +316,34 @@ export const MCPAccessModal: React.FC<MCPAccessModalProps> = ({
             effectLabel={effectLabel}
           />
 
-          {toolsError && <div className={styles.toolsError}>{toolsError}</div>}
+          {connecting || loadingTools ? (
+            <div className={styles.toolsLoading} role="status">
+              <Spin size="small" />{" "}
+              {connecting && t("mcp.connection.connecting")}
+            </div>
+          ) : toolsMessage ? (
+            <div className={styles.toolsError} role="alert">
+              {toolsMessage}
+              {client.enabled && onReconnect && (
+                <Button
+                  type="link"
+                  onClick={async () => {
+                    const next = await onReconnect(client.key);
+                    if (status === "active" && next === "active") {
+                      setRetryGeneration((value) => value + 1);
+                    }
+                  }}
+                >
+                  {t("mcp.connection.retry")}
+                </Button>
+              )}
+            </div>
+          ) : null}
 
           {groups.length === 0 ? (
-            <Empty description={t("mcp.noTools")} />
+            !connecting &&
+            !loadingTools &&
+            !toolsMessage && <Empty description={t("mcp.noTools")} />
           ) : (
             <MCPAccessToolPanel
               groups={groups}
