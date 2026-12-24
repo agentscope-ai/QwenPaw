@@ -910,6 +910,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://siliconflow.cn/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -953,6 +958,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://siliconflow.cn/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -996,6 +1006,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://siliconflow.cn/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -1039,6 +1054,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://siliconflow.cn/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -1082,6 +1102,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://siliconflow.cn/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -1125,6 +1150,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://siliconflow.cn/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -1168,6 +1198,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://siliconflow.cn/pricing",
+          "updated_at": "2026-12-24"
         }
       }
     }

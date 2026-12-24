@@ -14,12 +14,9 @@
     "deepseek-v4.1-flash-1214",
     "deepseek-v4.1-flash-economy",
     "deepseek-v4-pro",
-    "deepseek-v4-flash",
     "glm-5.4",
     "glm-5.3-flash",
-    "glm-5.3",
-    "kimi-k3.1-pro",
-    "kimi-k2.8-preview"
+    "kimi-k3.1-pro"
   ],
   "models": [
     {

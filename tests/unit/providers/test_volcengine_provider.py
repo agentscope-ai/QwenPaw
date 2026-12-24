@@ -72,10 +72,12 @@ def test_volcengine_models_list() -> None:
     assert f"kimi-k3-1-pro-261024" in model_ids
     assert f"doubao-seed-2-0-code-preview-260215" not in model_ids
     assert len(VOLCENGINE_MODELS) == 18
-    assert len(VOLCENGINE_CODINGPLAN_MODELS) == 15
+    assert len(VOLCENGINE_CODINGPLAN_MODELS) == 12
     codingplan_ids = [m.id for m in VOLCENGINE_CODINGPLAN_MODELS]
     assert f"glm-5.4" in codingplan_ids
-    assert f"glm-5.3" in codingplan_ids
+    assert {f"glm-5.3", f"kimi-k2.8-preview", f"deepseek-v4-flash"}.isdisjoint(
+        codingplan_ids,
+    )
     assert f"kimi-k3.1-pro" in codingplan_ids
     assert f"minimax-m4" not in codingplan_ids
     assert f"glm-5.2" not in codingplan_ids
@@ -86,9 +88,8 @@ def test_volcengine_models_list() -> None:
 
 
 def test_volcengine_agentplan_models_list() -> None:
-    """Agent Plan seed list: 16 currently-active models per official docs."""
+    """Seed only models still available to new Agent Plan users."""
     model_ids = [m.id for m in VOLCENGINE_AGENTPLAN_MODELS]
-    assert len(model_ids) == 16
     expected = [
         f"ark-code-latest",
         f"doubao-seed-evolving",
@@ -98,13 +99,10 @@ def test_volcengine_agentplan_models_list() -> None:
         f"deepseek-v4.1-flash",
         f"deepseek-v4.1-flash-1214",
         f"deepseek-v4.1-flash-economy",
-        f"deepseek-v4-flash",
         f"deepseek-v4-pro",
         f"glm-5.4",
         f"glm-5.3-flash",
-        f"glm-5.3",
         f"kimi-k3.1-pro",
-        f"kimi-k2.8-preview",
         f"minimax-m4",
     ]
     assert model_ids == expected
@@ -132,10 +130,8 @@ def test_volcengine_agentplan_model_limits() -> None:
     }
     assert limits[f"doubao-seed-evolving"] == (1024 * 1024, 256 * 1024)
     assert limits[f"deepseek-v4.1-flash-1214"] == (1024 * 1024, 384 * 1024)
-    assert limits[f"deepseek-v4-flash"] == (1024 * 1024, 384 * 1024)
     assert limits[f"minimax-m4"] == (1024 * 1024, 256 * 1024)
     assert limits[f"glm-5.4"] == (1024 * 1024, 128 * 1024)
-    assert limits[f"glm-5.3"] == (1024 * 1024, 128 * 1024)
     assert limits[f"kimi-k3.1-pro"] == (1024 * 1024, 1024 * 1024)
     # Dynamic Auto router keeps max output and modalities unknown.
     ark = PROVIDER_VOLCENGINE_CN_AGENTPLAN.resolve_model_info(

@@ -71,7 +71,10 @@
           "updated_at": "2026-12-21"
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
         },
         "max_input_length": {
           "source": "documentation",
@@ -137,7 +140,10 @@
           "note": "Dynamic Token Plan router. Context window, output cap, and tool calling depend on the routed model; official Token Plan table and QwenPaw guide declare text/reasoning only (supports_image=false), and auto does not support tool_choice or thinking_budget."
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
         },
         "max_input_length": {
           "source": "documentation",
@@ -277,7 +283,10 @@
           "updated_at": "2026-12-21"
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
         },
         "input_token_limit": {
           "source": "documentation",
@@ -539,7 +548,10 @@
           "updated_at": "2026-12-21"
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
         },
         "input_token_limit": {
           "source": "documentation",
@@ -633,6 +645,12 @@
           "source": "documentation",
           "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
           "updated_at": "2026-12-22"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
         }
       }
     },
@@ -665,7 +683,10 @@
           "updated_at": "2026-12-21"
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
         },
         "input_token_limit": {
           "source": "documentation",
@@ -759,6 +780,12 @@
           "source": "documentation",
           "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
           "updated_at": "2026-12-22"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
         }
       }
     },
@@ -879,6 +906,12 @@
           "source": "documentation",
           "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-api",
           "updated_at": "2026-12-22"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
         }
       }
     },
@@ -921,7 +954,10 @@
           "updated_at": "2026-12-21"
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
         },
         "input_token_limit": {
           "source": "documentation",
@@ -996,7 +1032,10 @@
           "updated_at": "2026-12-21"
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
         },
         "input_token_limit": {
           "source": "documentation",
@@ -1314,7 +1353,10 @@
           "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
         },
         "max_output_length": {
           "source": "documentation",

@@ -49,7 +49,9 @@
       "released_at": "2026-12-16",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/model-pricing?lang=zh",
+          "updated_at": "2026-12-24"
         },
         "model_card": {
           "source": "documentation",
@@ -119,7 +121,9 @@
       "released_at": "2026-12-14",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/model-pricing?lang=zh",
+          "updated_at": "2026-12-24"
         },
         "model_card": {
           "source": "documentation",
@@ -259,7 +263,9 @@
       "released_at": "2026-11-23",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/model-pricing?lang=zh",
+          "updated_at": "2026-12-24"
         },
         "model_card": {
           "source": "documentation",
@@ -329,7 +335,9 @@
       "released_at": "2026-10-23",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/model-pricing?lang=zh",
+          "updated_at": "2026-12-24"
         },
         "model_card": {
           "source": "documentation",
@@ -399,7 +407,9 @@
       "released_at": "2026-09-15",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/model-pricing?lang=zh",
+          "updated_at": "2026-12-24"
         },
         "model_card": {
           "source": "documentation",
@@ -469,7 +479,9 @@
       "released_at": "2026-09-15",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/model-pricing?lang=zh",
+          "updated_at": "2026-12-24"
         },
         "model_card": {
           "source": "documentation",
@@ -563,6 +575,11 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/model-pricing?lang=zh",
           "updated_at": "2026-12-24"
         }
       },
@@ -859,7 +876,9 @@
       "released_at": "2026-12-16",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/model-pricing?lang=zh",
+          "updated_at": "2026-12-24"
         },
         "model_card": {
           "source": "documentation",
@@ -929,7 +948,9 @@
       "released_at": "2026-10-17",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/model-pricing?lang=zh",
+          "updated_at": "2026-12-24"
         },
         "model_card": {
           "source": "documentation",
@@ -1069,7 +1090,9 @@
       "released_at": "2026-09-10",
       "capability_provenance": {
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/model-pricing?lang=zh",
+          "updated_at": "2026-12-24"
         },
         "model_card": {
           "source": "documentation",

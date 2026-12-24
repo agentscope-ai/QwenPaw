@@ -38,7 +38,7 @@
       "max_output_length": 128000,
       "input_token_limit": 922000,
       "supports_image": true,
-      "supports_audio": true,
+      "supports_audio": false,
       "supports_video": false,
       "supports_tool_calling": false,
       "probe_source": "documentation",
@@ -88,8 +88,8 @@
         },
         "supports_audio": {
           "source": "documentation",
-          "reference": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
-          "updated_at": "2026-12-21"
+          "reference": "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create",
+          "updated_at": "2026-12-24"
         },
         "supports_video": {
           "source": "documentation",

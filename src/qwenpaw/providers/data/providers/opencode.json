@@ -150,6 +150,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "Zen lists limit.context and limit.output without a separate limit.input."
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -222,6 +227,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "Zen lists limit.context and limit.output without a separate limit.input."
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -294,6 +304,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "Zen lists limit.context and limit.output without a separate limit.input."
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -366,6 +381,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "Zen lists limit.context and limit.output without a separate limit.input."
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -434,6 +454,11 @@
           "updated_at": "2026-12-24"
         },
         "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
           "source": "documentation",
           "reference": "https://opencode.ai/zen/v1/models",
           "updated_at": "2026-12-24"
@@ -510,6 +535,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "Zen lists limit.context and limit.output without a separate limit.input."
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -577,6 +607,11 @@
           "updated_at": "2026-12-24"
         },
         "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
           "source": "documentation",
           "reference": "https://opencode.ai/zen/v1/models",
           "updated_at": "2026-12-24"
@@ -654,6 +689,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "Zen lists limit.context and limit.output without a separate limit.input."
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -725,6 +765,11 @@
           "source": "documentation",
           "reference": "https://opencode.ai/zen/v1/models",
           "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
         }
       },
       "input_token_limit_source": "catalog"
@@ -742,7 +787,49 @@
       "released_at": "2026-12-01",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "claude-fable-5",
@@ -757,7 +844,14 @@
       "released_at": "2026-06-09",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "claude-fable-5-1",
@@ -772,7 +866,14 @@
       "released_at": "2026-09-01",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "claude-fable-5-2",
@@ -787,7 +888,49 @@
       "released_at": "2026-11-09",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "claude-haiku-4-5",
@@ -802,7 +945,14 @@
       "released_at": "2025-10-15",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "claude-haiku-5-5",
@@ -817,7 +967,49 @@
       "released_at": "2026-10-07",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "claude-opus-4-5",
@@ -832,7 +1024,14 @@
       "released_at": "2025-11-24",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "claude-opus-4-6",
@@ -847,7 +1046,14 @@
       "released_at": "2026-02-05",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "claude-opus-4-7",
@@ -862,7 +1068,14 @@
       "released_at": "2026-04-16",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "claude-opus-4-8",
@@ -877,7 +1090,14 @@
       "released_at": "2026-05-28",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "claude-opus-5",
@@ -892,7 +1112,14 @@
       "released_at": "2026-07-24",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "claude-opus-5-5",
@@ -907,7 +1134,49 @@
       "released_at": "2026-09-22",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "claude-sonnet-4-6",
@@ -922,7 +1191,19 @@
       "released_at": "2026-02-17",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "claude-sonnet-5",
@@ -937,7 +1218,14 @@
       "released_at": "2026-06-30",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "claude-sonnet-5-5",
@@ -952,7 +1240,49 @@
       "released_at": "2026-09-28",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "deepseek-v4-pro",
@@ -967,7 +1297,14 @@
       "released_at": "2026-04-24",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "deepseek-v4.1-flash",
@@ -982,7 +1319,49 @@
       "released_at": "2026-12-14",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "deepseek-v4.1-flash-fast",
@@ -997,7 +1376,49 @@
       "released_at": "2026-12-15",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "deepseek-v4.1-flash-ultra-fast",
@@ -1012,7 +1433,49 @@
       "released_at": "2026-12-07",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gemini-3.5-flash",
@@ -1027,7 +1490,14 @@
       "released_at": "2026-05-19",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gemini-3.5-flash-lite",
@@ -1042,7 +1512,14 @@
       "released_at": "2026-07-21",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gemini-3.6-flash",
@@ -1057,7 +1534,14 @@
       "released_at": "2026-07-21",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gemini-3.7-flash",
@@ -1072,7 +1556,14 @@
       "released_at": "2026-08-13",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gemini-3.8-flash",
@@ -1087,7 +1578,14 @@
       "released_at": "2026-09-02",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gemini-4-argon",
@@ -1102,7 +1600,49 @@
       "released_at": "2026-10-13",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gemini-4-carbon",
@@ -1117,7 +1657,49 @@
       "released_at": "2026-11-10",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gemini-4-hydrogen",
@@ -1132,7 +1714,49 @@
       "released_at": "2026-11-12",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gemini-4-neon",
@@ -1147,7 +1771,49 @@
       "released_at": "2026-11-18",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gemini-helium",
@@ -1162,7 +1828,49 @@
       "released_at": "2026-12-18",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "glm-5.3",
@@ -1177,7 +1885,14 @@
       "released_at": "2026-08-14",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "glm-5.3-fast",
@@ -1192,7 +1907,49 @@
       "released_at": "2026-12-19",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "glm-5.3-flash",
@@ -1207,7 +1964,14 @@
       "released_at": "2026-08-26",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5",
@@ -1223,7 +1987,19 @@
       "released_at": "2025-08-07",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5-codex",
@@ -1239,7 +2015,19 @@
       "released_at": "2025-09-15",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5.1",
@@ -1255,7 +2043,19 @@
       "released_at": "2025-11-13",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5.1-codex",
@@ -1271,7 +2071,19 @@
       "released_at": "2025-11-13",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5.1-codex-max",
@@ -1287,7 +2099,19 @@
       "released_at": "2025-11-13",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5.1-codex-mini",
@@ -1303,7 +2127,19 @@
       "released_at": "2025-11-13",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5.2",
@@ -1319,7 +2155,19 @@
       "released_at": "2025-12-11",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5.2-codex",
@@ -1335,7 +2183,24 @@
       "released_at": "2025-12-11",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5.3-codex",
@@ -1351,7 +2216,24 @@
       "released_at": "2026-02-05",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5.3-codex-spark",
@@ -1402,6 +2284,16 @@
           "source": "documentation",
           "reference": "https://opencode.ai/zen/v1/models",
           "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
         }
       },
       "input_token_limit": 128000,
@@ -1421,7 +2313,19 @@
       "released_at": "2026-03-05",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5.4-mini",
@@ -1437,7 +2341,19 @@
       "released_at": "2026-03-17",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5.4-nano",
@@ -1453,7 +2369,19 @@
       "released_at": "2026-03-17",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5.4-pro",
@@ -1469,7 +2397,19 @@
       "released_at": "2026-03-05",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5.5",
@@ -1485,7 +2425,19 @@
       "released_at": "2026-04-23",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5.5-pro",
@@ -1501,7 +2453,24 @@
       "released_at": "2026-04-23",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5.6-luna",
@@ -1517,7 +2486,19 @@
       "released_at": "2026-07-09",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5.6-sol",
@@ -1533,7 +2514,19 @@
       "released_at": "2026-07-09",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-5.6-terra",
@@ -1549,7 +2542,19 @@
       "released_at": "2026-07-09",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-6-astra",
@@ -1565,7 +2570,19 @@
       "released_at": "2026-09-04",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-6-luna",
@@ -1581,7 +2598,54 @@
       "released_at": "2026-09-22",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-6-sol",
@@ -1597,7 +2661,54 @@
       "released_at": "2026-09-22",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-6.1-sol",
@@ -1613,7 +2724,54 @@
       "released_at": "2026-09-29",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-6.2-astra",
@@ -1629,7 +2787,54 @@
       "released_at": "2026-11-17",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-6.2-sol",
@@ -1645,7 +2850,54 @@
       "released_at": "2026-11-17",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "gpt-6.3-astra",
@@ -1661,7 +2913,54 @@
       "released_at": "2026-12-11",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "grok-4.5",
@@ -1676,7 +2975,14 @@
       "released_at": "2026-07-08",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "grok-4.6",
@@ -1691,7 +2997,14 @@
       "released_at": "2026-08-12",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "grok-4.7",
@@ -1706,7 +3019,49 @@
       "released_at": "2026-09-21",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "grok-build-0.1",
@@ -1721,7 +3076,14 @@
       "released_at": "2026-04-16",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "hy4",
@@ -1737,7 +3099,54 @@
       "released_at": "2026-11-04",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "kimi-k3",
@@ -1752,7 +3161,19 @@
       "released_at": "2026-07-16",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "kimi-k3.1-pro",
@@ -1767,7 +3188,49 @@
       "released_at": "2026-10-23",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "kimi-k3.1-pro-fast",
@@ -1782,7 +3245,49 @@
       "released_at": "2026-12-19",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "minimax-m2.5",
@@ -1797,7 +3302,14 @@
       "released_at": "2026-02-12",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "minimax-m2.7",
@@ -1812,7 +3324,14 @@
       "released_at": "2026-03-18",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "minimax-m3",
@@ -1827,7 +3346,14 @@
       "released_at": "2026-06-01",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "minimax-m3.1-flash",
@@ -1842,7 +3368,49 @@
       "released_at": "2026-10-19",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "mistral-large-4",
@@ -1857,7 +3425,49 @@
       "released_at": "2026-10-05",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "muse-ember-1.0",
@@ -1872,7 +3482,49 @@
       "released_at": "2026-11-09",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "muse-ember-1.1",
@@ -1887,7 +3539,49 @@
       "released_at": "2026-12-18",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "muse-spark-1.2",
@@ -1902,7 +3596,14 @@
       "released_at": "2026-08-05",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "muse-spark-1.3",
@@ -1917,7 +3618,14 @@
       "released_at": "2026-09-02",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "muse-wonder-1.0",
@@ -1932,7 +3640,49 @@
       "released_at": "2026-10-12",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "nemotron-3.5-super-vl",
@@ -1947,7 +3697,49 @@
       "released_at": "2026-10-15",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "qwen3.5-plus",
@@ -1962,7 +3754,14 @@
       "released_at": "2026-02-16",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "qwen3.6-plus",
@@ -1977,7 +3776,14 @@
       "released_at": "2026-04-02",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "qwen3.8-flash",
@@ -1992,7 +3798,49 @@
       "released_at": "2026-08-26",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "qwen3.8-max",
@@ -2007,7 +3855,49 @@
       "released_at": "2026-08-03",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "qwen3.8-omni-flash",
@@ -2022,7 +3912,49 @@
       "released_at": "2026-09-17",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "released_at": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      }
     }
   ]
 }

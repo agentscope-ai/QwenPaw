@@ -952,6 +952,41 @@ def test_free_gateway_model_provenance(key, url):
             assert limit[f"status"] == f"unknown"
 
 
+def test_paid_zen_model_provenance():
+    """Paid Zen cards cite the same official catalog as free models."""
+    key = f"opencode"
+    url = f"https://opencode.ai/zen/v1/models"
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        (key,),
+    )
+    models = {m.id: m for m in catalog.providers[key].models}
+    paid = [model for model in models.values() if model.billing == f"paid"]
+    assert paid
+    for model in paid:
+        billing = model.capability_provenance[f"billing"]
+        assert billing[f"source"] == f"documentation"
+        assert billing[f"reference"] == url
+    for model_id, fields in (
+        (
+            f"amazon-ergo-1.0",
+            (
+                f"max_input_length",
+                f"max_output_length",
+                f"supports_image",
+                f"supports_video",
+                f"supports_audio",
+                f"supports_tool_calling",
+            ),
+        ),
+        (f"gpt-5", (f"input_token_limit",)),
+    ):
+        for field in fields:
+            origin = models[model_id].capability_provenance[field]
+            assert origin[f"source"] == f"documentation"
+            assert origin[f"reference"] == url
+
+
 def test_modelscope_provenance():
     """Native specs and tool templates are distinct from service limits."""
     catalog = model_catalog._read_document(

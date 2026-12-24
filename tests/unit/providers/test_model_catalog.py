@@ -48,7 +48,19 @@ def test_packaged_catalog_snapshot() -> None:
     catalog = model_catalog.load_model_catalog()
 
     assert len(catalog) == 31
-    assert sum(len(models) for models in catalog.values()) == 250
+    assert sum(len(models) for models in catalog.values()) == 244
+    restricted = {f"glm-5.3", f"kimi-k2.8-preview", f"deepseek-v4-flash"}
+    for provider_id, path in (
+        (f"volcengine-cn-agentplan", f"plan"),
+        (f"volcengine-cn-codingplan", f"coding"),
+    ):
+        assert restricted.isdisjoint(
+            model.id for model in catalog[provider_id]
+        )
+        url = f"https://ark.cn-beijing.volces.com/api/{path}/v3"
+        assert restricted <= {
+            model.id for model in provider_catalog_models(provider_id, url)
+        }
     assert catalog[f"dashscope"][0].id == f"qwen4-max"
     assert catalog[f"dashscope"][0].supports_image is True
     assert catalog[f"dashscope"][0].supports_video is True
@@ -115,6 +127,7 @@ def test_packaged_catalog_snapshot() -> None:
     assert sol.supports_video is False
     assert sol.supports_tool_calling is True
     assert chat[f"gpt-6.2-sol"].supports_tool_calling is False
+    assert chat[f"gpt-6.3-astra"].supports_audio is False
     assert responses[f"gpt-6.3-astra"].supports_audio is True
     assert responses[f"gpt-6.1-terra"].thinking_control.supports_off is True
     for provider_id, expected in (
@@ -301,7 +314,7 @@ def test_packaged_catalog_uses_explicit_output_capabilities() -> None:
         for model in json.loads(
             (
                 model_catalog.PACKAGED_CATALOG_PATH.parent / models[f"path"]
-            ).read_text(),
+            ).read_text(encoding=f"utf-8"),
         )[f"models"]
     )
     assert all(

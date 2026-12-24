@@ -633,6 +633,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://platform.claude.com/docs/en/models/fable-5-2/overview",
+          "updated_at": "2026-12-24"
         }
       },
       "released_at": "2026-11-09",

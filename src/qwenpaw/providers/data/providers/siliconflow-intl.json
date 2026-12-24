@@ -148,7 +148,14 @@
       "supports_video": false,
       "released_at": "2025-09-18",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/pricing",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "google/gemma-4-31B-it",
@@ -335,6 +342,11 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/qwen3-5-27b",
           "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-5-27b",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -496,6 +508,11 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/qwen3-5-35b-a3b",
           "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-5-35b-a3b",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -613,7 +630,14 @@
       "supports_video": false,
       "released_at": "2025-09-04",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/pricing",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "openai/gpt-oss-20b",
@@ -771,6 +795,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/glm-5-3-flash",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -815,6 +844,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/glm-5-3",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -859,6 +893,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/kimi-k2-7-code",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -903,6 +942,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/kimi-k3",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -947,6 +991,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-flash-0731",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -991,6 +1040,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-flash-vision-exp",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -1035,6 +1089,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-pro-0813",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -1079,6 +1138,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/longcat-2-0",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -1123,6 +1187,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-8-2-4t-a95b",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -1167,6 +1236,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/minimax-m3",
+          "updated_at": "2026-12-24"
         }
       }
     }

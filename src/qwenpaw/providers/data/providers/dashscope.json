@@ -78,7 +78,9 @@
           "updated_at": "2026-12-21"
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         },
         "max_input_length": {
           "source": "documentation",
@@ -148,7 +150,9 @@
           "note": "Official doc declares 1,000,000 context window and approximate mode-dependent bounds (991K/128K non-thinking, 983K/256K thinking) without exact integer limits; input_token_limit and max_output_length are left unknown."
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         },
         "max_input_length": {
           "source": "documentation",
@@ -303,7 +307,9 @@
           "note": "Thinking mode max input is 983,616 (non-thinking 991,808) within 1,000,000 context window; max output is 131,072."
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         },
         "thinking_control": {
           "source": "documentation",
@@ -416,6 +422,11 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
           "updated_at": "2026-12-22"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -627,7 +638,9 @@
           "updated_at": "2026-12-21"
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         },
         "max_input_length": {
           "source": "documentation",
@@ -797,7 +810,9 @@
           "updated_at": "2026-12-21"
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         },
         "max_input_length": {
           "source": "documentation",
@@ -889,7 +904,9 @@
           "updated_at": "2026-12-21"
         },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         },
         "max_input_length": {
           "source": "documentation",
@@ -988,6 +1005,11 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
           "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         }
       },
       "max_output_length": 1048576,
@@ -1050,6 +1072,11 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
           "updated_at": "2026-12-24"
         }
       },
@@ -1114,6 +1141,11 @@
           "updated_at": "2026-12-24",
           "status": "unknown",
           "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -1167,6 +1199,11 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
           "updated_at": "2026-12-24"
         }
       },
@@ -1223,6 +1260,11 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
           "updated_at": "2026-12-24"
         }
       },
@@ -3312,6 +3354,11 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3",
           "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         }
       },
       "input_token_limit": 1048576,
@@ -3365,6 +3412,11 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
           "updated_at": "2026-12-24"
         }
       },
@@ -3420,6 +3472,11 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu",
           "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         }
       },
       "input_token_limit": 1048576,
@@ -3473,6 +3530,11 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash-by-zhipu",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
           "updated_at": "2026-12-24"
         }
       },
@@ -3528,6 +3590,11 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu",
           "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
         }
       },
       "input_token_limit": 1048576,
@@ -3579,6 +3646,11 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
           "updated_at": "2026-12-24"
         }
       },
@@ -3635,6 +3707,11 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash-by-vanchin",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
           "updated_at": "2026-12-24"
         }
       },
