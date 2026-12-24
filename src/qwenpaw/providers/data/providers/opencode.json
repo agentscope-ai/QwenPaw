@@ -5,7 +5,6 @@
   "remote_id": "opencode",
   "protocols": {
     "muse-ember-1.1-free": "responses",
-    "subq-savant-1.4-free": "responses",
     "claude-fable-5": "anthropic",
     "claude-fable-5-1": "anthropic",
     "claude-fable-5-2": "anthropic",
@@ -67,9 +66,7 @@
     "muse-wonder-1.0": "responses",
     "qwen3.5-plus": "anthropic",
     "qwen3.6-plus": "anthropic",
-    "qwen3.7-plus": "anthropic",
-    "qwen3.8-flash": "anthropic",
-    "qwen4-max": "anthropic"
+    "qwen3.8-flash": "anthropic"
   },
   "template_owner": false,
   "default_model_ids": [
@@ -81,7 +78,6 @@
     "iceman-free",
     "nemotron-3.5-super-vl-free",
     "nemotron-3.5-lightning-free",
-    "subq-savant-1.4-free",
     "big-pickle"
   ],
   "models": [
@@ -114,9 +110,46 @@
       "capability_provenance": {
         "billing": {
           "source": "documentation",
-          "reference": "https://opencode.ai/docs/zen/",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24",
+          "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Zen lists limit.context and limit.output without a separate limit.input."
         }
       }
     },
@@ -149,9 +182,46 @@
       "capability_provenance": {
         "billing": {
           "source": "documentation",
-          "reference": "https://opencode.ai/docs/zen/",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24",
+          "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Zen lists limit.context and limit.output without a separate limit.input."
         }
       }
     },
@@ -184,9 +254,46 @@
       "capability_provenance": {
         "billing": {
           "source": "documentation",
-          "reference": "https://opencode.ai/docs/zen/",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24",
+          "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Zen lists limit.context and limit.output without a separate limit.input."
         }
       }
     },
@@ -219,9 +326,46 @@
       "capability_provenance": {
         "billing": {
           "source": "documentation",
-          "reference": "https://opencode.ai/docs/zen/",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24",
+          "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Zen lists limit.context and limit.output without a separate limit.input."
         }
       }
     },
@@ -255,11 +399,47 @@
       "capability_provenance": {
         "billing": {
           "source": "documentation",
-          "reference": "https://opencode.ai/docs/zen/",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24",
+          "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "iceman-free",
@@ -290,9 +470,46 @@
       "capability_provenance": {
         "billing": {
           "source": "documentation",
-          "reference": "https://opencode.ai/docs/zen/",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24",
+          "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Zen lists limit.context and limit.output without a separate limit.input."
         }
       }
     },
@@ -325,11 +542,48 @@
       "capability_provenance": {
         "billing": {
           "source": "documentation",
-          "reference": "https://opencode.ai/docs/zen/",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24",
+          "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "nemotron-3.5-lightning-free",
@@ -360,44 +614,46 @@
       "capability_provenance": {
         "billing": {
           "source": "documentation",
-          "reference": "https://opencode.ai/docs/zen/",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
-    },
-    {
-      "id": "subq-savant-1.4-free",
-      "name": "SubQ Savant 1.4 (Free)",
-      "supports_image": true,
-      "supports_video": false,
-      "supports_audio": false,
-      "supports_tool_calling": true,
-      "max_input_length": 4194304,
-      "max_output_length": 4194304,
-      "max_output_length_source": "catalog",
-      "released_at": "2026-12-04",
-      "probe_source": "documentation",
-      "is_free": true,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_input_length_configured": false,
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "billing": "free",
-      "billing_source": "catalog",
-      "pricing": {
-        "prompt": "0",
-        "completion": "0"
-      },
-      "capability_provenance": {
-        "billing": {
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24",
+          "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
           "source": "documentation",
-          "reference": "https://opencode.ai/docs/zen/",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Zen lists limit.context and limit.output without a separate limit.input."
         }
       }
     },
@@ -431,11 +687,47 @@
       "capability_provenance": {
         "billing": {
           "source": "documentation",
-          "reference": "https://opencode.ai/docs/zen/",
-          "updated_at": "2026-12-21",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24",
+          "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "amazon-ergo-1.0",
@@ -918,21 +1210,6 @@
       "billing_source": "catalog"
     },
     {
-      "id": "glm-5.4",
-      "name": "GLM-5.4",
-      "supports_image": true,
-      "supports_video": false,
-      "supports_audio": false,
-      "supports_tool_calling": true,
-      "max_input_length": 1000000,
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
-      "released_at": "2026-12-03",
-      "is_free": false,
-      "billing": "paid",
-      "billing_source": "catalog"
-    },
-    {
       "id": "gpt-5",
       "name": "GPT-5",
       "supports_image": true,
@@ -1089,7 +1366,46 @@
       "released_at": "2026-02-05",
       "is_free": false,
       "billing": "paid",
-      "billing_source": "catalog"
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://opencode.ai/zen/v1/models",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 128000,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "gpt-5.4",
@@ -1424,22 +1740,6 @@
       "billing_source": "catalog"
     },
     {
-      "id": "hy4-flash",
-      "name": "Hy4 flash",
-      "supports_image": true,
-      "supports_video": false,
-      "supports_audio": false,
-      "supports_tool_calling": true,
-      "max_input_length": 1048576,
-      "input_token_limit": 983040,
-      "max_output_length": 65536,
-      "max_output_length_source": "catalog",
-      "released_at": "2026-11-30",
-      "is_free": false,
-      "billing": "paid",
-      "billing_source": "catalog"
-    },
-    {
       "id": "kimi-k3",
       "name": "Kimi K3",
       "supports_image": true,
@@ -1480,51 +1780,6 @@
       "max_output_length": 1048576,
       "max_output_length_source": "catalog",
       "released_at": "2026-12-19",
-      "is_free": false,
-      "billing": "paid",
-      "billing_source": "catalog"
-    },
-    {
-      "id": "longcat-2.5",
-      "name": "LongCat-2.5",
-      "supports_image": true,
-      "supports_video": false,
-      "supports_audio": false,
-      "supports_tool_calling": true,
-      "max_input_length": 1000000,
-      "max_output_length": 262144,
-      "max_output_length_source": "catalog",
-      "released_at": "2026-11-02",
-      "is_free": false,
-      "billing": "paid",
-      "billing_source": "catalog"
-    },
-    {
-      "id": "mimo-v2.6-flash",
-      "name": "MiMo-V2.6-Flash",
-      "supports_image": true,
-      "supports_video": true,
-      "supports_audio": true,
-      "supports_tool_calling": true,
-      "max_input_length": 1048576,
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
-      "released_at": "2026-09-22",
-      "is_free": false,
-      "billing": "paid",
-      "billing_source": "catalog"
-    },
-    {
-      "id": "mimo-v2.6-pro",
-      "name": "MiMo-V2.6-Pro",
-      "supports_image": true,
-      "supports_video": true,
-      "supports_audio": true,
-      "supports_tool_calling": true,
-      "max_input_length": 1048576,
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
-      "released_at": "2026-09-22",
       "is_free": false,
       "billing": "paid",
       "billing_source": "catalog"
@@ -1585,21 +1840,6 @@
       "max_output_length": 524288,
       "max_output_length_source": "catalog",
       "released_at": "2026-10-19",
-      "is_free": false,
-      "billing": "paid",
-      "billing_source": "catalog"
-    },
-    {
-      "id": "minimax-m4",
-      "name": "MiniMax M4",
-      "supports_image": true,
-      "supports_video": true,
-      "supports_audio": false,
-      "supports_tool_calling": true,
-      "max_input_length": 1000000,
-      "max_output_length": 262144,
-      "max_output_length_source": "catalog",
-      "released_at": "2026-12-03",
       "is_free": false,
       "billing": "paid",
       "billing_source": "catalog"
@@ -1740,21 +1980,6 @@
       "billing_source": "catalog"
     },
     {
-      "id": "qwen3.7-plus",
-      "name": "Qwen3.7 Plus",
-      "supports_image": true,
-      "supports_video": true,
-      "supports_audio": false,
-      "supports_tool_calling": true,
-      "max_input_length": 1000000,
-      "max_output_length": 65536,
-      "max_output_length_source": "catalog",
-      "released_at": "2026-06-02",
-      "is_free": false,
-      "billing": "paid",
-      "billing_source": "catalog"
-    },
-    {
       "id": "qwen3.8-flash",
       "name": "Qwen3.8 Flash",
       "supports_image": true,
@@ -1795,45 +2020,6 @@
       "max_output_length": 131072,
       "max_output_length_source": "catalog",
       "released_at": "2026-09-17",
-      "is_free": false,
-      "billing": "paid",
-      "billing_source": "catalog"
-    },
-    {
-      "id": "qwen4-max",
-      "name": "Qwen4 Max",
-      "supports_image": true,
-      "supports_video": true,
-      "supports_audio": false,
-      "supports_tool_calling": true,
-      "max_input_length": 1000000,
-      "max_output_length": 262144,
-      "max_output_length_source": "catalog",
-      "released_at": "2026-11-16",
-      "is_free": false,
-      "billing": "paid",
-      "billing_source": "catalog",
-      "capability_provenance": {
-        "input_token_limit": {
-          "source": "documentation",
-          "status": "unknown",
-          "reference": "https://opencode.ai/docs/zen/",
-          "updated_at": "2026-12-21",
-          "note": "OpenCode Zen does not declare an independent input token limit for qwen4-max."
-        }
-      }
-    },
-    {
-      "id": "step-5",
-      "name": "Step 5",
-      "supports_image": true,
-      "supports_video": true,
-      "supports_audio": false,
-      "supports_tool_calling": true,
-      "max_input_length": 1000000,
-      "max_output_length": 65536,
-      "max_output_length_source": "catalog",
-      "released_at": "2026-12-01",
       "is_free": false,
       "billing": "paid",
       "billing_source": "catalog"

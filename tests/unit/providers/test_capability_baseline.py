@@ -120,6 +120,29 @@ def test_token_plan_kimi_media_matches_catalog(provider_id, tmp_path):
     )
 
 
+def test_packaged_media_references(tmp_path):
+    """Media baselines cite model specifications for each channel."""
+    registry = ExpectedCapabilityRegistry(
+        ota_path=tmp_path / f"ota.json",
+        local_path=tmp_path / f"local.json",
+    )
+    references = {
+        (f"kimi-codingplan", f"k3.1-pro"): (
+            f"https://www.kimi.com/code/docs/en/kimi-code/models.html"
+        ),
+        (f"minimax", f"MiniMax-M3"): (
+            f"https://platform.minimax.io/docs/guides/text-models-matrix"
+        ),
+        (f"zhipu-intl-codingplan", f"glm-5v-turbo"): (
+            f"https://docs.z.ai/guides/vlm/glm-5v-turbo"
+        ),
+    }
+    for (provider_id, model_id), url in references.items():
+        expected = registry.get_expected(provider_id, model_id)
+        assert expected is not None
+        assert expected.doc_url == url
+
+
 def test_compare_no_discrepancy() -> None:
     cap = ExpectedCapability(
         "p",

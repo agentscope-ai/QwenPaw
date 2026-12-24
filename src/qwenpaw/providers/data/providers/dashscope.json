@@ -658,8 +658,15 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1000000,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "deepseek-v4-pro",
@@ -734,8 +741,15 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1000000,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "glm-5.4",
@@ -819,8 +833,15 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking",
           "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "kimi-k3.1-pro",
@@ -906,10 +927,17 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-24"
         }
       },
       "max_output_length": 1048576,
-      "max_output_length_source": "catalog"
+      "max_output_length_source": "catalog",
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "kimi/kimi-k3.1-pro-highspeed",
@@ -955,10 +983,17 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
           "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
+          "updated_at": "2026-12-24"
         }
       },
       "max_output_length": 1048576,
-      "max_output_length_source": "catalog"
+      "max_output_length_source": "catalog",
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "MiniMax/MiniMax-M4",
@@ -1011,8 +1046,15 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "MiniMax/MiniMax-M3.1-Flash",
@@ -1065,6 +1107,13 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },
@@ -1114,8 +1163,15 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/step-5",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "antdigital/ling-3.2-air",
@@ -1163,8 +1219,15 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "qwen3.6-plus",
@@ -3035,11 +3098,42 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
           "updated_at": "2026-12-21"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-24"
         }
       },
       "max_output_length": 393216,
       "max_output_length_source": "catalog",
-      "max_input_length": 1000000
+      "max_input_length": 1000000,
+      "supports_image": false,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "input_token_limit": 1000000,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "deepseek-v4-flash-0731",
@@ -3069,11 +3163,24 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/deepseek-api",
           "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/tpm-reservation-long-input",
+          "updated_at": "2026-12-24"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/newly-released-models",
+          "updated_at": "2026-12-24",
+          "note": "The August 1 launch entry lists a one-million-token context for deepseek-v4-flash-0731."
         }
       },
       "max_input_length": 1000000,
       "max_output_length": 393216,
-      "max_output_length_source": "catalog"
+      "max_output_length_source": "catalog",
+      "input_token_limit": 1000000,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "deepseek-v4.1-flash",
@@ -3108,11 +3215,42 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
           "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-24"
         }
       },
       "max_input_length": 1000000,
       "max_output_length": 393216,
-      "max_output_length_source": "catalog"
+      "max_output_length_source": "catalog",
+      "supports_image": true,
+      "supports_video": false,
+      "supports_audio": false,
+      "supports_tool_calling": true,
+      "input_token_limit": 1000000,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "MiniMax/MiniMax-M3",
@@ -3163,8 +3301,15 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "ZHIPU/GLM-5.4",
@@ -3210,8 +3355,15 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4-by-zhipu",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "ZHIPU/GLM-5.3",
@@ -3257,8 +3409,15 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-by-zhipu",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "ZHIPU/GLM-5.3-Flash",
@@ -3304,8 +3463,15 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash-by-zhipu",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flash-by-zhipu",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "ZHIPU/GLM-5.3-FlashX",
@@ -3351,8 +3517,15 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/glm-5-3-flashx-by-zhipu",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "kimi/kimi-k3.1-pro",
@@ -3396,10 +3569,17 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",
           "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-by-moonshot",
+          "updated_at": "2026-12-24"
         }
       },
       "max_output_length": 1048576,
-      "max_output_length_source": "catalog"
+      "max_output_length_source": "catalog",
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "vanchin/deepseek-v4.1-flash-1214",
@@ -3445,8 +3625,15 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash-by-vanchin",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash-by-vanchin",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "kimi-k3.1-pro-prime",
@@ -3463,7 +3650,57 @@
       "is_free": false,
       "billing_source": "catalog",
       "relay_reasoning": false,
-      "released_at": "2026-10-23"
+      "released_at": "2026-10-23",
+      "capability_provenance": {
+        "billing": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/model-pricing",
+          "updated_at": "2026-12-24"
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/newly-released-models",
+          "updated_at": "2026-12-24",
+          "note": "DashScope states that Prime has the same capabilities and limits as kimi-k3.1-pro."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     }
   ],
   "template_families": [

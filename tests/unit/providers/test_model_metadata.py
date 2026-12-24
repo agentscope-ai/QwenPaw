@@ -633,8 +633,10 @@ def test_dashscope_direct_provider_references():
     }
     for model_id, page in pages.items():
         url = f"https://help.aliyun.com/zh/model-studio/{page}"
+        assert models[model_id].input_token_limit == 1_048_576
         for field in (
             f"max_input_length",
+            f"input_token_limit",
             f"max_output_length",
             f"supports_image",
             f"supports_video",
@@ -660,21 +662,34 @@ def test_dashscope_flash_and_prime_provenance():
         assert flash[field][f"reference"] == f"{base}/deepseek-v4-1-flash"
 
     older = models[f"deepseek-v4-flash-0731"].capability_provenance
-    assert f"max_input_length" not in older
+    releases = f"{base}/newly-released-models"
+    assert older[f"max_input_length"][f"reference"] == releases
     assert older[f"max_output_length"][f"source"] == f"documentation"
     assert older[f"max_output_length"][f"reference"] == f"{base}/deepseek-api"
 
+    assert models[f"deepseek-v4-flash-0731"].input_token_limit == 1_000_000
+    assert older[f"input_token_limit"][f"reference"] == (
+        f"{base}/tpm-reservation-long-input"
+    )
+    original = models[f"kimi-k3.1-pro"]
     prime = models[f"kimi-k3.1-pro-prime"]
+    billing = prime.capability_provenance[f"billing"]
+    assert billing[f"source"] == f"documentation"
+    assert billing[f"reference"] == f"{base}/model-pricing"
+    assert prime.capability_provenance[f"model_card"][f"reference"] == releases
     for field in (
         f"max_input_length",
+        f"input_token_limit",
         f"max_output_length",
         f"supports_image",
         f"supports_video",
         f"supports_audio",
         f"supports_tool_calling",
     ):
-        assert field in prime.model_fields_set
-        assert field not in prime.capability_provenance
+        assert getattr(prime, field) == getattr(original, field)
+        origin = prime.capability_provenance[field]
+        assert origin[f"source"] == f"documentation"
+        assert origin[f"reference"] == f"{base}/kimi-k3-1-pro"
 
 
 def test_dashscope_kimi_medium_effort():
@@ -823,9 +838,19 @@ def test_siliconflow_model_references():
         models = {m.id: m for m in catalog.providers[key].models}
         fields = (f"supports_image", f"supports_tool_calling")
         if key == f"siliconflow-cn":
-            fields = (*fields, f"max_input_length")
+            fields = (
+                *fields,
+                f"max_input_length",
+                f"input_token_limit",
+                f"max_output_length",
+            )
         for model_id in ids:
             if key == f"siliconflow-cn":
+                model = models[model_id]
+                assert model.max_output_length is None
+                for field in (f"input_token_limit", f"max_output_length"):
+                    origin = model.capability_provenance[field]
+                    assert origin[f"status"] == f"unknown"
                 slug = model_id.replace(f"/", f"%2F")
                 url = f"https://www.siliconflow.cn/models/{slug}"
             else:
@@ -848,6 +873,9 @@ def test_siliconflow_intl_output_limits():
         f"deepseek-ai/DeepSeek-V4-Flash-Vision-Exp": 393_216,
         f"deepseek-ai/DeepSeek-V4-Pro-0813": 393_216,
         f"meituan-longcat/LongCat-2.0": 131_072,
+        f"stepfun-ai/Step-3.5-Flash": 65_536,
+        f"Qwen/Qwen3.5-27B": 262_144,
+        f"Qwen/Qwen3.5-35B-A3B": 262_144,
         f"tencent/Hy3": 262_144,
         f"Qwen/Qwen3.8-2.4T-A95B": 131_072,
         f"MiniMaxAI/MiniMax-M3": 131_072,
@@ -861,6 +889,10 @@ def test_siliconflow_intl_output_limits():
     for model_id, limit in limits.items():
         model = models[model_id]
         assert model.max_output_length == limit
+        if model_id.startswith(f"Qwen/Qwen3.5-"):
+            assert model.supports_image is True
+        if model_id.startswith(f"deepseek-ai/"):
+            assert model.max_input_length == 1_048_576
         origin = model.capability_provenance[f"max_output_length"]
         slug = model_id.split(f"/")[-1].lower().replace(f".", f"-")
         assert origin[f"source"] == f"documentation"
@@ -868,7 +900,44 @@ def test_siliconflow_intl_output_limits():
         assert origin[f"reference"] == url
 
 
-def test_modelscope_default_provenance():
+@pytest.mark.parametrize(
+    (f"key", f"url"),
+    [
+        (f"opencode", f"https://opencode.ai/zen/v1/models"),
+        (f"kilo", f"https://api.kilo.ai/api/gateway/models"),
+    ],
+)
+def test_free_gateway_model_provenance(key, url):
+    """Concrete free models use the serving gateway's own catalog."""
+    catalog = model_catalog._read_document(
+        model_catalog.PACKAGED_CATALOG_PATH,
+        (key,),
+    )
+    provider = catalog.providers[key]
+    for model in provider.models:
+        if model.id not in provider.default_model_ids:
+            continue
+        if model.id in (f"kilo-auto/free", f"openrouter/free"):
+            continue
+        for field in (
+            f"max_input_length",
+            f"input_token_limit",
+            f"max_output_length",
+            f"supports_image",
+            f"supports_video",
+            f"supports_audio",
+            f"supports_tool_calling",
+            f"billing",
+        ):
+            origin = model.capability_provenance[field]
+            assert origin[f"source"] == f"documentation"
+            assert origin[f"reference"] == url
+        if model.input_token_limit is None:
+            limit = model.capability_provenance[f"input_token_limit"]
+            assert limit[f"status"] == f"unknown"
+
+
+def test_modelscope_provenance():
     """Native specs and tool templates are distinct from service limits."""
     catalog = model_catalog._read_document(
         model_catalog.PACKAGED_CATALOG_PATH,
@@ -877,14 +946,14 @@ def test_modelscope_default_provenance():
     provider = catalog.providers[f"modelscope"]
     models = {m.id: m for m in provider.models}
     qwen4 = f"Qwen/Qwen4-35B-A3B"
-    for model_id in (
+    assert set(provider.default_model_ids) == {
         qwen4,
         f"deepseek-ai/DeepSeek-V4.1-Flash-1214",
         f"Qwen/Qwen3.8-Flash-Next",
         f"ZhipuAI/GLM-5.2",
-    ):
-        assert model_id in provider.default_model_ids
-        origins = models[model_id].capability_provenance
+    }
+    for model_id, model in models.items():
+        origins = model.capability_provenance
         for field in (
             f"max_input_length",
             f"supports_image",
@@ -900,7 +969,11 @@ def test_modelscope_default_provenance():
                 )
             else:
                 assert model_id in origin[f"reference"]
-        assert origins[f"max_output_length"][f"status"] == f"unknown"
+        for field in (f"input_token_limit", f"max_output_length"):
+            origin = origins[field]
+            assert origin[f"source"] == f"documentation"
+            assert origin[f"status"] == f"unknown"
+            assert origin[f"reference"].endswith(f"/API-Inference/intro")
 
 
 def test_documented_default_model_fields():
@@ -910,7 +983,7 @@ def test_documented_default_model_fields():
     vision = (f"supports_image", f"supports_video")
     modalities = (*vision, f"supports_audio")
     mimo = (f"mimo-v2.6-pro-ultraspeed",)
-    mimo_fields = (output, *modalities, f"supports_tool_calling")
+    mimo_fields = (context, output, *modalities, f"supports_tool_calling")
     cases = {
         f"azure-openai": (
             (
@@ -923,7 +996,7 @@ def test_documented_default_model_fields():
                 f"gpt-5.4-nano",
                 f"gpt-5.2",
             ),
-            (context, f"input_token_limit", output, f"supports_image"),
+            (context, f"input_token_limit", output, *modalities),
         ),
         f"volcengine-cn-agentplan": (
             (
@@ -938,7 +1011,7 @@ def test_documented_default_model_fields():
                 f"kimi-k2.8-preview",
                 f"minimax-m4",
             ),
-            (output, *modalities),
+            (context, output, *modalities),
         ),
         f"kimi-codingplan": (
             (
@@ -967,8 +1040,6 @@ def test_documented_default_model_fields():
                 expected = (*fields, f"thinking_control")
             if key == f"azure-openai" and model_id.startswith(f"gpt-5."):
                 expected = (*fields, f"supports_tool_calling")
-            if key == f"volcengine-cn-agentplan" and model_id != f"minimax-m4":
-                expected = (context, *fields)
             for field in expected:
                 assert origins[field][f"source"] == f"documentation"
                 assert origins[field][f"reference"] == (
@@ -1052,6 +1123,12 @@ def test_openai_undeclared_input_limits():
             f"gpt-5.6-terra",
             f"gpt-6-sol",
             f"gpt-6.1-terra",
+            f"gpt-5.3-codex",
+            f"gpt-5.4-nano",
+            f"gpt-5.6-sol",
+            f"gpt-6-astra",
+            f"gpt-6-luna",
+            f"gpt-6.1-sol",
             f"gpt-6.1-terra-healthcare",
             f"gpt-6.1-sol-healthcare",
             f"gpt-6-astra-healthcare",
@@ -1090,6 +1167,8 @@ def test_remote_update_preserves_documented_capabilities_consistency(
 
     deepseek_id = f"deepseek-ai/DeepSeek-V4.1-Flash"
     targets = (
+        (f"opencode", f"mimo-v2.6-flash-free"),
+        (f"opencode", f"nemotron-3.5-super-vl-free"),
         (f"siliconflow-cn", deepseek_id),
         (f"siliconflow-intl", f"moonshotai/Kimi-K3"),
         (f"aliyun-tokenplan", f"glm-5.4"),
@@ -1116,6 +1195,7 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         (f"dashscope", f"deepseek-v4-pro"),
         (f"dashscope", f"glm-5.4"),
         (f"dashscope", f"kimi-k3.1-pro"),
+        (f"dashscope", f"kimi-k3.1-pro-prime"),
         (f"dashscope", f"kimi/kimi-k3.1-pro-highspeed"),
         (f"dashscope", f"kimi/kimi-k3.1-pro"),
         (f"dashscope", f"MiniMax/MiniMax-M3"),
@@ -1145,6 +1225,8 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         (f"deepseek", f"deepseek-flash"),
         (f"anthropic", f"claude-fable-5-2"),
         (f"gemini", f"gemini-4-neon"),
+        (f"gemini", f"gemini-3.8-flash"),
+        (f"gemini", f"gemini-3.5-flash-lite"),
         (f"gemini", f"gemini-3.6-flash"),
         (f"gemini", f"gemini-3.1-flash-lite"),
         (f"minimax", f"MiniMax-M3"),
@@ -1175,6 +1257,20 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         return snaps
 
     before = collect_snapshots()
+    assert before[(f"opencode", f"mimo-v2.6-flash-free")] == (
+        200_000,
+        None,
+        200_000,
+        32_000,
+        True,
+        True,
+        True,
+        True,
+    )
+    assert before[(f"opencode", f"nemotron-3.5-super-vl-free")][1] == 1_048_576
+    assert before[(f"dashscope", f"glm-5.4")][1] == 1_048_576
+    assert before[(f"volcengine-cn", f"glm-5-3-flash-260828")][1] == 1_048_576
+    assert before[(f"gemini", f"gemini-3.8-flash")][1] == 1_048_576
     assert before[(f"siliconflow-cn", deepseek_id)][2] == 1_048_576
     # Sanity-check key official Token Plan and OpenAI baseline expectations.
     assert before[(f"aliyun-tokenplan", f"glm-5.4")] == (
@@ -1236,13 +1332,17 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         f"modalities": {f"input": [f"text"]},
         f"limit": {f"context": 200_000, f"input": 77_777, f"output": 16_384},
     }
-    m3 = {f"limit": {f"output": 131_072}}
-    glm_5v = {f"modalities": {f"input": [f"text", f"image"]}}
     text_only = {
         f"tool_call": False,
         f"modalities": {f"input": [f"text"]},
     }
     sim_remote = {
+        f"opencode": {
+            f"models": {
+                f"mimo-v2.6-flash-free": corrupt_row_with_input,
+                f"nemotron-3.5-super-vl-free": corrupt_row_with_input,
+            },
+        },
         f"siliconflow-cn": {
             f"models": {
                 deepseek_id: {**text_only, f"limit": {f"context": 1_000_000}},
@@ -1348,12 +1448,13 @@ def test_remote_update_preserves_documented_capabilities_consistency(
                     f"modalities": {f"input": [f"text", f"video"]},
                     f"limit": {f"context": 1_000_000, f"output": 384_000},
                 },
-                f"glm-5.4": corrupt_row,
+                f"glm-5.4": corrupt_row_with_input,
                 f"kimi-k3.1-pro": {
                     f"tool_call": False,
                     f"modalities": {f"input": [f"text", f"video"]},
                     f"limit": {f"context": 262_144, f"output": 32_768},
                 },
+                f"kimi-k3.1-pro-prime": corrupt_row_with_input,
                 f"kimi/kimi-k3.1-pro-highspeed": corrupt_row,
                 f"kimi/kimi-k3.1-pro": corrupt_row,
                 f"MiniMax/MiniMax-M3": corrupt_row,
@@ -1398,7 +1499,7 @@ def test_remote_update_preserves_documented_capabilities_consistency(
             },
         },
         f"volcengine": {
-            f"models": {f"glm-5-3-flash-260828": corrupt_row},
+            f"models": {f"glm-5-3-flash-260828": corrupt_row_with_input},
         },
         f"deepseek": {
             f"models": {
@@ -1417,17 +1518,19 @@ def test_remote_update_preserves_documented_capabilities_consistency(
         f"anthropic": {f"models": {f"claude-fable-5-2": corrupt_row}},
         f"google": {
             f"models": {
-                f"gemini-4-neon": corrupt_row,
+                f"gemini-4-neon": corrupt_row_with_input,
+                f"gemini-3.8-flash": corrupt_row_with_input,
+                f"gemini-3.5-flash-lite": corrupt_row_with_input,
                 f"gemini-3.6-flash": corrupt_row,
                 f"gemini-3.1-flash-lite": corrupt_row,
             },
         },
-        f"minimax": {f"models": {f"MiniMax-M3": m3}},
-        f"minimax-cn": {f"models": {f"MiniMax-M3": m3}},
+        f"minimax": {f"models": {f"MiniMax-M3": corrupt_row_with_input}},
+        f"minimax-cn": {f"models": {f"MiniMax-M3": corrupt_row_with_input}},
         f"zhipuai": {
             f"models": {
                 f"glm-4.6v-flash": corrupt_row,
-                f"glm-5v-turbo": glm_5v,
+                f"glm-5v-turbo": corrupt_row_with_input,
                 f"glm-5-turbo": {
                     f"tool_call": False,
                     f"modalities": {f"input": [f"text", f"audio"]},
@@ -1438,7 +1541,7 @@ def test_remote_update_preserves_documented_capabilities_consistency(
             f"models": {
                 f"glm-4.5-flash": {f"limit": {f"context": 131_072}},
                 f"glm-4.6v-flash": corrupt_row,
-                f"glm-5v-turbo": glm_5v,
+                f"glm-5v-turbo": corrupt_row_with_input,
             },
         },
     }

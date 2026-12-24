@@ -100,6 +100,18 @@
           "source": "documentation",
           "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
           "updated_at": "2026-12-23"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       },
       "released_at": "2026-09-22"

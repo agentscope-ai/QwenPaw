@@ -1041,6 +1041,11 @@
           "source": "documentation",
           "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
           "updated_at": "2026-12-23"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+          "updated_at": "2026-12-24"
         }
       }
     }

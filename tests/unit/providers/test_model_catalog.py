@@ -48,7 +48,7 @@ def test_packaged_catalog_snapshot() -> None:
     catalog = model_catalog.load_model_catalog()
 
     assert len(catalog) == 31
-    assert sum(len(models) for models in catalog.values()) == 252
+    assert sum(len(models) for models in catalog.values()) == 250
     assert catalog[f"dashscope"][0].id == f"qwen4-max"
     assert catalog[f"dashscope"][0].supports_image is True
     assert catalog[f"dashscope"][0].supports_video is True
@@ -1147,13 +1147,14 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
     assert mini.max_output_length == 128_000
     assert mini.supports_tool_calling is True
 
-    # Kilo: slimmed to the 11 verified free defaults; dynamic API discovers
+    # Kilo: slimmed to the verified free defaults; dynamic API discovers
     # all other gateway models at runtime (matching openrouter.json).
     kilo = manager.get_provider(f"kilo")
     assert kilo is not None
-    assert len(kilo.models) == 11
+    assert len(kilo.models) == 10
     kilo_pool = provider_catalog_models(f"kilo", kilo.base_url)
-    assert len(kilo_pool) == 11
+    assert len(kilo_pool) == 10
+    assert f"scaledown/toolcall-fast:free" not in {m.id for m in kilo_pool}
     assert all(m.is_free and m.billing == f"free" for m in kilo_pool)
     assert not kilo.has_model(f"google/lyria-4")
     or_free = kilo.resolve_model_info(f"openrouter/free")
@@ -1161,23 +1162,34 @@ def test_official_plan_specs_and_unknown_defaults() -> None:
     assert or_free.input_token_limit is None
     assert or_free.max_output_length is None
 
-    # OpenCode: qwen4-max does not inherit DashScope's 983,616 input limit.
+    # Keep Go-only and retired IDs out of the Zen catalog.
     opencode = manager.get_provider(f"opencode")
     assert opencode is not None
-    go_only = {f"beam-contributor", f"iceman-contributor-free"}
+    excluded = {
+        f"beam-contributor",
+        f"iceman-contributor-free",
+        f"glm-5.4",
+        f"hy4-flash",
+        f"longcat-2.5",
+        f"mimo-v2.6-flash",
+        f"mimo-v2.6-pro",
+        f"minimax-m4",
+        f"qwen3.7-plus",
+        f"qwen4-max",
+        f"step-5",
+        f"subq-savant-1.4-free",
+    }
     zen = provider_catalog_models(f"opencode", opencode.base_url)
     free = model_catalog.packaged_free_model_ids(
         f"opencode",
         opencode.base_url,
     )
-    assert go_only.isdisjoint(m.id for m in zen)
-    assert go_only.isdisjoint(free)
+    assert excluded.isdisjoint(m.id for m in zen)
+    assert excluded.isdisjoint(free)
     assert f"iceman-free" in free
-    oc_q4 = model_resolution.resolve_model_info(
-        opencode,
-        ModelInfo(id=f"qwen4-max", name=f"Qwen4 Max"),
-    )
-    assert oc_q4.input_token_limit is None
+    assert f"mimo-v2.6-flash-free" in free
+    spark = next(m for m in zen if m.id == f"gpt-5.3-codex-spark")
+    assert spark.input_token_limit == 128_000
 
     # Legacy/superseded models removed from defaults.
     kimi_cn = manager.get_provider(f"kimi-cn")

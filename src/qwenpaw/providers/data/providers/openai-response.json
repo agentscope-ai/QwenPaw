@@ -461,7 +461,9 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
-          "updated_at": "2026-10-26"
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6.1-sol."
         },
         "supports_image": {
           "source": "documentation",
@@ -512,10 +514,8 @@
         }
       },
       "is_recommended": false,
-      "input_token_limit_source": "catalog",
       "max_input_length": 1050000,
       "max_output_length": 128000,
-      "input_token_limit": 922000,
       "supports_image": true,
       "supports_audio": false,
       "supports_video": false,
@@ -585,7 +585,9 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6-astra",
-          "updated_at": "2026-10-26"
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6-astra."
         },
         "supports_image": {
           "source": "documentation",
@@ -625,8 +627,6 @@
         }
       },
       "is_recommended": false,
-      "input_token_limit_source": "catalog",
-      "input_token_limit": 922000,
       "probe_source": "documentation",
       "max_output_length_updated_at": "2026-10-26",
       "thinking_control": {
@@ -667,7 +667,9 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-6-luna",
-          "updated_at": "2026-10-26"
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6-luna."
         },
         "supports_image": {
           "source": "documentation",
@@ -718,10 +720,8 @@
         }
       },
       "is_recommended": false,
-      "input_token_limit_source": "catalog",
       "max_input_length": 1050000,
       "max_output_length": 128000,
-      "input_token_limit": 922000,
       "supports_image": true,
       "supports_audio": false,
       "supports_video": false,
@@ -791,7 +791,9 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-5.6-sol",
-          "updated_at": "2026-10-26"
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-5.6-sol."
         },
         "supports_image": {
           "source": "documentation",
@@ -831,8 +833,6 @@
         }
       },
       "is_recommended": false,
-      "input_token_limit_source": "catalog",
-      "input_token_limit": 922000,
       "probe_source": "documentation",
       "max_output_length_updated_at": "2026-10-26",
       "thinking_control": {
@@ -1604,7 +1604,9 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-5.3-codex",
-          "updated_at": "2026-10-26"
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-5.3-codex."
         },
         "supports_image": {
           "source": "documentation",
@@ -1634,8 +1636,6 @@
         }
       },
       "is_recommended": false,
-      "input_token_limit_source": "catalog",
-      "input_token_limit": 272000,
       "probe_source": "documentation",
       "max_output_length_updated_at": "2026-10-26",
       "pricing": {
@@ -1692,7 +1692,9 @@
         "input_token_limit": {
           "source": "documentation",
           "reference": "https://developers.openai.com/api/docs/models/gpt-5.4-nano",
-          "updated_at": "2026-10-26"
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-5.4-nano."
         },
         "supports_image": {
           "source": "documentation",
@@ -1722,8 +1724,6 @@
         }
       },
       "is_recommended": false,
-      "input_token_limit_source": "catalog",
-      "input_token_limit": 272000,
       "probe_source": "documentation",
       "max_output_length_updated_at": "2026-10-26",
       "pricing": {

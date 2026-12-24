@@ -27,7 +27,7 @@ async def test_modelscope_refresh_preserves_pool_filters(monkeypatch):
         f"ZhipuAI/GLM-5.2": (1_000_000, False, False),
     }
     row = {
-        f"limit": {f"context": 128_000, f"output": 400_000},
+        f"limit": {f"context": 128_000, f"input": 77_777, f"output": 400_000},
         f"modalities": {f"input": [f"text"]},
         f"tool_call": False,
     }
@@ -43,6 +43,7 @@ async def test_modelscope_refresh_preserves_pool_filters(monkeypatch):
     provider = ProviderManager().get_provider(f"modelscope")
     for model_id, (context, image, video) in defaults.items():
         model = provider.resolve_model_info(model_id)
+        assert model.input_token_limit is None
         assert model.effective_max_input_length == context
         assert model.max_output_length is None
         assert model.supports_image is image
@@ -57,6 +58,7 @@ async def test_modelscope_refresh_preserves_pool_filters(monkeypatch):
         page = model_pool_page(provider, query)
         assert [card.id for card in page.models] == [model_id]
         card = page.models[0]
+        assert card.input_token_limit is None
         assert card.effective_max_input_length == context
         assert card.max_output_length is None
         assert card.supports_image is image

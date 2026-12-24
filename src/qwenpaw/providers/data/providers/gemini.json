@@ -49,8 +49,8 @@
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-21"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-neon",
+          "updated_at": "2026-12-24"
         },
         "thinking_control": {
           "source": "documentation",
@@ -59,34 +59,41 @@
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-21",
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-neon",
+          "updated_at": "2026-12-24",
           "note": "Standard foreground decode limit is 65536 tokens; unified 1M context supports long decode via continuation."
         },
         "max_input_length": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-neon",
+          "updated_at": "2026-12-24"
         },
         "supports_image": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-neon",
+          "updated_at": "2026-12-24"
         },
         "supports_video": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-neon",
+          "updated_at": "2026-12-24"
         },
         "supports_audio": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-neon",
+          "updated_at": "2026-12-24"
         },
         "supports_tool_calling": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-neon",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-neon",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Input and output share a unified context window."
         }
       }
     },
@@ -120,8 +127,8 @@
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-21"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+          "updated_at": "2026-12-24"
         },
         "thinking_control": {
           "source": "documentation",
@@ -130,34 +137,41 @@
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-21",
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+          "updated_at": "2026-12-24",
           "note": "Standard foreground decode limit is 65536 tokens; unified 1M context supports long decode via continuation."
         },
         "max_input_length": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+          "updated_at": "2026-12-24"
         },
         "supports_image": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+          "updated_at": "2026-12-24"
         },
         "supports_video": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+          "updated_at": "2026-12-24"
         },
         "supports_audio": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+          "updated_at": "2026-12-24"
         },
         "supports_tool_calling": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Input and output share a unified context window."
         }
       }
     },
@@ -192,8 +206,8 @@
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-21"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+          "updated_at": "2026-12-24"
         },
         "thinking_control": {
           "source": "documentation",
@@ -202,34 +216,41 @@
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-21",
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+          "updated_at": "2026-12-24",
           "note": "Standard foreground decode limit is 65536 tokens; unified 1M context supports long decode via continuation."
         },
         "max_input_length": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+          "updated_at": "2026-12-24"
         },
         "supports_image": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+          "updated_at": "2026-12-24"
         },
         "supports_video": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+          "updated_at": "2026-12-24"
         },
         "supports_audio": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+          "updated_at": "2026-12-24"
         },
         "supports_tool_calling": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Input and output share a unified context window."
         }
       }
     },
@@ -265,8 +286,8 @@
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-21"
+          "reference": "https://aistudio.google.com/docs/models/gemini-helium",
+          "updated_at": "2026-12-24"
         },
         "thinking_control": {
           "source": "documentation",
@@ -275,34 +296,41 @@
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-21",
+          "reference": "https://aistudio.google.com/docs/models/gemini-helium",
+          "updated_at": "2026-12-24",
           "note": "Standard foreground decode limit is 65536 tokens; unified 1M context supports long decode via continuation."
         },
         "max_input_length": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-helium",
+          "updated_at": "2026-12-24"
         },
         "supports_image": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-helium",
+          "updated_at": "2026-12-24"
         },
         "supports_video": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-helium",
+          "updated_at": "2026-12-24"
         },
         "supports_audio": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-helium",
+          "updated_at": "2026-12-24"
         },
         "supports_tool_calling": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-helium",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-helium",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Input and output share a unified context window."
         }
       }
     },
@@ -319,7 +347,46 @@
       "released_at": "2026-09-02",
       "billing": "paid",
       "is_free": false,
-      "probe_source": "documentation"
+      "probe_source": "documentation",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "gemini-3.6-flash",
@@ -336,35 +403,42 @@
       "capability_provenance": {
         "max_input_length": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
+          "updated_at": "2026-12-24"
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
+          "updated_at": "2026-12-24"
         },
         "supports_image": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
+          "updated_at": "2026-12-24"
         },
         "supports_video": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
+          "updated_at": "2026-12-24"
         },
         "supports_audio": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
+          "updated_at": "2026-12-24"
         },
         "supports_tool_calling": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "gemini-3.5-flash-lite",
@@ -379,7 +453,46 @@
       "released_at": "2026-07-21",
       "billing": "paid",
       "is_free": false,
-      "probe_source": "documentation"
+      "probe_source": "documentation",
+      "capability_provenance": {
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+          "updated_at": "2026-12-24"
+        }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "gemini-3.1-pro-preview",
@@ -480,35 +593,42 @@
       "capability_provenance": {
         "max_input_length": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
+          "updated_at": "2026-12-24"
         },
         "max_output_length": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
+          "updated_at": "2026-12-24"
         },
         "supports_image": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
+          "updated_at": "2026-12-24"
         },
         "supports_video": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
+          "updated_at": "2026-12-24"
         },
         "supports_audio": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
+          "updated_at": "2026-12-24"
         },
         "supports_tool_calling": {
           "source": "documentation",
-          "reference": "https://ai.google.dev/gemini-api/docs/models",
-          "updated_at": "2026-12-22"
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "deep-research-max-preview-04-2026",

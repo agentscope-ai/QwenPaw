@@ -66,6 +66,13 @@
           "source": "documentation",
           "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
           "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       },
       "released_at": "2026-10-23"
@@ -125,6 +132,13 @@
           "source": "documentation",
           "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
           "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       },
       "released_at": "2026-10-23"
@@ -181,6 +195,13 @@
           "source": "documentation",
           "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
           "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       },
       "supports_audio": false,
@@ -241,6 +262,13 @@
           "source": "documentation",
           "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
           "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     }

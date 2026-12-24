@@ -24,7 +24,7 @@
     },
     "modelscope": {
       "path": "providers/modelscope.json",
-      "sha256": "d25087002ff6205ffdc8c747b900e51bd9e68ca0360336e2f50203e7317cd0d7",
+      "sha256": "fa8f97ac59b23838f6f4e6a7bf7fdd218f43f56c8a120511222dc0bc0b2c2c66",
       "api_urls": [
         "https://api-inference.modelscope.cn/v1"
       ],
@@ -99,6 +99,13 @@
                 "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen4-35B-A3B/repo?Revision=master&FilePath=tokenizer-compat/chat_template.jinja",
                 "updated_at": "2026-12-24",
                 "note": "The publisher's chat template defines tools and tool calls."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "ModelScope API-Inference does not publish a separate platform input limit."
               }
             }
           },
@@ -158,6 +165,13 @@
                 "reference": "https://modelscope.cn/api/v1/models/deepseek-ai/DeepSeek-V4.1-Flash-1214/repo?Revision=master&FilePath=chat_template.jinja",
                 "updated_at": "2026-12-24",
                 "note": "The publisher's chat template defines tools and tool calls."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "ModelScope API-Inference does not publish a separate platform input limit."
               }
             }
           },
@@ -217,6 +231,13 @@
                 "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.8-Flash-Next/repo?Revision=master&FilePath=chat_template.jinja",
                 "updated_at": "2026-12-24",
                 "note": "The publisher's chat template defines tools and tool calls."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "ModelScope API-Inference does not publish a separate platform input limit."
               }
             }
           },
@@ -276,6 +297,13 @@
                 "reference": "https://modelscope.cn/api/v1/models/ZhipuAI/GLM-5.2/repo?Revision=master&FilePath=chat_template.jinja",
                 "updated_at": "2026-12-24",
                 "note": "The publisher's chat template defines tools and tool calls."
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "ModelScope API-Inference does not publish a separate platform input limit."
               }
             }
           }
@@ -285,7 +313,7 @@
     },
     "dashscope": {
       "path": "providers/dashscope.json",
-      "sha256": "9aa4296c0151b15cc9c9c2e6eb7b81a3fe501ad17001be7b610fb7638f847135",
+      "sha256": "b3d3842d1665bd27a4fdb5a26b59714320c9644fe2a430fa6b073471df13159c",
       "api_urls": [
         "https://dashscope.aliyuncs.com/compatible-mode/v1"
       ],
@@ -1016,8 +1044,15 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-1-flash",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1000000,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "deepseek-v4-pro",
@@ -1092,8 +1127,15 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/deepseek-v4-pro",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1000000,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "glm-5.4",
@@ -1177,8 +1219,15 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/deep-thinking",
                 "updated_at": "2026-12-23"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/glm-5-4",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "kimi-k3.1-pro",
@@ -1264,10 +1313,17 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro",
+                "updated_at": "2026-12-24"
               }
             },
             "max_output_length": 1048576,
-            "max_output_length_source": "catalog"
+            "max_output_length_source": "catalog",
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "kimi/kimi-k3.1-pro-highspeed",
@@ -1313,10 +1369,17 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
                 "updated_at": "2026-12-23"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/kimi-k3-1-pro-highspeed-by-moonshot",
+                "updated_at": "2026-12-24"
               }
             },
             "max_output_length": 1048576,
-            "max_output_length_source": "catalog"
+            "max_output_length_source": "catalog",
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "MiniMax/MiniMax-M4",
@@ -1369,8 +1432,15 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/minimax-m4",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "MiniMax/MiniMax-M3.1-Flash",
@@ -1423,6 +1493,13 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/minimax-m3-1-flash",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             }
           },
@@ -1472,8 +1549,15 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/step-5",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/step-5",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "antdigital/ling-3.2-air",
@@ -1521,8 +1605,15 @@
                 "source": "documentation",
                 "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://help.aliyun.com/zh/model-studio/ling-3-2-air-by-antdigital",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           }
         ],
         "template_families": [
@@ -4582,7 +4673,7 @@
     },
     "opencode": {
       "path": "providers/opencode.json",
-      "sha256": "bb9b6027aef78aa86d4cd8e98bb1e54c8e4e4798806d69c8873740b05819475c",
+      "sha256": "75882e53599ac6ccb56de927946243e3af5ea08f1792b7b358a93111697e7c02",
       "api_urls": [
         "https://opencode.ai/zen/v1"
       ],
@@ -4594,7 +4685,6 @@
         "remote_id": "opencode",
         "protocols": {
           "muse-ember-1.1-free": "responses",
-          "subq-savant-1.4-free": "responses",
           "claude-fable-5": "anthropic",
           "claude-fable-5-1": "anthropic",
           "claude-fable-5-2": "anthropic",
@@ -4656,9 +4746,7 @@
           "muse-wonder-1.0": "responses",
           "qwen3.5-plus": "anthropic",
           "qwen3.6-plus": "anthropic",
-          "qwen3.7-plus": "anthropic",
-          "qwen3.8-flash": "anthropic",
-          "qwen4-max": "anthropic"
+          "qwen3.8-flash": "anthropic"
         },
         "template_owner": false,
         "default_model_ids": [
@@ -4670,7 +4758,6 @@
           "iceman-free",
           "nemotron-3.5-super-vl-free",
           "nemotron-3.5-lightning-free",
-          "subq-savant-1.4-free",
           "big-pickle"
         ],
         "models": [
@@ -4703,9 +4790,46 @@
             "capability_provenance": {
               "billing": {
                 "source": "documentation",
-                "reference": "https://opencode.ai/docs/zen/",
-                "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24",
+                "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Zen lists limit.context and limit.output without a separate limit.input."
               }
             }
           },
@@ -4738,9 +4862,46 @@
             "capability_provenance": {
               "billing": {
                 "source": "documentation",
-                "reference": "https://opencode.ai/docs/zen/",
-                "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24",
+                "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Zen lists limit.context and limit.output without a separate limit.input."
               }
             }
           },
@@ -4773,9 +4934,46 @@
             "capability_provenance": {
               "billing": {
                 "source": "documentation",
-                "reference": "https://opencode.ai/docs/zen/",
-                "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24",
+                "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Zen lists limit.context and limit.output without a separate limit.input."
               }
             }
           },
@@ -4808,9 +5006,46 @@
             "capability_provenance": {
               "billing": {
                 "source": "documentation",
-                "reference": "https://opencode.ai/docs/zen/",
-                "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24",
+                "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Zen lists limit.context and limit.output without a separate limit.input."
               }
             }
           },
@@ -4844,11 +5079,47 @@
             "capability_provenance": {
               "billing": {
                 "source": "documentation",
-                "reference": "https://opencode.ai/docs/zen/",
-                "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24",
+                "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "iceman-free",
@@ -4879,9 +5150,46 @@
             "capability_provenance": {
               "billing": {
                 "source": "documentation",
-                "reference": "https://opencode.ai/docs/zen/",
-                "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24",
+                "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Zen lists limit.context and limit.output without a separate limit.input."
               }
             }
           },
@@ -4914,11 +5222,48 @@
             "capability_provenance": {
               "billing": {
                 "source": "documentation",
-                "reference": "https://opencode.ai/docs/zen/",
-                "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24",
+                "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "nemotron-3.5-lightning-free",
@@ -4949,44 +5294,46 @@
             "capability_provenance": {
               "billing": {
                 "source": "documentation",
-                "reference": "https://opencode.ai/docs/zen/",
-                "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "subq-savant-1.4-free",
-            "name": "SubQ Savant 1.4 (Free)",
-            "supports_image": true,
-            "supports_video": false,
-            "supports_audio": false,
-            "supports_tool_calling": true,
-            "max_input_length": 4194304,
-            "max_output_length": 4194304,
-            "max_output_length_source": "catalog",
-            "released_at": "2026-12-04",
-            "probe_source": "documentation",
-            "is_free": true,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "billing": "free",
-            "billing_source": "catalog",
-            "pricing": {
-              "prompt": "0",
-              "completion": "0"
-            },
-            "capability_provenance": {
-              "billing": {
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24",
+                "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
                 "source": "documentation",
-                "reference": "https://opencode.ai/docs/zen/",
-                "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Zen lists limit.context and limit.output without a separate limit.input."
               }
             }
           },
@@ -5020,11 +5367,47 @@
             "capability_provenance": {
               "billing": {
                 "source": "documentation",
-                "reference": "https://opencode.ai/docs/zen/",
-                "updated_at": "2026-12-21",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24",
+                "note": "Zen lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://opencode.ai/zen/v1/models",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit_source": "catalog"
           }
         ]
       },
@@ -5037,13 +5420,12 @@
         "iceman-free",
         "nemotron-3.5-super-vl-free",
         "nemotron-3.5-lightning-free",
-        "subq-savant-1.4-free",
         "big-pickle"
       ]
     },
     "kilo": {
       "path": "providers/kilo.json",
-      "sha256": "ebd64735edcdb80988b60edf4f52f81f71ea908476d55f2901d5c8ed4b2f8e9c",
+      "sha256": "cff77cf86af2fb2b908b7856d0900dc3552c2d99dde292085b525c34f870bbef",
       "api_urls": [
         "https://api.kilo.ai/api/gateway"
       ],
@@ -5064,7 +5446,6 @@
           "prime-intellect/intellect-4:free",
           "recursive/flint-v1.1:free",
           "scaledown/toolcall:free",
-          "scaledown/toolcall-fast:free",
           "liquid/lfm-3-1.7b:free"
         ],
         "models": [
@@ -5192,7 +5573,44 @@
                 "source": "documentation",
                 "reference": "https://api.kilo.ai/api/gateway/models",
                 "updated_at": "2026-09-20",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Kilo Gateway lists context and completion limits without a separate input limit."
               }
             }
           },
@@ -5227,7 +5645,44 @@
                 "source": "documentation",
                 "reference": "https://api.kilo.ai/api/gateway/models",
                 "updated_at": "2026-10-26",
-                "note": "Manual inventory snapshot; live provider pricing takes precedence."
+                "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Kilo Gateway lists context and completion limits without a separate input limit."
               }
             }
           },
@@ -5262,7 +5717,44 @@
                 "source": "documentation",
                 "reference": "https://api.kilo.ai/api/gateway/models",
                 "updated_at": "2026-09-20",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Kilo Gateway lists context and completion limits without a separate input limit."
               }
             }
           },
@@ -5297,7 +5789,44 @@
                 "source": "documentation",
                 "reference": "https://api.kilo.ai/api/gateway/models",
                 "updated_at": "2026-09-20",
-                "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+                "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Kilo Gateway lists context and completion limits without a separate input limit."
               }
             }
           },
@@ -5329,10 +5858,47 @@
             },
             "capability_provenance": {
               "billing": {
-                "source": "catalog",
-                "reference": "https://openrouter.ai/api/v1/models",
-                "updated_at": "2026-12-21",
-                "note": "Verified zero pricing via upstream OpenRouter catalog; live Kilo Gateway pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24",
+                "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Kilo Gateway lists context and completion limits without a separate input limit."
               }
             }
           },
@@ -5364,10 +5930,47 @@
             },
             "capability_provenance": {
               "billing": {
-                "source": "catalog",
-                "reference": "https://openrouter.ai/api/v1/models",
-                "updated_at": "2026-12-21",
-                "note": "Verified zero pricing via upstream OpenRouter catalog; live Kilo Gateway pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24",
+                "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Kilo Gateway lists context and completion limits without a separate input limit."
               }
             }
           },
@@ -5399,45 +6002,47 @@
             },
             "capability_provenance": {
               "billing": {
-                "source": "catalog",
-                "reference": "https://openrouter.ai/api/v1/models",
-                "updated_at": "2026-12-21",
-                "note": "Verified zero pricing via upstream OpenRouter catalog; live Kilo Gateway pricing takes precedence."
-              }
-            }
-          },
-          {
-            "id": "scaledown/toolcall-fast:free",
-            "name": "ScaleDown Toolcall Fast (Free)",
-            "supports_image": false,
-            "supports_video": false,
-            "supports_audio": false,
-            "supports_tool_calling": true,
-            "max_input_length": 100000,
-            "max_output_length": 90000,
-            "max_output_length_source": "catalog",
-            "released_at": "2026-12-15",
-            "probe_source": "documentation",
-            "is_free": true,
-            "source": "builtin",
-            "availability_status": "unverified",
-            "availability_retryable": true,
-            "config_overrides": [],
-            "max_input_length_configured": false,
-            "generate_kwargs": {},
-            "relay_reasoning": true,
-            "billing": "free",
-            "billing_source": "catalog",
-            "pricing": {
-              "prompt": "0",
-              "completion": "0"
-            },
-            "capability_provenance": {
-              "billing": {
-                "source": "catalog",
-                "reference": "https://openrouter.ai/api/v1/models",
-                "updated_at": "2026-12-21",
-                "note": "Verified zero pricing via upstream OpenRouter catalog; live Kilo Gateway pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24",
+                "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Kilo Gateway lists context and completion limits without a separate input limit."
               }
             }
           },
@@ -5469,10 +6074,47 @@
             },
             "capability_provenance": {
               "billing": {
-                "source": "catalog",
-                "reference": "https://openrouter.ai/api/v1/models",
-                "updated_at": "2026-12-21",
-                "note": "Verified zero pricing via upstream OpenRouter catalog; live Kilo Gateway pricing takes precedence."
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24",
+                "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://api.kilo.ai/api/gateway/models",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Kilo Gateway lists context and completion limits without a separate input limit."
               }
             }
           }
@@ -5488,13 +6130,12 @@
         "prime-intellect/intellect-4:free",
         "recursive/flint-v1.1:free",
         "scaledown/toolcall:free",
-        "scaledown/toolcall-fast:free",
         "liquid/lfm-3-1.7b:free"
       ]
     },
     "openai": {
       "path": "providers/openai.json",
-      "sha256": "49905a151c281002ec844c5e16518fb403ea09e2f2004237446c1e5c2232e587",
+      "sha256": "78c52504171dae738c92114d89e7840c7afd767a7c074514033aa1c6df2ad917",
       "api_urls": [
         "https://api.openai.com/v1"
       ],
@@ -6005,7 +6646,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
-                "updated_at": "2026-10-26"
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6.1-sol."
               },
               "supports_image": {
                 "source": "documentation",
@@ -6057,10 +6700,8 @@
               }
             },
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
             "max_input_length": 1050000,
             "max_output_length": 128000,
-            "input_token_limit": 922000,
             "supports_image": true,
             "supports_audio": false,
             "supports_video": false,
@@ -6130,7 +6771,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-6-astra",
-                "updated_at": "2026-10-26"
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6-astra."
               },
               "supports_image": {
                 "source": "documentation",
@@ -6171,8 +6814,6 @@
               }
             },
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
-            "input_token_limit": 922000,
             "probe_source": "documentation",
             "max_output_length_updated_at": "2026-10-26",
             "thinking_control": {
@@ -6213,7 +6854,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-6-luna",
-                "updated_at": "2026-10-26"
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6-luna."
               },
               "supports_image": {
                 "source": "documentation",
@@ -6265,10 +6908,8 @@
               }
             },
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
             "max_input_length": 1050000,
             "max_output_length": 128000,
-            "input_token_limit": 922000,
             "supports_image": true,
             "supports_audio": false,
             "supports_video": false,
@@ -6338,7 +6979,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-5.6-sol",
-                "updated_at": "2026-10-26"
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-5.6-sol."
               },
               "supports_image": {
                 "source": "documentation",
@@ -6378,8 +7021,6 @@
               }
             },
             "is_recommended": true,
-            "input_token_limit_source": "catalog",
-            "input_token_limit": 922000,
             "probe_source": "documentation",
             "max_output_length_updated_at": "2026-10-26",
             "thinking_control": {
@@ -7363,7 +8004,7 @@
     },
     "openai-response": {
       "path": "providers/openai-response.json",
-      "sha256": "7a87a72190bc0e54d46c5f129140904ad54240fb8b90f77c537cdd44495b6bad",
+      "sha256": "b1bf13701a80a73d3bfb06f912dbf463bf3d2036c53453f414db1020b0ec0ca9",
       "api_urls": [
         "https://api.openai.com/v1"
       ],
@@ -7831,7 +8472,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
-                "updated_at": "2026-10-26"
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6.1-sol."
               },
               "supports_image": {
                 "source": "documentation",
@@ -7882,10 +8525,8 @@
               }
             },
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
             "max_input_length": 1050000,
             "max_output_length": 128000,
-            "input_token_limit": 922000,
             "supports_image": true,
             "supports_audio": false,
             "supports_video": false,
@@ -7955,7 +8596,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-6-astra",
-                "updated_at": "2026-10-26"
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6-astra."
               },
               "supports_image": {
                 "source": "documentation",
@@ -7995,8 +8638,6 @@
               }
             },
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
-            "input_token_limit": 922000,
             "probe_source": "documentation",
             "max_output_length_updated_at": "2026-10-26",
             "thinking_control": {
@@ -8037,7 +8678,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-6-luna",
-                "updated_at": "2026-10-26"
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-6-luna."
               },
               "supports_image": {
                 "source": "documentation",
@@ -8088,10 +8731,8 @@
               }
             },
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
             "max_input_length": 1050000,
             "max_output_length": 128000,
-            "input_token_limit": 922000,
             "supports_image": true,
             "supports_audio": false,
             "supports_video": false,
@@ -8161,7 +8802,9 @@
               "input_token_limit": {
                 "source": "documentation",
                 "reference": "https://developers.openai.com/api/docs/models/gpt-5.6-sol",
-                "updated_at": "2026-10-26"
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "OpenAI lists the context window and maximum output but does not specify a separate input limit for gpt-5.6-sol."
               },
               "supports_image": {
                 "source": "documentation",
@@ -8201,8 +8844,6 @@
               }
             },
             "is_recommended": false,
-            "input_token_limit_source": "catalog",
-            "input_token_limit": 922000,
             "probe_source": "documentation",
             "max_output_length_updated_at": "2026-10-26",
             "thinking_control": {
@@ -9171,7 +9812,7 @@
     },
     "azure-openai": {
       "path": "providers/azure-openai.json",
-      "sha256": "5e1cccddb7da6550e498bd914d6e1dfb31c28118bb073fd45e0f293f5054531f",
+      "sha256": "c78fa697852b13993313053f800de37a020585a243339bd79c12576148ccb5c7",
       "api_urls": [],
       "templates": [],
       "defaults": {
@@ -9250,6 +9891,16 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24"
               }
             },
             "input_token_limit": 922000,
@@ -9310,6 +9961,16 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24"
               }
             },
             "input_token_limit": 922000,
@@ -9370,6 +10031,16 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24"
               }
             },
             "input_token_limit": 922000,
@@ -9430,6 +10101,16 @@
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-23",
                 "note": "Azure Chat Completions supports function tools when reasoning_effort is omitted or set to none. Explicit low, medium, high, or xhigh requires the Responses API. See https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/reasoning"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24"
               }
             },
             "input_token_limit": 922000,
@@ -9489,6 +10170,16 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24"
               }
             },
             "input_token_limit": 922000,
@@ -9548,6 +10239,16 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24"
               }
             },
             "input_token_limit": 272000,
@@ -9607,6 +10308,16 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24"
               }
             },
             "input_token_limit": 272000,
@@ -9666,6 +10377,16 @@
                 "source": "documentation",
                 "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
                 "updated_at": "2026-12-23"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure?pivots=azure-openai",
+                "updated_at": "2026-12-24"
               }
             },
             "input_token_limit": 272000,
@@ -9855,7 +10576,7 @@
     },
     "anthropic": {
       "path": "providers/anthropic.json",
-      "sha256": "b79619100eb70a1abc96cffdea1b7533afd1eaae831e5760c9b3e3f14acc9dc9",
+      "sha256": "7849ceb32664dfb6edf619608b1022e77e0be4a1fcebe29d3cbe4ab381af1858",
       "api_urls": [
         "https://api.anthropic.com"
       ],
@@ -9890,7 +10611,7 @@
     },
     "gemini": {
       "path": "providers/gemini.json",
-      "sha256": "7fd30947f0ec13615be4bd150691abf61a7cfd91c90826a7542a69b8c71a2a2b",
+      "sha256": "468190cae96afaec7651b45353dbaa30788d2a2f0dac3b8fdb9aed69b2e96207",
       "api_urls": [
         "https://generativelanguage.googleapis.com",
         "https://generativelanguage.googleapis.com/v1beta"
@@ -9976,8 +10697,8 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-21"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-neon",
+                "updated_at": "2026-12-24"
               },
               "thinking_control": {
                 "source": "documentation",
@@ -9986,34 +10707,41 @@
               },
               "max_output_length": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-21",
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-neon",
+                "updated_at": "2026-12-24",
                 "note": "Standard foreground decode limit is 65536 tokens; unified 1M context supports long decode via continuation."
               },
               "max_input_length": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-neon",
+                "updated_at": "2026-12-24"
               },
               "supports_image": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-neon",
+                "updated_at": "2026-12-24"
               },
               "supports_video": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-neon",
+                "updated_at": "2026-12-24"
               },
               "supports_audio": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-neon",
+                "updated_at": "2026-12-24"
               },
               "supports_tool_calling": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-neon",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-neon",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Input and output share a unified context window."
               }
             }
           },
@@ -10047,8 +10775,8 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-21"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+                "updated_at": "2026-12-24"
               },
               "thinking_control": {
                 "source": "documentation",
@@ -10057,34 +10785,41 @@
               },
               "max_output_length": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-21",
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+                "updated_at": "2026-12-24",
                 "note": "Standard foreground decode limit is 65536 tokens; unified 1M context supports long decode via continuation."
               },
               "max_input_length": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+                "updated_at": "2026-12-24"
               },
               "supports_image": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+                "updated_at": "2026-12-24"
               },
               "supports_video": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+                "updated_at": "2026-12-24"
               },
               "supports_audio": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+                "updated_at": "2026-12-24"
               },
               "supports_tool_calling": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-carbon",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Input and output share a unified context window."
               }
             }
           },
@@ -10119,8 +10854,8 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-21"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+                "updated_at": "2026-12-24"
               },
               "thinking_control": {
                 "source": "documentation",
@@ -10129,34 +10864,41 @@
               },
               "max_output_length": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-21",
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+                "updated_at": "2026-12-24",
                 "note": "Standard foreground decode limit is 65536 tokens; unified 1M context supports long decode via continuation."
               },
               "max_input_length": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+                "updated_at": "2026-12-24"
               },
               "supports_image": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+                "updated_at": "2026-12-24"
               },
               "supports_video": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+                "updated_at": "2026-12-24"
               },
               "supports_audio": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+                "updated_at": "2026-12-24"
               },
               "supports_tool_calling": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-4-hydrogen",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Input and output share a unified context window."
               }
             }
           },
@@ -10192,8 +10934,8 @@
             "capability_provenance": {
               "model_card": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-21"
+                "reference": "https://aistudio.google.com/docs/models/gemini-helium",
+                "updated_at": "2026-12-24"
               },
               "thinking_control": {
                 "source": "documentation",
@@ -10202,34 +10944,41 @@
               },
               "max_output_length": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-21",
+                "reference": "https://aistudio.google.com/docs/models/gemini-helium",
+                "updated_at": "2026-12-24",
                 "note": "Standard foreground decode limit is 65536 tokens; unified 1M context supports long decode via continuation."
               },
               "max_input_length": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-helium",
+                "updated_at": "2026-12-24"
               },
               "supports_image": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-helium",
+                "updated_at": "2026-12-24"
               },
               "supports_video": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-helium",
+                "updated_at": "2026-12-24"
               },
               "supports_audio": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-helium",
+                "updated_at": "2026-12-24"
               },
               "supports_tool_calling": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-helium",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-helium",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "Input and output share a unified context window."
               }
             }
           },
@@ -10246,7 +10995,46 @@
             "released_at": "2026-09-02",
             "billing": "paid",
             "is_free": false,
-            "probe_source": "documentation"
+            "probe_source": "documentation",
+            "capability_provenance": {
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+                "updated_at": "2026-12-24"
+              }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "gemini-3.6-flash",
@@ -10263,35 +11051,42 @@
             "capability_provenance": {
               "max_input_length": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
+                "updated_at": "2026-12-24"
               },
               "max_output_length": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
+                "updated_at": "2026-12-24"
               },
               "supports_image": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
+                "updated_at": "2026-12-24"
               },
               "supports_video": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
+                "updated_at": "2026-12-24"
               },
               "supports_audio": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
+                "updated_at": "2026-12-24"
               },
               "supports_tool_calling": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.6-flash",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "gemini-3.5-flash-lite",
@@ -10306,7 +11101,46 @@
             "released_at": "2026-07-21",
             "billing": "paid",
             "is_free": false,
-            "probe_source": "documentation"
+            "probe_source": "documentation",
+            "capability_provenance": {
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.5-flash-lite",
+                "updated_at": "2026-12-24"
+              }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "gemini-3.1-pro-preview",
@@ -10407,35 +11241,42 @@
             "capability_provenance": {
               "max_input_length": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
+                "updated_at": "2026-12-24"
               },
               "max_output_length": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
+                "updated_at": "2026-12-24"
               },
               "supports_image": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
+                "updated_at": "2026-12-24"
               },
               "supports_video": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
+                "updated_at": "2026-12-24"
               },
               "supports_audio": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
+                "updated_at": "2026-12-24"
               },
               "supports_tool_calling": {
                 "source": "documentation",
-                "reference": "https://ai.google.dev/gemini-api/docs/models",
-                "updated_at": "2026-12-22"
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://aistudio.google.com/docs/models/gemini-3.1-flash-lite",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           }
         ]
       },
@@ -10446,7 +11287,7 @@
     },
     "deepseek": {
       "path": "providers/deepseek.json",
-      "sha256": "17729ee1e8035c5acf60eeeec063345d7dbff9beab4dfa533199d24d368b379e",
+      "sha256": "af92b39cb2db64d4fab3995c77f70f82ca05dd754baa785824825f15f1306601",
       "api_urls": [
         "https://api.deepseek.com"
       ],
@@ -10523,6 +11364,13 @@
                 "source": "documentation",
                 "reference": "https://api-docs.deepseek.com/quick_start/pricing/",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://api-docs.deepseek.com/quick_start/pricing/",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             },
             "released_at": "2026-08-13",
@@ -10593,6 +11441,13 @@
                 "source": "documentation",
                 "reference": "https://api-docs.deepseek.com/quick_start/pricing/",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://api-docs.deepseek.com/quick_start/pricing/",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             },
             "released_at": "2026-12-14",
@@ -10814,7 +11669,7 @@
     },
     "kimi-codingplan": {
       "path": "providers/kimi-codingplan.json",
-      "sha256": "01df7a730d2817bce097423f7cdad169c5d364373421962a3dff1739b13b055d",
+      "sha256": "e46bf388b91ecb6a85f56c688f3681ba9eb8ebf4ed7110cea61c5cff664c5e21",
       "api_urls": [
         "https://api.kimi.com/coding/v1"
       ],
@@ -10887,6 +11742,13 @@
                 "source": "documentation",
                 "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
                 "updated_at": "2026-12-23"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             },
             "released_at": "2026-10-23"
@@ -10946,6 +11808,13 @@
                 "source": "documentation",
                 "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
                 "updated_at": "2026-12-23"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             },
             "released_at": "2026-10-23"
@@ -11002,6 +11871,13 @@
                 "source": "documentation",
                 "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
                 "updated_at": "2026-12-23"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             },
             "supports_audio": false,
@@ -11062,6 +11938,13 @@
                 "source": "documentation",
                 "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
                 "updated_at": "2026-12-23"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             }
           }
@@ -11071,7 +11954,7 @@
     },
     "minimax-cn": {
       "path": "providers/minimax-cn.json",
-      "sha256": "fa030b476adf8097111c3da6dbcf00dd2b5db3909f22506a02a6d8346958d1f4",
+      "sha256": "12a85bcded887233f0d85ef0b47b75c7947c7aec6d59edff5ae461bf864ce7a3",
       "api_urls": [
         "https://api.minimax.cn/anthropic",
         "https://api.minimaxi.com/anthropic",
@@ -11165,6 +12048,13 @@
                 "source": "documentation",
                 "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             }
           },
@@ -11239,6 +12129,13 @@
                 "source": "documentation",
                 "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             }
           },
@@ -11295,6 +12192,13 @@
                 "source": "documentation",
                 "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             }
           },
@@ -11352,6 +12256,13 @@
                 "source": "documentation",
                 "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             },
             "released_at": "2026-10-19",
@@ -11399,6 +12310,38 @@
                 "source": "documentation",
                 "reference": "https://platform.minimax.cn/docs/guides/text-models-matrix",
                 "updated_at": "2026-12-23"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/guides/text-models-matrix",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/guides/text-models-matrix",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/guides/text-models-matrix",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.cn/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             }
           }
@@ -11408,7 +12351,7 @@
     },
     "minimax": {
       "path": "providers/minimax.json",
-      "sha256": "03c8295f04d61178b7e0b9fad90a1a948f92d503ed61dba32ac4605aace17124",
+      "sha256": "a2c53cab4d37dc1367e8c7abdc1d72a99063b06806fa208743e5ee6376ef01a9",
       "api_urls": [
         "https://api.minimax.io/anthropic",
         "https://api.minimax.io/anthropic/v1"
@@ -11506,6 +12449,13 @@
                 "source": "documentation",
                 "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             }
           },
@@ -11580,6 +12530,13 @@
                 "source": "documentation",
                 "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             }
           },
@@ -11636,6 +12593,13 @@
                 "source": "documentation",
                 "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             }
           },
@@ -11693,6 +12657,13 @@
                 "source": "documentation",
                 "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             },
             "released_at": "2026-10-19",
@@ -11740,6 +12711,38 @@
                 "source": "documentation",
                 "reference": "https://platform.minimax.io/docs/guides/text-models-matrix",
                 "updated_at": "2026-12-23"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/guides/text-models-matrix",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/guides/text-models-matrix",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/guides/text-models-matrix",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://platform.minimax.io/docs/api-reference/text-anthropic-api",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             }
           }
@@ -11749,7 +12752,7 @@
     },
     "zhipu-cn": {
       "path": "providers/zhipu-cn.json",
-      "sha256": "969a3ce4d4e648723d4a70becc12455c11cde5c93947e41b54d3f7effb8a336c",
+      "sha256": "cc432e8df01d10d6fb883e2b5ed55eca4c4159de0bb7730bc4b0efd2062ef2a1",
       "api_urls": [
         "https://open.bigmodel.cn/api/paas/v4"
       ],
@@ -11945,6 +12948,13 @@
                 "source": "documentation",
                 "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             },
             "thinking_control": {
@@ -11986,6 +12996,43 @@
                 "reference": "https://docs.bigmodel.cn/cn/guide/start/pricing",
                 "updated_at": "2026-12-23",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.7-flash",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.7-flash",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.7-flash",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.7-flash",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.7-flash",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.7-flash",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.7-flash",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             },
             "billing_source": "catalog",
@@ -12103,6 +13150,33 @@
                 "source": "documentation",
                 "reference": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5-turbo",
                 "updated_at": "2026-12-23"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5-turbo",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5-turbo",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5-turbo",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5-turbo",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/text/glm-5-turbo",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             },
             "max_output_length": 131072,
@@ -12140,6 +13214,38 @@
                 "source": "documentation",
                 "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5v-turbo",
                 "updated_at": "2026-12-23"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5v-turbo",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5v-turbo",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5v-turbo",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5v-turbo",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5v-turbo",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5v-turbo",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             }
           },
@@ -12198,6 +13304,13 @@
                 "source": "documentation",
                 "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.6v-flash",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://docs.bigmodel.cn/cn/guide/models/free/glm-4.6v-flash",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             }
           }
@@ -12348,7 +13461,7 @@
     },
     "zhipu-intl": {
       "path": "providers/zhipu-intl.json",
-      "sha256": "5cec7fbbac6364a98e92ce6c9519d191b49f1c202550dda1e8a2bd89cb4f9c1a",
+      "sha256": "85ac889d9ec684a9924aef363eb9ecf554cdfcb5f515c24bec0c5513379a67d6",
       "api_urls": [
         "https://api.z.ai/api/paas/v4"
       ],
@@ -12524,6 +13637,13 @@
                 "source": "documentation",
                 "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             },
             "thinking_control": {
@@ -12565,6 +13685,43 @@
                 "reference": "https://docs.z.ai/guides/overview/pricing",
                 "updated_at": "2026-12-23",
                 "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/llm/glm-4.7",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/llm/glm-4.7",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/llm/glm-4.7",
+                "updated_at": "2026-12-24"
+              },
+              "supports_video": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/llm/glm-4.7",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/llm/glm-4.7",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/llm/glm-4.7",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/llm/glm-4.7",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             },
             "billing_source": "catalog",
@@ -12710,6 +13867,38 @@
                 "source": "documentation",
                 "reference": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
                 "updated_at": "2026-12-23"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
+                "updated_at": "2026-12-24"
+              },
+              "max_output_length": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
+                "updated_at": "2026-12-24"
+              },
+              "supports_image": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
+                "updated_at": "2026-12-24"
+              },
+              "supports_audio": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
+                "updated_at": "2026-12-24"
+              },
+              "supports_tool_calling": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-5v-turbo",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             }
           },
@@ -12768,6 +13957,13 @@
                 "source": "documentation",
                 "reference": "https://docs.z.ai/guides/vlm/glm-4.6v",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://docs.z.ai/guides/vlm/glm-4.6v",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             }
           }
@@ -12919,7 +14115,7 @@
     },
     "siliconflow-cn": {
       "path": "providers/siliconflow-cn.json",
-      "sha256": "402456973a21bf8565cb9bbe7f5c60f7b4ead38a2b0cee8aa2e1d9c1a3a67cb6",
+      "sha256": "c19593aa4d314689bd92470b9948109406034ecea5266670f34c0b6398cb6bb6",
       "api_urls": [
         "https://api.siliconflow.cn/v1"
       ],
@@ -12943,7 +14139,7 @@
     },
     "siliconflow-intl": {
       "path": "providers/siliconflow-intl.json",
-      "sha256": "4928ef50734251be39c18c0baceead79873877aef55a9ee22b6040e777de43e2",
+      "sha256": "899c8711dad354d322136826137304330e04ff2c2d6f0fcc2190d3086d8c509d",
       "api_urls": [
         "https://api.siliconflow.com/v1"
       ],
@@ -12961,7 +14157,7 @@
     },
     "volcengine-cn": {
       "path": "providers/volcengine-cn.json",
-      "sha256": "55c4a6404fb54dbbae28aa2339dde59c6ff800c913296133edd6aa89b698b9ec",
+      "sha256": "61d2424b578bf876a964b769f486ee3f9b372c825a2deae46945210561222e0e",
       "api_urls": [
         "https://ark.cn-beijing.volces.com/api/v3"
       ],
@@ -13053,8 +14249,15 @@
                 "source": "documentation",
                 "reference": "https://www.volcengine.com/docs/82379/1330310",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "deepseek-v4-1-flash-261214",
@@ -13116,8 +14319,15 @@
                 "source": "documentation",
                 "reference": "https://www.volcengine.com/docs/82379/1330310",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "deepseek-v4-1-flash-economy-261214",
@@ -13179,8 +14389,15 @@
                 "source": "documentation",
                 "reference": "https://www.volcengine.com/docs/82379/1330310",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "glm-5-4-261123",
@@ -13242,8 +14459,15 @@
                 "source": "documentation",
                 "reference": "https://www.volcengine.com/docs/82379/1330310",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "kimi-k3-1-pro-261024",
@@ -13305,8 +14529,15 @@
                 "source": "documentation",
                 "reference": "https://www.volcengine.com/docs/82379/1330310",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "doubao-seed-2-1-pro-260915",
@@ -13368,8 +14599,15 @@
                 "source": "documentation",
                 "reference": "https://www.volcengine.com/docs/82379/1330310",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "doubao-seed-2-1-lite-260915",
@@ -13431,8 +14669,15 @@
                 "source": "documentation",
                 "reference": "https://www.volcengine.com/docs/82379/1330310",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "glm-5-3-flash-260828",
@@ -13478,8 +14723,15 @@
                 "source": "documentation",
                 "reference": "https://www.volcengine.com/docs/82379/1330310",
                 "updated_at": "2026-12-22"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://www.volcengine.com/docs/82379/1330310",
+                "updated_at": "2026-12-24"
               }
-            }
+            },
+            "input_token_limit": 1048576,
+            "input_token_limit_source": "catalog"
           },
           {
             "id": "doubao-seed-evolving",
@@ -14738,7 +15990,7 @@
     },
     "volcengine-cn-agentplan": {
       "path": "providers/volcengine-cn-agentplan.json",
-      "sha256": "8fe19564b0dfd3d976c3124695560f9fd8977f719dcd49d84c2ba466deed881e",
+      "sha256": "0f7d8413d374f47a4280035b9b40e45f211a874843742bb37262f7480f840143",
       "api_urls": [
         "https://ark.cn-beijing.volces.com/api/plan/v3"
       ],
@@ -15786,6 +17038,11 @@
                 "source": "documentation",
                 "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
                 "updated_at": "2026-12-23"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://docs.volcengine.com/docs/ark/agent-plan-personal-plan-overview?lang=zh",
+                "updated_at": "2026-12-24"
               }
             }
           }
@@ -15795,7 +17052,7 @@
     },
     "mimo-tokenplan": {
       "path": "providers/mimo-tokenplan.json",
-      "sha256": "03a8d5c7a3a896dc68536c74e70f51aa10a64e07448066a1de51545c3a9b5c34",
+      "sha256": "bc3fa50308545a5ed9d8c35feb834dfefdb61c64a630a435bb5106ca60855dde",
       "api_urls": [
         "https://token-plan-cn.xiaomimimo.com/v1"
       ],
@@ -15902,6 +17159,18 @@
                 "source": "documentation",
                 "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
                 "updated_at": "2026-12-23"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             },
             "released_at": "2026-09-22"
@@ -15912,7 +17181,7 @@
     },
     "mimo": {
       "path": "providers/mimo.json",
-      "sha256": "acfbe4cf0b7b710df375779bbd25eb8f2b1ba07cfa6c02d6fd2c6ed8d3a3c858",
+      "sha256": "b2ad05cd6301a98f491a37d4289b34123529cc0f3f57124cce9ca7256e61b240",
       "api_urls": [
         "https://api.xiaomimimo.com/v1"
       ],
@@ -16023,6 +17292,18 @@
                 "source": "documentation",
                 "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
                 "updated_at": "2026-12-23"
+              },
+              "max_input_length": {
+                "source": "documentation",
+                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+                "updated_at": "2026-12-24"
+              },
+              "input_token_limit": {
+                "source": "documentation",
+                "reference": "https://mimo.mi.com/models/en-US/mimo-v2.6-pro-ultraspeed",
+                "updated_at": "2026-12-24",
+                "status": "unknown",
+                "note": "The model specification lists a context window without a separate input limit."
               }
             },
             "released_at": "2026-09-22"

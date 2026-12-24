@@ -879,8 +879,6 @@
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-08-26",
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
       "is_free": false,
       "billing": "paid",
       "capability_provenance": {
@@ -898,6 +896,20 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.cn/models/zai-org%2FGLM-5.3-Flash",
           "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/zai-org%2FGLM-5.3-Flash",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "SiliconFlow lists maximum output length as unavailable."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/zai-org%2FGLM-5.3-Flash",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },
@@ -910,8 +922,6 @@
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-08-14",
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
       "is_free": false,
       "billing": "paid",
       "capability_provenance": {
@@ -929,6 +939,20 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.cn/models/zai-org%2FGLM-5.3",
           "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/zai-org%2FGLM-5.3",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "SiliconFlow lists maximum output length as unavailable."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/zai-org%2FGLM-5.3",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },
@@ -941,8 +965,6 @@
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-06-12",
-      "max_output_length": 262144,
-      "max_output_length_source": "catalog",
       "is_free": false,
       "billing": "paid",
       "capability_provenance": {
@@ -960,6 +982,20 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.cn/models/moonshotai%2FKimi-K2.7-Code",
           "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/moonshotai%2FKimi-K2.7-Code",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "SiliconFlow lists maximum output length as unavailable."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/moonshotai%2FKimi-K2.7-Code",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },
@@ -972,8 +1008,6 @@
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-09-10",
-      "max_output_length": 384000,
-      "max_output_length_source": "catalog",
       "is_free": false,
       "billing": "paid",
       "capability_provenance": {
@@ -991,6 +1025,20 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.cn/models/deepseek-ai%2FDeepSeek-V4.1-Flash",
           "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/deepseek-ai%2FDeepSeek-V4.1-Flash",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "SiliconFlow lists maximum output length as unavailable."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/deepseek-ai%2FDeepSeek-V4.1-Flash",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },
@@ -1003,8 +1051,6 @@
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-06-30",
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
       "is_free": false,
       "billing": "paid",
       "capability_provenance": {
@@ -1022,6 +1068,20 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.cn/models/meituan-longcat%2FLongCat-2.0",
           "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/meituan-longcat%2FLongCat-2.0",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "SiliconFlow lists maximum output length as unavailable."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/meituan-longcat%2FLongCat-2.0",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },
@@ -1034,8 +1094,6 @@
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-04-22",
-      "max_output_length": 65536,
-      "max_output_length_source": "catalog",
       "is_free": false,
       "billing": "paid",
       "capability_provenance": {
@@ -1053,6 +1111,20 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.cn/models/Qwen%2FQwen3.6-27B",
           "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/Qwen%2FQwen3.6-27B",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "SiliconFlow lists maximum output length as unavailable."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/Qwen%2FQwen3.6-27B",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },
@@ -1065,8 +1137,6 @@
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-08-14",
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
       "is_free": false,
       "billing": "paid",
       "capability_provenance": {
@@ -1084,6 +1154,20 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.cn/models/Qwen%2FQwen3.8-27B",
           "updated_at": "2026-12-23"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/Qwen%2FQwen3.8-27B",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "SiliconFlow lists maximum output length as unavailable."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.cn/models/Qwen%2FQwen3.8-27B",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     }

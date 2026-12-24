@@ -68,6 +68,13 @@
           "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen4-35B-A3B/repo?Revision=master&FilePath=tokenizer-compat/chat_template.jinja",
           "updated_at": "2026-12-24",
           "note": "The publisher's chat template defines tools and tool calls."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "ModelScope API-Inference does not publish a separate platform input limit."
         }
       }
     },
@@ -127,6 +134,13 @@
           "reference": "https://modelscope.cn/api/v1/models/deepseek-ai/DeepSeek-V4.1-Flash-1214/repo?Revision=master&FilePath=chat_template.jinja",
           "updated_at": "2026-12-24",
           "note": "The publisher's chat template defines tools and tool calls."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "ModelScope API-Inference does not publish a separate platform input limit."
         }
       }
     },
@@ -186,6 +200,13 @@
           "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.8-Flash-Next/repo?Revision=master&FilePath=chat_template.jinja",
           "updated_at": "2026-12-24",
           "note": "The publisher's chat template defines tools and tool calls."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "ModelScope API-Inference does not publish a separate platform input limit."
         }
       }
     },
@@ -245,6 +266,13 @@
           "reference": "https://modelscope.cn/api/v1/models/ZhipuAI/GLM-5.2/repo?Revision=master&FilePath=chat_template.jinja",
           "updated_at": "2026-12-24",
           "note": "The publisher's chat template defines tools and tool calls."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "ModelScope API-Inference does not publish a separate platform input limit."
         }
       }
     },
@@ -274,6 +302,39 @@
           "updated_at": "2026-12-21",
           "status": "unknown",
           "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "ModelScope API-Inference does not publish a separate platform input limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/models/Qwen/Qwen3.5-122B-A10B",
+          "updated_at": "2026-12-24",
+          "note": "Native context window from the publisher's model card."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/models/Qwen/Qwen3.5-122B-A10B",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.5-122B-A10B/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.5-122B-A10B/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.5-122B-A10B/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
         }
       },
       "supports_tool_calling": true,
@@ -301,13 +362,46 @@
           "updated_at": "2026-12-21",
           "status": "unknown",
           "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "ModelScope API-Inference does not publish a separate platform input limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/models/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "updated_at": "2026-12-24",
+          "note": "Native context window from the publisher's model card."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/models/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/deepseek-ai/DeepSeek-V4.1-Flash-1017/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/deepseek-ai/DeepSeek-V4.1-Flash-1017/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/deepseek-ai/DeepSeek-V4.1-Flash-1017/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
         }
       }
     },
     {
       "id": "deepseek-ai/DeepSeek-V4-Pro-0813",
       "name": "DeepSeek V4 Pro 0813",
-      "max_input_length": 1000000,
+      "max_input_length": 1048576,
       "supports_tool_calling": true,
       "supports_image": false,
       "supports_audio": false,
@@ -325,6 +419,39 @@
           "updated_at": "2026-12-21",
           "status": "unknown",
           "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "ModelScope API-Inference does not publish a separate platform input limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/deepseek-ai/DeepSeek-V4-Pro-0813/repo?Revision=master&FilePath=tokenizer_config.json",
+          "updated_at": "2026-12-24",
+          "note": "Native model_max_length from the publisher's tokenizer configuration."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/deepseek-ai/DeepSeek-V4-Pro-0813/repo?Revision=master&FilePath=encoding/encoding_dsv4.py",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/deepseek-ai/DeepSeek-V4-Pro-0813/repo?Revision=master&FilePath=encoding/encoding_dsv4.py",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/deepseek-ai/DeepSeek-V4-Pro-0813/repo?Revision=master&FilePath=encoding/encoding_dsv4.py",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/deepseek-ai/DeepSeek-V4-Pro-0813/repo?Revision=master&FilePath=encoding/encoding_dsv4.py",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -349,6 +476,39 @@
           "updated_at": "2026-12-21",
           "status": "unknown",
           "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "ModelScope API-Inference does not publish a separate platform input limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/models/Qwen/Qwen3.5-35B-A3B",
+          "updated_at": "2026-12-24",
+          "note": "Native context window from the publisher's model card."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/models/Qwen/Qwen3.5-35B-A3B",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.5-35B-A3B/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.5-35B-A3B/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.5-35B-A3B/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -373,6 +533,39 @@
           "updated_at": "2026-12-21",
           "status": "unknown",
           "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "ModelScope API-Inference does not publish a separate platform input limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/models/Qwen/Qwen3.5-397B-A17B",
+          "updated_at": "2026-12-24",
+          "note": "Native context window from the publisher's model card."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/models/Qwen/Qwen3.5-397B-A17B",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.5-397B-A17B/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.5-397B-A17B/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.5-397B-A17B/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -397,6 +590,39 @@
           "updated_at": "2026-12-21",
           "status": "unknown",
           "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "ModelScope API-Inference does not publish a separate platform input limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/models/Qwen/Qwen3.5-27B",
+          "updated_at": "2026-12-24",
+          "note": "Native context window from the publisher's model card."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/models/Qwen/Qwen3.5-27B",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.5-27B/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.5-27B/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.5-27B/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
         }
       }
     },
@@ -421,6 +647,39 @@
           "updated_at": "2026-12-21",
           "status": "unknown",
           "note": "ModelScope API-Inference docs do not declare a platform-specific max output limit."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/docs/model-service/API-Inference/intro",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "ModelScope API-Inference does not publish a separate platform input limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/models/Qwen/Qwen3.8-27B",
+          "updated_at": "2026-12-24",
+          "note": "Native context window from the publisher's model card."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/models/Qwen/Qwen3.8-27B",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.8-27B/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.8-27B/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://modelscope.cn/api/v1/models/Qwen/Qwen3.8-27B/repo?Revision=master&FilePath=chat_template.jinja",
+          "updated_at": "2026-12-24"
         }
       }
     }

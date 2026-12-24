@@ -14,7 +14,6 @@
     "prime-intellect/intellect-4:free",
     "recursive/flint-v1.1:free",
     "scaledown/toolcall:free",
-    "scaledown/toolcall-fast:free",
     "liquid/lfm-3-1.7b:free"
   ],
   "models": [
@@ -142,7 +141,44 @@
           "source": "documentation",
           "reference": "https://api.kilo.ai/api/gateway/models",
           "updated_at": "2026-09-20",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Kilo Gateway lists context and completion limits without a separate input limit."
         }
       }
     },
@@ -177,7 +213,44 @@
           "source": "documentation",
           "reference": "https://api.kilo.ai/api/gateway/models",
           "updated_at": "2026-10-26",
-          "note": "Manual inventory snapshot; live provider pricing takes precedence."
+          "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Kilo Gateway lists context and completion limits without a separate input limit."
         }
       }
     },
@@ -212,7 +285,44 @@
           "source": "documentation",
           "reference": "https://api.kilo.ai/api/gateway/models",
           "updated_at": "2026-09-20",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Kilo Gateway lists context and completion limits without a separate input limit."
         }
       }
     },
@@ -247,7 +357,44 @@
           "source": "documentation",
           "reference": "https://api.kilo.ai/api/gateway/models",
           "updated_at": "2026-09-20",
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Kilo Gateway lists context and completion limits without a separate input limit."
         }
       }
     },
@@ -279,10 +426,47 @@
       },
       "capability_provenance": {
         "billing": {
-          "source": "catalog",
-          "reference": "https://openrouter.ai/api/v1/models",
-          "updated_at": "2026-12-21",
-          "note": "Verified zero pricing via upstream OpenRouter catalog; live Kilo Gateway pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Kilo Gateway lists context and completion limits without a separate input limit."
         }
       }
     },
@@ -314,10 +498,47 @@
       },
       "capability_provenance": {
         "billing": {
-          "source": "catalog",
-          "reference": "https://openrouter.ai/api/v1/models",
-          "updated_at": "2026-12-21",
-          "note": "Verified zero pricing via upstream OpenRouter catalog; live Kilo Gateway pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Kilo Gateway lists context and completion limits without a separate input limit."
         }
       }
     },
@@ -349,45 +570,47 @@
       },
       "capability_provenance": {
         "billing": {
-          "source": "catalog",
-          "reference": "https://openrouter.ai/api/v1/models",
-          "updated_at": "2026-12-21",
-          "note": "Verified zero pricing via upstream OpenRouter catalog; live Kilo Gateway pricing takes precedence."
-        }
-      }
-    },
-    {
-      "id": "scaledown/toolcall-fast:free",
-      "name": "ScaleDown Toolcall Fast (Free)",
-      "supports_image": false,
-      "supports_video": false,
-      "supports_audio": false,
-      "supports_tool_calling": true,
-      "max_input_length": 100000,
-      "max_output_length": 90000,
-      "max_output_length_source": "catalog",
-      "released_at": "2026-12-15",
-      "probe_source": "documentation",
-      "is_free": true,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_input_length_configured": false,
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "billing": "free",
-      "billing_source": "catalog",
-      "pricing": {
-        "prompt": "0",
-        "completion": "0"
-      },
-      "capability_provenance": {
-        "billing": {
-          "source": "catalog",
-          "reference": "https://openrouter.ai/api/v1/models",
-          "updated_at": "2026-12-21",
-          "note": "Verified zero pricing via upstream OpenRouter catalog; live Kilo Gateway pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Kilo Gateway lists context and completion limits without a separate input limit."
         }
       }
     },
@@ -419,10 +642,47 @@
       },
       "capability_provenance": {
         "billing": {
-          "source": "catalog",
-          "reference": "https://openrouter.ai/api/v1/models",
-          "updated_at": "2026-12-21",
-          "note": "Verified zero pricing via upstream OpenRouter catalog; live Kilo Gateway pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "note": "Kilo Gateway lists zero input and output prices. Live provider pricing takes precedence."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://api.kilo.ai/api/gateway/models",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Kilo Gateway lists context and completion limits without a separate input limit."
         }
       }
     }

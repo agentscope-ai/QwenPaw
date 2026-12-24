@@ -10,7 +10,7 @@
       "id": "stepfun-ai/Step-3.5-Flash",
       "name": "stepfun-ai/Step-3.5-Flash",
       "max_input_length": 262000,
-      "max_output_length": 262000,
+      "max_output_length": 65536,
       "max_output_length_source": "catalog",
       "supports_tool_calling": true,
       "supports_image": false,
@@ -18,7 +18,14 @@
       "supports_video": false,
       "released_at": "2026-02-11",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/step-3-5-flash",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "deepseek-ai/DeepSeek-V3",
@@ -342,12 +349,29 @@
       "max_output_length": 262144,
       "max_output_length_source": "catalog",
       "supports_tool_calling": true,
-      "supports_image": false,
+      "supports_image": true,
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-02-23",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-5-27b",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-5-27b",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-5-27b",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "Qwen/Qwen3-8B",
@@ -500,12 +524,29 @@
       "max_output_length": 262144,
       "max_output_length_source": "catalog",
       "supports_tool_calling": true,
-      "supports_image": false,
+      "supports_image": true,
       "supports_audio": false,
       "supports_video": false,
       "released_at": "2026-02-23",
       "is_free": false,
-      "billing": "paid"
+      "billing": "paid",
+      "capability_provenance": {
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-5-35b-a3b",
+          "updated_at": "2026-12-24"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-5-35b-a3b",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/qwen3-5-35b-a3b",
+          "updated_at": "2026-12-24"
+        }
+      }
     },
     {
       "id": "Qwen/Qwen3-VL-32B-Instruct",
@@ -865,7 +906,7 @@
     {
       "id": "deepseek-ai/DeepSeek-V4-Flash-0731",
       "name": "DeepSeek V4 Flash 0731",
-      "max_input_length": 1000000,
+      "max_input_length": 1048576,
       "supports_tool_calling": true,
       "supports_image": false,
       "supports_audio": false,
@@ -890,13 +931,26 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/deepseek-v4-flash-0731",
           "updated_at": "2026-12-23"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-flash-0731",
+          "updated_at": "2026-12-24",
+          "note": "SiliconFlow displays 1049K. The catalog represents this rounded window as 1,048,576 tokens."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-flash-0731",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },
     {
       "id": "deepseek-ai/DeepSeek-V4-Flash-Vision-Exp",
       "name": "DeepSeek V4 Flash Vision Exp",
-      "max_input_length": 1000000,
+      "max_input_length": 1048576,
       "supports_tool_calling": true,
       "supports_image": true,
       "supports_audio": false,
@@ -921,13 +975,26 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/deepseek-v4-flash-vision-exp",
           "updated_at": "2026-12-23"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-flash-vision-exp",
+          "updated_at": "2026-12-24",
+          "note": "SiliconFlow displays 1049K. The catalog represents this rounded window as 1,048,576 tokens."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-flash-vision-exp",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },
     {
       "id": "deepseek-ai/DeepSeek-V4-Pro-0813",
       "name": "DeepSeek V4 Pro 0813",
-      "max_input_length": 1000000,
+      "max_input_length": 1048576,
       "supports_tool_calling": true,
       "supports_image": false,
       "supports_audio": false,
@@ -952,6 +1019,19 @@
           "source": "documentation",
           "reference": "https://www.siliconflow.com/models/deepseek-v4-pro-0813",
           "updated_at": "2026-12-23"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-pro-0813",
+          "updated_at": "2026-12-24",
+          "note": "SiliconFlow displays 1049K. The catalog represents this rounded window as 1,048,576 tokens."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.siliconflow.com/models/deepseek-v4-pro-0813",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       }
     },

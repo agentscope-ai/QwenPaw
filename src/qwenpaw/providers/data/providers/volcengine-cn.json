@@ -85,8 +85,15 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "deepseek-v4-1-flash-261214",
@@ -148,8 +155,15 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "deepseek-v4-1-flash-economy-261214",
@@ -211,8 +225,15 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "glm-5-4-261123",
@@ -274,8 +295,15 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "kimi-k3-1-pro-261024",
@@ -337,8 +365,15 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "doubao-seed-2-1-pro-260915",
@@ -400,8 +435,15 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "doubao-seed-2-1-lite-260915",
@@ -463,8 +505,15 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "glm-5-3-flash-260828",
@@ -510,8 +559,15 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "doubao-seed-evolving",
@@ -839,8 +895,15 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "deepseek-v4-1-flash-261017",
@@ -902,8 +965,15 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "deepseek-v4-1-flash-economy-261017",
@@ -965,8 +1035,15 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     },
     {
       "id": "deepseek-v4-1-flash-260910",
@@ -1028,8 +1105,15 @@
           "source": "documentation",
           "reference": "https://www.volcengine.com/docs/82379/1330310",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.volcengine.com/docs/82379/1330310",
+          "updated_at": "2026-12-24"
         }
-      }
+      },
+      "input_token_limit": 1048576,
+      "input_token_limit_source": "catalog"
     }
   ]
 }

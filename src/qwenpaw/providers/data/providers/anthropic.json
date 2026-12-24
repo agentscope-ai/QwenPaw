@@ -626,6 +626,13 @@
           "source": "documentation",
           "reference": "https://platform.claude.com/docs/en/about-claude/models/overview",
           "updated_at": "2026-12-22"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://platform.claude.com/docs/en/about-claude/models/overview",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
         }
       },
       "released_at": "2026-11-09",
