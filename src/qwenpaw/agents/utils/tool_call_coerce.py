@@ -126,6 +126,11 @@ def _schema_permits_string(schema: Any) -> bool:
         branches = schema.get(combinator)
         if isinstance(branches, list) and branches:
             return any(_schema_permits_string(s) for s in branches)
+    all_of = schema.get("allOf")
+    if isinstance(all_of, list) and all_of:
+        return any(_schema_permits_string(s) for s in all_of) and all(
+            _schema_accepts("", s) for s in all_of
+        )
     return False
 
 
