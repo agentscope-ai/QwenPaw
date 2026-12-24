@@ -2587,3 +2587,116 @@ def test_empty_restore_discards_previous_scroll_state(store):
     manager.load_state({})
     assert manager.to_dict() == make_manager(store).to_dict()
     assert store.count("s1") == count
+
+
+class ScriptedFailureSummaryModel(PlainSummaryModel):
+    """Summary model that raises a scripted error before succeeding."""
+
+    def __init__(self, tokens, responses, errors):
+        super().__init__(tokens, responses)
+        self._errors = list(errors)
+
+    async def __call__(self, **kwargs):
+        self.summary_calls.append(kwargs)
+        if self._errors:
+            error = self._errors.pop(0)
+            if isinstance(error, Exception):
+                raise error
+        text = self._responses.pop(0)
+        return ChatResponse(
+            content=[TextBlock(type="text", text=text)],
+            is_last=True,
+        )
+
+
+async def test_transient_provider_failure_is_retried(
+    store: HistoryStore,
+):
+    """A rate-limit style provider error is retried once inside the
+    deadline instead of dropping this turn's summary (#9401 item 12)."""
+    old = [user("fix discovery"), assistant("DashScope passes")]
+    mgr = make_manager(store)
+    agent = FakeAgent(old)
+    agent.model = ScriptedFailureSummaryModel(
+        [900, 900, 300],
+        [_VALID_CONTINUATION_SUMMARY],
+        [RuntimeError("429 rate limit exceeded, retry later")],
+    )
+    mgr._persist_new(agent)
+
+    await mgr._update_continuation_summary(agent, old)
+
+    assert len(agent.model.summary_calls) == 2
+    assert mgr._summary_update_failed is False
+    assert mgr._continuation_summary is not None
+    assert mgr.last_compress["summary_retries"] == 1
+
+
+async def test_permanent_provider_failure_is_not_retried(
+    store: HistoryStore,
+):
+    """Authentication failures cannot recover: no second call, the
+    previous valid summary is preserved."""
+    old = [user("fix discovery"), assistant("DashScope passes")]
+    mgr = make_manager(store)
+    agent = FakeAgent(old)
+    agent.model = ScriptedFailureSummaryModel(
+        [900, 300],
+        [_VALID_CONTINUATION_SUMMARY],
+        [RuntimeError("invalid api key (401)")],
+    )
+    mgr._persist_new(agent)
+
+    await mgr._update_continuation_summary(agent, old)
+
+    assert len(agent.model.summary_calls) == 1
+    assert mgr._summary_update_failed is True
+    assert mgr._continuation_summary is None
+
+
+async def test_transient_failure_with_status_code_is_retried(
+    store: HistoryStore,
+):
+    """Structured provider errors carrying a 503 status_code retry too."""
+    old = [user("fix discovery"), assistant("DashScope passes")]
+    mgr = make_manager(store)
+    agent = FakeAgent(old)
+
+    class GatewayError(Exception):
+        status_code = 503
+
+    agent.model = ScriptedFailureSummaryModel(
+        [900, 900, 300],
+        [_VALID_CONTINUATION_SUMMARY],
+        [GatewayError("upstream unavailable")],
+    )
+    mgr._persist_new(agent)
+
+    await mgr._update_continuation_summary(agent, old)
+
+    assert len(agent.model.summary_calls) == 2
+    assert mgr._summary_update_failed is False
+
+
+async def test_transient_retry_exhausted_preserves_previous(
+    store: HistoryStore,
+):
+    """Both attempts failing transiently still degrade safely."""
+    old = [user("fix discovery"), assistant("DashScope passes")]
+    mgr = make_manager(store)
+    agent = FakeAgent(old)
+    agent.model = ScriptedFailureSummaryModel(
+        [900, 900, 300],
+        [_VALID_CONTINUATION_SUMMARY],
+        [
+            RuntimeError("connection reset by peer"),
+            RuntimeError("connection reset by peer"),
+        ],
+    )
+    mgr._persist_new(agent)
+
+    await mgr._update_continuation_summary(agent, old)
+
+    assert len(agent.model.summary_calls) == 2
+    assert mgr._summary_update_failed is True
+    assert mgr._continuation_summary is None

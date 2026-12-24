@@ -78,6 +78,37 @@ class _SummaryInputBudgetError(ValueError):
     """The fixed summary prompt cannot fit beside its output reserve."""
 
 
+_TRANSIENT_PROVIDER_MARKERS = (
+    "429",
+    "rate limit",
+    "rate_limit",
+    "connection",
+    "temporarily",
+    "overloaded",
+    "502",
+    "503",
+    "504",
+    "timed out",
+    "read timeout",
+    "reset by peer",
+)
+
+
+def _transient_provider_failure(exc: Exception) -> bool:
+    """Whether a provider error is worth one retry within the deadline.
+
+    Authentication and malformed-request failures are permanent; rate
+    limits, connection resets and server-side 5xx recover, and retrying
+    them keeps the turn's continuation summary from being silently
+    dropped (#9401 item 12).
+    """
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status in (408, 409, 429, 500, 502, 503, 504)
+    message = str(exc).lower()
+    return any(marker in message for marker in _TRANSIENT_PROVIDER_MARKERS)
+
+
 class ScrollContextManager:
     """Context management as an injectable strategy (not an agent subclass).
 
@@ -1543,9 +1574,18 @@ class ScrollContextManager:
                 if attempt == 0:
                     self.last_compress["summary_retries"] = 1
             except Exception as exc:  # noqa: BLE001 - provider failure
-                # Authentication, rate-limit, transport, and provider errors
-                # cannot be repaired by asking the same provider again with a
-                # quality prompt. Preserve the previous valid state now.
+                # Authentication and malformed-request errors cannot be
+                # repaired by calling the provider again. Transient
+                # failures (rate limits, connection resets, 5xx) do
+                # recover, so retry them once within the remaining
+                # deadline instead of dropping this turn's summary
+                # (#9401 item 12).
+                if attempt == 0 and _transient_provider_failure(exc):
+                    self.last_compress["summary_retries"] = 1
+                    delay = min(1.0, max(0.0, deadline - time.monotonic()))
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+                    continue
                 failure = exc
                 break
 
