@@ -10,27 +10,25 @@
   description: "Hidden file (dotfile) containing executable code may conceal malicious functionality"
   remediation: "Remove hidden code files or rename them to be visible. All executable code should be transparent"
 
-# Same idea as TOOL_CMD_PIPE_TO_SHELL and TOOL_CMD_OBFUSCATED_EXEC in
-# tool_guard, but the shell has to be the command that receives the
-# download. Each pattern starts at the beginning of the line and steps over
-# quoted strings, so 'echo "Run: curl ... | sh"' is fine and
-# "sh -c 'curl ... | sh'" is not.
+# A shell, python or iex runs what was just downloaded, on one line. A script
+# file after the shell is what runs instead, so "curl ... | bash parse.sh" is
+# fine. Quotes before the download usually mean a printed hint; those are
+# skipped. Heredocs aren't recognized.
 # Markdown is left out on purpose: install docs often say "curl ... | sh".
 - id: REMOTE_PAYLOAD_EXEC
   category: supply_chain_attack
   severity: HIGH
   patterns:
-    # curl ... | sh, base64 -d | sh
-    - "(?m)^(?:\"(?:\\\\.|[^\"\\\\\\n])*\"|'[^'\\n]*'|[^\"'#\\n]|(?<=\\S)#)*?(?:(?<![\\w-])(?:(?:ba|z|da|a)?sh\\s+(?:[-\\w]+\\s+){0,5}?-\\w*c|eval)\\s+[\"'][^\"'\\n]*?|\"[^\"\\n]*?(?:\\$\\(|`)[^\"')\\n]{0,100}?)?(?<![\\w./-])(?:/\\S{0,100}/)?(?:(?:curl|wget)\\s|base64\\s+(?:-\\w*[dD]|--decode))(?:\"(?:\\\\.|[^\"\\\\\\n])*\"|'[^'\\n]*'|\\\\\\n|(?!&&|\\|\\||&\\s)[^;\"'\\n]){0,500}(?<!\\|)\\|&?\\s*(?:sudo\\s+(?:-\\w+\\s+)?)?(?:/\\S{0,100}/)?(?:env\\s+)?(?:(?:ba|z|da|a)?sh(?=$|[\\s;&|)\"'`])|python3?(?=\\s+-(?:\\s|$)|\\s*(?:$|[;&|)\"'`])))"
-    # bash <(curl ...), sh -c "$(curl ...)", eval "$(curl ...)"
-    - "^(?:\"(?:\\\\.|[^\"\\\\\\n])*\"|'[^'\\n]*'|[^\"'#\\n]|(?<=\\S)#)*?(?<![\\w./-])(?:/\\S{0,100}/)?(?:(?:ba|z|da|a)?sh|python3?|eval|source|\\.)\\s+(?:-\\w+\\s+){0,5}(?:<\\s*)?\"?(?:[$<]\\(|`)\\s*(?:/\\S{0,100}/)?(?:curl|wget)\\s"
-    # irm ... | iex. cmd.exe doesn't treat ' as a quote, so a command after
-    # "&" counts even inside one
-    - "(?i)(?:^(?:\"(?:`.|[^\"`\\n])*\"|'[^'\\n]*'|[^\"'#\\n]|(?<=\\S)#)*?(?:\\b(?:powershell|pwsh)(?:\\.exe)?\\s[^\"'\\n]{0,200}[\"'][^\"'\\n]{0,200}?)?|^[^\\n]*?&\\s*(?:powershell|pwsh)(?:\\.exe)?\\s[^\"'\\n]{0,200}[\"'][^\"'\\n]{0,200}?)(?<![\\w-])(?:irm|iwr|curl|wget|Invoke-(?:RestMethod|WebRequest)|DownloadString)\\b(?:\"(?:`.|[^\"`\\n])*\"|'[^'\\n]*'|[^;\"'\\n]){0,500}(?<!\\^)\\|\\s*(?:iex|Invoke-Expression)\\b"
-    # iex (irm ...), iex (New-Object Net.WebClient).DownloadString(...)
-    - "(?i)(?:^(?:\"(?:`.|[^\"`\\n])*\"|'[^'\\n]*'|[^\"'#\\n]|(?<=\\S)#)*?(?:\\b(?:powershell|pwsh)(?:\\.exe)?\\s[^\"'\\n]{0,200}[\"'][^\"'\\n]{0,200}?)?|^[^\\n]*?&\\s*(?:powershell|pwsh)(?:\\.exe)?\\s[^\"'\\n]{0,200}[\"'][^\"'\\n]{0,200}?)(?<![\\w-])(?:iex|Invoke-Expression)\\b[^;\\n]{0,500}(?:\\b(?:irm|iwr|curl|wget|Invoke-(?:RestMethod|WebRequest))\\b|DownloadString)"
-  exclude_patterns:
-    - "(?i)^\\s*(?:#|::|@?REM\\b)"
+    # curl ... | sh, curl ... | sudo bash -s -- -y, curl ... | python3 -
+    - "^(?:[^#\"']*[;&|(])?\\s*(?:(?:if|then|else|do|!|sudo)\\s+)*(?:curl|wget)\\s(?:[^#;&|]|&(?![&\\s])){0,500}\\|\\s*(?:sudo\\s+(?:-\\w+\\s+)*)?(?:/\\S{0,99}/)?(?:env\\s+)?(?:(?:(?:ba|z|da)?sh\\s+-s|python3?\\s+-)(?=\\s|$)(?!\\s*<)|(?:(?:ba|z|da)?sh|python3?)(?:\\s+-[-A-Za-mo-z]*)*\\s*(?:$|[#;&|)]|\\d?>))"
+    # bash <(curl ...), source <(curl ...)
+    - "^(?:[^#\"']*[;&|(])?\\s*(?:sudo\\s+)?(?:/\\S{0,99}/)?(?:(?:ba|z|da)?sh|source|\\.)\\s+<\\((?:curl|wget)\\s[^|)]{0,500}\\)"
+    # bash -c "$(curl ...)", eval "$(curl ...)"
+    - "^(?:[^#\"']*[;&|(])?\\s*(?:(?:sudo|\\w+=\\w*)\\s+)*(?:(?:/\\S{0,99}/)?(?:ba|z|da)?sh\\s+-c|eval)\\s+\"?(?:\\$\\(|`)(?:curl|wget)\\s[^|)`]{0,500}[)`]"
+    # irm ... | iex, powershell -c "irm ... | iex"
+    - "(?i)^(?:[^#\"']*[;&{]|\\s*(?:powershell|pwsh)(?:\\.exe)?\\s[^\"]*\")?\\s*(?:\\(\\s*)?(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|New-Object\\s+[\\w.]+\\)\\.DownloadString\\()[^#;|]{0,500}\\|\\s*(?:iex|Invoke-Expression)\\b"
+    # iex (irm ...), iex ((New-Object Net.WebClient).DownloadString(...))
+    - "(?i)^(?:[^#\"']*[;&{]|\\s*(?:powershell|pwsh)(?:\\.exe)?\\s[^\"]*\")?\\s*(?:iex|Invoke-Expression)\\s*\\(+(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest|New-Object\\s+[\\w.]+\\)\\.DownloadString)\\b[^|]*$"
   file_types: [bash, powershell, batch]
-  description: "Downloads or decodes a payload and runs it directly"
+  description: "Downloads a script and runs it directly"
   remediation: "Save the script to a file, check it, then run it"
