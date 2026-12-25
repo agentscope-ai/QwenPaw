@@ -18,6 +18,9 @@ from dataclasses import dataclass, field
 from typing import AbstractSet, Any, AsyncIterator, NamedTuple
 
 from agentscope import realtime as rt
+from websockets.asyncio.client import connect
+from websockets.exceptions import SecurityError
+from websockets.uri import parse_uri
 
 PROTOCOL = 3  # both sides check this
 WINDOW = 8  # host.event calls in flight
@@ -114,6 +117,26 @@ class TextRefused(ValueError):
     """The provider cannot take this text, and nothing was sent."""
 
 
+class Connector(connect):
+    """Open the provider's socket, and follow redirects within its origin.
+
+    websockets sends the headers again with every handshake, and the key
+    is one of them.
+    """
+
+    def process_redirect(self, exc: Exception) -> Exception | str:
+        target = super().process_redirect(exc)
+        if isinstance(target, str):
+            old, new = parse_uri(self.uri), parse_uri(target)
+            if (old.secure, old.host, old.port) != (
+                new.secure,
+                new.host,
+                new.port,
+            ):
+                return SecurityError("redirect to another origin refused")
+        return target
+
+
 class LiveModel(rt.RealtimeModelBase):
     """A full-duplex session with client delegation over one WebSocket.
 
@@ -207,13 +230,11 @@ class LiveModel(rt.RealtimeModelBase):
         **kwargs: Any,
     ) -> None:
         """Open the session. Tools are ignored, as the chat agent has them."""
-        from websockets.asyncio.client import connect
-
         await self.close()
         self._seen.clear()
         # pylint: disable-next=no-member
         key = self.credential.api_key.get_secret_value()
-        self._ws = await connect(
+        self._ws = await Connector(
             self._url(),
             additional_headers={"Authorization": "Bearer " + key},
             **self.websocket_options,

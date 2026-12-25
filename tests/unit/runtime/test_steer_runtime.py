@@ -20,6 +20,7 @@ from qwenpaw.app.replay_message_state import ReplayMessageState
 from qwenpaw.app.workspace import workspace as workspace_module
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
+from qwenpaw.app.chats.utils import is_synthetic_user
 from qwenpaw.runtime.envelope import Envelope
 from qwenpaw.runtime.executor import AgentExecutor
 from qwenpaw.runtime.steer import (
@@ -1019,6 +1020,50 @@ async def test_stop_during_commit_drains_context_before_snapshot(tmp_path):
     await control.close("cancelled")
     assert store.list_steers(session_id="s")[0]["status"] == "applied"
     store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [True, False])
+async def test_context_for_a_typed_input_reaches_the_model_only(
+    tmp_path,
+    stored,
+):
+    run = SteeredRun(tmp_path, StreamingModel())
+    control, agent = run.control, run.agent
+    await run.recorder.start()
+    run.envelope.bind_turn(run.recorder.turn_id, "u1", "scope")
+    control.agent, taken = agent, Mock()
+
+    async def hints(frozen):
+        return {i: f"about {what}" for i, what in frozen.items()}, taken
+
+    control.background = SimpleNamespace(freeze=lambda: "speech", hints=hints)
+    image = {"type": "image", "image_url": "https://example.com/a.png"}
+    await control.accept("typed", [{"type": "text", "text": "typed"}, image])
+    await run.steer("spoken", model_text="what was said")
+    if not stored:
+        run.recorder.apply_steers = AsyncMock(side_effect=OSError("disk"))
+        with pytest.raises(OSError):
+            _ = [event async for event in control.apply(agent)]
+        taken.assert_not_called()  # so nothing counts as told
+        assert not agent.state.context
+    else:
+        events = [event.output async for event in control.apply(agent)]
+        taken.assert_called_once_with()
+        # Just before its input, which keeps every block.
+        hint, typed, spoken = agent.state.context
+        assert hint.get_text_content() == "about speech"
+        assert is_synthetic_user(hint.role, hint.name, hint.metadata)
+        assert typed.get_text_content() == "typed" and len(typed.content) == 2
+        assert spoken.get_text_content() == "what was said"
+        # No event, row, receipt or boundary has it.
+        marker = agent.state.middle_context["qwenpaw_steer_boundary"]
+        assert marker["message_ids"] == [typed.id, spoken.id]
+        kept = run.history(), run.store.list_steers(session_id="s")
+        assert "about" not in str((events, kept))
+        assert run.texts() == ["go", "typed", "spoken"]
+    await control.close()
+    run.store.close()
 
 
 @pytest.mark.asyncio

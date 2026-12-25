@@ -343,7 +343,7 @@ def shared(monkeypatch):
 
 
 @pytest.fixture
-async def live(monkeypatch, shared):  # pylint: disable=unused-argument
+async def live(monkeypatch, shared):
     recorder = _load("mic_recording")
     monkeypatch.setitem(sys.modules, "mic_recording", recorder)
     provider, peer = Provider(), Peer()
@@ -354,7 +354,7 @@ async def live(monkeypatch, shared):  # pylint: disable=unused-argument
         assert additional_headers == {"Authorization": "Bearer " + KEY}
         return provider
 
-    monkeypatch.setattr("websockets.asyncio.client.connect", connect)
+    monkeypatch.setattr(shared, "Connector", connect)
     worker.bind(peer)
     await worker.start({})
 
@@ -1386,7 +1386,12 @@ async def test_gpt_live_events_are_handled_once_and_without_times(gpt):
 
 
 @pytest.mark.parametrize("stuck", ["send", "recv"])
-async def test_gpt_live_startup_has_one_timeout(gpt, monkeypatch, stuck):
+async def test_gpt_live_startup_has_one_timeout(
+    gpt,
+    shared,
+    monkeypatch,
+    stuck,
+):
     """Neither a blocked send nor unrelated events can extend it."""
     model, options = gpt.worker._model, {}
     assert model.start_timeout == 15
@@ -1407,7 +1412,7 @@ async def test_gpt_live_startup_has_one_timeout(gpt, monkeypatch, stuck):
         options.update(fields)
         return socket
 
-    monkeypatch.setattr("websockets.asyncio.client.connect", connect)
+    monkeypatch.setattr(shared, "Connector", connect)
     model._ws = None
     async with asyncio.timeout(2):
         with pytest.raises(TimeoutError):
@@ -1416,14 +1421,62 @@ async def test_gpt_live_startup_has_one_timeout(gpt, monkeypatch, stuck):
     socket.close.assert_awaited_once()
 
 
+@pytest.mark.parametrize("same_origin", [True, False])
+async def test_the_key_follows_a_redirect_only_within_its_origin(
+    shared,
+    same_origin,
+):
+    from websockets.asyncio.server import serve
+    from websockets.exceptions import SecurityError
+
+    seen = {"first": [], "other": []}
+
+    async def session(ws):
+        await ws.wait_closed()
+
+    def serving(process):
+        return serve(session, "127.0.0.1", 0, process_request=process)
+
+    def elsewhere(_connection, request):
+        seen["other"].append(request.path)
+
+    async with serving(elsewhere) as other:
+        port = other.sockets[0].getsockname()[1]
+        target = "/moved" if same_origin else f"ws://127.0.0.1:{port}/moved"
+
+        def redirect(connection, request):
+            seen["first"].append(request.path)
+            assert request.headers["Authorization"] == "Bearer " + KEY
+            if request.path == "/moved":
+                return None
+            response = connection.respond(302, "")
+            response.headers["Location"] = target
+            return response
+
+        async with serving(redirect) as first:
+            port = first.sockets[0].getsockname()[1]
+            opening = shared.Connector(
+                f"ws://127.0.0.1:{port}/v1",
+                additional_headers={"Authorization": "Bearer " + KEY},
+            )
+            if same_origin:
+                await (await opening).close()
+            else:
+                with pytest.raises(SecurityError):
+                    await opening
+    followed = ["/v1", "/moved"] if same_origin else ["/v1"]
+    assert seen == {"first": followed, "other": []}
+
+
 async def test_gpt_live_hands_on_its_last_words_before_a_hang_up(
     gpt,
+    shared,
     monkeypatch,
 ):
     """It waits 0.6 s for more words, and a hang-up comes sooner."""
     provider, peer, worker = Provider(), Peer(), gpt.worker
     connect = AsyncMock(return_value=provider)
-    monkeypatch.setattr("websockets.asyncio.client.connect", connect)
+    monkeypatch.setattr(shared, "Connector", connect)
     provider.push("started")
     worker.bind(peer)
     params = {"protocol": 3, "api_key": KEY, "model": "gpt-live-1.2"}

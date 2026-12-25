@@ -233,6 +233,102 @@ describe("history message window store", () => {
     },
   );
 
+  it.each(["end", "cancel", "directory"])(
+    "reads on from the latest question until the transcript ends (%s)",
+    async (kind) => {
+      const id = "chat-1";
+      const cancel = vi.fn();
+      const navigate = vi.fn(() => historyMessageWindow.setLoading(id, true));
+      historyMessageWindow.begin({
+        sessionId: id,
+        turnRows: [[storedUser("last")]],
+        userMessages: [
+          {
+            messageId: "last",
+            preview: "question",
+            createdAt: "",
+            anchor: "q",
+          },
+        ],
+        canLoadOlder: false,
+        canLoadNewer: true,
+        onLoadOlder: vi.fn(),
+        onFillOlder: vi.fn(),
+        onCancelPending: cancel,
+        onNavigateToUserMessage: navigate,
+      });
+      historyMessageWindow.setLoading(id, false);
+      const view = renderWithNavigation();
+      const scroll = view.container.querySelector<HTMLElement>(
+        "[data-history-message-window]",
+      )!;
+      Object.defineProperties(scroll, {
+        clientHeight: { value: 500 },
+        scrollHeight: { value: 3000 },
+      });
+      // Every page finds the reader away from the bottom. One without rows
+      // is the empty page after the last turn.
+      const arrive = (rows?: object[][]) => {
+        scroll.scrollTop = 600;
+        act(() => {
+          if (rows) historyMessageWindow.setTurnRows(id, rows as never, false);
+          else historyMessageWindow.setCanLoadNewer(id, false);
+          historyMessageWindow.setLoading(id, false);
+        });
+        return act(
+          () =>
+            new Promise<void>((done) => {
+              requestAnimationFrame(() => done());
+            }),
+        );
+      };
+      // The turns after the latest question have no question of their own.
+      const replies = (count: number) => [
+        [
+          storedUser("last"),
+          ...Array.from({ length: count }, (_, i) => ({
+            id: `reply-${i}`,
+            role: "assistant",
+            cards: [],
+          })),
+        ],
+      ];
+      fireEvent.click(view.getByRole("button", { name: "Scroll to bottom" }));
+      await arrive(replies(1));
+      expect(scroll.scrollTop).toBe(3000);
+      const asked = ["last", "last"];
+      if (kind === "cancel") {
+        fireEvent.wheel(scroll, { deltaY: -20 });
+        expect(cancel).toHaveBeenCalledOnce();
+      } else if (kind === "directory") {
+        // The directory stops the request and loads the range of its own
+        // message. It tells the window once that message is in view, and
+        // the window then asks for the one page that follows a jump.
+        scroll.scrollTop = 600;
+        act(() => {
+          historyMessageWindow.setTurnRows(id, [[storedUser("picked")]], true);
+          historyMessageWindow.setLoading(id, false);
+        });
+        act(() => scroll.dispatchEvent(new Event("chat-history-navigated")));
+        asked.push("picked");
+      } else asked.push("last");
+      await arrive(
+        kind === "directory"
+          ? [[storedUser("picked")], [storedUser("next")]]
+          : replies(2),
+      );
+      expect(scroll.scrollTop).toBe(kind === "end" ? 3000 : 600);
+      await arrive();
+      expect(scroll.scrollTop).toBe(kind === "end" ? 3000 : 600);
+      expect(navigate.mock.calls).toEqual(
+        asked.map((messageId) => [
+          expect.objectContaining({ messageId }),
+          "append-newer",
+        ]),
+      );
+    },
+  );
+
   it("recognizes the SDK question's paging ID at the bottom without replacing the window", () => {
     const navigate = vi.fn();
     historyMessageWindow.begin({

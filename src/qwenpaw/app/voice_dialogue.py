@@ -33,6 +33,7 @@ from ..security.tool_guard.execution_level import ToolExecutionLevel
 from ..services.session_thinking import decision_model_configured
 from ..utils.io_utils import run_async_to_completion, run_sync_io
 from .channels.console.channel import _started_by_agent
+from .task_tracker import RunUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -185,26 +186,24 @@ class Conversation:
         """Store speech as an ordinary completed turn.
 
         A retry with the same ``key`` updates the turn instead of adding one.
-        Rows that a run has recorded in its own turn stay there.
+        Rows that a run has recorded in its own turn stay there. Nothing is
+        stored for a chat that is gone, cleared or being deleted.
         """
         key = key or uuid4().hex
-        if await self.current(workspace) is None:
-            return False
-        turn = {**self.identity, "turn_id": f"voice:{key}"}
+        identity = self.identity
+        turn = {**identity, "turn_id": f"voice:{key}"}
         messages = _spoken(key, rows)
         store = workspace.transcript_store
 
-        async def write() -> None:
-            owner = await run_sync_io(
-                store.find_turn_for_message,
-                **self.identity,
+        def write() -> None:
+            owner = store.find_turn_for_message(
+                **identity,
                 message_id=messages[0].id,
             )
             if owner not in (None, turn["turn_id"]):
                 return
-            await run_sync_io(store.start_turn, **turn)
-            await run_sync_io(
-                store.commit_turn,
+            store.start_turn(**turn)
+            store.commit_turn(
                 **turn,
                 status="completed",
                 messages=[
@@ -214,9 +213,35 @@ class Conversation:
                 ],
             )
 
-        # Hanging up between the two would leave an empty running turn.
-        await run_async_to_completion(write())
-        return True
+        async def can_start() -> bool:
+            if await run_sync_io(
+                store.has_pending_session_deletion,
+                **identity,
+            ):
+                return False
+            return await self.current(workspace) is not None
+
+        async def guarded() -> bool:
+            # A deletion stops the writers of the session and keeps new ones
+            # out. A write that came later would bring the transcript back.
+            try:
+                async with workspace.task_tracker.session_execution(
+                    tuple(identity.values()),
+                    can_start,
+                    owner=workspace,
+                ):
+                    # One call, as a stop between the two writes would leave
+                    # an empty running turn.
+                    await run_sync_io(write)
+            except RunUnavailableError:
+                return False
+            except asyncio.CancelledError:
+                # Only a deletion or a shutdown cancels this task of its own.
+                return False
+            return True
+
+        # The writer is this short task, and not the one of the whole call.
+        return await run_async_to_completion(guarded())
 
 
 async def context_generation(workspace: Any, identity: dict) -> int:
@@ -322,6 +347,7 @@ class VoiceContextHook(HookBase):
             "channel": "console",
         }
         key = session_storage_identity(**identity)
+        self.offer(ctx.workspace, key)
         if key in self.calls.values():
             self.allow_interrupts(ctx.workspace, key)
         context = getattr(request, "request_context", None) or {}
@@ -338,6 +364,15 @@ class VoiceContextHook(HookBase):
             if text:
                 ctx.inject_context(text, source=self.name)
         return HookResult()
+
+    def offer(self, workspace: Any, key: tuple) -> None:
+        """Let what is typed to the session's run take the unseen speech.
+
+        No call has to be open for that. One that ended may have left some.
+        """
+        control = workspace.steer_runs.get(key)
+        if control is not None:
+            control.background = _Leftover(self, workspace, key, control)
 
     def allow_interrupts(self, workspace: Any, key: tuple) -> None:
         """Let a call interrupt the session's run, and learn of its inputs."""
@@ -361,6 +396,7 @@ class VoiceContextHook(HookBase):
     def open(self, call: VoiceDialogue, key: tuple) -> None:
         """Follow a call. A run that starts later is told by ``run``."""
         self.calls[call] = key
+        self.offer(call.workspace, key)
         self.allow_interrupts(call.workspace, key)
 
     async def _take(self, workspace: Any, identity: dict) -> str:
@@ -386,6 +422,73 @@ class VoiceContextHook(HookBase):
                 if call.chat == owner:
                     call.carried(unseen.rows)
         return _background(rows)
+
+
+class _Leftover:
+    """Unseen speech for the typed follow-ups of one run.
+
+    A follow-up gets what was unseen when it was queued. A tool can hold it
+    back, and what is said meanwhile was said after it. The speech stays
+    unseen until the run has stored the follow-up.
+    """
+
+    def __init__(
+        self,
+        hook: VoiceContextHook,
+        workspace: Any,
+        key: tuple,
+        control: Any,
+    ):
+        self.hook, self.workspace = hook, workspace
+        self.key, self.control = key, control
+
+    def freeze(self) -> dict[Conversation, tuple[Row, ...]]:
+        return {
+            owner: tuple(unseen.rows)
+            for owner, unseen in self.hook.unseen.items()
+            if session_storage_identity(**owner.identity) == self.key
+        }
+
+    async def hints(
+        self,
+        frozen: dict[str, dict[Conversation, tuple[Row, ...]]],
+    ) -> tuple[dict[str, str], Callable[[], None]]:
+        """Make the hint of each input, and what removes the speech then.
+
+        As for a new turn, only the chat that still has the session gets
+        its speech. Each row goes to the first input that was queued with
+        it, unless another input has carried it meanwhile.
+        """
+        unseen = self.hook.unseen
+        given: list[tuple[Conversation, list[Row]]] = []
+        texts: dict[str, str] = {}
+        seen: set[int] = set()
+        if self.workspace.steer_runs.get(self.key) is not self.control:
+            frozen = {}  # the session has another run by now
+        for ident, speech in frozen.items():
+            rows: list[Row] = []
+            for owner, said in speech.items():
+                if await owner.current(self.workspace) is None:
+                    continue
+                wanted = {id(row) for row in said} - seen
+                left = unseen[owner].rows if owner in unseen else ()
+                part = [row for row in left if id(row) in wanted]
+                seen.update(id(row) for row in part)
+                given.append((owner, part))
+                rows += part
+            texts[ident] = _background(rows)
+
+        def taken() -> None:
+            for owner, part in given:
+                if owner in unseen:
+                    unseen[owner].remove(part)
+                    if not unseen[owner].rows:
+                        del unseen[owner]
+                for call in self.hook.calls:
+                    if call.chat == owner:
+                        call.carried(part)
+
+        return texts, taken
 
 
 def _background(rows: Iterable[Row]) -> str:
@@ -839,12 +942,17 @@ class VoiceDialogue:
         if not unseen.rows:
             del self._context[self.chat]
 
-    def _give_back(self, item: Handoff) -> None:
-        """The run ended before it read this input. The next one should."""
-        self._delivered -= item.sources.union(
-            *(row.sources for row in item.earlier or ()),
-        )
-        taken = self._taken.pop(item.id, [])
+    def _give_back(self, *items: Handoff) -> None:
+        """The run ended before it read these inputs. The next one should.
+
+        Their speech comes back at once, in the order it was admitted in.
+        """
+        taken: list[Row] = []
+        for item in items:
+            self._delivered -= item.sources.union(
+                *(row.sources for row in item.earlier or ()),
+            )
+            taken += self._taken.pop(item.id, [])
         if taken:
             unseen = self._unseen(make=True)
             unseen.rows = _speech([*taken, *unseen.rows])
@@ -1098,8 +1206,8 @@ class VoiceDialogue:
                 self._admit(item)  # the run did read it
                 turn.join(item)
         self._unknown.clear()
+        self._give_back(*lost.values())
         for item in lost.values():
-            self._give_back(item)
             if item.id not in receipts and item.speech.home is None:
                 self.say(item.speech)  # neither a row nor an input has it
         self._taken.clear()
@@ -1161,8 +1269,8 @@ class VoiceDialogue:
             if item.id in receipts or item.id not in turn.unapplied:
                 self._admit(item)
         self._unknown.clear()
-        for item in turn.unapplied.values():
-            if receipts.get(item.id) == "failed":
-                self._give_back(item)
-            elif item.id not in receipts and item.speech.home is None:
+        sent = turn.unapplied.values()
+        self._give_back(*(i for i in sent if receipts.get(i.id) == "failed"))
+        for item in sent:
+            if item.id not in receipts and item.speech.home is None:
                 self.say(item.speech)

@@ -234,6 +234,7 @@ class VoiceCall:
         self.order = asyncio.Lock()
         self.state = state  # of the plugin, for this call only
         self._lines: dict[str, Speech] = {}  # what Live said, by its line IDs
+        self._sent: set[str] = set()  # playing segments with audio sent
         # User speech received since the last handoff or mute, and its entry
         # in the chat. A handoff must account for all of it.
         self._inputs: dict[str, str] = {}
@@ -353,7 +354,10 @@ class VoiceCall:
         if kind == "output.audio":
             # Segments never overlap: bytes belong to the last output.start.
             if ident in self.state.playing:
-                await self.socket.send_bytes(base64.b64decode(data["pcm"]))
+                pcm = base64.b64decode(data["pcm"])
+                await self.socket.send_bytes(pcm)
+                if pcm:
+                    self._sent.add(ident)
             return
         if kind == "output.start":
             update = self.state.start(ident)
@@ -531,6 +535,7 @@ class VoiceCall:
                 level = str(msg["approval_level"]).lower()
                 self.dialogue.approval_level = ToolExecutionLevel(level).name
             elif kind == "output.done":
+                self._sent.discard(msg["id"])
                 self._show(self.state.finish(msg["id"], msg["played"]))
                 if self.dialogue.wants_events:
                     await self._report("played", id=msg["id"])
@@ -633,6 +638,12 @@ class VoiceCall:
         async with self.order:
             self._closed = True
             try:
+                # The state takes what still plays as partly heard. Nothing
+                # was heard of a segment whose audio never left for the
+                # browser.
+                for segment in list(self.state.playing):
+                    if segment not in self._sent:
+                        self._show(self.state.finish(segment, "none"))
                 self._show(self.state.close())
             finally:
                 await self.dialogue.close()

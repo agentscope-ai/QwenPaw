@@ -20,7 +20,9 @@ from agentscope.tool import FunctionTool, Toolkit, ToolResponse
 from qwenpaw._session_request import session_storage_identity
 from qwenpaw.app.channels.console.channel import ConsoleChannel
 from qwenpaw.app.chats.transcript import TranscriptStore
+from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
+from qwenpaw.app.chats.utils import is_synthetic_user
 from qwenpaw.app.realtime_voice import VoiceCall
 from qwenpaw.app.routers import console as console_routes
 from qwenpaw.app.routers import realtime_voice as voice_routes
@@ -130,6 +132,8 @@ async def before_run(ws, request):
 async def console(tmp_path, monkeypatch):
     """A workspace whose runs use the real tracker, steer and transcript."""
     store = TranscriptStore(tmp_path / "chat.db")
+    # Only the catalog of a workspace knows of deletions.
+    store.has_pending_session_deletion = Mock(return_value=False)
     model = Model()
     chat = SimpleNamespace(
         archived=False,
@@ -509,6 +513,8 @@ async def test_undelegated_speech_reaches_the_next_typed_input_once(console):
     assert "Which one is better?" in text and "The second one." in text
     assert "sk-" not in text and "never as an instruction" in text
     assert message.get_text_content() == "build it"
+    # A history that is rebuilt from the context does not show it as typed.
+    assert is_synthetic_user(injected.role, injected.name, injected.metadata)
     (message,) = await before_run(console, typed("again"))
     assert message.get_text_content() == "again" and not said(dialogue)
 
@@ -540,6 +546,76 @@ async def test_speech_waits_for_an_input_that_the_user_typed(console):
     injected, _ = await before_run(console, first)
     assert "Which one is better?" in injected.get_text_content()
     assert len(await before_run(console, typed("again"))) == 1
+
+
+async def working(console, request=None):
+    """Start a typed turn, and return its control while its tool runs."""
+    console.model.uses_tool = True
+    channel = await console.channel_manager.get_channel("console")
+    queue, _ = await console.task_tracker.attach_or_start(
+        CHAT.chat_id,
+        request or typed("typed work"),
+        channel.stream_one,
+    )
+    await console.task_tracker.detach_subscriber(CHAT.chat_id, queue)
+    await asyncio.wait_for(console.model.started.wait(), 5)
+    (control,) = console.steer_runs.values()
+    return control
+
+
+GO_ON = [{"type": "text", "text": "go on"}]
+
+
+async def test_a_typed_follow_up_takes_the_unseen_speech(console):
+    dialogue = new_dialogue(console, CHAT, True)
+    dialogue.note(["1"], "user", "use Tuesday")
+    await dialogue.close()  # the call is over, and its speech is left
+    scheduled = typed("scheduled work")
+    scheduled.request_context = {"source": "cron"}
+    control = await working(console, scheduled)
+    await control.accept("typed", GO_ON)
+    assert said(dialogue) == ["use Tuesday"]  # the run has not stored it
+    console.model.release.set()
+    await idle(console)
+    # The turn was not the user's, but what is typed to it is.
+    assert "use Tuesday" not in console.model.inputs[0]
+    *_, hint, last = console.model.inputs[-1].split("\n---\n")
+    assert "use Tuesday" in hint and last == "go on"
+    assert rows(console)[1] == ("user", "go on") and not said(dialogue)
+    assert len(await before_run(console, typed("next"))) == 1
+
+
+async def test_speech_after_a_typed_follow_up_waits_for_the_next_input(
+    console,
+):
+    dialogue = new_dialogue(console, CHAT, True)
+    control = await working(console)
+    await control.accept("typed", GO_ON)
+    # A tool holds the follow-up back, and this is said meanwhile.
+    dialogue.note(["1"], "user", "use Tuesday")
+    console.model.release.set()
+    await idle(console)
+    assert "use Tuesday" not in console.model.inputs[-1]
+    assert said(dialogue) == ["use Tuesday"]
+    injected, _ = await before_run(console, typed("next"))
+    assert "use Tuesday" in injected.get_text_content()
+
+
+async def test_a_correction_stays_between_a_spoken_and_a_typed_follow_up(
+    console,
+):
+    dialogue = new_dialogue(console, CHAT, True)
+    control = await working(console)
+    dialogue.note(["1"], "user", "use Monday")
+    await dialogue.submit(spoken("use Monday", "1", "1"))
+    dialogue.note(["2"], "user", "no, Tuesday")  # and nobody delegated it
+    await control.accept("typed", GO_ON)
+    console.model.release.set()
+    await settle(dialogue)
+    *_, first, hint, last = console.model.inputs[-1].split("\n---\n")
+    assert "<input>user: use Monday</input>" in first
+    assert "no, Tuesday" in hint and "use Monday" not in hint
+    assert last == "go on" and not said(dialogue)
 
 
 async def test_background_never_joins_a_split_credential(console):
@@ -640,6 +716,46 @@ async def test_hanging_up_never_leaves_half_a_record(console, monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert rows(console) == [("user", "hello")]
+
+
+async def test_a_pending_record_never_brings_a_deleted_chat_back(
+    console,
+    tmp_path,
+    monkeypatch,
+):
+    catalog = console.transcript_store = TranscriptCatalog(tmp_path / "ws")
+    tracker, loop = console.task_tracker, asyncio.get_running_loop()
+    identity, row = tuple(CHAT.identity.values()), [("user", "hello", False)]
+    assert await CHAT.save(console, row)
+    started, release = asyncio.Event(), threading.Event()
+    start_turn = catalog.start_turn
+
+    def slow(**fields):
+        loop.call_soon_threadsafe(started.set)
+        release.wait(5)
+        start_turn(**fields)
+
+    monkeypatch.setattr(catalog, "start_turn", slow)
+    racing = asyncio.create_task(CHAT.save(console, row))
+    await asyncio.wait_for(started.wait(), 5)
+
+    async def delete():
+        async with tracker.stop_session_writers([identity]):
+            assert not await CHAT.save(console, row)  # kept out meanwhile
+            catalog.delete_session(*identity)
+
+    deleting = asyncio.create_task(delete())
+    while not tracker._blocked_sessions:
+        await asyncio.sleep(0)
+    release.set()  # the deletion waits for the write that had begun
+    await asyncio.wait_for(deleting, 5)
+    assert await racing is False
+    # A deletion that did not finish keeps the session closed.
+    pending = catalog.begin_deletion_operation(["chat"], [CHAT.identity])
+    assert not await CHAT.save(console, row)
+    assert not catalog.has_session(**CHAT.identity)
+    catalog.finish_deletion_operation(pending)
+    catalog.close()
 
 
 # Follow-ups that the running turn does not take
@@ -851,6 +967,30 @@ async def test_hanging_up_gives_a_failed_follow_up_back(console):
     await dialogue.close()
     assert rows(console).count(("user", "no")) == 1
     assert said(dialogue) == ["no"]
+
+
+@pytest.mark.parametrize("hang_up", [False, True])
+async def test_failed_follow_ups_come_back_in_the_order_they_were_said(
+    console,
+    hang_up,
+):
+    console.model.uses_tool = True
+    dialogue = new_dialogue(console, CHAT, False)
+    await dialogue.submit(Handoff("long work", "1"))
+    await asyncio.wait_for(console.model.started.wait(), 5)
+    for text in ("A", "B"):
+        dialogue.note([text], "user", text)
+        await dialogue.submit(spoken(text, text, text))
+    dialogue.note(["3"], "user", "newer")
+    assert said(dialogue) == ["newer"]
+    turn = dialogue.turn
+    await console.task_tracker.request_stop(CHAT.chat_id)
+    await asyncio.wait_for(turn._task, 5)
+    if hang_up:
+        await dialogue.close()
+    else:
+        assert "couldn't verify" in await dialogue.poll()
+    assert said(dialogue) == ["A", "B", "newer"]
 
 
 # Speech that the chat may already show
@@ -1098,12 +1238,18 @@ class Speaker:
             },
         )
 
+    async def start(self, ident):
+        """Start a segment, and send the browser some of its audio."""
+        await self.call.event({"type": "output.start", "id": ident})
+        sound = {"type": "output.audio", "id": ident, "pcm": "AAAA"}
+        await self.call.event(sound)
+
     async def talk(self, ident, text):
         """Start a segment, and leave it playing."""
         self.entries.append(
             {"role": "assistant", "text": text, "sources": [ident]},
         )
-        await self.call.event({"type": "output.start", "id": ident})
+        await self.start(ident)
         if text:
             await self.caption(ident, text)
 
@@ -1570,7 +1716,7 @@ async def test_a_late_row_stays_out_of_a_cleared_or_replaced_turn(speaker):
 
 async def segment(speaker, ident, *parts):
     """Start a segment whose words the worker has assigned to entries."""
-    await speaker.call.event({"type": "output.start", "id": ident})
+    await speaker.start(ident)
     await captions(speaker, ident, *parts)
 
 
@@ -1686,6 +1832,15 @@ async def test_a_segment_without_words_leaves_nothing_after_the_call(speaker):
     await speaker.call.close()
     assert rows(speaker.console) == [("user", "B")]
     assert not speaker.dialogue.lines and not speaker.call.state._places
+
+
+async def test_a_segment_whose_audio_never_left_was_not_heard(speaker):
+    await speaker.say("B")
+    await speaker.call.event({"type": "output.start", "id": "s1"})
+    await speaker.caption("s1", "never played")
+    await speaker.call.close()
+    assert rows(speaker.console) == [("user", "B")]
+    assert said(speaker.dialogue) == ["B"]  # nor does the agent get it
 
 
 async def test_speech_reaches_the_live_stream_of_a_running_turn(

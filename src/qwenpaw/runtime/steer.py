@@ -18,7 +18,11 @@ from agentscope.types import ReplyFinishedReason
 from .._session_signals import TRANSCRIPT_TURN_ID_CONTEXT_KEY
 from ..utils.io_utils import run_async_to_completion
 from ..schemas import Message
-from .message_convert import _request_input_to_msgs, set_model_text
+from .message_convert import (
+    _request_input_to_msgs,
+    context_hint,
+    set_model_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +58,11 @@ class SteerControl:
         self.closed = False
         self.pending = []
         self.on_accept = None  # gets the IDs of each input once it is queued
+        # Optional. Context that only the model gets, just before a typed
+        # input: ``freeze()`` fixes what an input can get when it is queued.
+        # ``hints(frozen)`` makes the texts of a batch from that, by input
+        # ID, and returns them with what to call once the batch is stored.
+        self.background = None
         self.interruptible = False  # see allow_interrupts
         self._responding = False  # a response has begun and is not complete
         self._generating = None  # the task that waits for the model
@@ -122,11 +131,14 @@ class SteerControl:
                     r["client_message_id"] == client_message_id
                     for r in self.pending
                 ):
+                    # Kept with the queued input only, and never stored.
+                    background = None if model_text else self._freeze()
                     self.pending.append(
                         {
                             **receipt,
                             "model_text": model_text,
                             "interrupt": interrupt,
+                            "background": background,
                         },
                     )
                     if interrupt:
@@ -146,6 +158,33 @@ class SteerControl:
                 return receipt
 
             return await run_async_to_completion(persist())
+
+    def _freeze(self):
+        if self.background is None:
+            return None
+        try:
+            return self.background.freeze()
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning("Steer context failed (%s)", type(exc).__name__)
+            return None
+
+    async def _hints(self, batch):
+        """Return the context of a batch by input ID, and its confirmation.
+
+        If that fails, the inputs are applied without it. A stop of the
+        agent is no failure, and goes on.
+        """
+        frozen = {
+            r["client_message_id"]: r["background"]
+            for r in batch
+            if r.get("background")
+        }
+        if frozen and self.background is not None:
+            try:
+                return await self.background.hints(frozen)
+            except Exception as exc:  # pylint: disable=broad-except
+                logger.warning("Steer context failed (%s)", type(exc).__name__)
+        return {}, lambda: None
 
     async def show(self, message):
         """Display something said during this turn. It is never an input.
@@ -264,7 +303,14 @@ class SteerControl:
                 msg.id = source.id
                 if receipt["model_text"]:
                     set_model_text(msg, receipt["model_text"])
-            context = [*agent.state.context, *converted]
+            hints, taken = await self._hints(batch)
+            context = list(agent.state.context)
+            for receipt, msg in zip(batch, converted):
+                hint = hints.get(receipt["client_message_id"])
+                if hint:
+                    # A message of its own, so the input keeps its blocks.
+                    context.append(context_hint(hint))
+                context.append(msg)
 
             async def commit():
                 await self.recorder.apply_steers(
@@ -272,6 +318,13 @@ class SteerControl:
                     agent.state.cur_iter,
                 )
                 agent.state.context = context
+                try:
+                    taken()  # the model has the hints from here on
+                except Exception as exc:  # pylint: disable=broad-except
+                    logger.warning(
+                        "Steer context failed (%s)",
+                        type(exc).__name__,
+                    )
                 marker = agent.state.middle_context.get(
                     "qwenpaw_steer_boundary",
                 )

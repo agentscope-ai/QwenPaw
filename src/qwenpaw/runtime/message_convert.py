@@ -9,6 +9,7 @@ from typing import Any, List
 from urllib.parse import urlparse
 
 from ..constant import (
+    CONTEXT_HINT_MESSAGE_TAG,
     EXTERNAL_USER_QUERY_MESSAGE_TAG,
     QWENPAW_MESSAGE_TAG_KEY,
     QWENPAW_USER_CONTENT_KEY,
@@ -85,6 +86,21 @@ def set_model_text(msg: Any, text: str) -> None:
         ],
     }
     msg.content = [TextBlock(type="text", text=text)]
+
+
+def context_hint(text: str) -> Any:
+    """Build context for the model that goes with an input, but is not it.
+
+    The tag keeps it out of a history that is rebuilt from the context.
+    """
+    from agentscope.message import Msg, TextBlock
+
+    return Msg(
+        name="system",
+        role="user",
+        content=[TextBlock(type="text", text=text)],
+        metadata={QWENPAW_MESSAGE_TAG_KEY: CONTEXT_HINT_MESSAGE_TAG},
+    )
 
 
 # pylint: disable=too-many-branches
