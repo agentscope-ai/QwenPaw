@@ -16,10 +16,17 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from qwenpaw.app.chats.manager import ChatManager
+from qwenpaw.app.chats.repo import JsonChatRepository
+from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
 from qwenpaw.exceptions import ProviderError
+from qwenpaw.providers.openai_provider import OpenAIProvider
+from qwenpaw.providers.provider import ModelInfo, ProviderInfo
 from qwenpaw.providers.provider_manager import ProviderManager
+from qwenpaw.providers.thinking import ThinkingPreference
 from qwenpaw.runtime.commands.control.base import ControlContext
 from qwenpaw.runtime.commands.control.model_handler import ModelCommandHandler
+from qwenpaw.services.session_thinking import apply_session_thinking
 
 
 def _context(active_model=None, raw_args=""):
@@ -416,28 +423,28 @@ class TestShowCurrentModel:
 class TestListModels:
     @staticmethod
     def _provider_info(
-        name="openai",
+        name=f"openai",
         require_api_key=True,
-        api_key="k",
-        models=("m1",),
+        api_key=f"k",
+        models=(f"m1",),
         extra_models=(),
+        enabled=True,
+        hidden_model_ids=(),
+        removed_model_ids=(),
     ):
         def _model(mid):
-            return SimpleNamespace(
-                id=mid,
-                model_type="chat",
-                supports_image=False,
-                supports_video=False,
-            )
+            return ModelInfo(id=mid, name=mid)
 
-        return SimpleNamespace(
+        return ProviderInfo(
             id=name,
-            provider_id=name,
             name=name,
+            enabled=enabled,
             require_api_key=require_api_key,
             api_key=api_key,
             models=[_model(m) for m in models],
             extra_models=[_model(m) for m in extra_models],
+            hidden_model_ids=list(hidden_model_ids),
+            removed_model_ids=list(removed_model_ids),
         )
 
     async def test_no_configured_providers(self, handler):
@@ -492,6 +499,27 @@ class TestListModels:
         assert "No Providers Configured" not in result
         assert "openai" in result
 
+    async def test_hidden_and_removed_models_filtered(self, handler):
+        infos = [
+            self._provider_info(
+                models=(f"visible", f"hidden", f"removed"),
+                hidden_model_ids=(f"hidden",),
+                removed_model_ids=(f"removed",),
+            ),
+        ]
+        manager = SimpleNamespace(
+            get_active_model=lambda: None,
+            list_provider_info=AsyncMock(return_value=infos),
+        )
+        with patch(
+            f"qwenpaw.providers.provider_manager.ProviderManager.get_instance",
+            return_value=manager,
+        ):
+            result = await handler._list_models(_context())
+        assert f"`visible`" in result
+        assert f"`hidden`" not in result
+        assert f"`removed`" not in result
+
     @classmethod
     def _hub_list_manager(cls, tmp_path, active_slot):
         personal_info = cls._provider_info(
@@ -500,7 +528,8 @@ class TestListModels:
         )
         disabled_info = cls._provider_info(
             name=f"disabled",
-            api_key=f"",
+            enabled=False,
+            api_key=f"k",
             models=(f"old",),
         )
         manager = ProviderManager.__new__(ProviderManager)
@@ -656,57 +685,456 @@ class TestListModels:
 
 
 # ---------------------------------------------------------------------------
-# _reset_model
+# Session model writes
 # ---------------------------------------------------------------------------
 
 
-class TestResetModel:
-    async def test_no_global_model_fails(self, handler):
-        manager = SimpleNamespace(get_active_model=lambda: None)
-        with patch(
-            "qwenpaw.providers.provider_manager.ProviderManager.get_instance",
-            return_value=manager,
-        ):
-            result = await handler._reset_model(_context())
-        assert "Reset Failed" in result
-
-    async def test_reset_clears_agent_model(self, handler):
-        global_model = SimpleNamespace(provider_id="openai", model="gpt")
-        manager = SimpleNamespace(get_active_model=lambda: global_model)
-        ctx = _context(
-            active_model=SimpleNamespace(provider_id="x", model="y"),
+class TestSessionModelWrites:
+    @pytest.fixture
+    def context(self, tmp_path, monkeypatch):
+        ctx = _context()
+        ctx.session_id = f"feishu:conversation"
+        ctx.payload = {f"channel": f"feishu", f"user_id": ctx.user_id}
+        ctx.workspace.config = AgentProfileConfig(
+            id=f"default",
+            name=f"Agent",
+            active_model=ModelSlotConfig(
+                provider_id=f"demo",
+                model=f"agent-default",
+            ),
         )
-        applied = {}
+        ctx.workspace.chat_manager = ChatManager(
+            repo=JsonChatRepository(tmp_path / f"chats.json"),
+        )
+        monkeypatch.setattr(
+            f"qwenpaw.config.config.update_agent_config_async",
+            AsyncMock(side_effect=AssertionError(f"Unexpected agent write")),
+        )
+        return ctx
 
-        async def fake_update(agent_id, mutator):
-            persisted = SimpleNamespace(
-                active_model=SimpleNamespace(provider_id="x", model="y"),
+    @pytest.mark.parametrize("existing", [False, True])
+    async def test_switch_updates_current_session(
+        self,
+        handler,
+        context,
+        existing,
+    ):
+        manager = context.workspace.chat_manager
+        other = await manager.get_or_create_chat(
+            context.session_id,
+            f"another-user",
+            f"feishu",
+        )
+        old_model = {f"provider_id": f"offline", f"model": f"unreachable"}
+        if existing:
+            chat = await manager.get_or_create_chat(
+                context.session_id,
+                context.user_id,
+                f"feishu",
             )
-            mutator(persisted)
-            applied["active_model"] = persisted.active_model
-            return persisted
+            await manager.set_session_model(chat.id, old_model)
 
+        provider = OpenAIProvider(
+            id=f"demo",
+            name=f"Demo",
+            api_key=f"sk-test",
+            models=[ModelInfo(id=f"replacement", name=f"Replacement")],
+        )
+        provider_mgr = SimpleNamespace(
+            get_provider=lambda pid: provider if pid == f"demo" else None,
+        )
+        with patch.object(
+            ProviderManager,
+            f"get_instance",
+            return_value=provider_mgr,
+        ):
+            context.args[f"_raw_args"] = f"demo:replacement"
+            result = await handler.handle(context)
+
+        assert f"Model Switched" in result
+        assert f"this conversation" in result.lower()
+        found = await manager.get_or_create_chat(
+            context.session_id,
+            context.user_id,
+            f"feishu",
+        )
+        if existing:
+            assert found.id == chat.id
+        assert found.meta[f"runtime_context"][f"model"] == {
+            f"provider_id": f"demo",
+            f"model": f"replacement",
+        }
+        assert (await manager.get_chat(other.id)).meta == {}
+        default = context.workspace.config
+        assert default.active_model.model == f"agent-default"
+        next_turn = await apply_session_thinking(context, default)
+        assert next_turn.active_model.model == f"replacement"
+        context.args[f"_raw_args"] = f""
+        assert f"Model: `replacement`" in await handler.handle(context)
+
+    @pytest.mark.parametrize(
+        "default_source",
+        [f"agent-specific", f"global default", None],
+    )
+    async def test_reset_clears_only_session_model_and_thinking(
+        self,
+        handler,
+        context,
+        default_source,
+    ):
+        manager = context.workspace.chat_manager
+        chat = await manager.get_or_create_chat(
+            context.session_id,
+            context.user_id,
+            f"feishu",
+        )
+        await manager.set_session_model(
+            chat.id,
+            {f"provider_id": f"demo", f"model": f"pinned"},
+        )
+        await manager.set_session_thinking(
+            chat.id,
+            ThinkingPreference(level=f"high"),
+            f"demo:pinned",
+        )
+        config = context.workspace.config
+        if default_source != f"agent-specific":
+            config.active_model = None
+        global_model = (
+            ModelSlotConfig(provider_id=f"demo", model=f"global-model")
+            if default_source == f"global default"
+            else None
+        )
+        providers = SimpleNamespace(get_active_model=lambda: global_model)
+        with patch.object(
+            ProviderManager,
+            f"get_instance",
+            return_value=providers,
+        ):
+            context.args[f"_raw_args"] = f"reset"
+            result = await handler.handle(context)
+
+        assert f"Model Reset" in result
+        if default_source is None:
+            assert f"No default model is configured" in result
+        else:
+            assert default_source in result
+        stored = await manager.get_chat(chat.id)
+        assert stored.meta[f"runtime_context"] == {}
+        if default_source == f"agent-specific":
+            assert config.active_model.model == f"agent-default"
+
+    @pytest.mark.parametrize(
+        ("command", "message"),
+        [
+            (f"", f"agent-default"),
+            (f"reset", f"already inherits"),
+            (f"demo:missing", f"Switch Failed"),
+        ],
+    )
+    async def test_lookup_reset_and_invalid_switch_do_not_create_chat(
+        self,
+        handler,
+        context,
+        command,
+        message,
+    ):
+        with patch.object(
+            ProviderManager,
+            f"get_instance",
+            return_value=SimpleNamespace(get_provider=lambda _: None),
+        ):
+            context.args[f"_raw_args"] = command
+            result = await handler.handle(context)
+        assert message in result
+        assert await context.workspace.chat_manager.list_chats() == []
+
+    @pytest.mark.parametrize("command", [f"reset", f"demo:replacement"])
+    async def test_missing_user_does_not_target_another_chat(
+        self,
+        handler,
+        context,
+        command,
+    ):
+        manager = context.workspace.chat_manager
+        other = await manager.get_or_create_chat(
+            context.session_id,
+            context.user_id,
+            f"feishu",
+        )
+        selected = {f"provider_id": f"demo", f"model": f"pinned"}
+        await manager.set_session_model(other.id, selected)
+        context.user_id = f""
+        context.payload[f"user_id"] = f""
+        with patch.object(
+            handler,
+            f"_validate_model",
+            AsyncMock(return_value=(True, f"")),
+        ):
+            context.args[f"_raw_args"] = command
+            result = await handler.handle(context)
+        assert f"Failed" in result
+        stored = await manager.get_chat(other.id)
+        assert stored.meta[f"runtime_context"][f"model"] == selected
+
+    async def test_failed_write_preserves_the_previous_model(
+        self,
+        handler,
+        context,
+    ):
+        manager = context.workspace.chat_manager
+        chat = await manager.get_or_create_chat(
+            context.session_id,
+            context.user_id,
+            f"feishu",
+        )
+        selected = {f"provider_id": f"demo", f"model": f"pinned"}
+        await manager.set_session_model(chat.id, selected)
+        context.args[f"_raw_args"] = f"demo:replacement"
         with (
-            patch(
-                "qwenpaw.providers.provider_manager"
-                ".ProviderManager.get_instance",
-                return_value=manager,
+            patch.object(
+                handler,
+                f"_validate_model",
+                AsyncMock(return_value=(True, f"")),
+            ),
+            patch.object(manager._repo, f"save", side_effect=OSError),
+        ):
+            result = await handler.handle(context)
+        assert f"Switch Failed" in result
+        stored = await manager.get_chat(chat.id)
+        assert stored.meta[f"runtime_context"][f"model"] == selected
+
+    @pytest.mark.parametrize(
+        (f"target", f"provider_kwargs", f"model_kwargs", f"expected_error"),
+        [
+            (f"candidate:m1", {f"enabled": False}, {}, f"disabled"),
+            (f"candidate:m1", {f"api_key": f""}, {}, f"unavailable"),
+            (
+                f"candidate:m1",
+                {},
+                {f"availability_status": f"permission_denied"},
+                f"permission_denied",
+            ),
+            (
+                f"candidate:m1",
+                {},
+                {f"remote_missing": True},
+                f"unavailable",
+            ),
+            (
+                f"candidate:m1",
+                {},
+                {f"model_type": f"decision"},
+                f"not a chat model",
+            ),
+            (f"candidate:missing", {}, {}, f"not found"),
+        ],
+    )
+    async def test_list_and_switch_share_availability_rules(
+        self,
+        handler,
+        context,
+        target,
+        provider_kwargs,
+        model_kwargs,
+        expected_error,
+    ):
+        manager = context.workspace.chat_manager
+        chat = await manager.get_or_create_chat(
+            context.session_id,
+            context.user_id,
+            f"feishu",
+        )
+        previous = {f"provider_id": f"demo", f"model": f"pinned"}
+        await manager.set_session_model(chat.id, previous)
+        provider_options = {f"api_key": f"sk-test", **provider_kwargs}
+        provider = OpenAIProvider(
+            id=f"candidate",
+            name=f"Candidate",
+            is_custom=True,
+            models=[ModelInfo(id=f"m1", name=f"M1", **model_kwargs)],
+            **provider_options,
+        )
+        info = await provider.get_info(include_candidates=False)
+        assert len(info.models) == 1
+        provider_mgr = SimpleNamespace(
+            get_provider=lambda pid: (
+                provider if pid == f"candidate" else None
+            ),
+            list_provider_info=AsyncMock(return_value=[info]),
+        )
+        with patch.object(
+            ProviderManager,
+            f"get_instance",
+            return_value=provider_mgr,
+        ):
+            context.args[f"_raw_args"] = f"list"
+            listed = await handler.handle(context)
+            context.args[f"_raw_args"] = target
+            switched = await handler.handle(context)
+
+        target_model = target.split(f":", 1)[1]
+        assert f"`{target_model}`" not in listed
+        if target_model == f"m1":
+            assert f"candidate" not in listed
+        else:
+            assert f"`m1`" in listed
+        assert f"Switch Failed" in switched
+        assert expected_error in switched.lower()
+        stored = await manager.get_chat(chat.id)
+        assert stored.meta[f"runtime_context"][f"model"] == previous
+
+    async def test_switch_reports_provider_error_from_lookup(
+        self,
+        handler,
+        context,
+    ):
+        def failing_provider(_pid):
+            raise ProviderError(
+                message=(
+                    f"Organization model directory unavailable; "
+                    f"contact admin"
+                ),
+            )
+
+        providers = SimpleNamespace(get_provider=failing_provider)
+        context.args[f"_raw_args"] = f"hub-managed:org-model"
+        with patch.object(
+            ProviderManager,
+            f"get_instance",
+            return_value=providers,
+        ):
+            result = await handler.handle(context)
+        assert f"Switch Failed" in result
+        assert f"Organization model directory unavailable" in result
+        assert await context.workspace.chat_manager.list_chats() == []
+
+    async def test_reset_shows_global_fallback_when_agent_provider_disabled(
+        self,
+        handler,
+        context,
+        monkeypatch,
+    ):
+        monkeypatch.delenv(f"QWENPAW_HUB_MODEL_TOKEN", raising=False)
+        manager = context.workspace.chat_manager
+        chat = await manager.get_or_create_chat(
+            context.session_id,
+            context.user_id,
+            f"feishu",
+        )
+        await manager.set_session_model(
+            chat.id,
+            {f"provider_id": f"demo", f"model": f"pinned"},
+        )
+        context.workspace.config.active_model = ModelSlotConfig(
+            provider_id=f"disabled",
+            model=f"old",
+        )
+        providers = {
+            f"disabled": SimpleNamespace(enabled=False),
+            f"personal": SimpleNamespace(enabled=True),
+        }
+        global_slot = ModelSlotConfig(
+            provider_id=f"personal",
+            model=f"global-model",
+        )
+        provider_mgr = SimpleNamespace(
+            get_provider=providers.get,
+            get_active_model=lambda: global_slot,
+        )
+        context.args[f"_raw_args"] = f"reset"
+        with patch.object(
+            ProviderManager,
+            f"get_instance",
+            return_value=provider_mgr,
+        ):
+            result = await handler.handle(context)
+        assert f"Model Reset" in result
+        assert f"global default" in result
+        assert f"`personal:global-model`" in result
+        stored = await manager.get_chat(chat.id)
+        assert stored.meta[f"runtime_context"] == {}
+
+    async def test_reset_succeeds_when_hub_directory_verification_fails(
+        self,
+        handler,
+        context,
+        monkeypatch,
+    ):
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_TOKEN", f"token")
+        monkeypatch.setenv(f"QWENPAW_HUB_MODEL_URL", f"https://hub.example")
+        manager = context.workspace.chat_manager
+        chat = await manager.get_or_create_chat(
+            context.session_id,
+            context.user_id,
+            f"feishu",
+        )
+        await manager.set_session_model(
+            chat.id,
+            {f"provider_id": f"demo", f"model": f"pinned"},
+        )
+        context.workspace.config.active_model = None
+        hub_slot = ModelSlotConfig(
+            provider_id=f"hub-managed",
+            model=f"org-model",
+        )
+        provider_mgr = SimpleNamespace(active_model=hub_slot)
+        context.args[f"_raw_args"] = f"reset"
+        with (
+            patch.object(
+                ProviderManager,
+                f"get_instance",
+                return_value=provider_mgr,
             ),
             patch(
-                "qwenpaw.config.config.update_agent_config_async",
-                fake_update,
+                f"qwenpaw.providers.hub_managed.directory",
+                side_effect=ProviderError(
+                    message=(
+                        f"Organization model directory unavailable; "
+                        f"contact admin"
+                    ),
+                ),
             ),
         ):
-            await handler._reset_model(ctx)
-        assert ctx.workspace.config.active_model is None
-        assert applied["active_model"] is None
+            result = await handler.handle(context)
+        assert f"Model Reset" in result
+        assert f"Could not verify the default model" in result
+        assert f"Organization model directory unavailable" in result
+        stored = await manager.get_chat(chat.id)
+        assert stored.meta[f"runtime_context"] == {}
+
+    async def test_switch_uses_context_channel_when_payload_omits_channel(
+        self,
+        handler,
+        context,
+    ):
+        manager = context.workspace.chat_manager
+        context.payload = {}
+        context.channel = SimpleNamespace(channel=f"feishu")
+        context.args[f"_raw_args"] = f"demo:replacement"
+        with patch.object(
+            handler,
+            f"_validate_model",
+            AsyncMock(return_value=(True, f"")),
+        ):
+            result = await handler.handle(context)
+        assert f"Model Switched" in result
+        chat_id = await manager.get_chat_id_by_session(
+            context.session_id,
+            f"feishu",
+            context.user_id,
+        )
+        assert chat_id is not None
+        stored = await manager.get_chat(chat_id)
+        assert stored.meta[f"runtime_context"][f"model"] == {
+            f"provider_id": f"demo",
+            f"model": f"replacement",
+        }
 
 
 class TestConversationOverrides:
     @pytest.fixture
     def context(self):
-        from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
-
         ctx = _context()
         ctx.workspace.config = AgentProfileConfig(
             id="default",
@@ -767,51 +1195,3 @@ class TestConversationOverrides:
         assert "request override" in result
         assert "`explicit`" in result
         assert "`selected`" not in result
-
-    @pytest.mark.parametrize("reset", [False, True])
-    async def test_default_updates_preserve_and_explain_session_override(
-        self,
-        handler,
-        context,
-        reset,
-    ):
-        from qwenpaw.config.config import ModelSlotConfig
-
-        persisted = context.workspace.config.model_copy(deep=True)
-
-        async def update(_agent_id, mutator):
-            mutator(persisted)
-
-        manager = SimpleNamespace(
-            get_active_model=lambda: ModelSlotConfig(
-                provider_id="global",
-                model="global",
-            ),
-        )
-        with (
-            patch.object(
-                handler,
-                "_validate_model",
-                AsyncMock(return_value=(True, "")),
-            ),
-            patch("qwenpaw.config.config.update_agent_config_async", update),
-            patch(
-                "qwenpaw.providers.provider_manager"
-                ".ProviderManager.get_instance",
-                return_value=manager,
-            ),
-        ):
-            result = (
-                await handler._reset_model(context)
-                if reset
-                else await handler._switch_model(context, "openai:new-default")
-            )
-        assert "keeps its session override" in result
-        assert "openai:selected" in result
-        assert persisted.active_model == (
-            None
-            if reset
-            else ModelSlotConfig(provider_id="openai", model="new-default")
-        )
-        current = await handler._show_current_model(context)
-        assert "Model: `selected`" in current

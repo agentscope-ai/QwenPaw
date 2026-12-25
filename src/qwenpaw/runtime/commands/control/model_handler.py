@@ -2,15 +2,15 @@
 # pylint:disable=too-many-return-statements
 """Handler for /model command.
 
-The /model command manages model configuration for the current agent.
+The /model command manages model configuration for the current conversation.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any
 
-from ....exceptions import ProviderError
+from ....config.config import ModelSlotConfig
+from ....exceptions import ModelNotFoundException, ProviderError
 from ....providers.hub_managed import (
     PROVIDER_ID,
     HubModelUnavailableError,
@@ -22,6 +22,7 @@ from ....providers.model_selection import (
     request_model_override,
     resolve_disabled_provider_fallback,
 )
+from ....providers.provider_manager import ProviderManager
 from ....services.session_thinking import (
     get_session_chat,
     select_chat_model,
@@ -42,7 +43,7 @@ class ModelCommandHandler(BaseControlCommandHandler):
     - Show help: /model -h, /model --help, /model help
     - List all models: /model list
     - Switch model: /model <provider_id>:<model_id>
-    - Reset to global default: /model reset
+    - Restore the inherited default: /model reset
     - Show model info: /model info <provider_id>:<model_id>
 
     Usage:
@@ -55,7 +56,7 @@ class ModelCommandHandler(BaseControlCommandHandler):
     """
 
     command_name = "/model"
-    description = "Show or switch AI model"
+    description = f"Show or switch the current conversation's model"
 
     async def handle(self, context: ControlContext) -> str:
         """Handle /model command.
@@ -99,19 +100,20 @@ class ModelCommandHandler(BaseControlCommandHandler):
         """
         return (
             "**Model Management Commands**\n\n"
-            "Manage and switch AI models for the current agent.\n\n"
+            f"Manage the model for this conversation.\n\n"
             "**Available Commands:**\n\n"
             "`/model` - Show current active model\n\n"
             "`/model list` - List all available models\n\n"
-            "`/model <provider>:<model>` - Switch to specified model\n\n"
-            "`/model reset` - Reset to global default model\n\n"
+            f"`/model <provider>:<model>` - Switch this conversation's "
+            f"model\n\n"
+            f"`/model reset` - Restore the default model and thinking\n\n"
             "`/model info <provider>:<model>` - Show model information\n\n"
             "`/model help` or `/model -h` - Show this help message\n\n"
             "**Examples:**\n\n"
             "`/model` - Show current model\n\n"
             "`/model list` - List all models\n\n"
-            "`/model openai:gpt-4o` - Switch to GPT-4o\n\n"
-            "`/model reset` - Reset to global default\n\n"
+            f"`/model openai:gpt-4o` - Use GPT-4o in this conversation\n\n"
+            f"`/model reset` - Inherit the default model again\n\n"
             "`/model info openai:gpt-4o` - Show GPT-4o information\n\n\n"
             "**Capability Indicators:**\n\n"
             "🖼️ - Supports image input\n\n"
@@ -139,12 +141,11 @@ class ModelCommandHandler(BaseControlCommandHandler):
         if selected:
             return selected, source
         active = context.workspace.config.active_model
-        from ....providers.provider_manager import ProviderManager
 
         def _resolve_agent_or_global():
             manager = ProviderManager.get_instance()
             is_hub = hub_mode()
-            if active and active.provider_id:
+            if active and active.provider_id and active.model:
                 if is_hub and active.provider_id == PROVIDER_ID:
                     slot, resolved_source = active, f"agent-specific"
                 else:
@@ -183,19 +184,8 @@ class ModelCommandHandler(BaseControlCommandHandler):
 
         return await run_sync_io(_resolve_agent_or_global)
 
-    async def _override_notice(self, context: ControlContext) -> str:
-        """Explain why an agent-default update cannot replace an override."""
-        selected, source = await self._conversation_model(context)
-        if selected is None:
-            return ""
-        return (
-            f"\n\nThis conversation keeps its {source}: "
-            f"`{selected.provider_id}:{selected.model}`. "
-            "The agent default applies to conversations that inherit it."
-        )
-
     async def _show_current_model(self, context: ControlContext) -> str:
-        """Show current active model for this agent.
+        """Show the current model for this conversation.
 
         Args:
             context: Control command context
@@ -227,8 +217,6 @@ class ModelCommandHandler(BaseControlCommandHandler):
         Returns:
             Formatted list of all providers and models
         """
-        from ....providers.provider_manager import ProviderManager
-
         manager = await run_sync_io(ProviderManager.get_instance)
         active_model, _source = await self._current_model(
             context,
@@ -238,23 +226,31 @@ class ModelCommandHandler(BaseControlCommandHandler):
         # Get all provider infos
         all_provider_infos = await manager.list_provider_info()
 
-        # Filter to only show configured providers
-        # (providers that have API key configured or don't require one)
-        configured_providers = []
+        # Filter to providers that have at least one available chat model
+        available_providers = []
         for provider_info in all_provider_infos:
-            # Skip if provider requires API key but doesn't have one
-            if provider_info.require_api_key and not provider_info.api_key:
-                continue
-            # Skip if provider has no models
-            # (check both models and extra_models)
-            all_models = list(provider_info.models) + list(
-                provider_info.extra_models,
+            excluded = set(provider_info.hidden_model_ids) | set(
+                provider_info.removed_model_ids,
             )
-            if not all_models:
+            extra_models = list(provider_info.extra_models)
+            available_models = [
+                model
+                for model in list(provider_info.models) + extra_models
+                if model.model_type == f"chat"
+                and model.id not in excluded
+                and provider_info.model_available(model)
+            ]
+            if not available_models:
                 continue
-            configured_providers.append(provider_info)
+            available_providers.append(
+                (
+                    provider_info,
+                    available_models,
+                    {m.id for m in extra_models},
+                ),
+            )
 
-        if not configured_providers:
+        if not available_providers:
             return (
                 "**No Providers Configured**\n\n"
                 "Please configure at least one provider with API key "
@@ -265,18 +261,13 @@ class ModelCommandHandler(BaseControlCommandHandler):
         lines = ["**Available Models**\n"]
 
         total_models = 0
-        for provider_info in configured_providers:
+        for (
+            provider_info,
+            all_models,
+            extra_model_ids,
+        ) in available_providers:
             provider_id = provider_info.id
             provider_name = provider_info.name
-
-            # Get all models for this provider (both built-in and user-added)
-            extra_models = list(provider_info.extra_models)
-            all_models = [
-                m
-                for m in list(provider_info.models) + extra_models
-                if m.model_type == "chat"
-            ]
-            extra_model_ids = {m.id for m in extra_models}
 
             lines.append(f"\n**Provider: {provider_name}** (`{provider_id}`)")
 
@@ -316,7 +307,7 @@ class ModelCommandHandler(BaseControlCommandHandler):
 
         lines.append(
             f"\n---\n"
-            f"Total: {len(configured_providers)} provider(s), "
+            f"Total: {len(available_providers)} provider(s), "
             f"{total_models} model(s)\n\n"
             f"Use `/model <provider_id>:<model_id>` to switch models.",
         )
@@ -369,37 +360,22 @@ class ModelCommandHandler(BaseControlCommandHandler):
                 f"Use `/model list` to see available models."
             )
 
-        # Update agent config
-        from ....config.config import update_agent_config_async
-        from ....config.config import ModelSlotConfig as ModelSlot
-
-        workspace = context.workspace
-        agent_config = workspace.config
-
-        new_slot = ModelSlot(
+        selected = ModelSlotConfig(
             provider_id=provider_id,
             model=model_id,
         )
-        agent_config.active_model = new_slot
-
-        def apply_active_model(persisted: Any) -> None:
-            persisted.active_model = new_slot
-
-        # Save to agent.json off the event loop (chat hot path)
         try:
-            await update_agent_config_async(
-                agent_config.id,
-                apply_active_model,
-            )
-        except Exception as e:
-            logger.exception(f"Failed to save agent config: {e}")
+            await self._save_session_model(context, selected)
+        except Exception:
+            logger.exception(f"Failed to switch the conversation model")
             return (
                 f"**Switch Failed**\n\n"
-                f"Failed to save configuration: {str(e)}"
+                f"Could not save the model for this conversation."
             )
 
         logger.info(
-            f"/model switch: agent={agent_config.id} "
+            f"/model switch: agent={sanitize_log_value(context.agent_id)} "
+            f"session={sanitize_log_value(context.session_id)} "
             f"provider={sanitize_log_value(provider_id)} "
             f"model={sanitize_log_value(model_id)}",
         )
@@ -408,66 +384,84 @@ class ModelCommandHandler(BaseControlCommandHandler):
             f"**Model Switched**\n\n"
             f"Provider: `{provider_id}`\n"
             f"Model: `{model_id}`\n\n"
-            f"The new agent default will be used for subsequent messages "
-            f"that inherit it."
-            f"{await self._override_notice(context)}"
+            f"Saved as the model for this conversation."
         )
 
     async def _reset_model(self, context: ControlContext) -> str:
-        """Reset to global default model.
-
-        Args:
-            context: Control command context
-
-        Returns:
-            Success message
-        """
-        from ....config.config import update_agent_config_async
-        from ....providers.provider_manager import ProviderManager
-
-        workspace = context.workspace
-        agent_config = workspace.config
-
-        # Get global active model
-        manager = ProviderManager.get_instance()
-        global_model = await run_sync_io(manager.get_active_model)
-
-        if global_model is None or not global_model.provider_id:
-            return (
-                "**Reset Failed**\n\n"
-                "No global default model is configured.\n\n"
-                "Please configure a model in the web console first."
-            )
-
-        # Clear agent-specific model (use None to indicate using global)
-        agent_config.active_model = None
-
-        def apply_reset(persisted: Any) -> None:
-            persisted.active_model = None
-
-        # Save to agent.json off the event loop (chat hot path)
+        """Restore the inherited model and thinking for this conversation."""
         try:
-            await update_agent_config_async(agent_config.id, apply_reset)
-        except Exception as e:
-            logger.exception(f"Failed to save agent config: {e}")
+            updated = await self._save_session_model(context, None)
+        except Exception:
+            logger.exception(f"Failed to reset the conversation model")
             return (
                 f"**Reset Failed**\n\n"
-                f"Failed to save configuration: {str(e)}"
+                f"Could not reset the model for this conversation."
             )
 
-        logger.info(
-            f"/model reset: agent={agent_config.id} "
-            f"using global model={global_model.provider_id}:"
-            f"{global_model.model}",
+        if updated:
+            logger.info(
+                f"/model reset: agent={sanitize_log_value(context.agent_id)} "
+                f"session={sanitize_log_value(context.session_id)}",
+            )
+
+        summary = (
+            f"**Model Reset**\n\n"
+            f"This conversation now inherits the default model and thinking."
+            if updated
+            else f"This conversation already inherits the default model."
+        )
+        try:
+            model, source = await self._current_model(context)
+        except ProviderError as exc:
+            return f"{summary}\n\nCould not verify the default model: {exc}"
+        if not (model and model.provider_id and model.model):
+            return f"{summary}\n\nNo default model is configured."
+        return (
+            f"{summary}\n\nCurrent model ({source}): "
+            f"`{model.provider_id}:{model.model}`"
         )
 
-        return (
-            f"**Model Reset**\n\n"
-            f"Agent now uses global default model:\n"
-            f"Provider: `{global_model.provider_id}`\n"
-            f"Model: `{global_model.model}`"
-            f"{await self._override_notice(context)}"
+    @staticmethod
+    async def _save_session_model(
+        context: ControlContext,
+        model: ModelSlotConfig | None,
+    ) -> bool:
+        """Write to the request's chat, creating it only for a selection."""
+        manager = context.workspace.chat_manager
+        if manager is None or not (context.session_id and context.user_id):
+            raise ValueError(f"Missing current conversation identity")
+
+        channel = context.channel.channel if context.channel else None
+        if not channel:
+            payload = context.payload
+            channel = (
+                payload.get(f"channel") or payload.get(f"channel_id")
+                if isinstance(payload, dict)
+                else getattr(payload, f"channel", None)
+            )
+        channel = channel or f"console"
+
+        chat_id = await manager.get_chat_id_by_session(
+            context.session_id,
+            channel,
+            context.user_id,
         )
+        if chat_id is None:
+            if model is None:
+                return False
+            chat = await manager.get_or_create_chat(
+                context.session_id,
+                context.user_id,
+                channel,
+            )
+            chat_id = chat.id
+        updated = await manager.set_session_model(
+            chat_id,
+            model.model_dump() if model is not None else None,
+        )
+        if updated is None:
+            raise LookupError(f"Current conversation was removed")
+        return True
 
     async def _show_model_info(  # pylint: disable=unused-argument
         self,
@@ -496,8 +490,6 @@ class ModelCommandHandler(BaseControlCommandHandler):
         model_id = parts[1].strip()
 
         # Get provider and model
-        from ....providers.provider_manager import ProviderManager
-
         manager = ProviderManager.get_instance()
         provider = await run_sync_io(manager.get_provider, provider_id)
 
@@ -569,7 +561,7 @@ class ModelCommandHandler(BaseControlCommandHandler):
         provider_id: str,
         model_id: str,
     ) -> tuple[bool, str]:
-        """Validate if provider and model exist.
+        """Validate that the provider and chat model are available.
 
         Args:
             provider_id: Provider ID
@@ -578,24 +570,19 @@ class ModelCommandHandler(BaseControlCommandHandler):
         Returns:
             Tuple of (is_valid, error_message)
         """
-        from ....providers.provider_manager import ProviderManager
-
-        manager = ProviderManager.get_instance()
-
-        # Validate provider
-        provider = await run_sync_io(manager.get_provider, provider_id)
-        if not provider:
-            return False, f"Provider `{provider_id}` not found."
-
-        # Validate model
-        if not provider.has_model(model_id):
-            return (
-                False,
-                f"Model `{model_id}` not found in provider `{provider_id}`.",
-            )
+        manager = await run_sync_io(ProviderManager.get_instance)
 
         try:
-            provider.validate_chat_model(model_id)
+            provider = await run_sync_io(manager.get_provider, provider_id)
         except ProviderError as exc:
             return False, str(exc)
-        return True, ""
+        if not provider:
+            return False, f"Provider `{provider_id}` not found."
+        if not provider.enabled:
+            return False, f"Provider `{provider_id}` is disabled."
+
+        try:
+            provider.validate_chat_model_override(model_id)
+        except (ModelNotFoundException, ProviderError) as exc:
+            return False, str(exc)
+        return True, f""
