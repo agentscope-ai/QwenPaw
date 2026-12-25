@@ -238,6 +238,21 @@ def test_update_reports_up_to_date(monkeypatch) -> None:
     assert "QwenPaw is already up to date." in result.output
 
 
+def _profile_echo_app(version: str):
+    """Mimic the App's /api/version, which answers this profile's probe."""
+    from qwenpaw.utils.runtime_api import (
+        PROFILE_PROBE_HEADER,
+        profile_probe_reply,
+    )
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        reply = profile_probe_reply(request.headers[PROFILE_PROBE_HEADER])
+        headers = {PROFILE_PROBE_HEADER: reply} if reply is not None else {}
+        return httpx.Response(200, json={"version": version}, headers=headers)
+
+    return respond
+
+
 @pytest.mark.parametrize(
     "service_url",
     ["http://127.0.0.1:8088", "http://example.com:8088"],
@@ -250,9 +265,7 @@ def test_probe_service_ignores_proxy_env(monkeypatch, service_url) -> None:
         captured.update(kwargs)
         return real_client(
             **kwargs,
-            transport=httpx.MockTransport(
-                lambda _: httpx.Response(200, json={"version": "1.2.3"}),
-            ),
+            transport=httpx.MockTransport(_profile_echo_app("1.2.3")),
         )
 
     monkeypatch.setattr(httpx, "Client", create_client)
@@ -262,6 +275,27 @@ def test_probe_service_ignores_proxy_env(monkeypatch, service_url) -> None:
     assert result.base_url == service_url
     assert result.version == "1.2.3"
     assert captured["trust_env"] is False
+
+
+def test_probe_service_ignores_unrelated_json_version_endpoint(
+    monkeypatch,
+) -> None:
+    # Another service on 8088 that happens to expose JSON /api/version
+    # must not be reported as a running QwenPaw App (issue #9320).
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        partial(
+            httpx.Client,
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(200, json={"version": "9.9.9"}),
+            ),
+        ),
+    )
+
+    result = _probe_service("http://127.0.0.1:8088")
+
+    assert result.is_running is False
 
 
 def test_probe_service_returns_not_running_on_http_error(monkeypatch) -> None:
