@@ -2588,6 +2588,25 @@ class AgentProfileConfig(BaseModel):
         default=None,
         description="Active model for this agent (provider_id + model)",
     )
+    skill_models: dict[str, ModelSlotConfig] = Field(
+        default_factory=dict,
+        description="Model per explicitly invoked workspace skill directory",
+    )
+
+    @field_validator("skill_models")
+    @classmethod
+    def validate_skill_models(cls, bindings):
+        for name, slot in bindings.items():
+            if not (
+                name.strip()
+                and slot.provider_id.strip()
+                and slot.model.strip()
+            ):
+                raise ValueError(
+                    "Expected a skill name, provider_id and model",
+                )
+        return bindings
+
     decision_model: Optional["ModelSlotConfig"] = Field(
         default=None,
         description=(

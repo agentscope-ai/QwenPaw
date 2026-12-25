@@ -898,6 +898,7 @@ async def _skill_fallback_handler(
                         post.content,
                     )
                     content[i] = TextBlock(type="text", text=merged)
+                    ctx.invoked_skill = skill_dir.name
                     return None
             merged = _build_skill_injection(
                 "",
@@ -915,6 +916,9 @@ async def _skill_fallback_handler(
                 skill_dir,
                 post.content,
             )
+        else:
+            return None
+        ctx.invoked_skill = skill_dir.name
     return None
 
 

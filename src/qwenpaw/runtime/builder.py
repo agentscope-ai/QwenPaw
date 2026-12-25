@@ -400,6 +400,13 @@ class AgentBuilder:
         model_slot_override = request_model_override(
             getattr(ctx, "request", None),
         )
+        # A skill binding is explicit for this turn. Keep the same strict
+        # provider checks and fallback behavior as a request override.
+        if (
+            getattr(ctx, "invoked_skill", None)
+            and agent_config.active_model_source() == "skill"
+        ):
+            model_slot_override = agent_config.active_model
         request_override = resolve_model_slot_override(model_slot_override)
         active = select_primary_model(
             agent_config.active_model,

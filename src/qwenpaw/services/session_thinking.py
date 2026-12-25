@@ -417,9 +417,19 @@ async def get_session_chat(ctx, *, chat=None):
     return await manager.get_chat(chat_id) if chat_id else None
 
 
-async def apply_chat_model_settings(config, meta=None, *, model_override=None):
-    """Resolve thinking for the final model: request > session > defaults."""
+async def apply_chat_model_settings(
+    config,
+    meta=None,
+    *,
+    model_override=None,
+    invoked_skill=None,
+):
+    """Resolve thinking for the final model: request > session > skill > defaults."""
     selected, source = select_chat_model(meta, model_override=model_override)
+    if selected is None and invoked_skill:
+        selected = getattr(config, "skill_models", {}).get(invoked_skill)
+        if selected is not None:
+            source = "skill"
     config = await run_sync_io(
         lambda: _with_session_model(config, selected, source=source),
     )
@@ -468,4 +478,5 @@ async def apply_session_thinking(ctx, config):
         config,
         chat.meta if chat else None,
         model_override=request_model_override(request),
+        invoked_skill=getattr(ctx, "invoked_skill", None),
     )
