@@ -649,6 +649,28 @@ async def test_a_typed_follow_up_takes_speech_that_was_completed_since(
     assert len(await before_run(console, typed("next"))) == 1
 
 
+async def test_a_row_completed_while_a_batch_is_checked_is_given_once(
+    console,
+):
+    dialogue = new_dialogue(console, CHAT, True)
+    control = await working(console)
+    dialogue.note(["1"], "user", "use Tuesday")
+    await control.accept("typed", GO_ON)
+    await control.accept("typed 2", [{"type": "text", "text": "and then"}])
+    chat = console.chat_manager.get_chat.return_value
+
+    async def get_chat(_):  # asked whenever the owner of speech is checked
+        whole = Row(frozenset("1"), "user", "use Tuesday", whole=True)
+        dialogue.record([whole], ())
+        return chat
+
+    console.chat_manager.get_chat = get_chat
+    console.model.release.set()
+    await idle(console)
+    assert console.model.inputs[-1].count("use Tuesday") == 1
+    assert not said(dialogue)
+
+
 @pytest.mark.parametrize("role", ["user", "assistant"])
 async def test_a_completed_row_with_later_speech_waits_for_the_next_input(
     console,
@@ -1603,6 +1625,32 @@ async def test_a_queued_follow_up_is_not_admitted_once_the_chat_ended(
     console.model.release.set()
     await settle(dialogue)
     assert len(console.model.inputs) == 1  # the model never read it
+
+
+async def test_a_follow_up_whose_admission_check_failed_is_tried_again(
+    console,
+    monkeypatch,
+):
+    dialogue = new_dialogue(console, CHAT, False)
+    await dialogue.submit(Handoff("long work", "1"))
+    await asyncio.wait_for(console.model.started.wait(), 5)
+    with monkeypatch.context() as approval:  # the run cannot take input yet
+        blocked = property(lambda _: "blocking_interaction")
+        approval.setattr(SteerControl, "unavailable", blocked)
+        assert await dialogue.submit(spoken("no", "2", "2")) is None
+    (item,) = dialogue.turn.waiting
+    dialogue._current = AsyncMock(side_effect=[OSError("storage"), True])
+    assert await dialogue.poll() is None
+    # Nothing was stored, so it is neither refused nor "maybe stored".
+    assert dialogue.turn.waiting == [item] and not dialogue._unknown
+    assert not console.transcript_store.list_steers(**CHAT.identity)
+    assert await dialogue.poll() is None
+    assert not dialogue.turn.waiting and not dialogue._unknown
+    (receipt,) = console.transcript_store.list_steers(**CHAT.identity)
+    assert receipt["client_message_id"] == item.id
+    console.model.release.set()
+    await settle(dialogue)
+    assert "no" in console.model.inputs[-1]
 
 
 # Speech that is still playing when the next request is handed over

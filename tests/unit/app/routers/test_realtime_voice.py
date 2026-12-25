@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI, HTTPException, WebSocket
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -874,8 +874,39 @@ async def test_a_new_call_replaces_the_previous_one(voice_app, connect):
     await asyncio.wait_for(old_task, 2)
     assert old.code == 1000 and not new_task.done()
     assert len(voice_app.app.state.voice_grants) == 1
+    assert not voice_app.app.state.voice_attempts  # none is being made
     new.frames.put_nowait('{"type": "stop"}')
     await asyncio.wait_for(new_task, 2)
+
+
+async def test_an_overtaken_request_cannot_end_the_newer_call(
+    voice_app,
+    connect,
+):
+    """The user hung up while the request was under way, and called again."""
+    admit = voice_app.ref.admit
+    held, release = asyncio.Event(), asyncio.Event()
+
+    async def hold():
+        held.set()
+        await release.wait()
+
+    voice_app.ref.admit = hold
+    request = SimpleNamespace(app=voice_app.app, state=SimpleNamespace())
+    body = routes.StartCall(**voice_app.body)
+    abandoned = asyncio.create_task(routes.create(body, request))
+    await held.wait()
+    voice_app.ref.admit = admit
+    browser, task = await connect()
+    grant = voice_app.app.state.voice_grants[""]
+    release.set()
+    with pytest.raises(HTTPException) as refused:
+        await abandoned
+    assert refused.value.status_code == 409
+    assert voice_app.app.state.voice_grants[""] is grant
+    assert not task.cancelling() and not voice_app.app.state.voice_attempts
+    browser.frames.put_nowait('{"type": "stop"}')
+    await asyncio.wait_for(task, 2)
 
 
 # Local test recording

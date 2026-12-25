@@ -54,6 +54,7 @@ _RETRY_STEER = {
     "blocking_interaction",
     "iteration_limit",
     "capacity_exceeded",
+    "admission_unavailable",
 }
 
 # Follows realtime_start.md of Codex 0.179, plus what its events guarantee
@@ -492,12 +493,21 @@ class _Leftover:
         given: dict[Conversation, list[Row]] = {}
         texts: dict[str, str] = {}
         seen: set[int] = set()
+        # Every owner is asked before any row is chosen. A row completed
+        # during such a wait is another object, which a later input of
+        # the batch would be given again.
+        owners = dict.fromkeys(o for speech in frozen.values() for o in speech)
+        valid = {
+            owner
+            for owner in owners
+            if await owner.current(self.workspace) is not None
+        }
         if self.workspace.steer_runs.get(self.key) is not self.control:
             frozen = {}  # the session has another run by now
         for ident, speech in frozen.items():
             rows: list[Row] = []
             for owner, said in speech.items():
-                if await owner.current(self.workspace) is None:
+                if owner not in valid:
                     continue
                 left = unseen[owner].left(said) if owner in unseen else ()
                 part = [row for row in left if id(row) not in seen]

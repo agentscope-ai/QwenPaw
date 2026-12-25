@@ -101,6 +101,8 @@ class SteerControl:
         the input, in its place. ``interrupt`` ends the generation that is
         under way, once the input is queued. Tools go on. ``allowed`` is
         awaited when the turn can take the input, and can still refuse it.
+        If it fails, nothing is stored and ``admission_unavailable`` is
+        raised.
         """
         fields = {
             "text": "text",
@@ -122,8 +124,18 @@ class SteerControl:
             if self.unavailable:
                 raise ValueError(self.unavailable)
             # Asked here, so that no wait for the lock comes after the answer.
-            if allowed is not None and not await allowed():
-                raise ValueError("not_allowed")
+            if allowed is not None:
+                try:
+                    admitted = await allowed()
+                except Exception as exc:  # pylint: disable=broad-except
+                    # Nothing is stored yet, so the same input can be retried.
+                    logger.warning(
+                        "Steer admission failed (%s)",
+                        type(exc).__name__,
+                    )
+                    raise ValueError("admission_unavailable") from exc
+                if not admitted:
+                    raise ValueError("not_allowed")
 
             async def persist():
                 receipt = await self.recorder.steer_io(

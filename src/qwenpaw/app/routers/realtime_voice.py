@@ -212,6 +212,13 @@ def _grants(state: Any) -> dict[str, Grant]:
     return state.voice_grants
 
 
+def _attempts(state: Any) -> dict[str, object]:
+    """Return every user's newest request for a call that is being made."""
+    if not hasattr(state, "voice_attempts"):
+        state.voice_attempts = {}
+    return state.voice_attempts
+
+
 # HTTP
 
 
@@ -252,52 +259,62 @@ async def capabilities(request: Request) -> dict:
 @router.post("/sessions")
 async def create(body: StartCall, request: Request) -> dict:
     state = request.app.state
-    ws = await get_agent_for_request(request)
-    ref = _extension(state)
-    if ws.config.backend != "qwenpaw" or not ref:
-        raise HTTPException(409, "Voice Chat is unavailable")
-    if ref.spec.state is None:
-        raise HTTPException(409, OUTDATED)
-    _, endpoint = _selection(state, ref.spec)
-    if endpoint is None or (body.provider_id, body.model) != (
-        ref.spec.provider_id,
-        ref.spec.model,
-    ):
-        raise HTTPException(
-            409,
-            "Voice model changed. Refresh before calling.",
-        )
     username = getattr(request.state, "user", "")
-    parent = await ws.chat_manager.get_chat(body.chat_id)
-    if not _owns(parent, username):
-        raise HTTPException(404, "Chat not found")
-    await ref.admit()
-    await ref.activate()
-    identity = {
-        "session_id": parent.session_id,
-        "user_id": parent.user_id,
-        "channel": "console",
-    }
-    await ws.session.ensure_legacy_migrated(**identity)
-    grant = Grant(
-        username,
-        ws,
-        ref,
-        Conversation(
-            ws.agent_id,
-            parent.id,
-            parent.session_id,
-            parent.user_id,
-            await context_generation(ws, identity),
-        ),
-        endpoint,
-        # pylint: disable-next=protected-access
-        AuthMiddleware._extract_token(request) if username else "",
-    )
-    previous = _grants(state).get(username)
-    _grants(state)[username] = grant
-    if previous and previous.connection:
-        previous.connection.cancel()
+    # Named before the first wait. A request that the user's next one has
+    # overtaken would end that newer call, so it gets no grant.
+    attempts = _attempts(state)
+    attempt = attempts[username] = object()
+    try:
+        ws = await get_agent_for_request(request)
+        ref = _extension(state)
+        if ws.config.backend != "qwenpaw" or not ref:
+            raise HTTPException(409, "Voice Chat is unavailable")
+        if ref.spec.state is None:
+            raise HTTPException(409, OUTDATED)
+        _, endpoint = _selection(state, ref.spec)
+        if endpoint is None or (body.provider_id, body.model) != (
+            ref.spec.provider_id,
+            ref.spec.model,
+        ):
+            raise HTTPException(
+                409,
+                "Voice model changed. Refresh before calling.",
+            )
+        parent = await ws.chat_manager.get_chat(body.chat_id)
+        if not _owns(parent, username):
+            raise HTTPException(404, "Chat not found")
+        await ref.admit()
+        await ref.activate()
+        identity = {
+            "session_id": parent.session_id,
+            "user_id": parent.user_id,
+            "channel": "console",
+        }
+        await ws.session.ensure_legacy_migrated(**identity)
+        grant = Grant(
+            username,
+            ws,
+            ref,
+            Conversation(
+                ws.agent_id,
+                parent.id,
+                parent.session_id,
+                parent.user_id,
+                await context_generation(ws, identity),
+            ),
+            endpoint,
+            # pylint: disable-next=protected-access
+            AuthMiddleware._extract_token(request) if username else "",
+        )
+        if attempts.get(username) is not attempt:
+            raise HTTPException(409, "A newer call was started")
+        previous = _grants(state).get(username)
+        _grants(state)[username] = grant
+        if previous and previous.connection:
+            previous.connection.cancel()
+    finally:
+        if attempts.get(username) is attempt:
+            del attempts[username]
     return {
         "session_id": grant.key,
         "token": grant.token,

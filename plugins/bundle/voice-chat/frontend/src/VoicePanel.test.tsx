@@ -7,6 +7,22 @@ import { fakeBrowser, fakeHost } from "./testFakes";
 
 afterEach(() => vi.unstubAllGlobals());
 
+const panel = (
+  chatId?: string,
+  agentId = "agent",
+  createChat = async () => "new",
+) => (
+  <App>
+    <VoiceEntry />
+    <VoicePanel
+      agentId={agentId}
+      chatId={chatId}
+      createChat={createChat}
+      refreshHistory={() => {}}
+    />
+  </App>
+);
+
 // Typed text always takes the chat's own send and steer path, even if the
 // voice model could take text.
 it.each([
@@ -15,17 +31,7 @@ it.each([
 ])("talks and leaves the composer alone: $name", async ({ ready }) => {
   const { sockets, speak } = fakeBrowser();
   vi.stubGlobal("QwenPaw", fakeHost());
-  render(
-    <App>
-      <VoiceEntry />
-      <VoicePanel
-        agentId="agent"
-        chatId="chat"
-        createChat={async () => "new"}
-        refreshHistory={() => {}}
-      />
-    </App>,
-  );
+  render(panel("chat"));
   fireEvent.click(
     await screen.findByRole("button", { name: "Start voice chat" }),
   );
@@ -74,29 +80,20 @@ it.each([
     const { host, fetch } = fakeHost();
     vi.stubGlobal("QwenPaw", { host, fetch });
     const createChat = vi.fn(async () => "new");
-    const panel = (chatId?: string, agentId = "agent") => (
-      <App>
-        <VoiceEntry />
-        <VoicePanel
-          agentId={agentId}
-          chatId={chatId}
-          createChat={createChat}
-          refreshHistory={() => {}}
-        />
-      </App>
-    );
-    const { rerender } = render(panel(chats[0]));
+    const visit = (chatId?: string, agentId?: string) =>
+      panel(chatId, agentId, createChat);
+    const { rerender } = render(visit(chats[0]));
     fireEvent.click(
       await screen.findByRole("button", { name: "Start voice chat" }),
     );
-    chats.slice(1).forEach((chat, i) => rerender(panel(chat, agents?.[i + 1])));
+    chats.slice(1).forEach((chat, i) => rerender(visit(chat, agents?.[i + 1])));
     grant();
     const sessions = () =>
       fetch.mock.calls.filter(([path]) => path.endsWith("/sessions"));
     if (connects) {
       if (!chats[0]) {
         await vi.waitFor(() => expect(createChat).toHaveBeenCalledOnce());
-        rerender(panel(connects)); // the page opens the chat of the call
+        rerender(visit(connects)); // the page opens the chat of the call
       }
       await vi.waitFor(() => expect(sockets).toHaveLength(1));
       const body = JSON.parse(sessions()[0][1]!.body as string);
@@ -110,6 +107,26 @@ it.each([
     expect(createChat).not.toHaveBeenCalled();
     expect(sessions()).toEqual([]);
     expect(sockets).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Hang up" })).toBeNull();
+  },
+);
+
+// Leaving the chat cannot wait for a step of the microphone setup.
+it.each(["addModule", "resume"] as const)(
+  "releases the microphone on leaving the chat during %s",
+  async (step) => {
+    const { steps, track } = fakeBrowser();
+    const pending = vi.fn(() => new Promise<void>(() => {}));
+    steps[step] = pending;
+    vi.stubGlobal("QwenPaw", fakeHost());
+    const { rerender } = render(panel("a"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Start voice chat" }),
+    );
+    await vi.waitFor(() => expect(pending).toHaveBeenCalled());
+    expect(track.stop).not.toHaveBeenCalled();
+    rerender(panel("b"));
+    expect(track.stop).toHaveBeenCalledOnce();
     expect(screen.queryByRole("button", { name: "Hang up" })).toBeNull();
   },
 );

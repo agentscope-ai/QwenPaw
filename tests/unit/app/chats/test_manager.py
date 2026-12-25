@@ -29,6 +29,7 @@ from qwenpaw.app.chats.repo import (
     JsonChatRepository,
 )
 from qwenpaw.app.channels.schema import DEFAULT_CHANNEL
+from qwenpaw.app.task_tracker import TaskTracker
 
 
 @pytest.fixture
@@ -484,6 +485,75 @@ async def test_mark_chat_finished_persists_newest_completion(
     assert marked.last_finished_at == second
     assert stale is not None
     assert stale.last_finished_at == second
+
+
+# ---------------------------------------------------------------------------
+# batch archive
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_batch_archive_reads_run_status_outside_its_lock(
+    manager: ChatManager,
+):
+    # A run registration reads the chat while the tracker's lock is held.
+    chat = await manager.create_chat(_make_spec())
+    tracker = TaskTracker()
+    registering, status_asked = asyncio.Event(), asyncio.Event()
+
+    async def can_start():
+        registering.set()
+        await status_asked.wait()
+        return await manager.get_chat(chat.id) is not None
+
+    async def register():
+        identity = (chat.session_id, chat.user_id, chat.channel)
+        async with tracker.session_execution(identity, can_start):
+            pass
+
+    async def get_status(chat_id):
+        status_asked.set()
+        return await tracker.get_status(chat_id)
+
+    async def archive():
+        await registering.wait()
+        return await manager.batch_archive([chat.id], get_status=get_status)
+
+    _, result = await asyncio.wait_for(
+        asyncio.gather(register(), archive()),
+        timeout=2,
+    )
+
+    assert result.succeeded == [chat.id]
+
+
+@pytest.mark.asyncio
+async def test_batch_archive_skips_a_chat_that_starts_during_the_batch(
+    manager: ChatManager,
+):
+    first = await manager.create_chat(_make_spec(session_id="s1"))
+    later = await manager.create_chat(_make_spec(session_id="s2"))
+    running: set[str] = set()
+    upsert = manager._repo.upsert_chat
+
+    async def upsert_then_start(spec):
+        await upsert(spec)
+        running.add(later.id)
+
+    async def get_status(chat_id):
+        return "running" if chat_id in running else "idle"
+
+    with patch.object(manager._repo, "upsert_chat", upsert_then_start):
+        result = await manager.batch_archive(
+            [first.id, later.id],
+            get_status=get_status,
+        )
+
+    assert result.succeeded == [first.id]
+    assert [(item.chat_id, item.reason) for item in result.failed] == [
+        (later.id, "in_progress"),
+    ]
+    assert not (await manager.get_chat(later.id)).archived
 
 
 # ---------------------------------------------------------------------------

@@ -46,6 +46,9 @@ export function VoicePanel(props: ChatPanelProps) {
   const visit = useMemo(() => ({}), [agentId, chatId]);
   const latestVisit = useRef(visit);
   latestVisit.current = visit;
+  // The visit of a call that has no chat yet: it is still setting its
+  // microphone up.
+  const micVisit = useRef<object>();
 
   useEffect(() => {
     let current = true;
@@ -61,8 +64,9 @@ export function VoicePanel(props: ChatPanelProps) {
 
   // A call belongs to one chat. Leaving the chat or the page hangs up.
   useEffect(() => {
-    if (call?.chatId && call.chatId !== chatId) call.hangup();
-  }, [call, chatId]);
+    const leftSetup = micVisit.current && micVisit.current !== visit;
+    if (leftSetup || (call?.chatId && call.chatId !== chatId)) call?.hangup();
+  }, [call, chatId, visit]);
   useEffect(() => () => call?.hangup(), [call, agentId]);
   useEffect(() => call?.setApprovalLevel(approvalLevel), [call, approvalLevel]);
 
@@ -73,6 +77,7 @@ export function VoicePanel(props: ChatPanelProps) {
       void message.warning(t("notConfigured"));
       return;
     }
+    micVisit.current = visit;
     setCall(
       new VoiceCall({
         agentId,
@@ -82,6 +87,7 @@ export function VoicePanel(props: ChatPanelProps) {
         chat: async () => {
           if (latestVisit.current !== visit)
             throw new DOMException("Chat changed", "AbortError");
+          micVisit.current = undefined; // from here the call's chat decides
           return chatId ?? props.createChat(t("title"));
         },
         onHistoryChanged: (id) => {
