@@ -449,6 +449,12 @@ BM25 擅长“宁德时代”“CATL”“碳酸锂”这类明确名称；向�
 | `auto_memory_search_config.enabled`     | `false`                          | 每次普通用户请求前自动搜索记忆                                     |
 | `auto_memory_search_config.max_results` | `2`                              | 自动搜索时最多注入的结果数                                         |
 
+使用 ReMe Light 时，可在各智能体的 `agent.json` 中配置 `running.reme_light_memory_config.auto_memory_search_config` 下的三个选项。
+
+- `max_context_bytes` 默认 12000，按 UTF-8 字节限制完整提示，包括查询和包装文字。超限时先去掉链接说明，再缩短摘录，保留文件路径与行号。连来源信息都放不下时跳过本次注入。
+- `expand_links` 默认 `false`。设为 `true` 可在预算允许时展开关联笔记。显式调用 `memory_search` 仍按原方式展开链接。
+- `skip_acknowledgements` 默认 `false`。开启后跳过单独出现的确认语，如 `OK`、`thanks` 和「可以」。「地铁」等简短查询仍会触发召回。
+
 自动搜索结果只注入当前请求，不写入正式会话历史，也不会再次被 Auto-Memory 保存。自动化产生的请求不会触发自动搜索。
 
 ### 目录与索引配置

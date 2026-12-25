@@ -12,7 +12,7 @@ from qwenpaw.agents.memory.prompts import build_memory_guidance_prompt
 from qwenpaw.agents.memory.reme_light_memory_manager import (
     ReMeLightMemoryManager,
 )
-from qwenpaw.config.config import ReMeLightMemoryConfig
+from qwenpaw.config.config import AutoMemorySearchConfig, ReMeLightMemoryConfig
 
 
 @pytest.mark.asyncio
@@ -287,13 +287,13 @@ async def test_automatic_search_works_when_agent_tool_is_hidden() -> None:
     manager = ReMeLightMemoryManager.__new__(ReMeLightMemoryManager)
     manager.agent_id = "agent-1"
     manager._build_query = lambda _messages: "project decision"
-    manager._build_auto_memory_search_msg = lambda **_kwargs: "search-msg"
+    manager._get_reranker_config = AsyncMock(return_value=None)
     manager._run_reme_job = AsyncMock(
         return_value=SimpleNamespace(success=True, answer="remembered"),
     )
     memory_config = SimpleNamespace(
         memory_search_enabled=False,
-        auto_memory_search_config=SimpleNamespace(
+        auto_memory_search_config=AutoMemorySearchConfig(
             enabled=True,
             max_results=2,
         ),
@@ -313,7 +313,7 @@ async def test_automatic_search_works_when_agent_tool_is_hidden() -> None:
     assert not manager.list_memory_tools()
     assert result is not None
     manager._run_reme_job.assert_awaited_once_with(
-        "search",
+        "auto_search",
         query="project decision",
         limit=2,
         min_score=0,
