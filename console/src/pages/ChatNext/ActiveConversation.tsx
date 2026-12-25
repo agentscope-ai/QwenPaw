@@ -99,6 +99,7 @@ import {
   sessionFilesScopeKey,
 } from "../../features/files-workspace/filesWorkspaceScope";
 
+const INLINE_HEADER_WIDTH = 560;
 const noSubscription = () => () => {};
 const ConversationAttachmentWarning = lazyWithRetry(() =>
   import(
@@ -203,7 +204,7 @@ export default function ActiveConversation({
     const node = header.current;
     if (!node) return;
     const observer = new ResizeObserver(([entry]) => {
-      if (entry) setInlineTools(entry.contentRect.width >= 560);
+      if (entry) setInlineTools(entry.contentRect.width >= INLINE_HEADER_WIDTH);
     });
     observer.observe(node);
     return () => observer.disconnect();
@@ -254,7 +255,30 @@ export default function ActiveConversation({
   const [composerReady, setComposerReady] = useState(false);
   const composerHandle = useRef<ConversationComposerHandle>(null);
   const focusComposer = useCallback(() => composerHandle.current?.focus(), []);
-  const [workspaceTrigger, setWorkspaceTrigger] = useState<HTMLElement>();
+  const workspaceButton = useRef<HTMLButtonElement>(null);
+  const [workspaceSource, setWorkspaceSource] = useState<"inline" | "menu">();
+  const workspaceFocusReturn = useRef<typeof workspaceSource>();
+  const closeWorkspace = () => {
+    workspaceFocusReturn.current = workspaceSource;
+    setWorkspaceSource(undefined);
+  };
+  useLayoutEffect(() => {
+    const source = workspaceFocusReturn.current;
+    if (workspaceSource || !source) return;
+    if (source === "inline" && header.current) {
+      // Closing the split can restore the inline button before ResizeObserver fires.
+      const inline =
+        header.current.getBoundingClientRect().width >= INLINE_HEADER_WIDTH;
+      if (inline !== inlineTools) {
+        setInlineTools(inline);
+        return;
+      }
+    }
+    workspaceFocusReturn.current = undefined;
+    const target =
+      source === "inline" && inlineTools ? workspaceButton : toolsTrigger;
+    target.current?.focus({ preventScroll: true });
+  }, [workspaceSource, inlineTools]);
   const [, setProjectRevision] = useState(0);
   const [activeUserKey, setActiveUserKey] = useState<string>();
   const [interactionVersion, setInteractionVersion] = useState(0);
@@ -863,6 +887,7 @@ export default function ActiveConversation({
         onClick={() => setTerminalOpen(!terminalOpen)}
       />
       <Button
+        ref={workspaceButton}
         type="text"
         className={styles.headerTool}
         aria-label={t("files.workspace", "文件工作区")}
@@ -870,16 +895,11 @@ export default function ActiveConversation({
         title={t("files.workspace", "文件工作区")}
         autoInsertSpace={false}
         htmlType="button"
-        aria-expanded={Boolean(workspaceTrigger)}
-        onClick={(event) =>
-          setWorkspaceTrigger(
-            workspaceTrigger
-              ? undefined
-              : !inlineTools && toolsTrigger.current
-              ? toolsTrigger.current
-              : event.currentTarget,
-          )
-        }
+        aria-expanded={Boolean(workspaceSource)}
+        onClick={() => {
+          if (workspaceSource) closeWorkspace();
+          else setWorkspaceSource(inlineTools ? "inline" : "menu");
+        }}
       />
     </>
   );
@@ -984,15 +1004,17 @@ export default function ActiveConversation({
               />
             </div>
             <ConversationPluginNodes field="header.rightHeader" />
-            {snapshot?.history.phase === "ready" && state.backgroundTasks && (
-              <Suspense fallback={null}>
-                <ConversationBackgroundTasks
-                  owner={state.backgroundTasks}
-                  menuSlot={taskSlot}
-                  moreTrigger={toolsTrigger}
-                />
-              </Suspense>
-            )}
+            {(snapshot?.history.phase === "ready" ||
+              state.creation?.outcome === "confirmed") &&
+              state.backgroundTasks && (
+                <Suspense fallback={null}>
+                  <ConversationBackgroundTasks
+                    owner={state.backgroundTasks}
+                    menuSlot={taskSlot}
+                    moreTrigger={toolsTrigger}
+                  />
+                </Suspense>
+              )}
             {inlineTools && <div className={styles.shortcuts}>{shortcuts}</div>}
             {more}
           </header>
@@ -1534,7 +1556,7 @@ export default function ActiveConversation({
           </Suspense>
           <ConversationPluginDisclaimer />
         </div>
-        {workspaceTrigger && (
+        {workspaceSource && (
           <Suspense
             fallback={<p role="status">{t("common.loading", "加载中")}</p>}
           >
@@ -1545,8 +1567,7 @@ export default function ActiveConversation({
                 state.session?.chatId,
               ])}
               scope={workspaceScope}
-              trigger={workspaceTrigger}
-              onClose={() => setWorkspaceTrigger(undefined)}
+              onClose={closeWorkspace}
               onInsert={(text) => {
                 const inserted =
                   composerHandle.current?.insertText(text) ?? false;

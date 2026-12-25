@@ -18,8 +18,20 @@ const OUTPUT_LIMIT = 80_000;
 export interface BackgroundTaskState {
   info: ToolCallInfo;
   available: boolean;
+  title?: string;
   cancel?: "pending" | "accepted" | "unknown" | "rejected" | "notSent";
   error?: unknown;
+}
+
+export function backgroundTaskStatus({
+  info,
+  available,
+}: Pick<BackgroundTaskState, "info" | "available">) {
+  if (!available) return "unchecked";
+  if (info.status !== "completed") return "running";
+  if (info.force_cancelled || info.end_state === "interrupted")
+    return "cancelled";
+  return info.end_state === "error" ? "failed" : "completed";
 }
 
 export function canCancelBackgroundTask(task: BackgroundTaskState) {
@@ -54,6 +66,7 @@ export function createBackgroundTasks(
   > & { forgetFinished?(id: string): void },
   gate: ReturnType<typeof createActivityGate> = conversationActivity,
   toolCount: () => number = () => 0,
+  resolveTitle?: (info: ToolCallInfo) => string | undefined,
 ) {
   const owner = { ...scope };
   let snapshot: BackgroundTasksSnapshot = {
@@ -148,6 +161,7 @@ export function createBackgroundTasks(
             text = (text + next).slice(-OUTPUT_LIMIT);
             show("streaming");
           },
+          () => show("streaming"),
         );
         if (controller.signal.aborted) return;
         if (result === "disconnected") {
@@ -156,6 +170,7 @@ export function createBackgroundTasks(
         }
       }
       streamId = undefined;
+      if (!text) show("loading");
       const output = await transport.getOutput(id, controller.signal);
       if (controller.signal.aborted) return;
       const finalText = extractOutputText(output);
@@ -211,10 +226,12 @@ export function createBackgroundTasks(
           if (task.info.status === "completed") return task;
           return { ...task, available: false };
         }
+        const title = resolveTitle?.(info);
         return {
           ...task,
           info,
           available: true,
+          ...(title ? { title } : {}),
           ...(info.status === "completed"
             ? { cancel: undefined, error: undefined }
             : {}),
@@ -225,8 +242,10 @@ export function createBackgroundTasks(
         if (
           !dismissed.has(info.tool_call_id) &&
           (info.status === "offloaded" || info.offload_reason)
-        )
-          tasks.push({ info, available: true });
+        ) {
+          const title = resolveTitle?.(info);
+          tasks.push({ info, available: true, ...(title ? { title } : {}) });
+        }
       }
       const selected = tasks.find(
         (task) => task.info.tool_call_id === snapshot.output?.id,

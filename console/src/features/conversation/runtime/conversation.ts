@@ -30,7 +30,10 @@ import {
 } from "./execution";
 import type { TurnUsageSnapshot } from "../../../utils/turnUsageSnapshot";
 import { updateConversationUsage } from "../domain/usage";
-import { projectExecutionEntries } from "../domain/executionEntries";
+import {
+  projectExecutionEntries,
+  toolDisplayTitle,
+} from "../domain/executionEntries";
 import { getTranscriptTurnId } from "../domain/historyFragments";
 import { createBackgroundTaskTransport } from "../transport/backgroundTasks";
 import { createBackgroundTasks } from "./backgroundTasks";
@@ -61,7 +64,7 @@ export function createConversationRuntime(
   const live = createLiveProjection(target);
   const toolEvidence = new Map<
     string,
-    { name?: string; turn?: string } | null
+    { name?: string; turn?: string; title?: string } | null
   >();
   function revokeTool(id: string) {
     toolEvidence.set(id, null);
@@ -88,6 +91,12 @@ export function createConversationRuntime(
     undefined,
     // Evidence keys are retained for the lifetime of this runtime.
     () => toolEvidence.size,
+    ({ tool_call_id: id, tool_name: name }) => {
+      const evidence = toolEvidence.get(id);
+      return evidence?.name === name && tools.ownsToolCall(id)
+        ? evidence.title
+        : undefined;
+    },
   );
   const steer = createConversationSteer(target, {
     transport: dependencies.steer,
@@ -201,7 +210,11 @@ export function createConversationRuntime(
         revokeTool(id);
         continue;
       }
-      toolEvidence.set(id, { name, turn: turn ?? previous?.turn });
+      toolEvidence.set(id, {
+        name,
+        turn: turn ?? previous?.turn,
+        title: toolDisplayTitle(name, callData?.arguments) ?? previous?.title,
+      });
       if (!tools.ownsToolCall(id)) revokeTool(id);
     }
     return {

@@ -1434,7 +1434,10 @@
       "empty": "Tidak ada tugas latar belakang untuk ditampilkan",
       "unchecked": "Status belum dikonfirmasi",
       "cancelled": "Dibatalkan",
-      "observed": "Durasi terakhir teramati {{seconds}} dtk",
+      "scopeHelp": "Tugas latar belakang apa yang ditampilkan?",
+      "elapsed": "Sudah berjalan {{seconds}} dtk",
+      "waitingOutput": "Menunggu keluaran…",
+      "succeeded": "Berhasil",
       "cancel": {
         "pending": "Mengirim permintaan pembatalan",
         "accepted": "Permintaan pembatalan diterima. Menunggu status akhir",

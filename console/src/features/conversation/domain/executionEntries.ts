@@ -13,6 +13,23 @@ export interface ExecutionEntry<R extends ExecutionRecord = ExecutionRecord> {
   };
 }
 
+export function toolParameters(raw: unknown): Record<string, unknown> {
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  }
+  return raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+}
+
+export function toolDisplayTitle(name: string | undefined, args: unknown) {
+  if (name !== "execute_shell_command") return;
+  const { title } = toolParameters(args);
+  return typeof title === "string" ? title.trim() || undefined : undefined;
+}
+
 export function isToolMessage(
   record: ExecutionRecord,
 ): record is ExecutionRecord & { message: { type: string } } {

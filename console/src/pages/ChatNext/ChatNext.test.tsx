@@ -80,11 +80,9 @@ vi.mock("../../features/files-workspace/FilesDrawer", () => ({
     scope,
     onMention,
     state,
+    dispatch,
   }: ComponentProps<typeof FilesDrawer>) => (
-    <section
-      aria-label="Workspace probe"
-      data-trigger={state.trigger?.getAttribute("aria-label")}
-    >
+    <section aria-label="Workspace probe">
       <output>{JSON.stringify(scope)}</output>
       <button
         onClick={() =>
@@ -92,6 +90,14 @@ vi.mock("../../features/files-workspace/FilesDrawer", () => ({
         }
       >
         Reference sample
+      </button>
+      <button
+        onClick={() => {
+          dispatch({ type: "CLOSE" });
+          requestAnimationFrame(() => state.trigger?.focus());
+        }}
+      >
+        Close workspace probe
       </button>
     </section>
   ),
@@ -958,10 +964,6 @@ describe("independent next chat page", () => {
         name: "Workspace probe",
       });
       expect(more).toHaveAttribute("aria-expanded", "false");
-      expect(panel).toHaveAttribute(
-        "data-trigger",
-        i18n.t("chat.conversationTools"),
-      );
       expect(panel).toHaveTextContent('"agentId":"A"');
       expect(panel).toHaveTextContent('"chatId":"chat"');
       fireEvent.click(screen.getByText("Reference sample"));
@@ -982,6 +984,76 @@ describe("independent next chat page", () => {
       view.unmount();
     }
   });
+
+  it.each([
+    { fromMenu: false, closingWidth: 780, returnTo: "workspace" },
+    { fromMenu: false, closingWidth: 480, returnTo: "more" },
+    { fromMenu: true, closingWidth: 780, returnTo: "more" },
+  ])(
+    "returns workspace focus to $returnTo (menu: $fromMenu, header: $closingWidth)",
+    async ({ fromMenu, closingWidth, returnTo }) => {
+      const { factory } = setup();
+      const view = await renderWithComposer(
+        <ChatNext target={{ kind: "chat", session }} createRuntime={factory} />,
+      );
+      try {
+        const header = view.container.querySelector("header")!;
+        const observer = vi.mocked(ResizeObserver);
+        const index = observer.mock.results.findIndex(
+          (result) =>
+            result.type === "return" &&
+            vi
+              .mocked(result.value.observe)
+              .mock.calls.some(([node]) => node === header),
+        );
+        let width = fromMenu ? 480 : 780;
+        vi.spyOn(header, "getBoundingClientRect").mockImplementation(
+          () => new DOMRect(0, 0, width, 52),
+        );
+        const resize = (next: number) => {
+          width = next;
+          const entry: ResizeObserverEntry = {
+            target: header,
+            contentRect: header.getBoundingClientRect(),
+            borderBoxSize: [],
+            contentBoxSize: [],
+            devicePixelContentBoxSize: [],
+          };
+          act(() =>
+            observer.mock.calls[index][0](
+              [entry],
+              observer.mock.results[index].value,
+            ),
+          );
+        };
+        resize(width);
+        const more = compactTools(view.container);
+        const workspace = () =>
+          within(header).getByRole("button", {
+            name: i18n.t("files.workspace"),
+          });
+        if (fromMenu) fireEvent.click(more);
+        const openedFrom = workspace();
+        openedFrom.focus();
+        fireEvent.click(openedFrom);
+        const close = await screen.findByRole("button", {
+          name: "Close workspace probe",
+        });
+        resize(480);
+        if (!fromMenu) expect(openedFrom).not.toBeInTheDocument();
+
+        close.focus();
+        width = closingWidth;
+        fireEvent.click(close);
+        if (closingWidth !== 480) resize(closingWidth);
+        expect(close).not.toBeInTheDocument();
+        const target = returnTo === "workspace" ? workspace() : more;
+        await waitFor(() => expect(target).toHaveFocus());
+      } finally {
+        view.unmount();
+      }
+    },
+  );
 
   it("keeps a live user in the directory while reading older history and locates it without resending", async () => {
     const index = vi
@@ -2633,6 +2705,66 @@ describe("independent next chat page", () => {
     expect(transport.resume).not.toHaveBeenCalled();
     view.unmount();
     resolveRoute.mockRestore();
+  });
+
+  it("shows the active background count during the first response of a newly created chat", async () => {
+    const { transport } = setup();
+    const list = vi.fn(async () => ({
+      items: [
+        {
+          tool_call_id: "first-call",
+          tool_name: "shell",
+          session_id: "first-run-runtime",
+          chat_id: "first-run-chat",
+          agent_id: "A",
+          status: "offloaded" as const,
+          elapsed: 30,
+          offload_remaining: null,
+          kill_remaining: 90,
+        },
+      ],
+      unassignedCount: 0,
+    }));
+    const create = vi.fn().mockResolvedValue({
+      id: "first-run-chat",
+      session_id: "first-run-runtime",
+      user_id: "default",
+      channel: "console",
+    });
+    const createRuntime = (target: ConversationSession) =>
+      createConversationRuntime(target, {
+        history: { readPage: () => new Promise(() => {}) },
+        execution: transport,
+        backgroundTasks: {
+          list,
+          getOutput: vi.fn(),
+          readStream: vi.fn(),
+          cancel: vi.fn(),
+        },
+      });
+    const view = await renderWithComposer(
+      <ChatNext
+        target={{ kind: "new", agentId: "A", draftId: "first-run" }}
+        createRuntime={createRuntime}
+        createDraft={(agentId) => createConversationDraft(agentId, create)}
+        onOpenReference={vi.fn()}
+      />,
+    );
+    try {
+      expect(list).not.toHaveBeenCalled();
+      fireEvent.change(view.container.querySelector("textarea")!, {
+        target: { value: "first question" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /send|发送/i }));
+      await screen.findByRole("button", { name: i18n.t("chat.stop") });
+      const title = i18n.t("tool.control.bgQueue.title");
+      const queue = await screen.findByRole("button", { name: `${title} · 1` });
+      expect(queue.closest("header")).not.toBeNull();
+      fireEvent.click(queue);
+      expect(screen.getByRole("button", { name: "shell" })).toBeVisible();
+    } finally {
+      view.unmount();
+    }
   });
 
   it("keeps the draft and blocks dispatch after creation returns an invalid chat identity", async () => {

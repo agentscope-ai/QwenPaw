@@ -1452,7 +1452,10 @@
       "empty": "Không có tác vụ nền để hiển thị",
       "unchecked": "Chưa xác nhận trạng thái",
       "cancelled": "Đã hủy",
-      "observed": "Lần ghi nhận cuối {{seconds}} giây",
+      "scopeHelp": "Tác vụ nền nào được hiển thị?",
+      "elapsed": "Đã chạy {{seconds}} giây",
+      "waitingOutput": "Đang chờ kết quả đầu ra…",
+      "succeeded": "Hoàn tất thành công",
       "cancel": {
         "pending": "Đang gửi yêu cầu hủy",
         "accepted": "Đã tiếp nhận yêu cầu hủy. Đang chờ trạng thái cuối",

@@ -87,6 +87,155 @@ it("moves only the idle trigger into More and restores it for running tasks", as
   }
 });
 
+it("hides bulk cancellation below two active tasks and omits the idle count", async () => {
+  const { owner, transport } = setup();
+  const title = i18n.t("tool.control.bgQueue.title");
+  const cancelAll = i18n.t("tool.control.bgQueue.cancelAll");
+  const view = render(<ConversationBackgroundTasks owner={owner} />);
+  try {
+    fireEvent.click(
+      await screen.findByRole("button", { name: `${title} · 2` }),
+    );
+    expect(screen.getByRole("button", { name: cancelAll })).toBeEnabled();
+    const items = owner.getSnapshot().tasks.map(({ info }) => info);
+    transport.list.mockResolvedValue({
+      items: items.map((info) =>
+        info.tool_call_id === "two" ? { ...info, status: "completed" } : info,
+      ),
+      unassignedCount: 0,
+    });
+    await act(async () => owner.refresh());
+    expect(screen.getByRole("heading", { name: `${title} · 1` })).toBeVisible();
+    expect(screen.queryByRole("button", { name: cancelAll })).toBeNull();
+    expect(
+      screen.getByRole("button", {
+        name: i18n.t("tool.control.bgQueue.cancel"),
+      }),
+    ).toBeEnabled();
+
+    transport.list.mockResolvedValue({
+      items: items.map((info) => ({ ...info, status: "completed" })),
+      unassignedCount: 0,
+    });
+    await act(async () => owner.refresh());
+    expect(screen.getByRole("heading", { name: title })).toBeVisible();
+    expect(screen.getByRole("button", { name: title })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.queryByRole("button", { name: cancelAll })).toBeNull();
+    expect(screen.queryByRole("button", { name: "shell" })).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(screen.getByRole("button", { name: "shell" })).toBeVisible();
+  } finally {
+    view.unmount();
+    owner.dispose();
+  }
+});
+
+it("shows a live empty stream separately from pending, closed, and disconnected output", async () => {
+  const { owner, transport } = setup();
+  let connect!: () => void;
+  let finish!: (phase: "closed" | "disconnected") => void;
+  transport.readStream.mockImplementation(
+    (_id, _signal, _chunk, onOpen) =>
+      new Promise((resolve) => {
+        connect = () => onOpen?.();
+        finish = resolve;
+      }),
+  );
+  transport.getOutput.mockResolvedValue({ is_closed: true, content: [] });
+  const view = render(<ConversationBackgroundTasks owner={owner} />);
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: / · 2$/ }));
+    fireEvent.click(screen.getByRole("button", { name: "shell" }));
+    expect(screen.getByText(i18n.t("common.loading"))).toBeVisible();
+    act(connect);
+    expect(
+      screen.getByText(i18n.t("chat.backgroundTasks.waitingOutput")),
+    ).toBeVisible();
+    await act(async () => finish("closed"));
+    expect(
+      screen.getByText(i18n.t("tool.control.bgQueue.noOutput")),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "python" }));
+    act(connect);
+    await act(async () => finish("disconnected"));
+    expect(
+      screen.queryByText(i18n.t("tool.control.bgQueue.noOutput")),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", {
+        name: i18n.t("chat.backgroundTasks.reloadOutput"),
+      }),
+    ).toBeVisible();
+  } finally {
+    view.unmount();
+    owner.dispose();
+  }
+});
+
+it("shows only confirmed success and trusted elapsed time, with scope help on demand", async () => {
+  const { owner, transport } = setup();
+  const result = await transport.list();
+  transport.list.mockResolvedValue({
+    ...result,
+    items: [
+      { ...result.items[0], started_at: 10, elapsed: 30.9 },
+      { ...result.items[1], started_at: 10, elapsed: -1 },
+      result.items[2],
+      ...["success", "error", "interrupted"].map((end_state) => ({
+        ...result.items[2],
+        tool_call_id: end_state,
+        tool_name: end_state,
+        end_state,
+      })),
+    ],
+  });
+  const view = render(<ConversationBackgroundTasks owner={owner} />);
+  try {
+    fireEvent.click(await screen.findByRole("button", { name: / · 2$/ }));
+    expect(screen.getByRole("heading", { name: / · 2$/ })).toBeVisible();
+    expect(
+      screen.getByText(
+        i18n.t("chat.backgroundTasks.elapsed", { seconds: 30 }),
+        { exact: false },
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "python" }).closest("li"),
+    ).not.toHaveTextContent(/0s/);
+    const notice = i18n.t("chat.backgroundTasks.scopeNotice");
+    expect(screen.queryByText(notice)).not.toBeVisible();
+    const help = screen.getByRole("button", {
+      name: i18n.t("chat.backgroundTasks.scopeHelp"),
+    });
+    help.focus();
+    fireEvent.click(help);
+    expect(screen.getByText(notice)).toBeVisible();
+    expect(help).toHaveFocus();
+    expect(
+      screen.getByText(i18n.t("chat.backgroundTasks.unassigned", { count: 1 })),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("checkbox"));
+    const successIcon = screen.getByLabelText(
+      i18n.t("chat.backgroundTasks.succeeded"),
+    );
+    expect(successIcon.closest("li")).toHaveTextContent("success");
+    transport.list.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => owner.refresh());
+    expect(
+      screen.queryByText(
+        i18n.t("chat.backgroundTasks.elapsed", { seconds: 30 }),
+        { exact: false },
+      ),
+    ).toBeNull();
+  } finally {
+    view.unmount();
+    owner.dispose();
+  }
+});
+
 it("keeps focus in the panel while pressing the completed label", async () => {
   const { owner } = setup();
   const view = render(<ConversationBackgroundTasks owner={owner} />);
@@ -246,7 +395,7 @@ it("opens output on demand, filters finished tasks and accurately reports a part
     fireEvent.click(screen.getByRole("button", { name: "shell" }));
     await screen.findByText(/输出连接中断/);
     expect(transport.readStream).toHaveBeenCalledTimes(1);
-    const trigger = screen.getByRole("button", { name: /后台任务/ });
+    const trigger = screen.getByRole("button", { name: /^后台任务 · \d+$/ });
     fireEvent.keyDown(screen.getByRole("checkbox"), { key: "Escape" });
     expect(trigger).toHaveFocus();
     expect(trigger).toHaveAttribute("aria-expanded", "false");

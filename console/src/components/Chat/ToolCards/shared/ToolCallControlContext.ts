@@ -1,5 +1,8 @@
 import { createContext } from "react";
-import type { toolCallsApi } from "../../../../api/modules/toolCalls";
+import type {
+  ToolCallInfo,
+  toolCallsApi,
+} from "../../../../api/modules/toolCalls";
 import type { registerBackgroundTask } from "../../../../hooks/useBackgroundTaskWatcher";
 
 export interface ToolCallControlOwner {
@@ -16,6 +19,14 @@ export interface ToolCallControlOwner {
   >;
   hasBackgroundTask(id: string): boolean;
   registerBackgroundTask: typeof registerBackgroundTask;
+  background?: {
+    subscribe(listener: () => void): () => void;
+    getTask(
+      id: string,
+      name: string,
+    ): { info: ToolCallInfo; available: boolean; title?: string } | undefined;
+    openOutput(id: string): Promise<void>;
+  };
 }
 
 /** undefined selects the legacy page. null explicitly disables all controls. */

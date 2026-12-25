@@ -37,9 +37,24 @@
   gap: 4px;
 }
 .heading {
-  strong {
+  .titleGroup {
+    display: flex;
+    align-items: center;
     margin-inline-end: auto;
-    font-size: var(--app-font-body);
+
+    h3 {
+      margin: 0;
+      font-size: var(--app-font-body);
+      font-weight: 600;
+
+      span {
+        color: var(--app-text-secondary);
+        font-variant-numeric: tabular-nums;
+      }
+    }
+    button {
+      color: var(--app-text-secondary);
+    }
   }
   label {
     display: inline-flex;
@@ -58,7 +73,7 @@
   justify-content: flex-end;
   border-top: 1px solid var(--app-border-subtle);
   padding-top: 4px;
-  button:first-child:enabled {
+  .cancelAll:enabled {
     color: var(--app-error-text);
   }
 }
@@ -94,24 +109,43 @@
     justify-content: flex-start;
     gap: 5px;
     text-align: start;
-    padding-inline: 0 4px;
+    padding-inline: 5px 8px;
     font-size: var(--app-font-body);
     svg {
       flex: none;
       color: var(--app-text-secondary);
     }
-    &[aria-expanded="true"] svg {
-      transform: rotate(90deg);
+    &[aria-expanded="true"] {
+      background: var(--app-state-hover-bg);
+
+      svg {
+        transform: rotate(90deg);
+      }
+    }
+    &[data-pointer-focus] {
+      outline: none;
     }
     span {
       min-width: 0;
     }
   }
-  > span {
+  > .status {
     grid-column: 1;
+    display: flex;
+    align-items: center;
+    gap: 4px;
     color: var(--app-text-secondary);
-    padding-inline-start: 20px;
+    padding-inline-start: 25px;
     font-size: var(--app-font-caption);
+    font-variant-numeric: tabular-nums;
+
+    svg {
+      flex: none;
+      color: var(--app-success-text);
+    }
+    &[data-status="failed"] {
+      color: var(--app-error-text);
+    }
   }
   > button:last-child {
     grid-area: 1 / 2 / 3 / 3;

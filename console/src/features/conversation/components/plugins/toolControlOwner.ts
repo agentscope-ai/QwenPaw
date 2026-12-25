@@ -24,6 +24,22 @@ export function createToolCardOwner(
   };
   return {
     runtimeSessionId: session.runtimeSessionId,
+    background: {
+      subscribe: background.subscribe,
+      getTask: (id, name) =>
+        !signal.aborted && control.ownsToolCall(id)
+          ? background
+              .getSnapshot()
+              .tasks.find(
+                ({ info }) =>
+                  info.tool_call_id === id && info.tool_name === name,
+              )
+          : undefined,
+      openOutput: async (id) => {
+        if (!signal.aborted && control.ownsToolCall(id))
+          await background.openOutput(id);
+      },
+    },
     api: {
       getInfo: (sid, id) => invoke(sid, id, () => commands.getInfo(id, signal)),
       getOffloadPolicy: () => commands.getOffloadPolicy(signal),

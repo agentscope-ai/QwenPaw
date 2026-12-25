@@ -110,7 +110,7 @@ describe("ToolCardShell lazy body", () => {
     },
   );
 
-  it("keeps management available without a duplicate embedded shell heading", () => {
+  it("does not start management or show a gear in an embedded shell detail", () => {
     hookState.managed = true;
     try {
       const view = render(
@@ -125,8 +125,10 @@ describe("ToolCardShell lazy body", () => {
       );
       expect(screen.queryByText(/Check folder/)).toBeNull();
       expect(view.container.querySelector("details,summary")).toBeNull();
-      fireEvent.click(screen.getByTitle("tool.control.manage"));
-      expect(hookState.toggleBanner).toHaveBeenCalledOnce();
+      expect(
+        screen.queryByTitle("tool.control.manage"),
+      ).not.toBeInTheDocument();
+      expect(hookState.lastIsCalling).toBe(false);
     } finally {
       hookState.managed = false;
     }

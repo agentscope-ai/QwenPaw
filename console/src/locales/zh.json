@@ -4376,7 +4376,10 @@
       "empty": "没有可显示的后台任务",
       "unchecked": "状态待核对",
       "cancelled": "已取消",
-      "observed": "最近观测 {{seconds}}s",
+      "scopeHelp": "后台任务显示范围",
+      "elapsed": "已运行 {{seconds}}s",
+      "waitingOutput": "等待输出…",
+      "succeeded": "成功完成",
       "cancel": {
         "pending": "正在提交取消请求",
         "notSent": "未能确认任务状态，取消请求未发出。请核对后重试。",
@@ -6399,6 +6402,30 @@
       "policyOffload": "转入后台",
       "policyKeep": "不转后台",
       "manage": "后台管理",
+      "row": {
+        "title": "执行控制",
+        "elapsedLabel": "已运行",
+        "elapsed": "{{seconds}} 秒",
+        "defaultPolicy": "默认策略",
+        "settings": "转后台设置",
+        "offload": "转后台",
+        "offloading": "转入中…",
+        "background": {
+          "running": "后台运行中",
+          "completed": "后台已完成",
+          "failed": "后台执行失败",
+          "cancelled": "后台已取消",
+          "unchecked": "后台状态待确认"
+        },
+        "autoOffload": "自动转后台",
+        "keepForeground": "保持前台",
+        "delay": "延迟 {{seconds}} 秒",
+        "delayAction": "延迟转后台",
+        "extendKill": "延长执行超时",
+        "cancel": "取消执行",
+        "reminder": "{{seconds}} 秒后自动转入后台",
+        "kept": "本次已保持前台"
+      },
       "offloadMode": {
         "title": "工具执行较久 · 即将转入后台",
         "offloadNow": "立即转入后台",

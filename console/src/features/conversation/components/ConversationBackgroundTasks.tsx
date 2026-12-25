@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { ChevronRight, ListChecks, RefreshCw } from "lucide-react";
+import { Check, ChevronRight, Info, ListChecks, RefreshCw } from "lucide-react";
 import {
   useId,
   type RefObject,
@@ -12,6 +12,7 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   type createBackgroundTasks,
+  backgroundTaskStatus,
   canCancelBackgroundTask as canCancel,
 } from "../runtime/backgroundTasks";
 import styles from "./ConversationBackgroundTasks.module.less";
@@ -30,6 +31,24 @@ export function ConversationBackgroundTasks({
   const { t } = useTranslation();
   const state = useSyncExternalStore(owner.subscribe, owner.getSnapshot);
   const panelId = useId();
+  const scopeId = useId();
+  const [showScope, setShowScope] = useState(false);
+  const pointerTarget = useRef<EventTarget | null>(null);
+  const [pointerLocated, setPointerLocated] = useState(false);
+  useEffect(() => {
+    const trackPointer = (event: PointerEvent) => {
+      pointerTarget.current = event.target;
+    };
+    const trackKeyboard = () => {
+      pointerTarget.current = null;
+    };
+    document.addEventListener("pointerdown", trackPointer, true);
+    document.addEventListener("keydown", trackKeyboard, true);
+    return () => {
+      document.removeEventListener("pointerdown", trackPointer, true);
+      document.removeEventListener("keydown", trackKeyboard, true);
+    };
+  }, []);
   const trigger = useRef<HTMLButtonElement>(null);
   const checkStatus = useRef<HTMLButtonElement>(null);
   // These actions immediately disable their own button. Keep Escape and
@@ -39,7 +58,15 @@ export function ConversationBackgroundTasks({
   };
   const output = useRef<HTMLPreElement>(null);
   const panel = useRef<HTMLElement>(null);
-  const [expanded, setExpanded] = useState(false);
+  const selectedTrigger = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef<HTMLElement>();
+  const [opened, setExpanded] = useState(false);
+  const outputId = state.output?.id;
+  const expanded = opened || outputId !== undefined;
+  const collapse = () => {
+    setExpanded(false);
+    owner.closeOutput();
+  };
   const [showFinished, setShowFinished] = useState(false);
   const [failedCancel, setFailedCancel] = useState<string>();
   const [batchIds, setBatchIds] = useState<ReadonlySet<string>>();
@@ -97,6 +124,7 @@ export function ConversationBackgroundTasks({
     if (!expanded) return;
     const outside = (event: Event) => {
       if (!panel.current?.contains(event.target as Node)) {
+        returnFocus.current = undefined;
         setExpanded(false);
         owner.closeOutput();
       }
@@ -170,23 +198,43 @@ export function ConversationBackgroundTasks({
       setBatchBusy(false);
     }
   };
-  const inMenu = Boolean(menuSlot && !running.length && !state.error);
+  const title = t("tool.control.bgQueue.title", "后台任务");
+  const count = running.length;
+  const inMenu = Boolean(menuSlot && !count && !state.error);
   useLayoutEffect(() => {
-    if (expanded && inMenu) checkStatus.current?.focus({ preventScroll: true });
-  }, [expanded, inMenu]);
+    if (expanded && inMenu && !outputId)
+      checkStatus.current?.focus({ preventScroll: true });
+  }, [expanded, inMenu, outputId]);
+  useLayoutEffect(() => {
+    if (!outputId) return;
+    setExpanded(true);
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      !panel.current?.contains(active)
+    ) {
+      returnFocus.current = active;
+      setPointerLocated(
+        pointerTarget.current instanceof Node &&
+          active.contains(pointerTarget.current),
+      );
+      selectedTrigger.current?.focus();
+    } else {
+      setPointerLocated(false);
+    }
+  }, [outputId]);
   const button = (
     <button
       type="button"
       ref={trigger}
-      title={t("tool.control.bgQueue.title", "后台任务")}
-      aria-label={
-        t("tool.control.bgQueue.title", "后台任务") + " · " + running.length
-      }
+      title={title}
+      aria-label={count ? `${title} · ${count}` : title}
       aria-expanded={expanded}
       aria-controls={expanded ? panelId : undefined}
       onClick={() => {
-        setExpanded(!expanded);
-        if (expanded) owner.closeOutput();
+        if (expanded) collapse();
+        else setExpanded(true);
       }}
     >
       <ListChecks size={18} aria-hidden="true" />
@@ -204,11 +252,18 @@ export function ConversationBackgroundTasks({
       className={styles.panel}
       ref={panel}
       onKeyDown={(event) => {
+        if (pointerLocated) setPointerLocated(false);
         if (expanded && event.key === "Escape") {
           event.stopPropagation();
-          setExpanded(false);
-          owner.closeOutput();
-          (inMenu ? moreTrigger?.current : trigger.current)?.focus();
+          const origin = returnFocus.current;
+          returnFocus.current = undefined;
+          collapse();
+          (origin?.isConnected
+            ? origin
+            : inMenu
+            ? moreTrigger?.current
+            : trigger.current
+          )?.focus({ preventScroll: true });
         }
       }}
       aria-label={t("tool.control.bgQueue.title", "后台任务")}
@@ -217,7 +272,26 @@ export function ConversationBackgroundTasks({
       {expanded && (
         <div className={styles.popover} id={panelId}>
           <div className={styles.heading}>
-            <strong>{t("tool.control.bgQueue.title")}</strong>
+            <div className={styles.titleGroup}>
+              <h3>
+                {title}
+                {count > 0 && (
+                  <>
+                    {" · "}
+                    <span>{count}</span>
+                  </>
+                )}
+              </h3>
+              <button
+                type="button"
+                aria-label={t("chat.backgroundTasks.scopeHelp")}
+                aria-expanded={showScope}
+                aria-controls={scopeId}
+                onClick={() => setShowScope((show) => !show)}
+              >
+                <Info size={15} aria-hidden="true" />
+              </button>
+            </div>
             <label
               onMouseDown={(event) => {
                 // Keep focus off the surrounding main until label activation.
@@ -256,6 +330,16 @@ export function ConversationBackgroundTasks({
               <RefreshCw size={15} aria-hidden="true" />
             </button>
           </div>
+          <p id={scopeId} className={styles.notice} hidden={!showScope}>
+            {t("chat.backgroundTasks.scopeNotice")}
+          </p>
+          {state.unassignedCount > 0 && (
+            <p className={styles.notice}>
+              {t("chat.backgroundTasks.unassigned", {
+                count: state.unassignedCount,
+              })}
+            </p>
+          )}
           {Boolean(state.error) && (
             <p role="alert">{t("chat.backgroundTasks.queryFailed")}</p>
           )}
@@ -278,22 +362,33 @@ export function ConversationBackgroundTasks({
             {visible.map((task) => {
               const id = task.info.tool_call_id;
               const selected = state.output?.id === id;
-              const status = !task.available
-                ? t("chat.backgroundTasks.unchecked")
-                : task.info.status === "completed"
-                ? task.info.force_cancelled ||
-                  task.info.end_state === "interrupted"
-                  ? t("chat.backgroundTasks.cancelled")
-                  : task.info.end_state === "error"
-                  ? t("chat.toolStatus.failed")
-                  : t("chat.toolStatus.completed")
-                : t("chat.toolStatus.running");
+              const status = backgroundTaskStatus(task);
+              const title = task.title ?? task.info.tool_name;
+              const succeeded =
+                status === "completed" && task.info.end_state === "success";
+              const elapsed =
+                status === "running" &&
+                !state.error &&
+                Number.isFinite(task.info.started_at) &&
+                Number.isFinite(task.info.elapsed) &&
+                task.info.elapsed >= 0
+                  ? Math.floor(task.info.elapsed)
+                  : undefined;
+              const statusLabel = t(
+                status === "unchecked" || status === "cancelled"
+                  ? `chat.backgroundTasks.${status}`
+                  : `chat.toolStatus.${status}`,
+              );
               return (
                 <li key={id}>
                   <div className={styles.row}>
                     <button
                       type="button"
+                      ref={selected ? selectedTrigger : undefined}
                       aria-expanded={selected}
+                      data-pointer-focus={
+                        (selected && pointerLocated) || undefined
+                      }
                       disabled={!task.available}
                       onClick={() => {
                         if (!selected) void owner.openOutput(id);
@@ -308,15 +403,23 @@ export function ConversationBackgroundTasks({
                       }}
                     >
                       <ChevronRight size={15} aria-hidden="true" />
-                      <span>{task.info.tool_name}</span>
+                      <span>{title}</span>
                     </button>
-                    <span>
-                      {status}
-                      {task.info.status !== "completed" &&
-                        Number.isFinite(task.info.elapsed) &&
-                        ` · ${t("chat.backgroundTasks.observed", {
-                          seconds: Math.max(0, Math.floor(task.info.elapsed)),
-                        })}`}
+                    <span className={styles.status} data-status={status}>
+                      {succeeded && (
+                        <Check
+                          size={13}
+                          role="img"
+                          aria-label={t("chat.backgroundTasks.succeeded")}
+                        />
+                      )}
+                      <span>
+                        {statusLabel}
+                        {elapsed !== undefined &&
+                          ` · ${t("chat.backgroundTasks.elapsed", {
+                            seconds: elapsed,
+                          })}`}
+                      </span>
                     </span>
                     {task.info.status !== "completed" && (
                       <button
@@ -342,12 +445,21 @@ export function ConversationBackgroundTasks({
                         ref={output}
                         className={styles.output}
                         tabIndex={0}
-                        aria-label={task.info.tool_name}
+                        aria-label={title}
+                        hidden={
+                          !state.output.text &&
+                          (state.output.phase === "disconnected" ||
+                            state.output.phase === "error")
+                        }
                       >
                         {state.output.text ||
                           (state.output.phase === "loading"
                             ? t("common.loading")
-                            : t("tool.control.bgQueue.noOutput", "暂无输出"))}
+                            : state.output.phase === "streaming"
+                            ? t("chat.backgroundTasks.waitingOutput")
+                            : state.output.phase === "closed"
+                            ? t("tool.control.bgQueue.noOutput", "暂无输出")
+                            : "")}
                       </pre>
                       {state.output.gap && (
                         <small>{t("chat.backgroundTasks.outputGap")}</small>
@@ -362,7 +474,10 @@ export function ConversationBackgroundTasks({
                           <button
                             type="button"
                             onClick={() => {
-                              output.current?.focus({ preventScroll: true });
+                              (output.current?.hidden
+                                ? selectedTrigger.current
+                                : output.current
+                              )?.focus({ preventScroll: true });
                               void owner.openOutput(id);
                             }}
                           >
@@ -377,16 +492,19 @@ export function ConversationBackgroundTasks({
             })}
           </ul>
           <div className={styles.actions}>
-            <button
-              type="button"
-              disabled={batchBusy || !running.some(canCancel)}
-              onClick={(event) => {
-                retainFocus(event.currentTarget);
-                void cancelAll();
-              }}
-            >
-              {t("tool.control.bgQueue.cancelAll", "取消全部")}
-            </button>
+            {count > 1 && (
+              <button
+                className={styles.cancelAll}
+                type="button"
+                disabled={batchBusy || !running.some(canCancel)}
+                onClick={(event) => {
+                  retainFocus(event.currentTarget);
+                  void cancelAll();
+                }}
+              >
+                {t("tool.control.bgQueue.cancelAll", "取消全部")}
+              </button>
+            )}
             <button
               type="button"
               disabled={!finished.length}
@@ -398,13 +516,6 @@ export function ConversationBackgroundTasks({
               {t("tool.control.bgQueue.clearAll", "清除已完成")}
             </button>
           </div>
-          <p className={styles.notice}>
-            {t("chat.backgroundTasks.scopeNotice")}{" "}
-            {state.unassignedCount > 0 &&
-              t("chat.backgroundTasks.unassigned", {
-                count: state.unassignedCount,
-              })}
-          </p>
         </div>
       )}
     </section>

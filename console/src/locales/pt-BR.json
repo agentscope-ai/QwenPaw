@@ -3899,7 +3899,10 @@
       "empty": "Nenhuma tarefa em segundo plano para exibir",
       "unchecked": "Status não confirmado",
       "cancelled": "Cancelada",
-      "observed": "Última duração observada {{seconds}} s",
+      "scopeHelp": "Quais tarefas em segundo plano são exibidas?",
+      "elapsed": "Tempo decorrido: {{seconds}} s",
+      "waitingOutput": "Aguardando saída…",
+      "succeeded": "Concluída com sucesso",
       "cancel": {
         "pending": "Enviando pedido de cancelamento",
         "accepted": "Pedido de cancelamento aceito. Aguardando status final",

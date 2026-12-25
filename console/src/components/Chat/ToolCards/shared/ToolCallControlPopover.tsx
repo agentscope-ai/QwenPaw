@@ -15,49 +15,8 @@ import { message } from "antd";
 import { Clock3, Hourglass, Moon, RefreshCw, X } from "lucide-react";
 import { toolCallsApi as legacyToolCallsApi } from "../../../../api/modules/toolCalls";
 import { registerBackgroundTask as legacyRegisterBackgroundTask } from "../../../../hooks/useBackgroundTaskWatcher";
+import { controlActionErrorMessage } from "./controlActionError";
 import styles from "./offloadBanner.module.less";
-
-function controlActionErrorMessage(
-  err: unknown,
-  t: (key: string, fallback: string) => string,
-): string {
-  const msg = err instanceof Error ? err.message : String(err ?? "");
-  if (
-    /\b404\b/.test(msg) ||
-    /not found/i.test(msg) ||
-    /tool call not found/i.test(msg)
-  ) {
-    return t(
-      "tool.control.toast.notFound",
-      "Tool call not found (it may have already finished).",
-    );
-  }
-  if (
-    /\b409\b/.test(msg) ||
-    /cannot offload/i.test(msg) ||
-    /cannot cancel/i.test(msg) ||
-    /cannot extend/i.test(msg)
-  ) {
-    return t(
-      "tool.control.toast.conflict",
-      "Action rejected (tool state changed or limit reached).",
-    );
-  }
-  if (
-    /failed to fetch/i.test(msg) ||
-    /networkerror/i.test(msg) ||
-    /network request failed/i.test(msg)
-  ) {
-    return t(
-      "tool.control.toast.networkError",
-      "Network error. Check your connection and try again.",
-    );
-  }
-  return t(
-    "tool.control.toast.actionFailed",
-    "Action failed. The tool may have finished or the request was rejected.",
-  );
-}
 
 const CIRCUMFERENCE = 2 * Math.PI * 10;
 const EXTEND_KILL_SECS = 30;

@@ -374,6 +374,32 @@ it("distinguishes explicit output closure from EOF and never uses the ambient Ag
   );
 });
 
+it("reports a verified silent stream as open before the first output chunk", async () => {
+  const { transport, signal, controller } = setup();
+  vi.mocked(request).mockResolvedValue(info);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(new Response(new ReadableStream())),
+  );
+  let established = false;
+  const onChunk = vi.fn();
+  const pending = transport.readStream(
+    info.tool_call_id,
+    signal,
+    onChunk,
+    () => {
+      established = true;
+    },
+  );
+  try {
+    await vi.waitFor(() => expect(established).toBe(true));
+    expect(onChunk).not.toHaveBeenCalled();
+  } finally {
+    controller.abort();
+    await expect(pending).rejects.toThrow();
+  }
+});
+
 it("rejects stream chunks after ownership is lost and releases its reader", async () => {
   const { transport, signal, known } = setup();
   vi.mocked(request).mockResolvedValue(info);

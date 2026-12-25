@@ -1,4 +1,11 @@
-import { Suspense, useContext, type ReactNode } from "react";
+import {
+  Suspense,
+  useContext,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { ToolCallControlContext } from "../../../../components/Chat/ToolCards/shared/ToolCallControlContext";
 import { ToolCallTurnEndedContext } from "../../../../components/Chat/ToolCards/shared/ToolCallTurnContext";
 import { lazyWithRetry } from "../../../../utils/lazyWithRetry";
@@ -14,7 +21,71 @@ import { ConversationPluginSurface } from "./ConversationChrome";
 const LegacyToolRenderer = lazyWithRetry(
   () => import("./ConversationLegacyToolRenderer"),
 );
+const ToolRowControls = lazyWithRetry(
+  () => import("./ConversationToolRowControls"),
+);
 const legacySurface = { pluginId: "legacy-tool-renderers" };
+const noBackgroundSubscription = () => () => {};
+
+export function ConversationToolControls({
+  entry,
+  turnEnded,
+  showTitle,
+}: {
+  entry: ExecutionEntry<HistoryRecord>;
+  turnEnded: boolean;
+  showTitle: boolean;
+}) {
+  const owner = useContext(ToolCallControlContext);
+  const tool = entry.tool;
+  const name = tool && toolRendererName(tool);
+  const id = tool?.callData?.call_id;
+  const callBlock = (
+    tool?.call?.message.content as { delta?: boolean }[] | undefined
+  )?.[0];
+  const running = Boolean(
+    owner?.runtimeSessionId &&
+      !turnEnded &&
+      name &&
+      tool &&
+      typeof id === "string" &&
+      toolExecutionStatus(tool) === "running" &&
+      callBlock?.delta !== true,
+  );
+  const background = owner?.background;
+  const task = useSyncExternalStore(
+    background?.subscribe ?? noBackgroundSubscription,
+    () =>
+      typeof id === "string" && name
+        ? background?.getTask(id, name)
+        : undefined,
+  );
+  const [startedId, setStartedId] = useState<string>();
+  useEffect(() => {
+    if (running && typeof id === "string") setStartedId(id);
+  }, [id, running]);
+
+  // Keep a started instance mounted for its final status lookup.
+  if (
+    !owner ||
+    !name ||
+    typeof id !== "string" ||
+    (!task && !running && startedId !== id)
+  )
+    return null;
+  return (
+    <Suspense fallback={null}>
+      <ToolRowControls
+        key={id}
+        id={id}
+        name={name}
+        running={running}
+        task={task}
+        showTitle={showTitle}
+      />
+    </Suspense>
+  );
+}
 
 /** Main-chat display extension; read-only viewers never mount this surface. */
 export function ConversationToolRenderer({

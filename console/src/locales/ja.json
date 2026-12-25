@@ -3616,7 +3616,10 @@
       "empty": "表示するバックグラウンドタスクはありません",
       "unchecked": "状態未確認",
       "cancelled": "キャンセル済み",
-      "observed": "最終観測値 {{seconds}} 秒",
+      "scopeHelp": "バックグラウンドタスクの表示範囲",
+      "elapsed": "実行時間 {{seconds}} 秒",
+      "waitingOutput": "出力を待機中…",
+      "succeeded": "正常に完了",
       "cancel": {
         "pending": "キャンセルを要求中",
         "accepted": "キャンセル要求を受理しました。最終状態を待っています",

@@ -122,7 +122,7 @@ export function createBackgroundTaskTransport(
       const unassignedCount = result.items.length - items.length;
       // Finalization removes the entry from the active list immediately.
       // Detail can still confirm it from the coordinator's short-lived cache.
-      const present = new Set(result.items.map((entry) => entry.tool_call_id));
+      const present = new Set(items.map((entry) => entry.tool_call_id));
       const missing = tracked.filter(
         (id) =>
           !present.has(id) &&
@@ -193,6 +193,7 @@ export function createBackgroundTaskTransport(
       id: string,
       signal: AbortSignal,
       onChunk: (data: unknown) => void,
+      onOpen?: () => void,
     ): Promise<"closed" | "disconnected"> {
       const info = await getInfo(id, signal);
       assertKnown(id, signal);
@@ -208,12 +209,20 @@ export function createBackgroundTaskTransport(
         throw new Error(`后台任务输出请求失败 (${response.status})`);
       }
       let closed = false;
-      await consumeConversationStream(response, signal, (event) => {
-        assertKnown(id, signal);
-        if (closed) return;
-        if (event.type === "done") closed = true;
-        else if (event.type === "chunk") onChunk(event.data);
-      });
+      await consumeConversationStream(
+        response,
+        signal,
+        (event) => {
+          assertKnown(id, signal);
+          if (closed) return;
+          if (event.type === "done") closed = true;
+          else if (event.type === "chunk") onChunk(event.data);
+        },
+        () => {
+          assertKnown(id, signal);
+          onOpen?.();
+        },
+      );
       assertKnown(id, signal);
       // A closed output stream still requires getInfo to determine task outcome.
       return closed ? "closed" : "disconnected";

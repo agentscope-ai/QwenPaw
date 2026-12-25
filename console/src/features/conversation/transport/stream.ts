@@ -27,6 +27,7 @@ export async function consumeConversationStream(
   response: Response,
   signal: AbortSignal,
   onEvent: (event: ConversationStreamEvent) => void,
+  onOpen?: () => void,
 ): Promise<"terminal" | "disconnected"> {
   if (signal.aborted) {
     discardResponseBody(response);
@@ -95,6 +96,7 @@ export async function consumeConversationStream(
   };
 
   try {
+    onOpen?.();
     for (;;) {
       const { done, value } = await reader.read();
       signal.throwIfAborted();

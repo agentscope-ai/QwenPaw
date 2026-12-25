@@ -112,6 +112,7 @@ const ToolCardShell: React.FC<ToolCardShellProps> = ({
   // Before executionStarted the backend has no coordinator entry yet,
   // so lifecycle queries and offload controls must stay off.
   const isExecuting =
+    !embedded &&
     content.status === "calling" &&
     !inputProgress &&
     !!content.executionStarted;

@@ -41,11 +41,15 @@ import type { WelcomeRenderProps } from "../../../../plugins/registry/types";
 import { ToolCallControlContext } from "../../../../components/Chat/ToolCards/shared/ToolCallControlContext";
 import { adaptCardForV1 } from "../../../../components/Chat/ToolCards/adapters/v1Adapter";
 import SendFileCard from "../../../../components/Chat/ToolCards/cards/SendFileCard";
+import ToolCardShell from "../../../../components/Chat/ToolCards/shared/ToolCardShell";
 import { createConversationRuntime } from "../../runtime/conversation";
 import { useToolCallSessionId } from "../../../../components/Chat/ToolCards/shared/ToolCallSessionContext";
 import { useToolCallControl } from "../../../../hooks/useToolCallControl";
 import { toolCallsApi } from "../../../../api/modules/toolCalls";
 import { createToolCardOwner } from "./toolControlOwner";
+import { ConversationBackgroundTasks } from "../ConversationBackgroundTasks";
+import * as apiRequest from "../../../../api/request";
+import type { ToolCallInfo } from "../../../../api/modules/toolCalls";
 import { PluginProvider } from "../../../../plugins/PluginContext";
 import { pluginSystem } from "../../../../plugins/hostExternals";
 
@@ -1851,6 +1855,644 @@ it("loads legacy tool renderers only on expansion with an owner and restores the
     view.unmount();
     runtime.dispose();
   }
+});
+
+function runningToolRecords(status = "in_progress") {
+  return readHistoryRecords(
+    { agentId: "agent", chatId: "chat" },
+    [
+      {
+        id: "call",
+        role: "assistant",
+        type: "function_call",
+        status: "completed",
+        content: [{ type: "data", data: { call_id: "owned", name: "lookup" } }],
+      },
+      {
+        id: "output",
+        role: "tool",
+        type: "function_call_output",
+        status,
+        content: [{ type: "data", data: { call_id: "owned", name: "lookup" } }],
+      },
+    ],
+    "live",
+  );
+}
+
+function toolControlFixture() {
+  type Owner = NonNullable<React.ContextType<typeof ToolCallControlContext>>;
+  const offload = vi.fn<Owner["api"]["offload"]>();
+  const getInfo = vi.fn<Owner["api"]["getInfo"]>().mockResolvedValue({
+    tool_call_id: "owned",
+    tool_name: "lookup",
+    session_id: "runtime",
+    chat_id: "chat",
+    agent_id: "agent",
+    instance_id: "instance",
+    status: "running",
+    elapsed: 20,
+    offload_remaining: 28,
+    kill_remaining: 120,
+  });
+  const owner: Owner = {
+    runtimeSessionId: "runtime",
+    api: {
+      getInfo,
+      offload,
+      getOffloadPolicy: vi
+        .fn()
+        .mockResolvedValue({ default_action: "offload" }),
+      cancel: vi.fn(),
+      preventOffload: vi.fn(),
+      extendOffload: vi.fn(),
+      extendKill: vi.fn(),
+    },
+    hasBackgroundTask: () => false,
+    registerBackgroundTask: vi.fn(),
+  };
+  return { getInfo, offload, owner };
+}
+
+it("keeps one execution-row control and one polling lifecycle across detail toggles", async () => {
+  vi.useFakeTimers();
+  registerLegacyTool(
+    adaptCardForV1(({ content, isStreaming }) => (
+      <ToolCardShell
+        content={content}
+        isStreaming={isStreaming}
+        icon={null}
+        title="Lookup"
+      >
+        <span>Lookup detail</span>
+      </ToolCardShell>
+    )),
+  );
+  const { getInfo, owner } = toolControlFixture();
+  const view = render(
+    <ToolCallControlContext.Provider value={owner}>
+      <ConversationTimeline records={runningToolRecords()} />
+    </ToolCallControlContext.Provider>,
+    { wrapper: PluginProvider },
+  );
+  try {
+    const details = view.container.querySelector("details")!;
+    expect(details.open).toBe(false);
+    await act(async () => vi.dynamicImportSettled());
+    const quick = screen.getByRole("button", {
+      name: i18n.t("tool.control.row.offload"),
+    });
+    expect(quick).toBeVisible();
+    expect(getInfo).toHaveBeenCalledTimes(1);
+    const toggle = async (open: boolean) => {
+      details.open = open;
+      fireEvent(details, new Event("toggle"));
+      await act(async () => vi.dynamicImportSettled());
+    };
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(
+      screen.getByLabelText(
+        i18n.t("tool.control.row.reminder", { seconds: 27 }),
+      ),
+    ).toBeVisible();
+    await toggle(true);
+    expect(screen.getByText("Lookup detail")).toBeVisible();
+    expect(
+      screen.getAllByRole("button", {
+        name: i18n.t("tool.control.row.offload"),
+      }),
+    ).toEqual([quick]);
+    expect(
+      screen.queryByTitle(i18n.t("tool.control.manage")),
+    ).not.toBeInTheDocument();
+    await toggle(false);
+    expect(screen.getByText("Lookup detail")).not.toBeVisible();
+    expect(
+      screen.getByLabelText(
+        i18n.t("tool.control.row.reminder", { seconds: 27 }),
+      ),
+    ).toBeVisible();
+    expect(getInfo).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(getInfo).toHaveBeenCalledTimes(2);
+    expect(owner.api.getOffloadPolicy).toHaveBeenCalledOnce();
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
+});
+
+it("submits the collapsed shortcut once without changing disclosure or claiming success on acceptance", async () => {
+  const { owner, offload } = toolControlFixture();
+  let accept!: (result: unknown) => void;
+  offload.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        accept = resolve;
+      }),
+  );
+  const view = render(
+    <ToolCallControlContext.Provider value={owner}>
+      <ConversationTimeline records={runningToolRecords()} />
+    </ToolCallControlContext.Provider>,
+  );
+  const quick = await screen.findByRole("button", {
+    name: i18n.t("tool.control.row.offload"),
+  });
+  const details = view.container.querySelector("details")!;
+  act(() => {
+    quick.click();
+    quick.click();
+  });
+  expect(details.open).toBe(false);
+  expect(offload).toHaveBeenCalledExactlyOnceWith("runtime", "owned");
+  expect(quick).toHaveAccessibleName("Moving to background…");
+  expect(quick).toHaveAttribute("aria-disabled", "true");
+  await act(async () => accept({ status: "accepted", tool_call_id: "owned" }));
+  expect(owner.registerBackgroundTask).not.toHaveBeenCalled();
+  expect(quick).toHaveAccessibleName("Moving to background…");
+  expect(quick).toHaveAttribute("aria-disabled", "true");
+  view.rerender(
+    <ToolCallControlContext.Provider value={owner}>
+      <ConversationTimeline records={runningToolRecords("completed")} />
+    </ToolCallControlContext.Provider>,
+  );
+  await waitFor(() => expect(quick).not.toBeInTheDocument());
+  expect(
+    screen.queryByRole("button", { name: "Running in background" }),
+  ).toBeNull();
+});
+
+it("shows the reason for a rejected offload and allows retry while the tool is running", async () => {
+  const { owner, offload } = toolControlFixture();
+  offload.mockRejectedValueOnce(new Error("HTTP 409: cannot offload"));
+  offload.mockResolvedValueOnce({ status: "accepted", tool_call_id: "owned" });
+  render(
+    <ToolCallControlContext.Provider value={owner}>
+      <ConversationTimeline records={runningToolRecords()} />
+    </ToolCallControlContext.Provider>,
+  );
+  const quick = await screen.findByRole("button", {
+    name: "Move to background",
+  });
+  fireEvent.click(quick);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    i18n.t("tool.control.toast.conflict"),
+  );
+  expect(quick).toHaveAccessibleName("Move to background");
+  expect(quick).not.toHaveAttribute("aria-disabled");
+  fireEvent.click(quick);
+  expect(quick).toHaveAccessibleName("Moving to background…");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(offload).toHaveBeenCalledTimes(2);
+});
+
+it("locates only the verified background instance in the existing panel and keeps its real terminal status", async () => {
+  const records = runningToolRecords();
+  const session = {
+    agentId: "agent",
+    chatId: "chat",
+    runtimeSessionId: "runtime",
+    userId: "user",
+    channel: "console",
+  };
+  const runtime = createConversationRuntime(session, {
+    history: {
+      readPage: async () => ({
+        messages: records.map((r) => r.message),
+        has_more: false,
+      }),
+    },
+  });
+  const owner = createToolCardOwner(
+    runtime.toolControl,
+    runtime.backgroundTasks,
+  );
+  let info: ToolCallInfo = {
+    tool_call_id: "owned",
+    tool_name: "lookup",
+    session_id: "runtime",
+    chat_id: "chat",
+    agent_id: "agent",
+    instance_id: "matched-instance",
+    started_at: 10,
+    status: "running",
+    elapsed: 20,
+    offload_remaining: null,
+    kill_remaining: 120,
+  };
+  const request = vi
+    .spyOn(apiRequest, "request")
+    .mockImplementation(async (path) => {
+      if (path.startsWith("/settings/"))
+        return { default_action: "keep_foreground" };
+      if (path.startsWith("/tool-calls/runtime?"))
+        return {
+          items: [
+            {
+              ...info,
+              chat_id: "other-chat",
+              instance_id: "wrong-instance",
+              status: "offloaded",
+            },
+            ...(info.status === "completed" ? [] : [info]),
+          ],
+        };
+      if (path.startsWith("/tool-calls/runtime/owned/output?"))
+        return {
+          tool_call_id: "owned",
+          is_closed: true,
+          content: [{ text: "Exact tool output" }],
+        };
+      if (path.startsWith("/tool-calls/runtime/owned?")) return info;
+      throw new Error(`Unexpected path: ${path}`);
+    });
+  const timeline = (finished: boolean) => (
+    <ToolCallControlContext.Provider value={owner}>
+      <ConversationBackgroundTasks owner={runtime.backgroundTasks} />
+      <ConversationTimeline
+        key={finished ? "restored" : "live"}
+        records={finished ? runningToolRecords("completed") : records}
+      />
+    </ToolCallControlContext.Provider>
+  );
+  const panelTitle = i18n.t("tool.control.bgQueue.title");
+  const stream = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => new Response('data: {"type":"done"}\n\n'));
+  await runtime.read.refresh();
+  const view = render(timeline(false));
+  try {
+    await screen.findByRole("button", {
+      name: i18n.t("tool.control.row.offload"),
+    });
+    expect(screen.getByRole("button", { name: panelTitle })).toBeVisible();
+    info = { ...info, status: "offloaded", offload_reason: "timeout" };
+    await act(async () => runtime.backgroundTasks.refresh());
+    const locate = await screen.findByRole("button", {
+      name: "Running in background · lookup",
+    });
+    expect(
+      screen.getByRole("button", { name: `${panelTitle} · 1` }),
+    ).toBeVisible();
+    locate.focus();
+    fireEvent.click(locate);
+    const task = screen.getByRole("button", { name: "lookup", expanded: true });
+    expect(task).toHaveFocus();
+    fireEvent.keyDown(task, { key: "Escape" });
+    expect(locate).toHaveFocus();
+    info = { ...info, status: "completed", end_state: "error" };
+    await act(async () => runtime.backgroundTasks.refresh());
+    view.rerender(timeline(true));
+    expect(screen.getByRole("button", { name: panelTitle })).toBeVisible();
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Background task failed · lookup",
+      }),
+    );
+    expect(await screen.findByText("Exact tool output")).toBeVisible();
+    expect(request).toHaveBeenCalledWith(
+      "/tool-calls/runtime/owned/output?chat_id=chat&instance_id=matched-instance",
+      expect.objectContaining({ headers: { "X-Agent-Id": "agent" } }),
+    );
+    expect(stream).not.toHaveBeenCalledWith(
+      expect.stringContaining("wrong-instance"),
+      expect.anything(),
+    );
+  } finally {
+    view.unmount();
+    runtime.dispose();
+    stream.mockRestore();
+  }
+});
+
+it("locates both same-tool instances from a collapsed success group using their own titles", async () => {
+  const name = "execute_shell_command";
+  const messages = [
+    { id: "alpha", title: "First report" },
+    { id: "beta", title: "Second report" },
+    { id: "fallback", title: "   " },
+  ].flatMap(({ id, title }) => {
+    const shared = {
+      status: "completed",
+      metadata: { qwenpaw_transcript_position: { turn_id: "same" } },
+    };
+    return [
+      {
+        ...shared,
+        id: `${id}-call`,
+        role: "assistant" as const,
+        type: "function_call",
+        content: [
+          {
+            type: "data",
+            data: {
+              call_id: id,
+              name,
+              arguments: JSON.stringify({
+                title,
+                command: "private arguments",
+              }),
+            },
+          },
+        ],
+      },
+      {
+        ...shared,
+        id: `${id}-result`,
+        role: "tool" as const,
+        type: "function_call_output",
+        content: [
+          { type: "data", data: { call_id: id, name, state: "success" } },
+        ],
+      },
+    ];
+  });
+  const session = {
+    agentId: "agent",
+    chatId: "chat",
+    runtimeSessionId: "runtime",
+    userId: "user",
+    channel: "console",
+  };
+  const runtime = createConversationRuntime(session, {
+    history: { readPage: async () => ({ messages, has_more: false }) },
+  });
+  const owner = createToolCardOwner(
+    runtime.toolControl,
+    runtime.backgroundTasks,
+  );
+  const info = (id: string) => ({
+    tool_call_id: id,
+    tool_name: name,
+    instance_id: `${id}-instance`,
+    chat_id: "chat",
+    session_id: "runtime",
+    agent_id: "agent",
+    status: "completed",
+    end_state: "success",
+    offload_reason: "timeout",
+  });
+  const request = vi
+    .spyOn(apiRequest, "request")
+    .mockImplementation(async (path) => {
+      if (path.startsWith("/tool-calls/runtime?"))
+        return { items: [info("alpha"), info("beta"), info("fallback")] };
+      const id = path.split("/")[3].split("?")[0];
+      if (path.includes("/output?"))
+        return {
+          tool_call_id: id,
+          is_closed: true,
+          content: [{ text: `Output ${id}` }],
+        };
+      return info(id);
+    });
+  await runtime.read.refresh();
+  const view = render(
+    <ToolCallControlContext.Provider value={owner}>
+      <ConversationBackgroundTasks owner={runtime.backgroundTasks} />
+      <ConversationTimeline records={runtime.read.getSnapshot().records} />
+    </ToolCallControlContext.Provider>,
+  );
+  try {
+    const group = view.container.querySelector("details")!;
+    expect(group.open).toBe(false);
+    expect(group.querySelector("summary")).toHaveTextContent("· 3");
+    for (const [id, title] of [
+      ["alpha", "First report"],
+      ["beta", "Second report"],
+      ["fallback", name],
+    ]) {
+      const locate = await screen.findByRole("button", {
+        name: `Background task completed · ${title}`,
+      });
+      expect(locate).toBeVisible();
+      expect(group).not.toContainElement(locate);
+      await act(async () => fireEvent.click(locate));
+      const selected = screen.getByRole("button", {
+        name: title,
+        expanded: true,
+      });
+      expect(selected).toHaveFocus();
+      expect(await screen.findByText(`Output ${id}`)).toBeVisible();
+      expect(request).toHaveBeenCalledWith(
+        `/tool-calls/runtime/${id}/output?chat_id=chat&instance_id=${id}-instance`,
+        expect.anything(),
+      );
+      fireEvent.keyDown(selected, { key: "Escape" });
+      expect(locate).toHaveFocus();
+      expect(group.open).toBe(false);
+    }
+    expect(view.container).not.toHaveTextContent("private arguments");
+    fireEvent.click(group.querySelector("summary")!);
+    const betaLocator = () =>
+      screen.getByRole("button", {
+        name: "Background task completed · Second report",
+      });
+    await waitFor(() => expect(group).toContainElement(betaLocator()));
+    const expandedLocators = screen.getAllByRole("button", {
+      name: /^Background task completed · /,
+    });
+    expect(expandedLocators).toHaveLength(3);
+    for (const locate of expandedLocators) {
+      expect(group).toContainElement(locate);
+      expect(locate).toHaveTextContent(/^Background task completed$/);
+    }
+    betaLocator().focus();
+    await act(async () => fireEvent.click(betaLocator()));
+    expect(await screen.findByText("Output beta")).toBeVisible();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Second report" }), {
+      key: "Escape",
+    });
+    expect(betaLocator()).toHaveFocus();
+  } finally {
+    view.unmount();
+    runtime.dispose();
+  }
+});
+
+it("opens foreground execution settings only on request and closes with Escape without changing the tool", async () => {
+  const { owner, getInfo } = toolControlFixture();
+  vi.mocked(owner.api.getOffloadPolicy).mockResolvedValue({
+    default_action: "keep_foreground",
+  });
+  getInfo.mockImplementation(async () => ({
+    tool_call_id: "owned",
+    tool_name: "lookup",
+    status: "running",
+    elapsed: 20,
+    offload_remaining: 28,
+    kill_remaining: 120,
+    max_internal_timeout_secs: 150,
+  }));
+  const view = render(
+    <ToolCallControlContext.Provider value={owner}>
+      <ConversationTimeline records={runningToolRecords()} />
+    </ToolCallControlContext.Provider>,
+  );
+  const more = await screen.findByRole("button", {
+    name: i18n.t("common.more"),
+  });
+  expect(more).toHaveAttribute("aria-expanded", "false");
+  more.focus();
+  fireEvent.click(more);
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).toHaveTextContent(i18n.t("tool.control.row.keepForeground"));
+  expect(dialog).toHaveTextContent(
+    i18n.t("tool.control.row.elapsed", {
+      seconds: 20,
+      defaultValue: "{{seconds}}s",
+    }),
+  );
+  const settings = screen.getByRole("link", {
+    name: i18n.t("tool.control.row.settings"),
+  });
+  expect(settings).toHaveAttribute("href", "/offload-policy");
+  expect(
+    screen.queryByText(i18n.t("tool.control.keepMode.countdownCaption")),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", {
+      name: new RegExp(`^${i18n.t("tool.control.row.extendKill")}`),
+    }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: i18n.t("tool.control.row.cancel") }),
+  ).toBeEnabled();
+  fireEvent.keyDown(more, { key: "Tab" });
+  expect(settings).toHaveFocus();
+  fireEvent.keyDown(settings, { key: "Escape" });
+  expect(more).toHaveFocus();
+  expect(more).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(view.container.querySelector("details")!.open).toBe(false);
+  expect(owner.api.cancel).not.toHaveBeenCalled();
+  expect(owner.api.offload).not.toHaveBeenCalled();
+});
+
+it("keeps the automatic reminder independent and uses separate scoped deadline operations", async () => {
+  const { owner, getInfo } = toolControlFixture();
+  const response = (
+    offload_remaining: number | null,
+    kill_remaining: number,
+  ) => ({
+    status: "running" as const,
+    tool_call_id: "owned",
+    offload_remaining,
+    kill_remaining,
+  });
+  vi.mocked(owner.api.extendOffload).mockResolvedValue(response(57, 119));
+  vi.mocked(owner.api.extendKill).mockResolvedValue(response(57, 149));
+  let confirmKeep!: (result: ReturnType<typeof response>) => void;
+  vi.mocked(owner.api.preventOffload).mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        confirmKeep = resolve;
+      }),
+  );
+  const view = render(
+    <ToolCallControlContext.Provider value={owner}>
+      <Input />
+      <ConversationTimeline records={runningToolRecords()} />
+    </ToolCallControlContext.Provider>,
+  );
+  const input = screen.getByRole("textbox");
+  input.focus();
+  const timer = await screen.findByRole("timer");
+  const reminder = i18n.t("tool.control.row.reminder", { seconds: 28 });
+  expect(timer).toHaveAccessibleName(reminder);
+  expect(timer).toHaveTextContent(reminder);
+  expect(screen.queryByText("28", { exact: true })).toBeNull();
+  expect(
+    screen.queryByRole("button", {
+      name: i18n.t("tool.control.offloadMode.offloadNow"),
+    }),
+  ).not.toBeInTheDocument();
+  const more = screen.getByRole("button", { name: i18n.t("common.more") });
+  expect(input).toHaveFocus();
+  expect(more).toHaveAttribute("aria-expanded", "false");
+  expect(view.container.querySelector("details")!.open).toBe(false);
+  expect(getInfo).toHaveBeenCalledTimes(1);
+  const delay = await screen.findByRole("button", {
+    name: i18n.t("tool.control.row.delay", { seconds: 30 }),
+  });
+  await act(async () => fireEvent.click(delay));
+  expect(owner.api.extendOffload).toHaveBeenCalledExactlyOnceWith(
+    "runtime",
+    "owned",
+    30,
+  );
+  expect(owner.api.extendKill).not.toHaveBeenCalled();
+  expect(timer).not.toBeInTheDocument();
+  fireEvent.click(more);
+  await act(async () =>
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: new RegExp(`^${i18n.t("tool.control.row.extendKill")}`),
+      }),
+    ),
+  );
+  expect(owner.api.extendKill).toHaveBeenCalledExactlyOnceWith(
+    "runtime",
+    "owned",
+    30,
+  );
+  const keep = screen.getByRole("button", {
+    name: i18n.t("tool.control.keep"),
+  });
+  act(() => {
+    keep.click();
+    keep.click();
+  });
+  expect(owner.api.preventOffload).toHaveBeenCalledExactlyOnceWith(
+    "runtime",
+    "owned",
+  );
+  expect(
+    screen.queryByText(i18n.t("tool.control.row.kept")),
+  ).not.toBeInTheDocument();
+  await act(async () => confirmKeep(response(null, 148)));
+  expect(screen.getByText(i18n.t("tool.control.row.kept"))).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: i18n.t("tool.control.row.delay") }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: i18n.t("tool.control.row.offload") }),
+  ).toBeEnabled();
+  expect(view.container.querySelector("details")!.open).toBe(false);
+});
+
+it("does not offer writes for terminal, read-only or unconfirmed coordinator entries", async () => {
+  const { owner, getInfo } = toolControlFixture();
+  getInfo.mockRejectedValue(new Error("404 tool call not found"));
+  const timeline = (status: string) => (
+    <ToolCallControlContext.Provider value={owner}>
+      <ConversationTimeline records={runningToolRecords(status)} />
+    </ToolCallControlContext.Provider>
+  );
+  const view = render(timeline("completed"));
+  const assertNoWrites = () => {
+    expect(
+      screen.queryByRole("button", {
+        name: i18n.t("tool.control.row.offload"),
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: i18n.t("common.more") }),
+    ).not.toBeInTheDocument();
+  };
+  assertNoWrites();
+  view.rerender(
+    <ToolCallControlContext.Provider value={owner}>
+      <ReadOnlyExecutionContent records={runningToolRecords()} />
+    </ToolCallControlContext.Provider>,
+  );
+  assertNoWrites();
+  expect(getInfo).not.toHaveBeenCalled();
+  view.rerender(timeline("in_progress"));
+  await act(async () => vi.dynamicImportSettled());
+  expect(getInfo).toHaveBeenCalledWith("runtime", "owned");
+  assertNoWrites();
 });
 
 it.each(["header", "response", "card", "tool"] as const)(

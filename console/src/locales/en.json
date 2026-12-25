@@ -4551,7 +4551,10 @@
       "empty": "No background tasks to display",
       "unchecked": "Status unconfirmed",
       "cancelled": "Cancelled",
-      "observed": "Last observed {{seconds}}s",
+      "scopeHelp": "Which tasks are shown?",
+      "elapsed": "Elapsed {{seconds}}s",
+      "waitingOutput": "Waiting for output…",
+      "succeeded": "Succeeded",
       "cancel": {
         "pending": "Submitting cancellation request",
         "accepted": "Cancellation accepted; awaiting final status",
@@ -6385,6 +6388,30 @@
       "policyOffload": "Offload",
       "policyKeep": "Keep Foreground",
       "manage": "Manage",
+      "row": {
+        "title": "Execution controls",
+        "elapsedLabel": "Elapsed",
+        "elapsed": "{{seconds}}s",
+        "defaultPolicy": "Default policy",
+        "settings": "Offload settings",
+        "offload": "Move to background",
+        "offloading": "Moving to background…",
+        "background": {
+          "running": "Running in background",
+          "completed": "Background task completed",
+          "failed": "Background task failed",
+          "cancelled": "Background task cancelled",
+          "unchecked": "Background status unconfirmed"
+        },
+        "autoOffload": "Automatic offload",
+        "keepForeground": "Keep foreground",
+        "delay": "Delay {{seconds}}s",
+        "delayAction": "Delay offload",
+        "extendKill": "Extend timeout",
+        "cancel": "Cancel execution",
+        "reminder": "Automatically moving to background in {{seconds}}s",
+        "kept": "Keeping this tool in the foreground"
+      },
       "offloadMode": {
         "title": "Tool running longer — about to offload",
         "offloadNow": "Move to background now",

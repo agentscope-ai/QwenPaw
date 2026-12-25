@@ -21,7 +21,9 @@ import { projectTurnOutcomes, type TurnOutcome } from "../domain/turnOutcomes";
 import {
   isToolMessage,
   toolData,
+  toolDisplayTitle,
   toolExecutionStatus,
+  toolParameters,
   toolResultTiming,
   type ExecutionEntry,
 } from "../domain/executionEntries";
@@ -58,6 +60,7 @@ export interface ExecutionViewerProps<
     fallback: ReactNode,
     openFile?: OpenConversationFile,
   ): ReactNode;
+  renderToolControls?(entry: ExecutionEntry<R>, showTitle: boolean): ReactNode;
   renderContent?(record: R, fallback: ReactNode): ReactNode;
   /** Optional presentation supplied by the main chat; read-only consumers omit it. */
   renderText?: (record: R, text: string, index: number) => ReactNode;
@@ -153,21 +156,6 @@ function traceStatus(
   return status === "completed" ? "completed" : "unknown";
 }
 
-function toolParameters(raw: unknown): Record<string, unknown> {
-  let params = raw;
-  if (typeof raw === "string") {
-    try {
-      params = JSON.parse(raw);
-    } catch {
-      // Streamed arguments may be incomplete.
-      return {};
-    }
-  }
-  return params && typeof params === "object"
-    ? (params as Record<string, unknown>)
-    : {};
-}
-
 function fileLabel(raw: unknown): string {
   const { file_path, path } = toolParameters(raw);
   const file = file_path ?? path;
@@ -205,9 +193,7 @@ function toolHeading(
     case "glob_search":
       return [Search, t("tool.globSearchDefault", name)];
     case "execute_shell_command": {
-      // Only surface the explicit display title, never the raw command.
-      const { title } = toolParameters(args);
-      const intent = typeof title === "string" ? title.trim() : "";
+      const intent = toolDisplayTitle(name, args);
       return [
         SquareTerminal,
         intent
@@ -464,14 +450,20 @@ function ToolTrace<R extends ExecutionRecord>({
   );
 }
 
-function ProcessSummary({
+function ProcessSummary<R extends ExecutionRecord>({
   group,
   timing,
-  children,
+  renderEntry,
+  renderToolControls,
 }: {
-  group: ProcessGroup;
+  group: ProcessGroup<R>;
   timing?: ExecutionTiming;
-  children: ReactNode;
+  renderEntry: (
+    entry: ProcessEntry<R>,
+    size: number,
+    inlineControls: boolean,
+  ) => ReactNode;
+  renderToolControls?: ExecutionViewerProps<R>["renderToolControls"];
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
@@ -509,7 +501,9 @@ function ProcessSummary({
         first.records[0].message.type === "reasoning" ? Lightbulb : Wrench,
         label,
       ];
-  return (
+  // Only grouped, completed steps move controls into their individual rows.
+  const inlineControls = expanded && steps.length > 1;
+  const details = (
     <details
       className={attention ? styles.trace : styles.process}
       open={expanded}
@@ -552,8 +546,26 @@ function ProcessSummary({
           </span>
         )}
       </summary>
-      {mounted && <div className={styles.processContent}>{children}</div>}
+      {mounted && (
+        <div className={styles.processContent}>
+          {steps.map((entry) =>
+            renderEntry(entry, steps.length, inlineControls),
+          )}
+        </div>
+      )}
     </details>
+  );
+  if (!renderToolControls) return details;
+  return (
+    <div className={styles.toolRow}>
+      {details}
+      {!inlineControls &&
+        steps.map((entry) => (
+          <Fragment key={entry.viewKey ?? entry.key}>
+            {renderToolControls(entry, !expanded)}
+          </Fragment>
+        ))}
+    </div>
   );
 }
 
@@ -565,6 +577,7 @@ export function ExecutionViewer<R extends ExecutionRecord = HistoryRecord>({
   onOpenFile,
   renderText,
   renderTool,
+  renderToolControls,
   renderContent,
   turnOutcomes,
 }: ExecutionViewerProps<R>) {
@@ -582,13 +595,17 @@ export function ExecutionViewer<R extends ExecutionRecord = HistoryRecord>({
   useLayoutEffect(() => {
     committed.current = groups;
   }, [groups]);
-  const renderEntry = (entry: ProcessEntry<R>, processSize = 0) => {
+  const renderEntry = (
+    entry: ProcessEntry<R>,
+    processSize = 0,
+    inlineControls = false,
+  ) => {
     const openFile: OpenConversationFile | undefined = onOpenFile
       ? (file, trigger) => onOpenFile(entry.records[0].scope, file, trigger)
       : undefined;
     if (entry.tool) {
       const key = entry.viewKey ?? entry.key;
-      return (
+      const trace = (
         <ToolTrace
           key={`tool:${key}`}
           entry={entry}
@@ -604,6 +621,14 @@ export function ExecutionViewer<R extends ExecutionRecord = HistoryRecord>({
             timingByMessage?.[entry.key]
           }
         />
+      );
+      return renderToolControls && processSize > 1 ? (
+        <div key={`tool:${key}`} className={styles.toolRow}>
+          {trace}
+          {inlineControls && renderToolControls(entry, false)}
+        </div>
+      ) : (
+        trace
       );
     }
     const record = entry.records[0];
@@ -667,40 +692,42 @@ export function ExecutionViewer<R extends ExecutionRecord = HistoryRecord>({
   };
   return (
     <div className={styles.viewer}>
-      {groups.map((group) => (
-        <Fragment
-          key={group.process ? `process:${group.key}` : `message:${group.key}`}
-        >
-          {group.process ? (
-            <ProcessSummary
-              key={group.key}
-              group={group}
-              timing={turnTiming(group)}
-            >
-              {group.entries.map((entry) =>
-                renderEntry(entry, group.entries.length),
-              )}
-            </ProcessSummary>
-          ) : (
-            renderEntry(group.entries[0])
-          )}
-          {group.records.map((record) => {
-            const outcome = outcomes.get(record.key);
-            return (
-              <Fragment key={record.key}>
-                {group.process && <ExecutionNotices payload={record.message} />}
-                {outcome && (
-                  <p role="status">
-                    {outcome === "canceled"
-                      ? t("chat.executionTurnCanceled", "本轮已取消")
-                      : t("chat.executionTurnFailed", "本轮执行失败")}
-                  </p>
-                )}
-              </Fragment>
-            );
-          })}
-        </Fragment>
-      ))}
+      {groups.map((group) => {
+        const first = group.entries[0];
+        return (
+          <Fragment
+            key={`${group.process ? "process" : "message"}:${group.key}`}
+          >
+            {group.process ? (
+              <ProcessSummary
+                group={group}
+                timing={turnTiming(group)}
+                renderEntry={renderEntry}
+                renderToolControls={renderToolControls}
+              />
+            ) : (
+              renderEntry(first)
+            )}
+            {group.records.map((record) => {
+              const outcome = outcomes.get(record.key);
+              return (
+                <Fragment key={record.key}>
+                  {group.process && (
+                    <ExecutionNotices payload={record.message} />
+                  )}
+                  {outcome && (
+                    <p role="status">
+                      {outcome === "canceled"
+                        ? t("chat.executionTurnCanceled", "本轮已取消")
+                        : t("chat.executionTurnFailed", "本轮执行失败")}
+                    </p>
+                  )}
+                </Fragment>
+              );
+            })}
+          </Fragment>
+        );
+      })}
     </div>
   );
 }
