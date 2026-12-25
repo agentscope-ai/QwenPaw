@@ -44,7 +44,6 @@ it("holds a directory lease beyond panel close and rejects its stale control", (
   const view = render(
     <ConversationWorkspace
       scope={scope}
-      trigger={null}
       onInsert={vi.fn()}
       onClose={vi.fn()}
     />,
@@ -82,7 +81,6 @@ it("blocks switching during scoped resolution and keeps the panel open on editor
   const view = render(
     <ConversationWorkspace
       scope={scope}
-      trigger={null}
       onInsert={onInsert}
       onClose={onClose}
     />,
@@ -130,7 +128,7 @@ it.each(["close", "unmount", "scope"])(
       }),
     );
     const onInsert = vi.fn();
-    const props = { scope, trigger: null, onInsert, onClose: vi.fn() };
+    const props = { scope, onInsert, onClose: vi.fn() };
     const view = render(<ConversationWorkspace {...props} />);
     try {
       fireEvent.click(screen.getByText("Reference"));
@@ -167,7 +165,6 @@ it.each(["closed", "directory", "round trip"])(
     const panel = (dir: string) => (
       <ConversationWorkspace
         scope={{ ...scope, chatId: undefined, projectDirOverride: dir }}
-        trigger={null}
         onInsert={insert}
         onClose={close}
       />
@@ -220,7 +217,6 @@ it("reports a pending settings change without starting a reference read", () => 
   const view = render(
     <ConversationWorkspace
       scope={scope}
-      trigger={null}
       onInsert={vi.fn()}
       onClose={vi.fn()}
     />,
@@ -244,7 +240,6 @@ it.each(["prepare", "agent-settings"] as const)(
     const view = render(
       <ConversationWorkspace
         scope={scope}
-        trigger={null}
         onInsert={vi.fn()}
         onClose={vi.fn()}
       />,

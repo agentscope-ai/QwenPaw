@@ -10,19 +10,18 @@ import styles from "./ConversationWorkspace.module.less";
 
 export function ConversationWorkspace({
   scope,
-  trigger,
   onInsert,
   onClose,
 }: {
   scope: Extract<FilesWorkspaceScope, { kind: "session" }>;
-  trigger: HTMLElement | null;
   onInsert(text: string): boolean;
   onClose(): void;
 }) {
   const { t } = useTranslation();
   const [state, dispatch] = useReducer(filesDrawerReducer, {
     kind: "workspace",
-    trigger,
+    // The responsive header owns focus restoration; the opening node can remount.
+    trigger: null,
   });
   // Returning to the same directory must not revive a retired drawer.
   const owner = useMemo(
