@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import ipaddress
 import re
+import socket
 import sys
 import threading
 import time
@@ -17,6 +18,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from ..config.utils import is_running_in_container
+from ..utils.http import is_loopback_host
 from .credentials import runtime_credential_name_allowed
 from .models import RuntimeRecord, RuntimeState
 from .user_profile import runtime_workspace
@@ -77,6 +80,29 @@ else:
     _DockerNotFound = docker.errors.NotFound
 
 
+_DESKTOP_HOST_ALIAS = "host.docker.internal"
+
+
+class _NoReadinessRedirect(urllib.request.HTTPRedirectHandler):
+    """Never forward a runtime token to a redirect target."""
+
+    def redirect_request(self, *args, **kwargs):
+        del args, kwargs
+        return None
+
+
+def _open_readiness(
+    request: str | urllib.request.Request,
+    timeout: float,
+) -> Any:
+    """Open only the verified target, without environment proxy or redirect."""
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _NoReadinessRedirect(),
+    )
+    return opener.open(request, timeout=timeout)
+
+
 class DockerRuntimeProvisioner(RuntimeProvisioner):
     """Run managed QwenPaw instances as Docker containers."""
 
@@ -121,6 +147,103 @@ class DockerRuntimeProvisioner(RuntimeProvisioner):
                 return RuntimeModelNetwork(str(address), str(address))
         raise RuntimeError("Docker bridge has no private IPv4 gateway")
 
+    @staticmethod
+    def _shares_engine_netns(client: Any) -> bool:
+        """Confirm Docker host mode when the default container ID is known."""
+        hostname = socket.gethostname()
+        if not re.fullmatch(r"[0-9a-f]{12,64}", hostname):
+            return False
+        try:
+            hub = client.containers.get(hostname)
+            return (
+                hub.id.startswith(hostname)
+                and hub.attrs.get("Config", {}).get("Hostname") == hostname
+                and hub.attrs.get("HostConfig", {}).get("NetworkMode")
+                == "host"
+            )
+        except Exception:
+            return False
+
+    def _resolve_endpoint_host(self) -> str:
+        """Select a proven loopback route; never widen the Docker binding."""
+        if not is_running_in_container():
+            return "127.0.0.1"
+        client = self._get_client()
+        # Docker SDK normalizes the local Unix socket to this base URL.
+        # TCP, SSH and npipe engines use different URLs; their loopback
+        # need not be the host to which this container's alias resolves.
+        if getattr(client.api, "base_url", None) != "http+docker://localhost":
+            raise RuntimeError(
+                "A containerized Hub requires a local Docker Unix socket "
+                "to reach a loopback-published runtime.",
+            )
+        operating_system = str(client.info().get("OperatingSystem", ""))
+        if "docker desktop" in operating_system.lower():
+            return _DESKTOP_HOST_ALIAS
+        if self._shares_engine_netns(client):
+            return "127.0.0.1"
+        raise RuntimeError(
+            "A Hub container on a separate native Docker network "
+            "namespace cannot safely reach a loopback-published runtime. "
+            "Run the Hub on the Docker host or in its shared network "
+            "namespace; the runtime port will not be exposed on a bridge.",
+        )
+
+    def endpoint_host(self) -> str:
+        """Resolve the Hub dial address without widening the publish address."""
+        with self._client_lock:
+            if not isinstance(getattr(self, "_endpoint_host", None), str):
+                self._endpoint_host = self._resolve_endpoint_host()
+            return str(self._endpoint_host)
+
+    def _matches_container_endpoint(
+        self,
+        record: RuntimeRecord,
+        container: Any,
+    ) -> bool:
+        """Match the persisted endpoint to the actual running owned container."""
+        metadata = record.metadata.get("docker", {})
+        container_id = metadata.get("container_id")
+        labels = container.attrs.get("Config", {}).get("Labels") or {}
+        return bool(
+            container_id
+            and type(record.port) is int
+            and 1 <= record.port <= 65535
+            and container.id == container_id
+            and container.status == "running"
+            and all(
+                labels.get(key) == value
+                for key, value in self._labels(
+                    record.runtime_id,
+                    record.owner_user_id,
+                ).items()
+            )
+            and self._bound_port(container) == record.port,
+        )
+
+    def managed_endpoint_allowed(self, record: RuntimeRecord) -> bool:
+        """Allow the exact Docker Desktop endpoint only for its own runtime."""
+        try:
+            if self.endpoint_host() != _DESKTOP_HOST_ALIAS:
+                return super().managed_endpoint_allowed(record)
+            # A stale loopback record in an independent namespace may point
+            # at an unrelated Hub-local service. Do not forward its token.
+            if record.host != _DESKTOP_HOST_ALIAS:
+                return False
+            metadata = record.metadata.get("docker", {})
+            container_id = metadata.get("container_id")
+            if (
+                metadata.get("boundary_mode") != "token"
+                or not isinstance(container_id, str)
+                or not container_id
+            ):
+                return False
+            container = self._get_client().containers.get(container_id)
+            container.reload()
+            return self._matches_container_endpoint(record, container)
+        except Exception:
+            return False
+
     def configure(self, config: Mapping[str, object]) -> None:
         """Apply validated Docker defaults and resource limits."""
         previous = self._policy
@@ -151,6 +274,7 @@ class DockerRuntimeProvisioner(RuntimeProvisioner):
                     available=False,
                     reason="Docker must be running Linux containers.",
                 )
+            self.endpoint_host()
         except Exception as exc:  # pylint: disable=broad-exception-caught
             return RuntimeProvisionerAvailability(
                 available=False,
@@ -169,6 +293,7 @@ class DockerRuntimeProvisioner(RuntimeProvisioner):
             raise RuntimeError(
                 "Managed Docker runtime requires an internal boundary token.",
             )
+        dial_host = self.endpoint_host()
         config = self.validate_config(record.metadata.get("docker", {}))
         image = str(config["image"])
         pull_policy = str(config["pull_policy"])
@@ -248,16 +373,24 @@ class DockerRuntimeProvisioner(RuntimeProvisioner):
             port = self._published_port(container)
             starting = replace(
                 record,
-                host="127.0.0.1",
+                host=dial_host,
                 port=port,
                 state=RuntimeState.STARTING,
                 pid=None,
                 last_error=None,
                 metadata=self._runtime_metadata(record, container),
             )
+            if dial_host == _DESKTOP_HOST_ALIAS and not (
+                self._matches_container_endpoint(starting, container)
+            ):
+                raise RuntimeError("Managed Docker runtime endpoint mismatch.")
             boundary_mode = self._wait_until_ready(starting, runtime_token)
             self.verify_model_connection(starting, environment)
             container.reload()
+            if dial_host == _DESKTOP_HOST_ALIAS and not (
+                self._matches_container_endpoint(starting, container)
+            ):
+                raise RuntimeError("Managed Docker runtime endpoint mismatch.")
             return replace(
                 starting,
                 state=RuntimeState.RUNNING,
@@ -302,7 +435,38 @@ class DockerRuntimeProvisioner(RuntimeProvisioner):
         container = containers[0]
         container.reload()
         status = str(container.status)
-        metadata = self._runtime_metadata(record, container)
+        try:
+            alias_deployment = self.endpoint_host() == _DESKTOP_HOST_ALIAS
+        except Exception:
+            return replace(
+                record,
+                state=RuntimeState.FAILED,
+                pid=None,
+                last_error="Managed Docker runtime network route could not be verified.",
+            )
+        if alias_deployment or record.host == _DESKTOP_HOST_ALIAS:
+            try:
+                verified = (
+                    alias_deployment
+                    and record.host == _DESKTOP_HOST_ALIAS
+                    and record.metadata.get("docker", {}).get("boundary_mode")
+                    == "token"
+                    and self._matches_container_endpoint(record, container)
+                )
+            except Exception:
+                verified = False
+            if status == "running" and not verified:
+                return replace(
+                    record,
+                    state=RuntimeState.FAILED,
+                    pid=None,
+                    last_error="Managed Docker runtime endpoint mismatch.",
+                )
+            # Do not transfer a previous token boundary to another container
+            # discovered by label. Only successful start can mint that record.
+            metadata = record.metadata
+        else:
+            metadata = self._runtime_metadata(record, container)
         if status == "running":
             return replace(
                 record,
@@ -570,26 +734,61 @@ class DockerRuntimeProvisioner(RuntimeProvisioner):
         return f"qwenpaw-hub-{self._instance_id}-{runtime_id}"
 
     @staticmethod
+    def _bound_port(container: Any) -> int | None:
+        """Check every actual binding; an ambiguous or wide bind fails closed."""
+        bindings = (
+            container.attrs.get("NetworkSettings", {})
+            .get("Ports", {})
+            .get("8088/tcp")
+        )
+        if bindings is None or bindings == []:
+            return None
+        if not isinstance(bindings, list):
+            raise RuntimeError(
+                "Docker returned invalid runtime port bindings.",
+            )
+        ports = set()
+        hosts = set()
+        for binding in bindings:
+            if not isinstance(binding, Mapping):
+                raise RuntimeError(
+                    "Docker returned invalid runtime port bindings.",
+                )
+            host = binding.get("HostIp")
+            if host not in ("127.0.0.1", "::1"):
+                raise RuntimeError(
+                    "Docker published the runtime outside loopback.",
+                )
+            raw_port = binding.get("HostPort")
+            if (
+                isinstance(raw_port, str)
+                and raw_port.isascii()
+                and raw_port.isdecimal()
+            ):
+                port = int(raw_port)
+            elif type(raw_port) is int:
+                port = raw_port
+            else:
+                raise RuntimeError("Docker returned an invalid runtime port.")
+            if not 1 <= port <= 65535:
+                raise RuntimeError("Docker returned an invalid runtime port.")
+            ports.add(port)
+            hosts.add(host)
+        if "127.0.0.1" not in hosts or len(ports) != 1:
+            raise RuntimeError(
+                "Docker returned ambiguous runtime port bindings.",
+            )
+        return next(iter(ports))
+
+    @staticmethod
     def _published_port(container: Any) -> int:
+        """Wait for Docker's exact IPv4 loopback publish."""
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             container.reload()
-            bindings = (
-                container.attrs.get("NetworkSettings", {})
-                .get(
-                    "Ports",
-                    {},
-                )
-                .get("8088/tcp")
-            )
-            if bindings:
-                host_ip = str(bindings[0].get("HostIp") or "")
-                if host_ip not in {"127.0.0.1", "::1"}:
-                    raise RuntimeError(
-                        "Docker published the runtime outside loopback: "
-                        f"{host_ip or 'unknown'}",
-                    )
-                return int(bindings[0]["HostPort"])
+            port = DockerRuntimeProvisioner._bound_port(container)
+            if port is not None:
+                return port
             time.sleep(0.1)
         raise RuntimeError("Docker did not publish the runtime port.")
 
@@ -617,6 +816,23 @@ class DockerRuntimeProvisioner(RuntimeProvisioner):
         metadata["docker"] = docker_config
         return metadata
 
+    @staticmethod
+    def _reject_bad_token(url: str, runtime_token: str) -> None:
+        """Confirm the alias rejects a distinct token before sending the real one."""
+        invalid = "qwenpaw-readiness-invalid"
+        if invalid == runtime_token:
+            invalid += "-2"
+        request = urllib.request.Request(
+            url,
+            headers={"X-QwenPaw-Runtime-Token": invalid},
+        )
+        try:
+            with _open_readiness(request, timeout=2):
+                raise RuntimeError("Docker runtime accepted an invalid token.")
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (401, 403):
+                raise
+
     def _wait_until_ready(
         self,
         record: RuntimeRecord,
@@ -627,9 +843,17 @@ class DockerRuntimeProvisioner(RuntimeProvisioner):
         last_error = "readiness endpoint was not reachable"
         while time.monotonic() < deadline:
             try:
-                with urllib.request.urlopen(url, timeout=1) as response:
+                with _open_readiness(url, timeout=1) as response:
                     if 200 <= response.status < 300:
-                        return "loopback_only"
+                        if is_loopback_host(record.host):
+                            return "loopback_only"
+                        raise RuntimeError(
+                            "Docker runtime "
+                            f"{record.runtime_id} failed security "
+                            "readiness: anonymous HTTP 200 on a "
+                            "non-loopback dial; a runtime token "
+                            "boundary is required",
+                        )
                     last_error = (
                         f"readiness endpoint returned {response.status}"
                     )
@@ -644,7 +868,9 @@ class DockerRuntimeProvisioner(RuntimeProvisioner):
                         },
                     )
                     try:
-                        with urllib.request.urlopen(
+                        if record.host == _DESKTOP_HOST_ALIAS:
+                            self._reject_bad_token(url, runtime_token)
+                        with _open_readiness(
                             request,
                             timeout=2,
                         ) as response:

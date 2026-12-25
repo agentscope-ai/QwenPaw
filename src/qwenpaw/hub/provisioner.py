@@ -11,6 +11,7 @@ import logging
 
 import httpx
 
+from ..utils.http import is_loopback_host
 from .models import RuntimeRecord
 
 
@@ -52,6 +53,14 @@ class RuntimeProvisioner(ABC):
             bind_host="127.0.0.1",
             runtime_host="127.0.0.1",
         )
+
+    def managed_endpoint_allowed(self, record: RuntimeRecord) -> bool:
+        """Validate the managed runtime endpoint before forwarding requests.
+
+        The default boundary is loopback. Container backends may validate
+        an exact deployment-specific route against the runtime's identity.
+        """
+        return is_loopback_host(record.host.strip().strip("[]"))
 
     @staticmethod
     def verify_model_connection(
