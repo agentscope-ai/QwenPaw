@@ -1,6 +1,7 @@
 import { ModelPickerPopover } from "./ModelPickerPopover";
 import { ProviderIcon } from "../../Settings/Models/components/ProviderIconComponent";
 import { lazy, Suspense, useState } from "react";
+import { useMemoizedFn } from "ahooks";
 import { Button, Spin } from "antd";
 import { ChevronRight } from "lucide-react";
 import type { ModelSlotConfig, ModelType } from "@/api/types";
@@ -36,6 +37,12 @@ export function ModelChoice({
     setLocalOpen(next);
     onOpenChange?.(next);
   };
+  // Publishing the shared catalog rerenders the form. Keep onPick stable so
+  // the selector doesn't restart its load, but call the latest form handlers.
+  const handlePick = useMemoizedFn((provider_id: string, model: string) => {
+    onChange({ provider_id, model });
+    setOpen(false);
+  });
   return (
     <ModelPickerPopover
       open={open}
@@ -62,10 +69,7 @@ export function ModelChoice({
                 embedded
                 modelType={modelType}
                 selectedSlot={value}
-                onPick={(provider_id, model) => {
-                  onChange({ provider_id, model });
-                  setOpen(false);
-                }}
+                onPick={handlePick}
               />
             </Suspense>
           )}

@@ -15,7 +15,11 @@ from typing import Any, Iterator
 from uuid import uuid4
 
 from ...utils.sqlite_uri import sqlite_uri
-from .repo.json_repo import JsonChatRepository
+from .repo.json_repo import (
+    DELETING_PREFIX,
+    JsonChatRepository,
+    staged_storage_ids,
+)
 from .models import ChatSpec, session_storage_identity
 from .legacy_status import migration_status, validate_source_binding
 from .transcript import (
@@ -29,7 +33,6 @@ from .transcript import (
 logger = logging.getLogger(__name__)
 
 _BUSY_TIMEOUT_MS = 5_000
-_DELETING_PREFIX = ".deleting-"
 
 
 @dataclass(frozen=True)
@@ -193,28 +196,26 @@ class TranscriptCatalog:
 
     @staticmethod
     def _staged_path(path: Path) -> Path:
-        return path.with_name(f"{_DELETING_PREFIX}{path.name}")
+        return path.with_name(f"{DELETING_PREFIX}{path.name}")
 
     def _recover_staged_deletions(self) -> None:
         """Restore or finish transcript deletions interrupted by shutdown."""
-        staged_databases = tuple(
-            self._transcript_dir.glob(f"{_DELETING_PREFIX}*.db"),
-        )
+        staged_databases = staged_storage_ids(self._transcript_dir)
         if not staged_databases:
             return
         path = self._workspace_dir / "chats.json"
         retained = None
         if path.exists():
+            # Binding conflicts must stop recovery before any files move.
             try:
                 chats = JsonChatRepository(path)._load_sync().chats
                 retained = {chat.storage_id for chat in chats}
-            except (OSError, ValueError, json.JSONDecodeError):
+            except (FileNotFoundError, json.JSONDecodeError):
                 logger.error(
                     "Cannot verify interrupted transcript deletions",
                     exc_info=True,
                 )
-        for staged in staged_databases:
-            storage_id = staged.name.removeprefix(_DELETING_PREFIX)[:-3]
+        for storage_id in staged_databases:
             files = tuple(
                 (candidate, self._staged_path(candidate))
                 for candidate in (

@@ -52,6 +52,20 @@ from qwenpaw.providers.thinking import (
             {f"reasoning": {f"effort": f"xhigh"}},
         ),
         (
+            PROVIDER_OPENAI,
+            f"gpt-6-sol",
+            f"off",
+            None,
+            {f"reasoning_effort": f"none"},
+        ),
+        (
+            PROVIDER_OPENAI_RESPONSE,
+            f"gpt-6-sol",
+            f"off",
+            None,
+            {f"reasoning": {f"effort": f"none"}},
+        ),
+        (
             PROVIDER_DASHSCOPE,
             f"qwen3.8-max",
             f"budget",
@@ -60,10 +74,10 @@ from qwenpaw.providers.thinking import (
         ),
         (
             PROVIDER_GEMINI,
-            f"gemini-2.5-flash",
-            f"off",
+            f"gemini-4-neon",
+            f"high",
             None,
-            {f"thinking_config": {f"thinking_budget": 0}},
+            {f"thinking_config": {f"thinking_level": f"high"}},
         ),
         (
             PROVIDER_GEMINI,
@@ -85,7 +99,7 @@ from qwenpaw.providers.thinking import (
         ),
         (
             PROVIDER_ANTHROPIC,
-            f"claude-sonnet-4-5",
+            f"claude-haiku-4-5",
             f"budget",
             4097,
             {f"thinking_enable": True, f"thinking_budget": 4097},
@@ -111,8 +125,31 @@ def test_unknown_card_does_not_guess_support(provider):
 
 def test_unavailable_off_preserves_model_defaults():
     provider = PROVIDER_OPENAI.model_copy(deep=True)
-    assert not provider.thinking_control(f"o3").supports_off
-    assert provider.get_agent_thinking_kwargs(f"o3", f"off") == {}
+    assert not provider.thinking_control(f"gpt-6.2-sol").supports_off
+    assert provider.get_agent_thinking_kwargs(f"gpt-6.2-sol", f"off") == {}
+
+
+def test_gemini_budget_wire_supports_off():
+    """Gemini budget wire translates off to thinking_budget=0."""
+    provider = PROVIDER_GEMINI.model_copy(deep=True)
+    provider.extra_models.append(
+        ModelInfo(
+            id=f"gemini-budget-custom",
+            name=f"Gemini Budget Custom",
+            thinking_control=ThinkingControl(
+                kind=f"budget",
+                budget_min=512,
+                budget_max=24576,
+                supports_off=True,
+                wire=f"gemini_budget",
+            ),
+        ),
+    )
+    with agent_thinking_level(f"off"):
+        result = provider.get_effective_generate_kwargs(
+            f"gemini-budget-custom",
+        )
+    assert result[f"thinking_config"] == {f"thinking_budget": 0}
 
 
 def test_context_does_not_leak_between_constructions():
@@ -163,7 +200,7 @@ def test_invalid_preference_rejected(value):
 @pytest.mark.parametrize(f"cap", [None, 1024, 1025, 8192])
 def test_hub_native_protocols_keep_thinking_and_bound_budget(cap):
     model = {
-        f"upstream_model": f"claude-sonnet-4-5",
+        f"upstream_model": f"claude-haiku-4-5",
         f"output_limit_field": f"max_tokens",
     }
     connection = {
@@ -213,6 +250,8 @@ def test_session_override_preserves_shared_provider_kwargs():
     [
         (f"qwen3.8-max-0902", f"budget", 262144, [], True),
         (f"qwen3.8-flash", f"budget", 262144, [], True),
+        (f"qwen3.7-max", f"budget", 262144, [], True),
+        (f"qwen3.7-plus", f"budget", 262144, [], True),
         (f"deepseek-v4-flash", f"effort", None, [f"high", f"max"], True),
         (
             f"deepseek-v4.1-flash",

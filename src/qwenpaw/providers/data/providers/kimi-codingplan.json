@@ -7,7 +7,8 @@
   "default_model_ids": [
     "k3.1-pro",
     "k3.1-pro-highspeed",
-    "kimi-for-coding"
+    "kimi-for-coding",
+    "kimi-for-coding-highspeed"
   ],
   "models": [
     {
@@ -16,7 +17,11 @@
       "max_input_length": 1048576,
       "thinking_control": {
         "kind": "effort",
-        "efforts": ["low", "high", "max"],
+        "efforts": [
+          "low",
+          "high",
+          "max"
+        ],
         "supports_off": false,
         "wire": "native"
       },
@@ -31,9 +36,48 @@
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.kimi.com/code/docs/kimi-code/models.html",
-          "updated_at": "2026-10-26",
-          "note": "Maximum context is plan-dependent. K3.1 Pro defaults to high effort on Coding Plan; the standard API defaults to max. Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-21",
+          "note": "Maximum context is plan-dependent (up to 1,048,576). K3.1 Pro defaults to high effort on Coding Plan and cannot disable thinking. Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Kimi Coding Plan docs do not declare a separate max output length."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-23"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-23"
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-24"
         }
       },
       "released_at": "2026-10-23"
@@ -44,7 +88,11 @@
       "max_input_length": 1048576,
       "thinking_control": {
         "kind": "effort",
-        "efforts": ["low", "high", "max"],
+        "efforts": [
+          "low",
+          "high",
+          "max"
+        ],
         "supports_off": false,
         "wire": "native"
       },
@@ -59,25 +107,64 @@
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
-          "reference": "https://www.kimi.com/code/docs/kimi-code/models.html",
-          "updated_at": "2026-10-26",
-          "note": "Maximum context is plan-dependent. K3.1 Pro Highspeed defaults to high effort on Coding Plan; the standard API defaults to max. Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-21",
+          "note": "Maximum context is plan-dependent (up to 1,048,576). K3.1 Pro Highspeed defaults to high effort on Coding Plan and cannot disable thinking. Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Kimi Coding Plan docs do not declare a separate max output length."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-23"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-23"
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-24"
         }
       },
       "released_at": "2026-10-23"
     },
     {
       "id": "kimi-for-coding",
-      "name": "Kimi for Coding",
-      "supports_image": false,
-      "supports_video": false,
+      "name": "Kimi for Coding (K2.8 Preview)",
+      "supports_image": true,
+      "supports_video": true,
       "probe_source": "documentation",
       "is_free": false,
       "source": "builtin",
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 131072,
+      "max_input_length": 1048576,
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
@@ -85,6 +172,142 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-21",
+          "note": "Backed by K2.8 Preview (up to 1,048,576 context; defaults to max effort; disabling thinking routes to K2.8 Preview without thinking). Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Kimi Coding Plan docs do not declare a separate max output length."
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-23"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-23"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-24",
+          "note": "The Kimi Code model table lists image and video as the multimodal inputs."
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model table does not specify function calling for this model."
+        }
+      },
+      "supports_audio": false,
+      "supports_tool_calling": null,
+      "released_at": "2026-09-11",
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "low",
+          "high",
+          "max"
+        ],
+        "supports_off": true,
+        "wire": "native"
+      }
+    },
+    {
+      "id": "kimi-for-coding-highspeed",
+      "name": "Kimi for Coding Highspeed",
+      "max_input_length": 262144,
+      "supports_tool_calling": null,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog",
+      "released_at": "2026-06-12",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-21",
+          "note": "Backed by K2.7 Code Highspeed (up to 262,144 context; adjustable thinking effort not supported). Coding Plan documentation does not specify a separate maximum output length; it is intentionally left unknown rather than copied from the standard API."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-24",
+          "note": "Kimi Code plan documentation lists this model for paid eligible tiers and states its quota usage."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Kimi Coding Plan docs do not declare a separate max output length."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-23"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-23"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-23"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model specification lists a context window without a separate input limit."
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-24",
+          "note": "The Kimi Code model table lists image and video as the multimodal inputs."
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://www.kimi.com/code/docs/en/kimi-code/models.html",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "The model table does not specify function calling for this model."
         }
       }
     }

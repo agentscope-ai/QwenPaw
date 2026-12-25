@@ -1,13 +1,13 @@
-import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useLayoutEffect, useRef } from "react";
 import { Accordion } from "@agentscope-ai/chat";
-import { MessageWindowStateContext } from "./messageWindowState";
+import { useExpansion } from "../../components/Chat/expansionState";
 
 type AccordionProps = React.ComponentProps<typeof Accordion>;
 
 interface LazyAccordionProps
   extends Omit<AccordionProps, "children" | "defaultOpen" | "open"> {
   className?: string;
-  stateKey?: string;
+  stateKey?: string | string[];
   defaultOpen?: boolean;
   renderChildren: () => React.ReactElement;
 }
@@ -31,11 +31,7 @@ export default function LazyAccordion({
   renderChildren,
   ...accordionProps
 }: LazyAccordionProps) {
-  const memory = React.useContext(MessageWindowStateContext);
-  const [open, setOpen] = useState(
-    () =>
-      (stateKey ? memory?.expanded.get(stateKey) : undefined) ?? defaultOpen,
-  );
+  const [open, setOpen] = useExpansion(stateKey, defaultOpen);
   const rootRef = useRef<HTMLDivElement>(null);
   const pendingHeaderTopRef = useRef<number | null>(null);
   const pendingScrollerRef = useRef<HTMLElement | null>(null);
@@ -70,12 +66,9 @@ export default function LazyAccordion({
       pendingScrollerRef.current = header.closest<HTMLElement>(
         MESSAGE_SCROLL_SELECTOR,
       );
-      setOpen((current) => {
-        if (stateKey) memory?.expanded.set(stateKey, !current);
-        return !current;
-      });
+      setOpen(!open);
     },
-    [memory, stateKey],
+    [open, setOpen],
   );
 
   return (

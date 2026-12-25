@@ -163,7 +163,7 @@ class DriverManager:  # pylint: disable=too-many-public-methods
         self._lock = asyncio.Lock()
         self._revisions: dict[str, int] = {}
         self._active_revisions: dict[str, int] = {}
-        self._preparing_revisions: set[tuple[str, int]] = set()
+        self._preparing: dict[tuple[str, int], DriverCard] = {}
         self._accepted_sources: dict[str, DriverCard] = {}
         self._scope_revisions: dict[str, int] = {}
         self._owned: set[DriverHandler] = set()
@@ -249,10 +249,7 @@ class DriverManager:  # pylint: disable=too-many-public-methods
                         name,
                         protocol=handler.card.protocol,
                     )
-                    if latest != handler.card:
-                        raise RuntimeError(
-                            "Driver source changed while opening",
-                        )
+                    self._check_opening_card(handler.card, latest, handler)
                 retained = {
                     name: handler
                     for name, handler in self._handlers.items()
@@ -284,9 +281,8 @@ class DriverManager:  # pylint: disable=too-many-public-methods
                 self._active_revisions.update(
                     {name: revision for name, (_, revision) in built.items()},
                 )
-                self._preparing_revisions.difference_update(
-                    (name, revision) for name, (_, revision) in built.items()
-                )
+                for name, (_, revision) in built.items():
+                    self._preparing.pop((name, revision), None)
         except BaseException:
             for task in tasks:
                 if not task.done():
@@ -321,6 +317,19 @@ class DriverManager:  # pylint: disable=too-many-public-methods
             await self._card_store.save(card)
         await self._replace_persistent(card, revision)
 
+    @staticmethod
+    def _matches_except_policy(card: DriverCard, latest: DriverCard) -> bool:
+        return replace(card, policy=latest.policy) == latest
+
+    def _check_opening_card(self, card, latest, handler):
+        """Apply policy edits under the publication lock before first use."""
+        if latest == card:
+            return
+        if handler is None or not self._matches_except_policy(card, latest):
+            raise RuntimeError("Driver source changed while opening")
+        handler.set_policy(latest.policy)
+        self._accepted_sources[card.name] = deepcopy(latest)
+
     async def _replace_persistent(self, card, revision):
         handler = None
         if card.enabled:
@@ -336,20 +345,25 @@ class DriverManager:  # pylint: disable=too-many-public-methods
                     card.name,
                     protocol=card.protocol,
                 )
-                if latest != card:
-                    raise RuntimeError("Driver source changed while opening")
+                self._check_opening_card(card, latest, handler)
                 old = self._handlers.pop(card.name, None)
                 self._active_revisions.pop(card.name, None)
                 if handler is not None:
                     self._handlers[card.name] = handler
                     self._active_revisions[card.name] = revision
-                    self._preparing_revisions.discard((card.name, revision))
+                    self._preparing.pop((card.name, revision), None)
         except BaseException:
             if handler is not None:
                 await self._shutdown_handler(handler)
             raise
         if old is not None:
-            await self._shutdown_handler(old)
+            try:
+                await self._shutdown_handler(old)
+            except Exception:
+                # A published replacement is usable. Retired handlers remain
+                # tracked and logged by _shutdown_handler until cleanup.
+                if handler is None or old not in self._failed_cleanup:
+                    raise
 
     async def reload_driver(self, name: str) -> DriverRuntimeInfo | None:
         """Build-before-swap without overwriting a newer persisted card."""
@@ -365,6 +379,18 @@ class DriverManager:  # pylint: disable=too-many-public-methods
 
     async def refresh_driver(self, name: str) -> DriverRuntimeInfo | None:
         """Apply an on-disk card change with the lightest safe action."""
+        info = await self.try_sync_driver_metadata(name)
+        if info is not None:
+            return info
+        return await self.reload_driver(name)
+
+    async def try_sync_driver_metadata(
+        self,
+        name: str,
+    ) -> DriverRuntimeInfo | None:
+        """Apply in-place changes, returning None when a reload is needed."""
+        if not self.is_driver_active(name):
+            return None
         path = await self._card_store.stored_path(name)
         if path is None:
             raise DriverNotFoundError(name)
@@ -382,7 +408,7 @@ class DriverManager:  # pylint: disable=too-many-public-methods
                 self._accepted_sources[name] = deepcopy(card)
                 return self._runtime_info_from_card(card)
 
-        return await self.reload_driver(name)
+        return None
 
     async def sync_driver_policy(
         self,
@@ -540,7 +566,7 @@ class DriverManager:  # pylint: disable=too-many-public-methods
                 for name, handler in built.items():
                     self._handlers[name] = handler
                     self._active_revisions[name] = revisions[name]
-                    self._preparing_revisions.discard((name, revisions[name]))
+                    self._preparing.pop((name, revisions[name]), None)
                     self._handler_scopes[name] = scope_id
 
                 if built:
@@ -698,17 +724,32 @@ class DriverManager:  # pylint: disable=too-many-public-methods
         """Only the newest preparation may publish a replacement."""
         return self._revisions.get(name) == revision
 
+    def is_preparing(self, card: DriverCard) -> bool:
+        """Check whether the latest opening can apply this card in place."""
+        revision = self._revisions.get(card.name)
+        if revision is None:
+            return False
+        opening = self._preparing.get((card.name, revision))
+        return opening is not None and self._matches_except_policy(
+            opening,
+            card,
+        )
+
     def source_is_current(self, name, revision):
         """Keep committed ownership valid while a candidate is preparing."""
         return self._active_revisions.get(name) == revision or (
-            (name, revision) in self._preparing_revisions
+            (name, revision) in self._preparing
             and self.candidate_is_current(name, revision)
         )
 
     def source_card_is_current(self, card, revision, latest=None):
         """Accept a known replacement without extending old authority."""
         if self._active_revisions.get(card.name) != revision:
-            return latest is None or latest == card
+            return latest is None or (
+                self.candidate_is_current(card.name, revision)
+                and (card.name, revision) in self._preparing
+                and self._matches_except_policy(card, latest)
+            )
         accepted = self._accepted_sources.get(card.name, card)
         if latest is not None and latest not in (card, accepted):
             return False
@@ -767,8 +808,7 @@ class DriverManager:  # pylint: disable=too-many-public-methods
                 logger.warning(
                     "Failed to list capabilities for Driver '%s': %s",
                     handler.name,
-                    exc,
-                    exc_info=True,
+                    driver_error_diagnostic(exc),
                 )
                 continue
             for capability in handler_capabilities:
@@ -886,7 +926,7 @@ class DriverManager:  # pylint: disable=too-many-public-methods
         # pylint: disable-next=protected-access
         handler._source_revision = revision
         self._owned.add(handler)
-        self._preparing_revisions.add((card.name, revision))
+        self._preparing[(card.name, revision)] = card
         self._pending[handler] = asyncio.current_task()
         try:
             bind = getattr(handler, "bind_source", None)
@@ -944,8 +984,11 @@ class DriverManager:  # pylint: disable=too-many-public-methods
             validator(card)
         return card
 
+    def is_driver_active(self, name: str) -> bool:
+        return name in self._handlers
+
     def _runtime_info_from_card(self, card: DriverCard) -> DriverRuntimeInfo:
-        active = card.name in self._handlers
+        active = self.is_driver_active(card.name)
         if active:
             status = "active"
         elif card.enabled:
@@ -1024,9 +1067,10 @@ class DriverManager:  # pylint: disable=too-many-public-methods
             raise RuntimeError("Driver cleanup has not stopped")
 
     async def _shutdown_handler(self, handler):
-        self._preparing_revisions.discard(
+        self._preparing.pop(
             # pylint: disable-next=protected-access
             (handler.name, handler._source_revision),
+            None,
         )
         if handler not in self._owned:
             return

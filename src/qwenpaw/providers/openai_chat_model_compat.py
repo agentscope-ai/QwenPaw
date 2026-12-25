@@ -7,6 +7,7 @@ import inspect
 import json
 import logging
 import re
+import uuid
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, AsyncGenerator, Callable
@@ -916,20 +917,32 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
         compatibility endpoint may reject a parameter from another dialect,
         so sending both known disable shapes is not a safe fallback.
         """
-        if not call_kwargs.pop("disable_thinking", False):
+        if not call_kwargs.pop(f"disable_thinking", False):
             return
         translated = dict(self._disable_thinking_kwargs)
         # This is an internal signal, never an OpenAI SDK parameter.  Keep
         # the boundary defensive even if a provider supplies it by mistake.
-        translated.pop("disable_thinking", None)
-        translated_body = translated.pop("extra_body", None)
+        translated.pop(f"disable_thinking", None)
+        if not translated:
+            return
+        call_kwargs.pop(f"reasoning_effort", None)
+        call_kwargs.pop(f"thinking_budget", None)
+        translated_body = translated.pop(f"extra_body", None)
         call_kwargs.update(translated)
         if not translated_body:
+            existing_body = call_kwargs.get(f"extra_body")
+            if isinstance(existing_body, dict):
+                cleaned = dict(existing_body)
+                cleaned.pop(f"reasoning_effort", None)
+                cleaned.pop(f"thinking_budget", None)
+                call_kwargs[f"extra_body"] = cleaned
             return
-        body = dict(getattr(self, "extra_body", None) or {})
-        body.update(call_kwargs.get("extra_body") or {})
+        body = dict(getattr(self, f"extra_body", None) or {})
+        body.update(call_kwargs.get(f"extra_body") or {})
+        body.pop(f"reasoning_effort", None)
+        body.pop(f"thinking_budget", None)
         body.update(translated_body)
-        call_kwargs["extra_body"] = body
+        call_kwargs[f"extra_body"] = body
 
     def _format_tools(
         self,
@@ -972,6 +985,9 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
         response: Any,
     ) -> AsyncGenerator[ChatResponse, None]:
         sanitized_response = _SanitizedStream(response)
+        # Recovered calls from several responses can land in one reply
+        # message, so tag the ids of this response to keep them unique.
+        response_tag = uuid.uuid4().hex[:8]
         next_think_tool_call_id = 0
         next_text_tool_call_id = 0
 
@@ -1071,7 +1087,7 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
                     for tool_call in think_parsed.tool_calls:
                         recovered_tool_calls.append(
                             ToolCallBlock(
-                                id=f"think_call_{next_think_tool_call_id}",
+                                id=f"think_call_{response_tag}_{next_think_tool_call_id}",
                                 name=tool_call.name,
                                 input=tool_call.raw_arguments,
                             ),
@@ -1095,7 +1111,7 @@ class OpenAIChatModelCompat(CompletionReasonMixin, OpenAIChatModel):
                         for tool_call in text_parsed.tool_calls:
                             recovered_tool_calls.append(
                                 ToolCallBlock(
-                                    id=f"text_call_{next_text_tool_call_id}",
+                                    id=f"text_call_{response_tag}_{next_text_tool_call_id}",
                                     name=tool_call.name,
                                     input=tool_call.raw_arguments,
                                 ),

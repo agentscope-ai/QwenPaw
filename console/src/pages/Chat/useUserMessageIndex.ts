@@ -17,7 +17,7 @@ export function useUserMessageIndex(
   const [page, setPage] = useState<IndexPage>();
   const [loading, setLoading] = useState(false);
   const current = useRef<IndexPage>();
-  const controller = useRef<AbortController>();
+  const pagingController = useRef<AbortController>();
   const pending = useRef<Promise<IndexPage | undefined>>();
   const publish = useCallback((next: IndexPage) => {
     current.current = next;
@@ -27,9 +27,17 @@ export function useUserMessageIndex(
 
   useEffect(() => {
     const abort = new AbortController();
-    controller.current = abort;
-    pending.current = undefined;
+    pagingController.current = abort;
     setLoading(false);
+    return () => {
+      abort.abort();
+      pending.current = undefined;
+    };
+  }, [sessionId]);
+
+  // A new receipt refreshes the tail without cancelling a history seek.
+  useEffect(() => {
+    const abort = new AbortController();
     if (sessionId) {
       void sessionApi
         .loadUserMessageIndexPage(sessionId, undefined, abort.signal)
@@ -63,7 +71,7 @@ export function useUserMessageIndex(
   const loadOlder = useCallback((): Promise<IndexPage | undefined> => {
     if (pending.current) return pending.current;
     const previous = current.current;
-    const abort = controller.current;
+    const abort = pagingController.current;
     if (
       !previous ||
       previous.sessionId !== sessionId ||
@@ -81,7 +89,15 @@ export function useUserMessageIndex(
       .then((older) => {
         if (abort.signal.aborted) return undefined;
         const latest = current.current;
-        if (!latest || latest.before !== previous.before) return latest;
+        // A refresh can replace the index (e.g. after a retry). Do not
+        // resolve the original click against an unrelated window.
+        if (
+          !latest ||
+          latest.before !== previous.before ||
+          latest.items[0]?.messageId !== previous.items[0]?.messageId ||
+          latest.total < previous.total
+        )
+          return undefined;
         return publish({
           ...latest,
           items: mergeNavigationUsers(older.items, latest.items),

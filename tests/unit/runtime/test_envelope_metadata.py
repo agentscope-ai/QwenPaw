@@ -3,13 +3,18 @@
 
 from __future__ import annotations
 
+from enum import Enum
 from types import SimpleNamespace
 from typing import Any, AsyncGenerator
 
 import pytest
 from agentscope.event import EventType
 
-from qwenpaw.runtime.envelope import Envelope, _propagate_event_metadata
+from qwenpaw.runtime.envelope import (
+    REPLY_FINISHED_REASON_METADATA_KEY,
+    Envelope,
+    _propagate_event_metadata,
+)
 from qwenpaw.schemas import ContentType, MessageType, RunStatus, TextContent
 
 
@@ -403,3 +408,40 @@ async def test_reply_completion_preserves_usage_and_unrelated_metadata(
         assert key not in final[f"metadata"]
     assert final[f"metadata"][f"custom"] == f"keep"
     assert final[f"usage"] == {f"input_tokens": 17, f"output_tokens": 9}
+
+
+@pytest.mark.asyncio
+async def test_exceed_max_iters_event_sets_reply_finished_reason():
+    envelope = Envelope()
+    await _translate(
+        envelope,
+        _event(EventType.EXCEED_MAX_ITERS, name=f"assistant"),
+    )
+
+    final = (await _dump(envelope.finalize()))[-1]
+    assert (
+        final[f"metadata"][REPLY_FINISHED_REASON_METADATA_KEY]
+        == f"exceed_max_iters"
+    )
+
+
+@pytest.mark.asyncio
+async def test_reply_end_exceed_max_iters_sets_reply_finished_reason():
+    class _Reason(Enum):
+        EXCEED_MAX_ITERS = f"exceed_max_iters"
+
+    envelope = Envelope()
+    await _translate(
+        envelope,
+        _event(
+            EventType.REPLY_END,
+            metadata={},
+            finished_reason=_Reason.EXCEED_MAX_ITERS,
+        ),
+    )
+
+    final = (await _dump(envelope.finalize()))[-1]
+    assert (
+        final[f"metadata"][REPLY_FINISHED_REASON_METADATA_KEY]
+        == f"exceed_max_iters"
+    )

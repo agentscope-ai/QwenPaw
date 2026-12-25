@@ -615,8 +615,7 @@ class OpenAIProvider(Provider):
             temperature=gen_kwargs.pop("temperature", None),
             top_p=gen_kwargs.pop("top_p", None),
         )
-        disable_kwargs = self.get_agent_thinking_kwargs(model_id, "off")
-        disable_kwargs.pop("disable_thinking", None)
+        disable_kwargs = self.get_disable_thinking_kwargs(model_id)
 
         return self._create_chat_model(
             credential=credential,

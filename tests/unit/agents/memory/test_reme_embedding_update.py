@@ -13,6 +13,7 @@ from qwenpaw.agents.memory.embedding_model import (
 )
 from qwenpaw.agents.memory.reme_light_memory_manager import (
     EmbeddingReindexUnavailableError,
+    MemoryReindexConflictError,
     ReMeLightMemoryManager,
     _to_reme_session_id,
 )
@@ -563,7 +564,7 @@ async def test_undo_restores_indexed_config_under_reindex_lock() -> None:
 
 
 @pytest.mark.asyncio
-async def test_undo_cancel_after_persist_reloads_runtime() -> (None):
+async def test_undo_cancel_after_persist_reloads_runtime() -> None:
     indexed = _config(model_name="indexed-model")
     pending = _config(model_name="pending-model")
     manager, _wrapper, _store = _manager(pending)
@@ -777,6 +778,10 @@ async def test_reindex_and_embedding_update_share_lifecycle_boundary() -> None:
     ):
         reindex = asyncio.create_task(manager._rebuild_index())
         await reindex_started.wait()
+        with pytest.raises(MemoryReindexConflictError):
+            await manager._rebuild_index()
+        with pytest.raises(MemoryReindexConflictError):
+            await manager._undo_reindex()
         update = asyncio.create_task(
             manager.apply_tested_embedding(new_config),
         )

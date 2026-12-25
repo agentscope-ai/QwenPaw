@@ -164,6 +164,7 @@ class SteerStoreMixin:
                 "append_seq": len(current) + 1,
                 "revision": 1,
                 "status": "accepted",
+                "created_at": datetime.now(timezone.utc).timestamp(),
             }
             self._save_steer(receipt)
             return receipt
@@ -189,11 +190,20 @@ class SteerStoreMixin:
                 receipt = receipts.get(message.id)
                 if receipt is None or receipt["status"] != "accepted":
                     raise ValueError("steer_not_pending")
+                accepted_at = datetime.fromtimestamp(
+                    receipt["created_at"],
+                    timezone.utc,
+                ).isoformat()
+                message.metadata = {
+                    **(message.metadata or {}),
+                    "timestamp": accepted_at,
+                }
                 self.upsert_message(
                     session_id=session_id,
                     turn_id=turn_id,
                     message=message,
                     ordinal=ordinal,
+                    created_at=accepted_at,
                 )
                 self._save_steer(
                     {

@@ -48,6 +48,13 @@ class EnrollmentToken:
 
 
 @dataclass(frozen=True, slots=True)
+class ExistingNode:
+    """An existing binding without a usable local credential."""
+
+    node_id: str
+
+
+@dataclass(frozen=True, slots=True)
 class RegisteredNode:
     """Long-lived key-bound identity returned after node registration."""
 
@@ -88,7 +95,7 @@ class PlatformRelayClient:
         *,
         client: httpx.AsyncClient | None = None,
     ) -> None:
-        self.base_url = _normalize_platform_url(base_url)
+        self.base_url = normalize_platform_url(base_url)
         self._client = client
 
     async def register_node(
@@ -98,8 +105,8 @@ class PlatformRelayClient:
         name: str,
         enrollment: EnrollmentToken,
         key_pair: RelayKeyPair,
-    ) -> RegisteredNode:
-        """Consume an enrollment token and create the persistent Node."""
+    ) -> RegisteredNode | ExistingNode:
+        """Consume an enrollment token and identify new or existing nodes."""
         path = "/api/v1/qwenpaw-relay/nodes"
         target = f"{self.base_url}{path}"
         proof = key_pair.create_proof(
@@ -127,8 +134,16 @@ class PlatformRelayClient:
                 "Platform did not return the registered Node",
                 status_code=502,
             )
+        node_id = str(uuid.UUID(_required_string(node, "id")))
+        if (
+            payload.get("node_credential") is None
+            and payload.get("dpop_nonce") is None
+            and node.get("qwenpaw_id") == qwenpaw_id
+            and node.get("public_key_thumbprint") == key_pair.thumbprint()
+        ):
+            return ExistingNode(node_id)
         return RegisteredNode(
-            node_id=str(uuid.UUID(_required_string(node, "id"))),
+            node_id=node_id,
             credential=_required_string(payload, "node_credential"),
             dpop_nonce=_required_string(payload, "dpop_nonce"),
             credential_generation=_required_int(
@@ -179,7 +194,7 @@ class PlatformRelayClient:
         path: str,
         access_token: str,
         body: Mapping[str, Any] | None = None,
-    ) -> Mapping[str, Any]:
+    ) -> Mapping[str, Any] | list[Any]:
         """Call a trusted user-level endpoint from the Console backend."""
         result = await self._request_raw(
             method,
@@ -188,6 +203,11 @@ class PlatformRelayClient:
             headers={"Authorization": f"Bearer {access_token}"},
         )
         data = result.get("data")
+        if isinstance(data, list) and path in {
+            "/api/v1/qwenpaw-relay/nodes",
+            "/api/v1/qwenpaw-web/targets",
+        }:
+            return data
         if data is None:
             return {}
         if not isinstance(data, Mapping):
@@ -368,11 +388,12 @@ def _session(payload: Mapping[str, Any]) -> PlatformSession:
     )
 
 
-def _normalize_platform_url(value: str) -> str:
+def normalize_platform_url(value: str) -> str:
+    """Validate the account service origin before using or exposing it."""
     parsed = urlsplit(value.strip())
     if parsed.scheme not in {"https", "http"} or not parsed.hostname:
         raise ValueError("Platform URL must be an HTTP(S) origin")
-    if parsed.username or parsed.password:
+    if parsed.username is not None or parsed.port == 0:
         raise ValueError("Platform URL must be an HTTP(S) origin")
     if parsed.query or parsed.fragment or parsed.path not in {"", "/"}:
         raise ValueError("Platform URL must be an HTTP(S) origin")

@@ -4,7 +4,7 @@
  * so the UI can show server-provided details instead of opaque text.
  */
 import { describe, it, expect } from "vitest";
-import { parseErrorDetail } from "./error";
+import { isMemoryReindexConflict, parseErrorDetail } from "./error";
 
 describe("parseErrorDetail", () => {
   it("returns null for non-Error values", () => {
@@ -52,5 +52,22 @@ describe("parseErrorDetail", () => {
   it("returns null when the whole message parses to a non-object", () => {
     const error = new Error("42");
     expect(parseErrorDetail(error)).toBeNull();
+  });
+
+  it("detects a structured memory reindex conflict response", () => {
+    const body = JSON.stringify({
+      detail: {
+        code: "memory_reindex_conflict",
+        message: "Memory index maintenance is already running",
+      },
+    });
+    const error = new Error(`${body} - ${body}`);
+    expect(isMemoryReindexConflict(error)).toBe(true);
+    expect(
+      isMemoryReindexConflict(
+        new Error(`Request failed - {"detail":{"code":"other"}}`),
+      ),
+    ).toBe(false);
+    expect(isMemoryReindexConflict(new Error("plain failure"))).toBe(false);
   });
 });
