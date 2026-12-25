@@ -4,21 +4,10 @@
 
 ``_is_audio_fallback_error`` gates the strip-audio-and-retry path in
 ``QwenPawAgent._reasoning``.  The original classifier only recognized
-DashScope's modality rejection ("incorrect modal ... audio ...").  Two
-rejection shapes fell through and killed the whole agent turn even
-though the audio file had already been delivered to the user:
-
-1. DashScope rejects local audio serialized as raw base64 with a
-   generic invalid-URL error (issue #7015, first failure mode).
-2. llama.cpp ``llama-server`` (OpenAI-compatible) backed by a
-   vision-only mmproj rejects ``input_audio`` with HTTP 500
-   "audio input is not supported".
-
-These tests pin the three recognized shapes and the false-positive
-guards.  The URL-shape match is deliberately gated on a 400-class
-status and, at the call site, on ``_last_wire_request_had_audio()``,
-so genuinely malformed image/video URLs cannot be misclassified as
-audio rejections.
+DashScope's modality rejection ("incorrect modal ... audio ..."). The
+retry also covers ``llama-server`` rejecting audio when backed by a
+vision-only mmproj. DashScope's invalid-URL response for local audio
+serialized as raw base64 uses the request-only media retry.
 """
 from __future__ import annotations
 
@@ -46,16 +35,16 @@ def test_dashscope_modality_rejection_matches() -> None:
     assert QwenPawAgent._is_audio_fallback_error(exc) is True
 
 
-def test_dashscope_invalid_url_rejection_matches() -> None:
-    """Issue #7015 first failure mode: local audio serialized as raw
-    base64 is rejected as an invalid URL (HTTP 400)."""
+def test_dashscope_invalid_url_uses_request_only_retry() -> None:
+    """DashScope's URL error does not establish an audio capability."""
     exc = _FakeAPIError(
         'data: {"error":{"code":"invalid_parameter_error","param":null,'
         '"message":"The provided URL does not appear to be valid. Ensure '
         'it is correctly formatted.","type":"invalid_request_error"}}',
         status_code=400,
     )
-    assert QwenPawAgent._is_audio_fallback_error(exc) is True
+    assert QwenPawAgent._is_media_payload_rejection_error(exc) is True
+    assert QwenPawAgent._is_audio_fallback_error(exc) is False
 
 
 def test_llama_server_audio_unsupported_matches() -> None:
@@ -78,13 +67,12 @@ def test_llama_server_audio_unsupported_without_status_matches() -> None:
 
 
 def test_invalid_url_without_bad_request_status_does_not_match() -> None:
-    """The URL-shape match is gated on a 400-class status so transport
-    failures (5xx) are not misread as audio rejections."""
+    """A server error does not trigger URL recovery."""
     exc = _FakeAPIError(
         "The provided URL does not appear to be valid.",
         status_code=503,
     )
-    assert QwenPawAgent._is_audio_fallback_error(exc) is False
+    assert QwenPawAgent._is_media_payload_rejection_error(exc) is False
 
 
 def test_generic_server_error_does_not_match() -> None:
