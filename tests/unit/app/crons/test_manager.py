@@ -726,3 +726,46 @@ async def test_api_create_defaults_to_unshared_session(tmp_path):
     created = await create_job(CronJobSpec.model_validate(payload), manager)
     saved = await repo.get_job(created.id)
     assert saved.runtime.share_session is False
+
+
+def test_build_trigger_count_limited_repeat_preserves_all_runs_across_dst():
+    """Count-limited repeat schedules must fire repeat_count times across DST."""
+    from datetime import timedelta
+    from types import SimpleNamespace
+    from qwenpaw.app.crons.models import ScheduleSpec
+
+    def collect_fires(tz: str, run_at: str, count: int) -> list:
+        job = SimpleNamespace(
+            schedule=ScheduleSpec(
+                type="once",
+                timezone=tz,
+                run_at=run_at,
+                repeat_every_days=1,
+                repeat_end_type="count",
+                repeat_count=count,
+            ),
+        )
+        trigger = CronManager._build_trigger(None, job)
+        now = trigger.start_date - timedelta(seconds=1)
+        last = None
+        fires = []
+        for _ in range(count + 2):
+            nxt = trigger.get_next_fire_time(last, now)
+            if nxt is None:
+                break
+            fires.append(nxt)
+            last = nxt
+            now = nxt + timedelta(seconds=1)
+        return fires
+
+    # Spring-forward DST in America/New_York (2027-03-14 is a 23-hour day)
+    spring_fires = collect_fires("America/New_York", "2027-03-12T08:00:00", 4)
+    assert len(spring_fires) == 4
+
+    # Fall-back DST in America/New_York (2027-11-07 is a 25-hour day)
+    fall_fires = collect_fires("America/New_York", "2027-11-05T08:00:00", 4)
+    assert len(fall_fires) == 4
+
+    # UTC baseline
+    utc_fires = collect_fires("UTC", "2027-03-12T08:00:00", 4)
+    assert len(utc_fires) == 4
