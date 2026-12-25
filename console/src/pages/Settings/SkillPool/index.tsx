@@ -1,5 +1,5 @@
 import { Search } from "lucide-react";
-import { Button, Tooltip } from "@agentscope-ai/design";
+import { Button, Select, Tooltip } from "@agentscope-ai/design";
 import { Badge } from "antd";
 import {
   X as CloseOutlined,
@@ -181,6 +181,21 @@ function SkillPoolPage() {
           {/* Toolbar */}
           {!pool.loading && pool.skills.length > 0 && (
             <SkillsToolbar
+              extra={
+                <Select
+                  aria-label={t("skillPool.sort")}
+                  className={styles.sortSelect}
+                  value={pool.sortOrder}
+                  onChange={pool.setSortOrder}
+                  popupMatchSelectWidth={false}
+                  options={[
+                    { value: "name-asc", label: t("skillPool.nameAsc") },
+                    { value: "name-desc", label: t("skillPool.nameDesc") },
+                    { value: "updated-desc", label: t("skillPool.newest") },
+                    { value: "updated-asc", label: t("skillPool.oldest") },
+                  ]}
+                />
+              }
               searchQuery={pool.searchQuery}
               onSearchChange={pool.setSearchQuery}
               searchTags={pool.searchTags}

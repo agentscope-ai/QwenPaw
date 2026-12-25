@@ -1878,6 +1878,11 @@
     "name": "Nama keterampilan"
   },
   "skillPool": {
+    "sort": "Urutkan keahlian",
+    "nameAsc": "Nama A–Z",
+    "nameDesc": "Nama Z–A",
+    "newest": "Terbaru dahulu",
+    "oldest": "Terlama dahulu",
     "statusRemoved": "Skill bawaan terdahulu",
     "statusRemovedHint": "Versi aplikasi yang lebih baru tidak lagi menyertakan skill ini. Salinan yang sudah Anda instal tetap disimpan.",
     "statusConflict": "Versi tidak dapat dibandingkan",
