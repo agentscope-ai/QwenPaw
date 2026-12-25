@@ -29,6 +29,21 @@ vi.mock("../../hooks/useAppMessage", () => ({
   }),
 }));
 
+vi.mock("../../monacoSetup", () => ({}));
+vi.mock("@monaco-editor/react", () => ({
+  default: ({
+    value,
+    options,
+  }: {
+    value: string;
+    options: { readOnly: boolean };
+  }) => (
+    <div role="code" aria-readonly={options.readOnly}>
+      {value}
+    </div>
+  ),
+}));
+
 vi.mock("../../api/modules/workspace", () => ({
   workspaceApi: {
     getFileMetadata: vi.fn().mockResolvedValue({
@@ -269,6 +284,43 @@ describe("FilesDrawer", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "CLOSE" });
   });
+
+  it.each([5, 2 * 1024 * 1024])(
+    "uses the source size for code previews (%i bytes)",
+    async (size) => {
+      vi.mocked(workspaceApi.getFileMetadata).mockResolvedValueOnce({
+        path: "large.py",
+        size,
+        modified_at: "",
+        preview_kind: "text",
+        etag: "etag",
+      });
+      renderWithProviders(
+        <FilesDrawer
+          state={{
+            kind: "preview",
+            target: { source: "workspace", path: "large.py" },
+            trigger: null,
+          }}
+          dispatch={vi.fn()}
+          scope={{
+            kind: "session",
+            agentId: "default",
+            sessionId: "session-1",
+          }}
+        />,
+      );
+      if (size === 5) {
+        expect(await screen.findByRole("code")).toHaveAttribute(
+          "aria-readonly",
+          "true",
+        );
+      } else {
+        expect((await screen.findByText("hello")).tagName).toBe("PRE");
+        expect(screen.queryByRole("code")).toBeNull();
+      }
+    },
+  );
 
   it("keeps file actions working in fullscreen", async () => {
     const { downloadFileFromUrl } = await import(

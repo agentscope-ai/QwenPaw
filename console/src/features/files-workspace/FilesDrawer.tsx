@@ -23,6 +23,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { ConfigProvider } from "antd";
 import { workspaceApi } from "../../api/modules/workspace";
 import { buildAuthHeaders } from "../../api/authHeaders";
+import TextFilePreview from "../../pages/Coding/TextFilePreview";
 import FilePreview, { isPreviewable } from "../../pages/Coding/FilePreview";
 import { setTextareaValue } from "../../pages/Chat/utils";
 import { downloadFileFromUrl } from "../../utils/downloadFileFromUrl";
@@ -602,8 +603,13 @@ export default function FilesDrawer({
                         : undefined
                     }
                   />
-                ) : metadata?.preview_kind === "text" ? (
-                  <pre className={styles.textPreview}>{content}</pre>
+                ) : target && metadata?.preview_kind === "text" ? (
+                  <TextFilePreview
+                    path={target.path}
+                    content={content}
+                    size={metadata.size}
+                    className={styles.textPreview}
+                  />
                 ) : (
                   <div className={styles.empty}>
                     {t("files.previewUnavailable")}
