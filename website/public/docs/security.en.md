@@ -603,7 +603,7 @@ The **Skill Scanner** automatically scans skills for security threats before the
    - Defaults to PatternAnalyzer based on the built-in signature library
    - Supports custom scan policies (ScanPolicy) and rules
 3. **Smart caching** — Scan results are cached based on file modification time (mtime); unchanged skills are not rescanned
-4. **Timeout protection** — Configurable timeout (default 30s) prevents scans from blocking indefinitely
+4. **Timeout protection** — Configurable timeout (default 30s) prevents scans from blocking indefinitely. A scan that times out is reported as a HIGH `SCAN_TIMEOUT` finding, so `block` mode rejects the skill and `warn` mode records an alert
 5. **File safety**:
    - Automatically skips symbolic links to prevent path traversal attacks
    - Verifies all file real paths stay within the skill directory boundary
@@ -669,7 +669,7 @@ In the Console under **Settings → Security → Skill Scanner** tab, you can:
 **Configuration area**:
 
 - **Scanner mode** — Dropdown to select "Block", "Warn", or "Off"
-- **Timeout** — Set the maximum duration for scanning a single skill (5-300 seconds); stops after timeout
+- **Timeout** — Set the maximum duration for scanning a single skill (5-300 seconds). A scan that runs longer is reported as `SCAN_TIMEOUT`
 
 **Scan Alerts tab** (shows badge count when alerts exist):
 

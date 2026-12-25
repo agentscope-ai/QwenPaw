@@ -82,7 +82,7 @@ export interface BlockedSkillFinding {
   severity: string;
   title: string;
   description: string;
-  file_path: string;
+  file_path: string | null;
   line_number: number | null;
   rule_id: string;
 }
