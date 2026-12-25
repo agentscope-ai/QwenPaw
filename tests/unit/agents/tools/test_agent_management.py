@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -1668,6 +1669,44 @@ async def test_spawn_subagent_batch_list_still_works(monkeypatch):
     assert len(submitted) == 2
     rc0 = submitted[0]["request_context"]
     assert rc0.get("subagent_allowed_tools") == ["read_file"]
+
+
+@pytest.mark.parametrize("task", [None, 123, False, [], {}, "", "  "])
+@pytest.mark.parametrize("as_json", [False, True])
+async def test_invalid_batch_task_prevents_all_dispatch(
+    monkeypatch,
+    task,
+    as_json,
+):
+    _patch_spawn_runtime(monkeypatch)
+    submit = Mock(return_value={"task_id": "unexpected"})
+    fork = AsyncMock(return_value={"error": "unexpected"})
+    monkeypatch.setattr(agent_management, "submit_agent_chat_task", submit)
+    monkeypatch.setattr(agent_management, "_call_fork_api", fork)
+    batch = [{"task": "valid sibling"}, {"task": task, "fork": True}]
+
+    response = await agent_management.spawn_subagent(
+        task="",
+        batch=json.dumps(batch) if as_json else batch,
+    )
+
+    submit.assert_not_called()
+    fork.assert_not_called()
+    assert response.content[0].text.startswith("ERROR: batch[1]")
+
+
+async def test_json_batch_preserves_task_whitespace(monkeypatch):
+    _patch_spawn_runtime(monkeypatch)
+    submit = Mock(return_value={"task_id": "accepted"})
+    monkeypatch.setattr(agent_management, "submit_agent_chat_task", submit)
+    task = "  first line\nsecond line  "
+    await agent_management.spawn_subagent(
+        task="",
+        batch=json.dumps([{"task": task}]),
+    )
+    submit.assert_called_once()
+    payload = submit.call_args.args[1]
+    assert payload["input"][0]["content"][0]["text"] == task
 
 
 async def test_spawn_subagent_batch_invalid_string_returns_error():
