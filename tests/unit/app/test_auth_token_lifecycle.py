@@ -15,10 +15,14 @@ from __future__ import annotations
 
 import base64
 import json
+from types import SimpleNamespace
 
+import httpx
 import pytest
+from fastapi import FastAPI
 
 from qwenpaw.app import auth as auth_module
+from qwenpaw.app.routers import auth as auth_router_module
 
 
 @pytest.fixture
@@ -216,3 +220,136 @@ class TestLoadAuthData:
         # must not raise, and not rewrite
         auth_module._add_to_revocation_list("jti", 999)
         assert (auth_env / "auth.json").read_text() == "{broken"
+
+    def test_non_dict_and_invalid_utf8_fail_closed(self, auth_env):
+        auth_file = auth_env / "auth.json"
+        for raw in (b"[]", b"null", b'"text"', b"\xff\xfe"):
+            auth_file.write_bytes(raw)
+            data = auth_module._load_auth_data()
+            assert data.get("_auth_load_error") is True
+            assert auth_module.has_registered_users() is True
+
+    def test_directory_and_broken_symlink_fail_closed(self, auth_env):
+        auth_file = auth_env / "auth.json"
+        auth_file.mkdir()
+        assert auth_module._load_auth_data().get("_auth_load_error") is True
+        assert auth_module.has_registered_users() is True
+        auth_file.rmdir()
+
+        auth_file.symlink_to(auth_env / "missing-target.json")
+        assert auth_module._load_auth_data().get("_auth_load_error") is True
+        assert auth_module.has_registered_users() is True
+
+    def test_has_registered_users_fails_closed_on_load_error(self, auth_env):
+        (auth_env / "auth.json").write_text("{broken", encoding="utf-8")
+        assert auth_module.has_registered_users() is True
+
+    def test_verify_token_fails_closed_without_overwriting_corrupt_file(
+        self,
+        auth_env,
+    ):
+        auth_file = auth_env / "auth.json"
+        auth_file.write_text("{broken", encoding="utf-8")
+        assert auth_module.verify_token("abc.def") is None
+        assert auth_file.read_text(encoding="utf-8") == "{broken"
+
+    def test_get_jwt_secret_raises_without_overwriting_on_load_error(
+        self,
+        auth_env,
+    ):
+        auth_file = auth_env / "auth.json"
+        auth_file.write_text("{broken", encoding="utf-8")
+        with pytest.raises(ValueError, match="auth data"):
+            auth_module._get_jwt_secret()
+        assert auth_file.read_text(encoding="utf-8") == "{broken"
+
+    def test_register_and_account_ops_fail_closed_on_load_error(
+        self,
+        auth_env,
+        monkeypatch,
+    ):
+        auth_file = auth_env / "auth.json"
+        auth_file.write_text("{broken", encoding="utf-8")
+        monkeypatch.setenv("QWENPAW_AUTH_ENABLED", "true")
+        monkeypatch.setenv("QWENPAW_AUTH_USERNAME", "env-admin")
+        monkeypatch.setenv("QWENPAW_AUTH_PASSWORD", "env-pass")
+
+        assert auth_module.register_user("attacker", "secret") is None
+        auth_module.auto_register_from_env()
+        assert auth_module.authenticate("alice", "secret") is None
+        assert auth_module.update_credentials("secret", "bob", "newpw") is None
+        assert auth_module.owns_default_console_chat("alice") is False
+        assert "Authorization" not in auth_module.platform_runtime_headers()
+        assert auth_file.read_text(encoding="utf-8") == "{broken"
+
+    def test_is_token_revoked_fails_closed_on_load_error(self, auth_env):
+        (auth_env / "auth.json").write_text("{broken", encoding="utf-8")
+        assert auth_module._is_token_revoked("some-jti") is True
+
+    def test_revoke_token_returns_false_on_load_error(self, auth_env):
+        token = auth_module.create_token("alice")
+        auth_file = auth_env / "auth.json"
+        auth_file.write_text("{broken", encoding="utf-8")
+        assert auth_module.revoke_token(token) is False
+        assert auth_file.read_text(encoding="utf-8") == "{broken"
+
+    def test_save_auth_data_rejects_load_error_sentinel(self, auth_env):
+        auth_file = auth_env / "auth.json"
+        auth_file.write_text("{broken", encoding="utf-8")
+        with pytest.raises(ValueError, match="_auth_load_error"):
+            auth_module._save_auth_data(
+                {"_auth_load_error": True, "jwt_secret": "s"},
+            )
+        assert auth_file.read_text(encoding="utf-8") == "{broken"
+
+    async def test_middleware_and_register_fail_closed_on_corrupt_auth_file(
+        self,
+        auth_env,
+        monkeypatch,
+    ):
+        auth_file = auth_env / "auth.json"
+        auth_file.write_text("{broken", encoding="utf-8")
+        monkeypatch.setenv("QWENPAW_AUTH_ENABLED", "true")
+        monkeypatch.setattr(
+            auth_module,
+            "_get_config_cached",
+            lambda: (
+                SimpleNamespace(
+                    security=SimpleNamespace(
+                        allow_no_auth_hosts=[],
+                        trusted_proxies=[],
+                    ),
+                ),
+                [],
+            ),
+        )
+
+        app = FastAPI()
+        app.add_middleware(auth_module.AuthMiddleware)
+        app.include_router(auth_router_module.router, prefix="/api")
+
+        @app.get("/api/protected")
+        async def protected():
+            return {"secret": "ok"}
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=("203.0.113.5", 99)),
+            base_url="http://testserver",
+        ) as client:
+            unauth = await client.get("/api/protected")
+            assert unauth.status_code == 401
+
+            with_bearer = await client.get(
+                "/api/protected",
+                headers={"Authorization": "Bearer forged.token"},
+            )
+            assert with_bearer.status_code == 401
+
+            reg = await client.post(
+                "/api/auth/register",
+                json={"username": "attacker", "password": "pw"},
+            )
+            assert reg.status_code == 403
+
+        # Corrupt auth.json must not have been overwritten or replaced.
+        assert auth_file.read_text(encoding="utf-8") == "{broken"
