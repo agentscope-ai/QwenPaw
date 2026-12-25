@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { Pcm16Framer, PcmPlayer } from "./audio";
+import { openMicCapture, Pcm16Framer, PcmPlayer } from "./audio";
 import { fakeBrowser } from "./testFakes";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -63,4 +63,16 @@ it("reports each segment once, by what was heard", () => {
     ["b", "part"],
     ["c", "none"],
   ]);
+});
+
+it("releases the microphone when the audio cannot be set up", async () => {
+  const { track } = fakeBrowser();
+  const broken = class {
+    constructor() {
+      throw new Error("no audio");
+    }
+  };
+  vi.stubGlobal("AudioContext", broken);
+  await expect(openMicCapture()).rejects.toThrow("no audio");
+  expect(track.stop).toHaveBeenCalledOnce();
 });

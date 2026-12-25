@@ -93,12 +93,14 @@ class SteerControl:
         model_text="",
         user_message_id="",
         interrupt=False,
+        allowed=None,
     ):
         """Admit input. The model reads ``model_text``, the chat ``content``.
 
         ``user_message_id`` names a display row of this turn that turns into
         the input, in its place. ``interrupt`` ends the generation that is
-        under way, once the input is queued. Tools go on.
+        under way, once the input is queued. Tools go on. ``allowed`` is
+        awaited when the turn can take the input, and can still refuse it.
         """
         fields = {
             "text": "text",
@@ -119,6 +121,9 @@ class SteerControl:
         async with self.lock:
             if self.unavailable:
                 raise ValueError(self.unavailable)
+            # Asked here, so that no wait for the lock comes after the answer.
+            if allowed is not None and not await allowed():
+                raise ValueError("not_allowed")
 
             async def persist():
                 receipt = await self.recorder.steer_io(

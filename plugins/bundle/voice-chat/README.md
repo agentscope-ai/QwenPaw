@@ -26,7 +26,7 @@ Version 0.16.8 works with the host that came with version 0.16.4 (voice protocol
 
 ## Privacy and cost
 
-Microphone audio, up to 20 recent messages (8,000 characters), and the agent's public answers go to the selected voice provider. Messages that look like they contain credentials are left out, but this filter cannot recognize every secret. Calls and the work they start are billed by your providers.
+Microphone audio and the agent's public answers go to the selected voice provider. When a call starts, the provider also receives up to 20 entries of chat context (8,000 characters total). These can include recent messages, transcripts from earlier calls, a summary of older messages, and text QwenPaw adds for the agent, such as first-run setup instructions, generated mission instructions with local project paths, and local paths or transcripts of uploaded media. Messages that look like they contain credentials are left out, but this filter cannot recognize every secret. Calls and the work they start are billed by your providers.
 
 The provider key stays on the server, in the host and in the worker process of the call. Audio is not recorded by default.
 

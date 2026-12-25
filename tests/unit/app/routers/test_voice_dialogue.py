@@ -32,6 +32,7 @@ from qwenpaw.app.voice_dialogue import (
     ChatTurn,
     Conversation,
     Handoff,
+    Row,
     VoiceDialogue,
 )
 from qwenpaw.runtime.envelope import Envelope
@@ -616,6 +617,55 @@ async def test_a_correction_stays_between_a_spoken_and_a_typed_follow_up(
     assert "<input>user: use Monday</input>" in first
     assert "no, Tuesday" in hint and "use Monday" not in hint
     assert last == "go on" and not said(dialogue)
+
+
+@pytest.mark.parametrize("replaced", ["queued", "being stored"])
+async def test_a_typed_follow_up_takes_speech_that_was_completed_since(
+    console,
+    monkeypatch,
+    replaced,
+):
+    """The transcript puts a new row in the place of the one it was said in."""
+    dialogue = new_dialogue(console, CHAT, True)
+    control = await working(console)
+    dialogue.note(["1"], "user", "use Tuesday")
+    await control.accept("typed", GO_ON)
+    whole = Row(frozenset("1"), "user", "use Tuesday", whole=True)
+    apply = TranscriptRecorder.apply_steers
+
+    async def store(self, *args):
+        dialogue.record([whole], ())
+        await apply(self, *args)
+
+    if replaced == "queued":
+        dialogue.record([whole], ())
+    else:
+        monkeypatch.setattr(TranscriptRecorder, "apply_steers", store)
+    console.model.release.set()
+    await idle(console)
+    *_, hint, last = console.model.inputs[-1].split("\n---\n")
+    assert hint.count("use Tuesday") == 1 and last == "go on"
+    assert not said(dialogue)
+    assert len(await before_run(console, typed("next"))) == 1
+
+
+@pytest.mark.parametrize("role", ["user", "assistant"])
+async def test_a_completed_row_with_later_speech_waits_for_the_next_input(
+    console,
+    role,
+):
+    """Of the user another utterance, of the voice model more of the same."""
+    dialogue = new_dialogue(console, CHAT, True)
+    control = await working(console)
+    dialogue.note(["1"], role, "use Tuesday")
+    await control.accept("typed", GO_ON)
+    sources = "12" if role == "user" else "1"
+    whole = Row(frozenset(sources), role, "use Tuesday at noon", whole=True)
+    dialogue.record([whole], ())
+    console.model.release.set()
+    await idle(console)
+    assert "use Tuesday" not in console.model.inputs[-1]
+    assert said(dialogue) == ["use Tuesday at noon"]
 
 
 async def test_background_never_joins_a_split_credential(console):
@@ -1496,11 +1546,63 @@ async def test_speech_the_run_could_not_store_is_kept(speaker, monkeypatch):
 
 
 async def test_speech_above_a_request_that_never_started_is_kept(speaker):
-    speaker.console.chat_manager.can_start_run.return_value = False
-    await speaker.say("w1", "w2", handoff=True)
+    tracker = speaker.console.task_tracker
+    async with tracker.prevent_new_runs([CHAT.chat_id]):  # being deleted
+        await speaker.say("w1", "w2", handoff=True)
     assert not speaker.console.requests
     await speaker.call.close()
     assert speaker.words() == ["w1", "w2"]
+
+
+def end_chat(console, how):
+    """Clear or archive the chat that the call was opened for."""
+    if how == "cleared":
+        console.transcript_store.write_runtime_state(
+            **CHAT.identity,
+            state={},
+            reset_context=True,
+        )
+    else:
+        console.chat_manager.get_chat.return_value.archived = True
+
+
+@pytest.mark.parametrize("how", ["cleared", "archived"])
+async def test_a_request_starts_no_run_in_a_chat_that_ended(speaker, how):
+    """Its grant was checked, and the run is not registered yet."""
+    console = speaker.console
+    get_channel = console.channel_manager.get_channel
+
+    async def late(name):
+        end_chat(console, how)
+        return await get_channel(name)
+
+    console.channel_manager.get_channel = late
+    await speaker.say("w1", handoff=True)
+    assert not console.requests and not console.model.inputs
+    ((kind, _, text),) = answered(speaker.call)
+    assert kind == "question" and "Nothing new was submitted" in text
+
+
+@pytest.mark.parametrize("how", ["cleared", "archived"])
+async def test_a_queued_follow_up_is_not_admitted_once_the_chat_ended(
+    console,
+    monkeypatch,
+    how,
+):
+    dialogue = new_dialogue(console, CHAT, False)
+    await dialogue.submit(Handoff("long work", "1"))
+    await asyncio.wait_for(console.model.started.wait(), 5)
+    with monkeypatch.context() as approval:  # the run cannot take input yet
+        blocked = property(lambda _: "blocking_interaction")
+        approval.setattr(SteerControl, "unavailable", blocked)
+        assert await dialogue.submit(spoken("no", "2", "2")) is None
+    end_chat(console, how)
+    assert "couldn't verify" in await dialogue.poll()
+    assert not dialogue.turn.waiting
+    assert not console.transcript_store.list_steers(**CHAT.identity)
+    console.model.release.set()
+    await settle(dialogue)
+    assert len(console.model.inputs) == 1  # the model never read it
 
 
 # Speech that is still playing when the next request is handed over

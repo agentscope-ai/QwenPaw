@@ -30,6 +30,7 @@ from qwenpaw.constant import (
 from qwenpaw.plugins.voice import VoiceSpec
 from qwenpaw.providers.model_info import ModelInfo
 from qwenpaw.providers.openai_provider import OpenAIProvider
+from qwenpaw.runtime.builtin_commands import _build_skill_injection
 from qwenpaw.runtime.hooks import HookRegistry
 
 QWEN = "qwen-audio-4.0-realtime-preview"
@@ -122,6 +123,31 @@ def test_history_leaves_out_what_the_runtime_wrote_as_the_user():
     snapshot = {"agent": {"state": {"context": context}}}
     assert history_text(snapshot) == [
         {"role": msg["role"], "content": msg["content"]} for msg in said
+    ]
+
+
+def test_history_is_what_the_chat_shows_of_a_message():
+    typed = _build_skill_injection(
+        "/brief do it",
+        "brief",
+        "Write a brief.",
+        Path("/skills/brief"),
+        "Private steps.",
+    )
+    context = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": typed},
+                {"type": "text", "text": "and keep it short"},
+            ],
+        },
+        {"role": "assistant", "content": "Done.\n⟦ wrote the brief ⟧"},
+    ]
+    snapshot = {"agent": {"state": {"context": context}}}
+    assert history_text(snapshot) == [
+        {"role": "user", "content": "/brief do it\nand keep it short"},
+        {"role": "assistant", "content": "Done."},
     ]
 
 

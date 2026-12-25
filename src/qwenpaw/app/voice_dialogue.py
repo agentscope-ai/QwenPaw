@@ -281,6 +281,34 @@ class _Unseen:
         gone = {id(row) for row in taken}
         self.rows = _speech(row for row in self.rows if id(row) not in gone)
 
+    def left(self, known: Collection[Row]) -> list[Row]:
+        """What is here of these rows, as they were or as completed since."""
+        same = {id(row) for row in known}
+        return [
+            row
+            for row in self.rows
+            if id(row) in same or _completes(row, known)
+        ]
+
+
+def _completes(row: Row, known: Iterable[Row]) -> bool:
+    """Whether a completed row has only speech that these rows have.
+
+    ``record`` puts such a row in the place of the rows of its utterances.
+    One that has a later utterance as well is not theirs. An utterance of
+    the voice model can go on in a later row, so there the words have to be
+    among theirs too, however they are spaced.
+    """
+    same = [other for other in known if other.role == row.role]
+    sources = frozenset().union(*(other.sources for other in same))
+    # Without sources, a row would be part of whatever is known.
+    if not (row.whole and row.sources and row.sources <= sources):
+        return False
+    if row.role != "assistant":
+        return True  # what the user said in an utterance never changes
+    shared = (other.text for other in same if other.sources & row.sources)
+    return "".join(row.text.split()) in "".join("".join(shared).split())
+
 
 def splits_secret(rows: Iterable[tuple[str, str]]) -> bool:
     """Whether a credential shows only once several utterances are joined."""
@@ -429,7 +457,8 @@ class _Leftover:
 
     A follow-up gets what was unseen when it was queued. A tool can hold it
     back, and what is said meanwhile was said after it. The speech stays
-    unseen until the run has stored the follow-up.
+    unseen until the run has stored the follow-up. The transcript can
+    complete a row at any time, which puts another row in its place.
     """
 
     def __init__(
@@ -460,7 +489,7 @@ class _Leftover:
         it, unless another input has carried it meanwhile.
         """
         unseen = self.hook.unseen
-        given: list[tuple[Conversation, list[Row]]] = []
+        given: dict[Conversation, list[Row]] = {}
         texts: dict[str, str] = {}
         seen: set[int] = set()
         if self.workspace.steer_runs.get(self.key) is not self.control:
@@ -470,18 +499,18 @@ class _Leftover:
             for owner, said in speech.items():
                 if await owner.current(self.workspace) is None:
                     continue
-                wanted = {id(row) for row in said} - seen
-                left = unseen[owner].rows if owner in unseen else ()
-                part = [row for row in left if id(row) in wanted]
+                left = unseen[owner].left(said) if owner in unseen else ()
+                part = [row for row in left if id(row) not in seen]
                 seen.update(id(row) for row in part)
-                given.append((owner, part))
+                given.setdefault(owner, []).extend(part)
                 rows += part
             texts[ident] = _background(rows)
 
         def taken() -> None:
-            for owner, part in given:
+            for owner, part in given.items():
                 if owner in unseen:
-                    unseen[owner].remove(part)
+                    # Looked up again: a row may have been completed since.
+                    unseen[owner].remove(unseen[owner].left(part))
                     if not unseen[owner].rows:
                         del unseen[owner]
                 for call in self.hook.calls:
@@ -1064,7 +1093,7 @@ class VoiceDialogue:
                 channel.stream_one,
                 owner=ws,
                 on_finished=ws.chat_manager.mark_chat_finished,
-                can_start=lambda: ws.chat_manager.can_start_run(chat_id),
+                can_start=self._current,
                 preempt_notification=True,
                 voice_input=True,
             )
@@ -1087,6 +1116,14 @@ class VoiceDialogue:
             self.turn.join(item, applied=True)
             self._settle(item, _OWN)
         return started
+
+    async def _current(self) -> bool:
+        """Whether the chat still is what the call was opened for.
+
+        Asked where an input is registered or admitted. A chat that was
+        cleared or archived since the grant was checked takes none.
+        """
+        return await self.chat.current(self.workspace) is not None
 
     async def _checked_level(self) -> str | None:
         """As in Console, a missing decision model must not run unreviewed."""
@@ -1139,6 +1176,7 @@ class VoiceDialogue:
                 model_text=item.model_text(),
                 user_message_id=item.speech.id,
                 interrupt=True,
+                allowed=self._current,
             )
         except ValueError as exc:  # refused before anything was stored
             turn.unapplied.pop(item.id, None)

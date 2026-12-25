@@ -55,6 +55,8 @@ export class VoiceCall {
   private readonly listeners = new Set<() => void>();
   private readonly player: PcmPlayer;
   private mic?: MicCapture;
+  /** Ends the microphone setup, which can wait for the browser. */
+  private readonly setup = new AbortController();
   private framer?: Pcm16Framer;
   private socket?: WebSocket;
   private timer?: ReturnType<typeof setTimeout>;
@@ -129,7 +131,7 @@ export class VoiceCall {
     let step: VoiceFailure = "microphone";
     let session: VoiceSession;
     try {
-      this.mic = await openMicCapture();
+      this.mic = await openMicCapture(this.setup.signal);
       if (this.finished) return this.mic.close();
       this.mic.onEnded = () => this.fail("microphone");
       this.mic.setMuted(this.state.muted);
@@ -239,6 +241,7 @@ export class VoiceCall {
     const connecting = this.state.phase === "connecting";
     if (!this.finished) {
       clearTimeout(this.timer);
+      this.setup.abort();
       this.mic?.close();
       this.player.close(); // reports what was heard before the stop frame
       this.send({ type: "stop" });

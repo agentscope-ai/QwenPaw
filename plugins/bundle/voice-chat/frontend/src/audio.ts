@@ -12,7 +12,13 @@ export interface MicCapture {
   close(): void;
 }
 
-export async function openMicCapture(): Promise<MicCapture> {
+/**
+ * Open the microphone. Aborting `signal` releases it at once, also while a
+ * step of the setup is still waiting for the browser.
+ */
+export async function openMicCapture(
+  signal?: AbortSignal,
+): Promise<MicCapture> {
   if (
     !navigator.mediaDevices?.getUserMedia ||
     typeof AudioWorkletNode === "undefined"
@@ -22,24 +28,32 @@ export async function openMicCapture(): Promise<MicCapture> {
     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
   });
   const [track] = stream.getAudioTracks();
-  const ctx = new AudioContext();
+  let ctx: AudioContext | undefined;
+  let url: string | undefined; // of the worklet, until the browser has it
+  let closed = false;
+  // Runs once, though the end of the call and the step it cut off both ask.
   const close = () => {
+    if (closed) return;
+    closed = true;
     track.stop();
-    void ctx.close().catch(() => undefined);
+    void ctx?.close().catch(() => undefined);
+    if (url) URL.revokeObjectURL(url);
   };
   try {
-    const url = URL.createObjectURL(
-      new Blob([worklet], { type: "text/javascript" }),
-    );
-    try {
-      await ctx.audioWorklet.addModule(url);
-    } finally {
-      URL.revokeObjectURL(url);
-    }
+    signal?.throwIfAborted(); // the user left before allowing the microphone
+    ctx = new AudioContext();
+    // A step below may never end, so leaving cannot wait for it.
+    signal?.addEventListener("abort", close);
+    url = URL.createObjectURL(new Blob([worklet], { type: "text/javascript" }));
+    await ctx.audioWorklet.addModule(url);
+    signal?.throwIfAborted();
+    URL.revokeObjectURL(url);
+    url = undefined;
     const node = new AudioWorkletNode(ctx, "qwenpaw-mic-tap");
     ctx.createMediaStreamSource(stream).connect(node);
     node.connect(ctx.destination); // or the browser never runs the node
     await ctx.resume();
+    signal?.throwIfAborted();
     const capture: MicCapture = {
       sampleRate: ctx.sampleRate,
       setMuted: (muted) => {
@@ -57,6 +71,8 @@ export async function openMicCapture(): Promise<MicCapture> {
   } catch (error) {
     close();
     throw error;
+  } finally {
+    signal?.removeEventListener("abort", close);
   }
 }
 

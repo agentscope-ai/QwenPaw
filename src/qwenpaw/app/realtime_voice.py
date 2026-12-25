@@ -17,7 +17,8 @@ from ..plugins.voice import VoiceState, VoiceUpdate, tell
 from ..security.tool_guard.execution_level import ToolExecutionLevel
 from ..utils.io_utils import run_async_to_completion
 from .approvals import get_approval_service
-from .chats.utils import is_synthetic_user
+from .chats.utils import clean_display_text, is_synthetic_user
+from .task_tracker import RunUnavailableError
 from .voice_dialogue import (
     Handoff,
     Row,
@@ -78,9 +79,13 @@ def history_text(
         # What the model read for a voice handoff is not what the chat shows.
         original = (msg.get("metadata") or {}).get(QWENPAW_USER_CONTENT_KEY)
         content = original or msg.get("content")
-        if isinstance(content, list):
+        # As the chat shows it, without a headline or the body of a skill.
+        # A skill is appended to the first text block, so each is cleaned.
+        if isinstance(content, str):
+            content = clean_display_text(content, msg["role"])
+        elif isinstance(content, list):
             content = "\n".join(
-                block["text"]
+                clean_display_text(block["text"], msg["role"])
                 for block in content
                 if isinstance(block, dict)
                 and block.get("type") == "text"
@@ -490,6 +495,12 @@ class VoiceCall:
             # Cancelling the call must not leave a submitted request behind
             # as speech that still has to be stored.
             notice = await run_async_to_completion(self.dialogue.submit(item))
+        except RunUnavailableError:
+            # The chat was cleared, archived or removed since the grant was
+            # checked. No run took the request, and that much is known.
+            tell(self.state, "settle", event)
+            await self._refuse(reply)
+            return
         except Exception as exc:  # pylint: disable=broad-except
             logger.warning("Voice request unknown (%s)", type(exc).__name__)
             tell(self.state, "settle", event)

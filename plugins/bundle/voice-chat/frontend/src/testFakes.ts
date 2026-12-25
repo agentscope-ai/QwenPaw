@@ -6,6 +6,8 @@ export function fakeBrowser() {
   const contexts: FakeContext[] = [];
   const sockets: FakeSocket[] = [];
   const nodes: FakeNode[] = [];
+  // What the browser does to set a context up. A test can hold a step back.
+  const steps = { addModule: async () => {}, resume: async () => {} };
   const track = {
     enabled: true,
     stop: vi.fn(),
@@ -26,9 +28,9 @@ export function fakeBrowser() {
     currentTime = 0;
     sampleRate = 48000;
     destination = {};
-    audioWorklet = { addModule: async () => {} };
+    audioWorklet = { addModule: () => steps.addModule() };
     close = vi.fn(async () => {});
-    resume = async () => {};
+    resume = () => steps.resume();
     constructor() {
       contexts.push(this);
     }
@@ -93,6 +95,7 @@ export function fakeBrowser() {
     sources,
     contexts,
     sockets,
+    steps,
     track,
     getUserMedia,
     speak: (samples = 960, level = 0.5) =>

@@ -248,6 +248,27 @@ it("releases the microphone when the user leaves while connecting", async () => 
   expect(browser.sockets).toHaveLength(0);
 });
 
+it.each(["addModule", "resume"] as const)(
+  "releases the microphone at once when the call ends during %s",
+  async (step) => {
+    const pending = vi.fn(() => new Promise<void>(() => {}));
+    browser.steps[step] = pending;
+    const { call } = dial();
+    await vi.waitFor(() => expect(pending).toHaveBeenCalled());
+    call.hangup();
+    expect(browser.track.stop).toHaveBeenCalledOnce();
+    browser.contexts.forEach((ctx) => expect(ctx.close).toHaveBeenCalled());
+  },
+);
+
+it("opens no audio for a microphone that is allowed after hanging up", async () => {
+  const { call } = dial();
+  call.hangup(); // the browser has not answered yet
+  await vi.waitFor(() => expect(browser.track.stop).toHaveBeenCalledOnce());
+  expect(browser.contexts).toHaveLength(1); // only what plays, and closed
+  expect(browser.contexts[0].close).toHaveBeenCalled();
+});
+
 it("leaves a call that is not ready yet at once", async () => {
   const { call, onHistoryChanged } = dial();
   await vi.waitFor(() => expect(browser.sockets).toHaveLength(1));
