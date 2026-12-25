@@ -2757,20 +2757,21 @@ describe("useSkillPool — handleDelete edge cases", () => {
 describe("skill pool sort order", () => {
   it("keeps unknown dates last, resolves ties by name and remembers the order", async () => {
     const skills = [
-      { name: "Bravo", last_updated: "2026-03-05" },
+      { name: "Delta", last_updated: "2026-03-05" },
       { name: "Alpha" },
       { name: "Charlie", last_updated: "2026-01-02" },
-      { name: "Delta", last_updated: "2026-03-05" },
+      { name: "Bravo", last_updated: "2026-03-05" },
+      { name: "Echo", last_updated: "not-a-date" },
     ];
     const { result, unmount } = await renderAndLoad({ skills });
     const names = () => result.current.sortedSkills.map((s) => s.name);
-    expect(names()).toEqual(["Alpha", "Bravo", "Charlie", "Delta"]);
+    expect(names()).toEqual(["Alpha", "Bravo", "Charlie", "Delta", "Echo"]);
     act(() => result.current.setSortOrder("updated-desc"));
-    expect(names()).toEqual(["Bravo", "Delta", "Charlie", "Alpha"]);
+    expect(names()).toEqual(["Bravo", "Delta", "Charlie", "Alpha", "Echo"]);
     act(() => result.current.setSortOrder("updated-asc"));
-    expect(names()).toEqual(["Charlie", "Bravo", "Delta", "Alpha"]);
+    expect(names()).toEqual(["Charlie", "Bravo", "Delta", "Alpha", "Echo"]);
     act(() => result.current.setSortOrder("name-desc"));
-    expect(names()).toEqual(["Delta", "Charlie", "Bravo", "Alpha"]);
+    expect(names()).toEqual(["Echo", "Delta", "Charlie", "Bravo", "Alpha"]);
     act(() => result.current.setSearchQuery("ha"));
     expect(names()).toEqual(["Charlie", "Alpha"]);
     unmount();

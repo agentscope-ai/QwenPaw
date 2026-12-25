@@ -234,15 +234,27 @@ export function useSkillPool() {
   };
   const sortedSkills = useMemo(() => {
     const direction = sortOrder.endsWith("-desc") ? -1 : 1;
-    return filteredSkills.slice().sort((a, b) => {
-      const nameOrder = a.name.localeCompare(b.name);
-      if (sortOrder.startsWith("name-")) return direction * nameOrder;
-      const left = Date.parse(a.last_updated ?? "");
-      const right = Date.parse(b.last_updated ?? "");
-      if (Number.isNaN(left) !== Number.isNaN(right))
-        return Number.isNaN(left) ? 1 : -1;
-      return direction * (left - right) || nameOrder;
-    });
+    if (sortOrder.startsWith("name-")) {
+      return filteredSkills
+        .slice()
+        .sort((a, b) => direction * a.name.localeCompare(b.name));
+    }
+
+    return filteredSkills
+      .map((skill) => ({
+        skill,
+        timestamp: Date.parse(skill.last_updated ?? ""),
+      }))
+      .sort((a, b) => {
+        const leftInvalid = Number.isNaN(a.timestamp);
+        const rightInvalid = Number.isNaN(b.timestamp);
+        if (leftInvalid !== rightInvalid) return leftInvalid ? 1 : -1;
+        return (
+          direction * (a.timestamp - b.timestamp) ||
+          a.skill.name.localeCompare(b.skill.name)
+        );
+      })
+      .map(({ skill }) => skill);
   }, [filteredSkills, sortOrder]);
   const hasUnseenBuiltinNotice = useMemo(
     () =>

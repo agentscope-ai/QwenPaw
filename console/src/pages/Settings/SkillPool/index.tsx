@@ -1,6 +1,6 @@
 import { Search } from "lucide-react";
-import { Button, Tooltip } from "@agentscope-ai/design";
-import { Badge, Select } from "antd";
+import { Button, Select, Tooltip } from "@agentscope-ai/design";
+import { Badge } from "antd";
 import {
   X as CloseOutlined,
   Trash2 as DeleteOutlined,
@@ -184,6 +184,7 @@ function SkillPoolPage() {
               extra={
                 <Select
                   aria-label={t("skillPool.sort")}
+                  className={styles.sortSelect}
                   value={pool.sortOrder}
                   onChange={pool.setSortOrder}
                   popupMatchSelectWidth={false}

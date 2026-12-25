@@ -126,6 +126,29 @@
 }
 
 /* ─── Toolbar (search + view toggle) ─────────────────────────────────────── */
+.sortSelect {
+  flex: 0 1 200px;
+  width: 200px;
+  min-width: 160px;
+  height: 40px;
+
+  :global(.ant-select-selector),
+  :global(.qwenpaw-select-selector) {
+    min-height: 40px;
+    height: 40px !important;
+    border-radius: 10px;
+  }
+}
+
+@media (max-width: 600px) {
+  .sortSelect {
+    flex: 1 1 160px;
+    width: auto;
+    min-width: 0;
+    max-width: 200px;
+  }
+}
+
 /* ─── List Mode ─────────────────────────────────────────────────────────── */
 .skillsList {
   display: flex;
