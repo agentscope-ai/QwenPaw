@@ -111,7 +111,12 @@ function storedUser(id: string) {
 // ---------------------------------------------------------------------------
 vi.mock("../../hooks/useAppMessage", () => ({
   useAppMessage: () => ({
-    message: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+    message: {
+      success: vi.fn(),
+      error: vi.fn(),
+      warning: vi.fn(),
+      info: vi.fn(),
+    },
   }),
 }));
 
@@ -2682,7 +2687,62 @@ describe("ChatPage coverage", () => {
     },
   );
 
-  it("clears an accepted draft only when the SDK consumes the input", async () => {
+  it("keeps the next draft while admission is pending and releases the guard after rejection", async () => {
+    queueFeature.MESSAGE_QUEUE_ENABLED = false;
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await act(async () => {});
+    const sender = capturedOptions.sender;
+    let value = "first";
+    sender.draftEditorRef.current = {
+      getContent: () => value,
+      setContent: (next: string) => {
+        value = next;
+      },
+      getFileList: () => [],
+      revision: () => 0,
+      mentionsRevision: () => 0,
+      resetPrompt: () => {},
+    };
+    let reject!: (error: Error) => void;
+    mockGetChatStatus.mockImplementationOnce(
+      () =>
+        new Promise((_, fail) => {
+          reject = fail;
+        }),
+    );
+    let rollback!: () => void;
+    const admission = sender.beforeSubmit({ query: value }, () => {
+      const pending = sender.beginPendingDraft(
+        {
+          originalContent: value,
+          submitScope: sender.getSubmitScope(),
+          mentionsRevision: 0,
+        },
+        [],
+      );
+      rollback = pending.rollback;
+      return pending.accept;
+    });
+    expect(value).toBe("");
+    value = "second";
+    sender.onDraftChange(value);
+    const nextStage = vi.fn();
+    expect(await sender.beforeSubmit({ query: value }, nextStage)).toBe(false);
+    expect(nextStage).not.toHaveBeenCalled();
+    reject(new Error("status unavailable"));
+    expect(await admission).toBe(false);
+    act(() => rollback());
+    expect(value).toBe("second");
+    expect(
+      await sender.beforeSubmit({ query: value }, nextStage),
+    ).toMatchObject({ proceed: true });
+    expect(nextStage).toHaveBeenCalledOnce();
+  });
+
+  it("stages before status checks and preserves subsequent edits", async () => {
     queueFeature.MESSAGE_QUEUE_ENABLED = false;
     renderWithProviders(
       <>
@@ -2702,14 +2762,23 @@ describe("ChatPage coverage", () => {
     fireEvent.input(screen.getByRole("textbox", { name: "composer" }), {
       target: { value: "my draft" },
     });
-    const admission = await capturedOptions.sender.beforeSubmit({
-      query: "my draft",
-      session_id: "test-session",
-      context: { captured: "keep on wire" },
-    });
+    const stage = vi.fn(() => vi.fn());
+    const request = capturedOptions.sender.beforeSubmit(
+      {
+        query: "my draft",
+        session_id: "test-session",
+        context: { captured: "keep on wire" },
+      },
+      stage,
+    );
+    expect(stage).toHaveBeenCalledOnce();
+    const admission = await request;
     expect(admission.clear).not.toBe(true);
     expect(localStorage.getItem(draftKey)).toContain("my draft");
 
+    fireEvent.input(screen.getByRole("textbox", { name: "composer" }), {
+      target: { value: "next draft" },
+    });
     const transportData = {
       context: admission.context,
       input: [{ role: "user", content: "my draft" }],
@@ -2730,9 +2799,7 @@ describe("ChatPage coverage", () => {
       channel: "console",
       agent_id: "default",
     });
-    expect(localStorage.getItem(draftKey)).toContain("my draft");
-    capturedOptions.sender.onDraftConsumed("my draft");
-    expect(localStorage.getItem(draftKey)).toBeNull();
+    expect(localStorage.getItem(draftKey)).toContain("next draft");
 
     act(() => {
       sessionSwitch.begin({

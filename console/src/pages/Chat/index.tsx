@@ -86,6 +86,7 @@ import {
   responseTurnId,
   reconcileHistorySnapshot,
 } from "./chatHistoryRefresh";
+import type { StageDraft, UploadRequest } from "./pendingDrafts";
 import { rotatePendingComposer, useChatInputDraft } from "./chatInputDraft";
 import {
   stopBackgroundQueue,
@@ -893,7 +894,6 @@ function createActiveRunSync(key: string, visit: object | null) {
 const DIRECT_SUBMISSION = Symbol("directSubmission");
 type DirectSubmission = {
   switchVersion: number;
-  onAccepted?: () => void;
 };
 type DirectSubmissionContext = Record<string, unknown> & {
   [DIRECT_SUBMISSION]?: () => DirectSubmission | undefined;
@@ -1572,17 +1572,20 @@ export default function ChatPage() {
     [usesQwenPawBackend, runningConfigApprovalLevel],
   );
 
-  // Track pending attachments for queue support
+  // Keep the queue shortcut in sync with the SDK, including route changes,
+  // failed submissions and removals from the attachment preview.
   const pendingFileListRef = useRef<
-    {
-      uid: string;
-      name: string;
-      url: string;
-      thumbUrl?: string;
-      type?: string;
-      size?: number;
-    }[]
+    ReturnType<typeof getSubmissionAttachments>
   >([]);
+  const onDraftFilesChange = useCallback(
+    (fileList: IAgentScopeRuntimeWebUIInputData["fileList"]) => {
+      pendingFileListRef.current = getSubmissionAttachments({
+        query: "",
+        fileList,
+      });
+    },
+    [],
+  );
 
   // Build SDK fileList from QueueItem.attachments
   // SDK reads file.response.url for image_url / file_url (see AgentScopeRuntimeRequestBuilder)
@@ -2755,6 +2758,13 @@ export default function ChatPage() {
       ? new URLSearchParams(location.search).get("q")
       : null;
   const {
+    draftEditorRef,
+    beginPendingDraft,
+    hasPendingDraft,
+    scopeUpload,
+    failures,
+    restore,
+    dismiss,
     getSubmitScope,
     handoverComposerDraft,
     onDraftChange,
@@ -4150,7 +4160,7 @@ export default function ChatPage() {
       assertCurrentSubmission();
       // The SDK's ordinary sender may have no Run handle. A running status
       // during this POST belongs to us. Resuming it would abort the original
-      // request before the SDK can acknowledge and consume its draft.
+      // request before the SDK receives the response headers.
       const currentSync = activeRunSyncRef.current;
       const tracksSubmission =
         currentSync.key === `${entrySnapshot.agentId}:${fallbackLocalChatId}` &&
@@ -4172,7 +4182,6 @@ export default function ChatPage() {
       }
 
       const localIdToResolve = fallbackLocalChatId;
-      if (response.ok) submission?.onAccepted?.();
       if (response.ok && projectSessionId) {
         setPendingThinking(requestSnapshot.agentId, projectSessionId, null);
       }
@@ -4266,11 +4275,12 @@ export default function ChatPage() {
         onProgress?.({ percent: 100 });
         const previewUrl = chatApi.filePreviewUrl(res.url);
         onSuccess({ url: previewUrl });
-        // Track uploaded file for queue attachment support
+        // A mounted SDK editor reports the authoritative list. Legacy
+        // upload callers without an editor still support the queue shortcut.
+        if (draftEditorRef.current) return;
         pendingFileListRef.current = [
           ...pendingFileListRef.current,
           {
-            uid: res.url,
             name: file.name,
             url: previewUrl,
             type: file.type,
@@ -4281,7 +4291,7 @@ export default function ChatPage() {
         onError?.(e instanceof Error ? e : new Error(String(e)));
       }
     },
-    [multimodalCaps, t, usesQwenPawBackend],
+    [draftEditorRef, multimodalCaps, t, usesQwenPawBackend],
   );
 
   const chatMessagesAreaRef = useRef<HTMLDivElement>(null);
@@ -5178,6 +5188,7 @@ export default function ChatPage() {
       }));
     const handleBeforeSubmit = async (
       data: IAgentScopeRuntimeWebUIInputData,
+      stage?: StageDraft,
     ): Promise<boolean | IAgentScopeRuntimeWebUISenderBeforeSubmitResult> => {
       if (
         isComposingRef.current ||
@@ -5186,6 +5197,17 @@ export default function ChatPage() {
         !sdkSessionAdapter.isReady(chatIdRef.current)
       )
         return false;
+      // The SDK does not mark the session busy until after creation. Keep
+      // a second draft editable while the first send is still being admitted.
+      if (
+        hasPendingDraft() &&
+        !chatLoading &&
+        !chatLoadingRef.current &&
+        !hasPendingSteer()
+      ) {
+        message.info(t("chat.composer.preparing"));
+        return false;
+      }
       // Capture the original route and input before checking backend status.
       // SDK 1.2 owns submission cancellation; the host owns queued snapshots.
       const admissionVisit = queueVisitRef.current;
@@ -5210,6 +5232,14 @@ export default function ChatPage() {
               size: f.size,
             }));
       const requestContext = captureRequestContext(data.context);
+      // Move only this submission out of both attachment lists before any
+      // asynchronous checks. The SDK still submits its immutable file list.
+      const accept = stage?.();
+      if (accept) {
+        pendingFileListRef.current = pendingFileListRef.current.filter(
+          (file) => !submittedFiles.has(file),
+        );
+      }
       let backendRunning = false;
       const queueBusy = () =>
         MESSAGE_QUEUE_ENABLED &&
@@ -5235,6 +5265,7 @@ export default function ChatPage() {
       // 预加载不改变路由；意图版本也能识别切换后又取消回原会话。
       if (!sessionSwitch.canSubmit(switchVersion)) return false;
       const sameVisit = queueVisitRef.current === admissionVisit;
+      if (!MESSAGE_QUEUE_ENABLED && !sameVisit) return false;
       // Keep the render-time busy state: an in-flight submission must not
       // fall through to SDK enqueue if the run ends during the status check.
       if (
@@ -5249,8 +5280,8 @@ export default function ChatPage() {
             ...(val ? [{ type: "text", text: val }] : []),
             ...buildAttachmentContentItems(submittedAttachments),
           ];
-          const sent = await submitSteer(content);
-          if (sent && queueVisitRef.current === admissionVisit) {
+          const sent = await submitSteer(content, accept);
+          if (sent && !accept && queueVisitRef.current === admissionVisit) {
             pendingFileListRef.current = pendingFileListRef.current.filter(
               (file) => !submittedFiles.has(file),
             );
@@ -5266,7 +5297,6 @@ export default function ChatPage() {
           return false;
         }
       }
-      if (!MESSAGE_QUEUE_ENABLED && !sameVisit) return false;
       // Retain this enqueue path for restoring queues with manual steer.
       // It is currently disabled by MESSAGE_QUEUE_ENABLED.
       // Recheck after the await: another submission or navigation may have
@@ -5298,8 +5328,9 @@ export default function ChatPage() {
             ...buildSubmissionBizParams(enqueueIdentity),
           },
         });
+        accept?.();
         if (sameVisit) {
-          pendingFileListRef.current = [];
+          if (!accept) pendingFileListRef.current = [];
         } else if (
           enqueueIdentity.sessionId &&
           backendChatId &&
@@ -5336,12 +5367,6 @@ export default function ChatPage() {
             ...captureRequestContext(data.context),
             [DIRECT_SUBMISSION]: takeDirectSubmissionOnce({
               switchVersion,
-              // The SDK consumes the text draft separately via onDraftConsumed.
-              onAccepted: () => {
-                pendingFileListRef.current = pendingFileListRef.current.filter(
-                  (file) => !submittedFiles.has(file),
-                );
-              },
             }),
           },
           identity,
@@ -5681,6 +5706,9 @@ export default function ChatPage() {
         ...i18nConfig?.sender,
         components: { input: LongTextPasteInput },
         beforeSubmit: handleBeforeSubmit,
+        onDraftFilesChange,
+        draftEditorRef,
+        beginPendingDraft,
         getSubmitScope,
         onDraftChange,
         onDraftConsumed,
@@ -5693,30 +5721,61 @@ export default function ChatPage() {
               }
             : false,
         allowSpeech: whisperChecked && !whisperEnabled,
-        beforeUI: showSenderBeforeUI ? (
-          <>
-            {isQueueOnlyTab && (
-              <Alert
-                type="info"
-                showIcon
-                banner
-                message={t("chat.queue.otherTabOwner")}
+        beforeUI:
+          showSenderBeforeUI || failures.length ? (
+            <>
+              {failures.map((draft) => (
+                <Alert
+                  key={draft.id}
+                  type="warning"
+                  showIcon
+                  closable
+                  onClose={() => dismiss(draft)}
+                  message={t("chat.composer.unconfirmed", {
+                    preview: (
+                      draft.value.trim() ||
+                      draft.files[0]?.name ||
+                      ""
+                    ).slice(0, 60),
+                  })}
+                  action={
+                    <Button
+                      size="small"
+                      onClick={() => {
+                        if (hasPendingDraft()) {
+                          message.info(t("chat.composer.preparing"));
+                        } else if (!restore(draft)) {
+                          message.info(t("chat.composer.emptyFirst"));
+                        }
+                      }}
+                    >
+                      {t("chat.composer.restore")}
+                    </Button>
+                  }
+                />
+              ))}
+              {isQueueOnlyTab && (
+                <Alert
+                  type="info"
+                  showIcon
+                  banner
+                  message={t("chat.queue.otherTabOwner")}
+                />
+              )}
+              <ChatSenderTabsPanel
+                bgSessionId={bgBackendSessionId}
+                queueSessionId={queueKey}
+                onRemove={handleQueueRemove}
+                onEdit={handleQueueEdit}
+                onReorder={handleQueueReorder}
+                onInterruptAndSend={handleQueueInterruptAndSend}
+                onClear={handleQueueClear}
+                onPauseResume={handleQueuePauseResume}
+                onRetry={handleQueueRetry}
+                onSkip={handleQueueSkip}
               />
-            )}
-            <ChatSenderTabsPanel
-              bgSessionId={bgBackendSessionId}
-              queueSessionId={queueKey}
-              onRemove={handleQueueRemove}
-              onEdit={handleQueueEdit}
-              onReorder={handleQueueReorder}
-              onInterruptAndSend={handleQueueInterruptAndSend}
-              onClear={handleQueueClear}
-              onPauseResume={handleQueuePauseResume}
-              onRetry={handleQueueRetry}
-              onSkip={handleQueueSkip}
-            />
-          </>
-        ) : undefined,
+            </>
+          ) : undefined,
         prefix: (
           <>
             {whisperEnabled ? (
@@ -5858,7 +5917,7 @@ export default function ChatPage() {
                     </Tooltip>
                   );
                 },
-                customRequest: handleFileUpload,
+                customRequest: scopeUpload(handleFileUpload as UploadRequest),
               },
             }
           : {}),
@@ -6287,6 +6346,14 @@ export default function ChatPage() {
     forkResponse,
     submitSteer,
     hasPendingSteer,
+    onDraftFilesChange,
+    draftEditorRef,
+    beginPendingDraft,
+    hasPendingDraft,
+    scopeUpload,
+    failures,
+    restore,
+    dismiss,
     getSubmitScope,
     onDraftChange,
     onDraftConsumed,

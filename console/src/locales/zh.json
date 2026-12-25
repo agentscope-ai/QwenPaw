@@ -4359,6 +4359,10 @@
     "prompt2": "能告诉我你有哪些技能吗？",
     "inputPlaceholder": "\"↑↓\" 浏览消息 · \"/\" 快捷指令",
     "composer": {
+      "preparing": "上一条消息正在准备发送，请稍后再发送当前草稿。",
+      "unconfirmed": "发送未确认 · {{preview}}",
+      "restore": "取回草稿",
+      "emptyFirst": "请先发送或清空当前草稿和附件。",
       "tools": "聊天工具",
       "menu": {
         "speech": "语音输入",

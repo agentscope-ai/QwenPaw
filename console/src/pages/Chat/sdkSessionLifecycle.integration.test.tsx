@@ -82,6 +82,7 @@ import i18n, { i18nReady } from "../../i18n";
 import { useMessageQueueStore } from "../../stores/messageQueueStore";
 import { useCreateNewSession } from "./hooks/useCreateNewSession";
 import { useChatRouteResolution } from "./hooks/useChatRouteResolution";
+import type { StageDraft } from "./pendingDrafts";
 import { getDraftStorageKey, useChatInputDraft } from "./chatInputDraft";
 import { menuRegistry } from "../../plugins/registry/store";
 import sessionApi from "./sessionApi";
@@ -379,6 +380,8 @@ function mountHost(
     const [refreshKey, setRefreshKey] = useState(0);
     const currentSessionId = pathname.split("/")[2] || undefined;
     const {
+      draftEditorRef,
+      beginPendingDraft,
       getSubmitScope,
       handoverComposerDraft,
       onDraftChange,
@@ -412,9 +415,12 @@ function mountHost(
         sender: {
           suggestions: composer?.suggestions,
           queue: borrowQueueEntry ? STEER_SUBMIT_QUEUE : false,
-          beforeSubmit: beforeSubmit
-            ? () => beforeSubmit(currentSessionId)
-            : undefined,
+          beforeSubmit: async (_data, stage?: StageDraft) => {
+            stage?.();
+            return beforeSubmit ? beforeSubmit(currentSessionId) : true;
+          },
+          draftEditorRef,
+          beginPendingDraft,
           getSubmitScope,
           onDraftChange,
           onDraftConsumed,
@@ -434,6 +440,8 @@ function mountHost(
       }),
       [
         beforeSubmit,
+        draftEditorRef,
+        beginPendingDraft,
         currentSessionId,
         getSubmitScope,
         onDraftChange,
@@ -1695,7 +1703,7 @@ describe("installed SDK session lifecycle with CoPaw's blank-new hook", () => {
   });
 });
 
-describe("composer cleanup on SDK acceptance", () => {
+describe("composer cleanup on direct submission", () => {
   it.each([false, true])(
     "clears a selected slash command and its prefix (first send=%s)",
     async (firstSend) => {
@@ -1735,7 +1743,7 @@ describe("composer cleanup on SDK acceptance", () => {
   );
 
   it.each([
-    { edits: ["你好 ", "你好"], expected: "" },
+    { edits: ["你好 ", "你好"], expected: "你好" },
     { edits: ["你好 "], expected: "你好 " },
     { edits: ["下一条"], expected: "下一条" },
     { edits: ["", "你好"], expected: "你好" },
@@ -1754,6 +1762,8 @@ describe("composer cleanup on SDK acceptance", () => {
     fireEvent.input(input, { target: { value: "你好" } });
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
     await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
+    expect(input).toHaveValue("");
+    expect(localStorage.getItem(key)).toContain("你好");
     for (const value of edits) fireEvent.input(input, { target: { value } });
     expect(localStorage.getItem(key)).toContain(edits[edits.length - 1]);
     await act(async () => response.resolve());
@@ -1764,7 +1774,111 @@ describe("composer cleanup on SDK acceptance", () => {
     expect(fixture.transport).toHaveBeenCalledOnce();
   });
 
-  it("deduplicates restored text and preserves another tab's newer draft", async () => {
+  it.each([false, true])(
+    "keeps edits while checking admission (proceed=%s)",
+    async (proceed) => {
+      const gate = deferred();
+      gates.push(gate);
+      const beforeSubmit = vi.fn(async () => {
+        await gate.promise;
+        return proceed;
+      });
+      const host = mountHost(fixture, undefined, true, false, false, {
+        beforeSubmit,
+      });
+      await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+      const input = screen.getByRole("textbox");
+      fireEvent.input(input, { target: { value: "original" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await waitFor(() => expect(beforeSubmit).toHaveBeenCalledOnce());
+      expect(input).toHaveValue("");
+      if (proceed) fireEvent.input(input, { target: { value: "next" } });
+      await act(async () => gate.resolve());
+      if (proceed) {
+        await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
+        expect(
+          JSON.stringify(fixture.transport.mock.calls[0][0].input),
+        ).toContain("original");
+      } else {
+        expect(fixture.transport).not.toHaveBeenCalled();
+      }
+      const expected = proceed ? "next" : "original";
+      expect(input).toHaveValue(expected);
+      expect(localStorage.getItem(getDraftStorageKey(AGENT, A))).toContain(
+        expected,
+      );
+    },
+  );
+
+  it.each([true, false])(
+    "restores an interrupted status check only in its session (return first=%s)",
+    async (returnFirst) => {
+      fixture.records.push(record(B));
+      const gate = deferred();
+      gates.push(gate);
+      const host = mountHost(fixture, undefined, true, false, false, {
+        beforeSubmit: async () => {
+          await gate.promise;
+          return false;
+        },
+      });
+      await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+      const input = screen.getByRole("textbox");
+      fireEvent.input(input, { target: { value: "session A" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      expect(input).toHaveValue("");
+      await act(() => host.current().navigate(`/chat/${B}`));
+      await waitFor(() => expect(host.adapter.isReady(B)).toBe(true));
+      fireEvent.input(input, { target: { value: "session B" } });
+      if (!returnFirst) await act(async () => gate.resolve());
+      expect(input).toHaveValue("session B");
+      await act(() => host.current().navigate(`/chat/${A}`));
+      await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+      if (returnFirst) {
+        expect(input).toHaveValue("");
+        await act(async () => gate.resolve());
+      }
+      await waitFor(() => expect(input).toHaveValue("session A"));
+      expect(localStorage.getItem(getDraftStorageKey(AGENT, B))).toContain(
+        "session B",
+      );
+      expect(fixture.transport).not.toHaveBeenCalled();
+    },
+  );
+
+  it("restores the raw draft when creation fails before any bubble exists", async () => {
+    const host = mountHost(fixture, undefined, true, false, true, {});
+    await waitFor(() => expect(host.loaded.length).toBeGreaterThan(0));
+    await act(() => host.current().newChat());
+    fixture.create.mockRejectedValueOnce(new Error("offline"));
+    const input = screen.getByRole("textbox");
+    fireEvent.input(input, { target: { value: "  preserve spaces  " } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    expect(input).toHaveValue("");
+    await waitFor(() => expect(fixture.create).toHaveBeenCalledOnce());
+    await waitFor(() => expect(input).toHaveValue("  preserve spaces  "));
+    expect(fixture.transport).not.toHaveBeenCalled();
+  });
+
+  it("does not revive an accepted draft after cancellation", async () => {
+    const host = mountHost(fixture, undefined, true, false, false, {});
+    await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+    const input = screen.getByRole("textbox");
+    fireEvent.input(input, { target: { value: "sent" } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    await waitFor(() => expect(fixture.streams).toHaveLength(1));
+    await waitFor(() =>
+      expect(localStorage.getItem(getDraftStorageKey(AGENT, A))).toBeNull(),
+    );
+    await act(async () => {
+      await host.current().controller.handleCancel();
+    });
+    expect(input).toHaveValue("");
+    expect(fixture.stop).toHaveBeenCalledOnce();
+    expect(localStorage.getItem(getDraftStorageKey(AGENT, A))).toBeNull();
+  });
+
+  it("deduplicates repeated Enter and preserves another tab's newer draft", async () => {
     const gate = deferred();
     gates.push(gate);
     const beforeSubmit = vi.fn(async () => {
@@ -1779,8 +1893,7 @@ describe("composer cleanup on SDK acceptance", () => {
     fireEvent.input(input, { target: { value: "this tab" } });
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
     await waitFor(() => expect(beforeSubmit).toHaveBeenCalledOnce());
-    fireEvent.input(input, { target: { value: "this tab " } });
-    fireEvent.input(input, { target: { value: "this tab" } });
+    expect(input).toHaveValue("");
     fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
     expect(beforeSubmit).toHaveBeenCalledOnce();
     const key = getDraftStorageKey(AGENT, A);
@@ -1793,7 +1906,7 @@ describe("composer cleanup on SDK acceptance", () => {
     await act(async () => gate.resolve());
     await waitFor(() => expect(input).toHaveValue(""));
     expect(localStorage.getItem(key)).toBe(otherDraft);
-    expect(fixture.transport).toHaveBeenCalledOnce();
+    await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
   });
 });
 
@@ -1823,16 +1936,20 @@ describe("late first-send creation with the published SDK", () => {
       fireEvent.click(send);
     });
     await waitFor(() => expect(fixture.create).toHaveBeenCalledOnce());
-    expect(input).toHaveValue("First message");
+    expect(input).toHaveValue("");
     await act(async () => gate.resolve());
     await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
     expect(host.current().path).toBe(`/chat/${B}`);
-    expect(input).toHaveValue("First message");
+    expect(input).toHaveValue("");
     const sendAfterCreation = document.querySelector<HTMLButtonElement>(
       'button[class*="-sender-actions-btn"]',
     )!;
-    expect(sendAfterCreation).toBeEnabled();
-    await act(async () => fireEvent.click(sendAfterCreation));
+    expect(sendAfterCreation.className).toContain("-loading-button");
+    // Empty input is now Stop. A repeated Enter cannot submit the old draft.
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    expect(localStorage.getItem(getDraftStorageKey(AGENT, B))).toContain(
+      "First message",
+    );
     expect(beforeSubmit).toHaveBeenCalledOnce();
     await act(async () => response.resolve());
     await waitFor(() => expect(input).toHaveValue(""));
@@ -1892,7 +2009,7 @@ describe("late first-send creation with the published SDK", () => {
     expect(fixture.transport.mock.calls[0][0].session_id).toBe(B);
   });
 
-  it("allows retrying the same draft after its request fails", async () => {
+  it("restores a failed send and allows a manual retry", async () => {
     const host = mountHost(fixture, undefined, true, false, true, {});
     await waitFor(() => expect(host.loaded.length).toBeGreaterThan(0));
     await act(() => host.current().newChat());
@@ -1908,9 +2025,15 @@ describe("late first-send creation with the published SDK", () => {
     await act(async () => fireEvent.click(send));
     await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
     await waitFor(() => expect(host.current().input.getLoading()).toBe(false));
-    expect(input).toHaveValue("Retry this message");
-
-    await act(async () => fireEvent.click(send));
+    await waitFor(() => expect(input).toHaveValue("Retry this message"));
+    expect(localStorage.getItem(getDraftStorageKey(AGENT, B))).toContain(
+      "Retry this message",
+    );
+    await act(async () =>
+      fireEvent.click(
+        document.querySelector('button[class*="-sender-actions-btn"]')!,
+      ),
+    );
     await waitFor(() => expect(fixture.transport).toHaveBeenCalledTimes(2));
     expect(
       fixture.trace.filter((event) => event === "composer-submit"),

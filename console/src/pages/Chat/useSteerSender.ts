@@ -201,7 +201,7 @@ export function useSteerSender(
   }, [enabled, running]);
 
   const submitInput = useCallback(
-    async (input: SteerContent) => {
+    async (input: SteerContent, onAccepted?: () => void) => {
       const switchVersion = useSessionSwitchStore.getState().version;
       if (!sessionSwitch.canSubmit(switchVersion)) return false;
       const content: SteerContent = structuredClone(input);
@@ -237,6 +237,7 @@ export function useSteerSender(
           ) {
             if (known.status === "failed")
               throw new Error(i18n.t("chat.steer.failed"));
+            onAccepted?.();
             return true;
           }
           previous = undefined;
@@ -300,17 +301,20 @@ export function useSteerSender(
       pendingInput(visit, null);
       if (accepted.status === "failed")
         throw new Error(i18n.t("chat.steer.failed"));
+      // The receipt belongs to the submitted draft, even after navigation.
+      // The return value still gates changes to the visible composer.
+      onAccepted?.();
       return currentVisit.current === visit && mounted.current;
     },
     [chatId, agentId, enabled, refresh, visit],
   );
   const submitting = useRef(false);
   const submit = useCallback(
-    async (content: SteerContent) => {
+    async (content: SteerContent, onAccepted?: () => void) => {
       if (submitting.current) return false;
       submitting.current = true;
       try {
-        return await submitInput(content);
+        return await submitInput(content, onAccepted);
       } finally {
         wakePoll.current();
         submitting.current = false;
