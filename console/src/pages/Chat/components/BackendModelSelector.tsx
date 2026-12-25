@@ -1,9 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Popover, Select, Spin } from "antd";
-import { Brain, Check, ChevronDown, Cpu } from "lucide-react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
+import {
+  ArrowLeft,
+  Check,
+  ChevronRight,
+  RotateCcw,
+  Search,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
-
-import { agentsApi } from "@/api/modules/agents";
+import { Link } from "react-router-dom";
+import type { HarnessPreferences } from "@/features/session-settings/sessionBackend";
 import {
   harnessApi,
   type HarnessModel,
@@ -11,192 +16,376 @@ import {
 } from "@/api/modules/harness";
 import { useAppMessage } from "@/hooks/useAppMessage";
 import { useAgentStore } from "@/stores/agentStore";
+import thinkingStyles from "@/features/thinking/thinking.module.less";
+import { findHarnessModel } from "@/features/harness/modelCatalog";
+import { navigateChoices } from "./SessionBackendChoices";
 import styles from "./BackendModelSelector.module.less";
 
-interface BackendModelSelectorProps {
+export interface BackendModelSettings {
   backendId: string;
   capabilities?: Partial<HarnessCapabilities>;
-  compact?: boolean;
+  disabled?: boolean;
+  sessionControl?: {
+    values: HarnessPreferences;
+    save: (preferences: HarnessPreferences) => Promise<void>;
+  };
 }
 
-interface HarnessModelCatalog {
-  backendId: string;
+interface ModelOptions {
   models: HarnessModel[];
+  error?: string;
 }
 
-export default function BackendModelSelector({
-  backendId,
-  capabilities,
-  compact = false,
-}: BackendModelSelectorProps) {
+// Share display names between tabs without starting a CLI to restore a chat.
+// Never send cached labels to the plugin. Reopening the picker refreshes them.
+const LABEL_LIFETIME = 24 * 60 * 60 * 1000;
+function modelLabelHint(key: string, name?: string, defaultEffort?: string) {
+  try {
+    if (name) {
+      localStorage.setItem(
+        key,
+        JSON.stringify({ name, defaultEffort, time: Date.now() }),
+      );
+      return null;
+    }
+    const hint = JSON.parse(localStorage.getItem(key) ?? "null");
+    if (
+      typeof hint?.name === "string" &&
+      Date.now() - hint.time < LABEL_LIFETIME
+    ) {
+      return {
+        name: hint.name as string,
+        defaultEffort:
+          typeof hint.defaultEffort === "string"
+            ? hint.defaultEffort
+            : undefined,
+      };
+    }
+  } catch {
+    // Storage can be unavailable in private browsing.
+  }
+  return null;
+}
+
+export function useBackendModelSettings(
+  settings: BackendModelSettings | undefined,
+  open: boolean,
+) {
+  const { backendId, capabilities, sessionControl } = settings ?? {};
   const { t } = useTranslation();
   const { message } = useAppMessage();
-  const { selectedAgent, agents, updateAgent } = useAgentStore();
+  const { selectedAgent, agents } = useAgentStore();
   const agent = agents.find((item) => item.id === selectedAgent);
-  const [catalog, setCatalog] = useState<HarnessModelCatalog | null>(null);
-  const [loading, setLoading] = useState(false);
+  const key = JSON.stringify([selectedAgent, backendId]);
+  const [catalogs, setCatalogs] = useState<
+    Record<string, ModelOptions | undefined>
+  >({});
+  const requests = useRef(
+    new Map<string, ReturnType<typeof harnessApi.listModels>>(),
+  );
+  const [retry, setRetry] = useState(0);
   const [saving, setSaving] = useState(false);
-  const [open, setOpen] = useState(false);
-  const autoSelectingRef = useRef<string | null>(null);
-  const models = useMemo(
-    () => (catalog?.backendId === backendId ? catalog.models : []),
-    [catalog, backendId],
+  const [search, setSearch] = useState({ key, text: "" });
+  const [effortPage, setEffortPage] = useState("");
+  const inherited = backendId
+    ? agent?.backend_model_defaults?.[backendId]
+    : undefined;
+  const isAgentHarness = agent?.backend === backendId;
+  const agentModel =
+    inherited?.model ?? (isAgentHarness ? agent?.backend_model : undefined);
+  const modelId = sessionControl?.values.model ?? agentModel;
+  const current = catalogs[key];
+  const models = current?.models ?? [];
+  const recommended = findHarnessModel(models);
+  const defaultModel = findHarnessModel(models, agentModel);
+  const model = findHarnessModel(models, modelId);
+  const agentEffort = capabilities?.reasoning_effort
+    ? inherited?.reasoning_effort ??
+      (isAgentHarness ? agent?.backend_reasoning_effort : undefined)
+    : undefined;
+  // The Agent's level is only inherited together with the Agent's model.
+  const inheritedEffort = modelId === agentModel ? agentEffort : undefined;
+  const options = capabilities?.reasoning_effort
+    ? model?.reasoning_efforts ?? []
+    : [];
+  const explicitEffort = sessionControl?.values.reasoning_effort;
+  const supported = (levels: (string | null | undefined)[]) =>
+    levels.find((level) => level && options.includes(level)) ?? undefined;
+  const defaultEffort = supported([
+    inheritedEffort,
+    model?.default_reasoning_effort,
+  ]);
+  const effort = supported([explicitEffort, defaultEffort]);
+  const defaultLabel = t("agent.backend.defaultBadge");
+  const labelKey = JSON.stringify([
+    "harness-model-label",
+    key,
+    modelId ?? null,
+  ]);
+  const hint =
+    backendId && (!current || current.error) ? modelLabelHint(labelKey) : null;
+  const label = model?.name ?? hint?.name ?? modelId ?? defaultLabel;
+  // Cache only the model default. A chat's override stays in its own settings.
+  const modelDefault = options.find(
+    (level) => level === model?.default_reasoning_effort,
   );
-  const modelId = agent?.backend_model ?? undefined;
-  const model = useMemo(
-    () => models.find((item) => item.id === modelId),
-    [modelId, models],
+  useEffect(() => {
+    if (model?.name) modelLabelHint(labelKey, model.name, modelDefault);
+  }, [labelKey, model?.name, modelDefault]);
+  const query = search.key === key ? search.text : "";
+  const defaultBadge = (item: HarnessModel) =>
+    item === recommended ? defaultLabel : undefined;
+  const filtered = models.filter((item) =>
+    [item.name, item.id, defaultBadge(item)]
+      .join(" ")
+      .toLowerCase()
+      .includes(query.trim().toLowerCase()),
   );
-  const effort = agent?.backend_reasoning_effort ?? undefined;
+  const locked = settings?.disabled || saving;
+  const pageKey = JSON.stringify([key, model?.id]);
 
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    harnessApi
-      .listModels(backendId)
-      .then((result) => {
-        if (!cancelled) {
-          setCatalog({ backendId, models: result.models });
-          if (result.message) {
-            message.warning(result.message);
-          }
-        }
-      })
-      .catch((error) => {
-        if (!cancelled) {
-          setCatalog({ backendId, models: [] });
-          message.error(error instanceof Error ? error.message : String(error));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    // List models once per visited Harness while open. Reopening refreshes
+    // the list in place, without starting CLIs for unselected Harnesses.
+    const loads = requests.current;
+    if (!open) {
+      loads.clear();
+      return;
+    }
+    if (!backendId) return;
+    let active = true;
+    setSearch({ key, text: "" });
+    setEffortPage("");
+    setCatalogs((prev) =>
+      prev[key]?.error ? { ...prev, [key]: undefined } : prev,
+    );
+    const request = loads.get(key) ?? harnessApi.listModels(backendId);
+    loads.set(key, request);
+    request.then(
+      (result) => {
+        if (!active) return;
+        setCatalogs((prev) => ({ ...prev, [key]: { models: result.models } }));
+        if (result.message) message.warning(result.message);
+      },
+      (error) => {
+        if (loads.get(key) === request) loads.delete(key);
+        if (active)
+          setCatalogs((prev) => ({
+            ...prev,
+            [key]: { models: [], error: String(error) },
+          }));
+      },
+    );
     return () => {
-      cancelled = true;
+      active = false;
     };
-  }, [message, backendId]);
+  }, [open, backendId, key, message, retry]);
 
-  const save = useCallback(
-    async (nextModel?: HarnessModel, nextEffort?: string) => {
-      setSaving(true);
-      try {
-        // Send explicit nulls: the PATCH endpoint only touches fields
-        // present in the body, and JSON.stringify drops undefined -- an
-        // omitted field would silently keep the old server-side value.
-        await agentsApi.updateBackendSettings(selectedAgent, {
-          model: nextModel?.id ?? null,
-          ...(capabilities?.reasoning_effort
-            ? { reasoning_effort: nextEffort ?? null }
-            : {}),
-        });
-        updateAgent(selectedAgent, {
-          backend_model: nextModel?.id ?? null,
-          ...(capabilities?.reasoning_effort
-            ? { backend_reasoning_effort: nextEffort ?? null }
-            : {}),
-        });
-      } catch (error) {
-        message.error(error instanceof Error ? error.message : String(error));
-      } finally {
-        setSaving(false);
+  async function save(change: HarnessPreferences) {
+    if (!sessionControl || locked) return;
+    setSaving(true);
+    try {
+      await sessionControl.save(change);
+      if (
+        "model" in change &&
+        explicitEffort &&
+        change.reasoning_effort === null
+      ) {
+        message.warning(
+          t("harnessSettings.effortReset", { level: explicitEffort }),
+        );
       }
-    },
-    [capabilities?.reasoning_effort, message, selectedAgent, updateAgent],
-  );
-
-  useEffect(() => {
-    if (!agent || modelId || loading || models.length === 0) return;
-    const selectionKey = `${selectedAgent}:${backendId}`;
-    if (autoSelectingRef.current === selectionKey) return;
-    const defaultModel = models.find((item) => item.is_default) ?? models[0];
-    autoSelectingRef.current = selectionKey;
-    void save(defaultModel, defaultModel.default_reasoning_effort ?? undefined);
-  }, [agent, loading, modelId, models, backendId, save, selectedAgent]);
-
-  const selectedLabel =
-    model?.name ??
-    models.find((item) => item.is_default)?.name ??
-    t("agent.backend.modelDefault");
-
-  const content = (
-    <div className={styles.panel}>
-      <div className={styles.heading}>
-        <span>{backendId}</span>
-        <small>{t("agent.backend.chatModelHint")}</small>
-      </div>
-      <label>
-        <span>
-          <Cpu size={14} />
-          {t("agent.backend.model")}
-        </span>
-        <Select
-          value={modelId}
-          allowClear
-          showSearch
-          loading={loading}
-          optionFilterProp="label"
-          placeholder={t("agent.backend.modelDefault")}
-          options={models.map((item) => ({
-            value: item.id,
-            label: item.name,
-          }))}
-          onChange={(value) => {
-            const next = models.find((item) => item.id === value);
-            void save(next, next?.default_reasoning_effort ?? undefined);
-          }}
-        />
-      </label>
-      {capabilities?.reasoning_effort && (
-        <label>
-          <span>
-            <Brain size={14} />
-            {t("agent.backend.reasoningEffort")}
-          </span>
-          <Select
-            value={effort}
-            allowClear
-            disabled={!model?.reasoning_efforts.length}
-            placeholder={t("agent.backend.reasoningDefault")}
-            options={(model?.reasoning_efforts ?? []).map((item) => ({
-              value: item,
-              label: item,
-            }))}
-            onChange={(value) => void save(model, value)}
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+  function choice(
+    id: string,
+    name: string,
+    selected: boolean,
+    change: HarnessPreferences,
+    badge?: string,
+  ) {
+    return (
+      <button
+        key={id}
+        type="button"
+        aria-label={badge ? name : undefined}
+        aria-description={badge}
+        aria-pressed={selected}
+        aria-disabled={locked}
+        onClick={() => void save(change)}
+      >
+        <span>{name}</span>
+        {badge && <small className={styles.defaultBadge}>{badge}</small>}
+        {selected && <Check size={14} />}
+      </button>
+    );
+  }
+  // A narrow panel shows models and effort one at a time. Focus follows.
+  function turnPage(
+    event: MouseEvent<HTMLElement>,
+    page: string,
+    target: string,
+  ) {
+    const region = event.currentTarget.closest("[data-effort]");
+    setEffortPage(page);
+    requestAnimationFrame(
+      () => region?.querySelector<HTMLButtonElement>(target)?.focus(),
+    );
+  }
+  const selectModel = (id: string | null): HarnessPreferences => {
+    const next = findHarnessModel(models, id ?? agentModel);
+    const inherits = (id ?? agentModel) === agentModel;
+    const level = explicitEffort ?? (inherits ? undefined : agentEffort);
+    if (level && next?.reasoning_efforts?.includes(level))
+      return { model: id, reasoning_effort: level };
+    return { model: id, ...(explicitEffort && { reasoning_effort: null }) };
+  };
+  const resetLabel = [
+    agentModel
+      ? t("agent.backend.modelDefault")
+      : t("thinkingControl.resetModel"),
+    defaultModel?.name ?? agentModel,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const panel = !sessionControl ? (
+    <div className={styles.fallback}>
+      <span>{label}</span>
+      <Link to="/agents">{t("agent.backend.manageAgentModel")}</Link>
+    </div>
+  ) : (
+    <div
+      className={styles.columns}
+      data-effort={options.length > 0}
+      data-effort-page={effortPage === pageKey}
+    >
+      <div className={styles.models}>
+        <div className={styles.search}>
+          <Search size={15} aria-hidden="true" />
+          <input
+            type="search"
+            aria-label={t("modelSelector.searchModels")}
+            placeholder={t("modelSelector.searchModels")}
+            value={query}
+            onChange={(event) => setSearch({ key, text: event.target.value })}
           />
-        </label>
-      )}
-      <div className={styles.footer}>
-        {saving ? <Spin size="small" /> : <Check size={13} />}
-        {saving ? t("common.saving") : t("agent.backend.appliesNextTurn")}
+          {sessionControl.values.model && (
+            <button
+              type="button"
+              className={thinkingStyles.iconButton}
+              title={resetLabel}
+              aria-label={resetLabel}
+              disabled={locked}
+              onClick={() => void save(selectModel(null))}
+            >
+              <RotateCcw size={15} aria-hidden="true" />
+            </button>
+          )}
+        </div>
+        {!current ? (
+          <p role="status">{t("common.loading")}</p>
+        ) : current.error ? (
+          <p role="alert">
+            {current.error}{" "}
+            <button
+              type="button"
+              onClick={() => setRetry((value) => value + 1)}
+            >
+              {t("common.retry")}
+            </button>
+          </p>
+        ) : (
+          <div
+            className={styles.choices}
+            role="group"
+            aria-label={t("agent.model")}
+            onKeyDown={navigateChoices}
+          >
+            {filtered.map((item) =>
+              choice(
+                item.id,
+                item.name,
+                model?.id === item.id,
+                selectModel(item.id),
+                defaultBadge(item),
+              ),
+            )}
+            {modelId && !model && (
+              <p role="status">
+                {t("harnessSettings.unavailableModel", { name: modelId })}
+              </p>
+            )}
+            {!filtered.length && (
+              <p role="status">
+                {t(
+                  query
+                    ? "modelSelector.noModelsFound"
+                    : "harnessSettings.emptyModels",
+                )}
+              </p>
+            )}
+          </div>
+        )}
+        {options.length > 0 && (
+          <button
+            type="button"
+            className={styles.effortOpen}
+            onClick={(event) => turnPage(event, pageKey, "[data-effort-back]")}
+          >
+            {t("agent.backend.reasoningEffort")} · {effort ?? defaultLabel}{" "}
+            <ChevronRight size={14} />
+          </button>
+        )}
       </div>
+      {options.length > 0 && (
+        <div className={styles.efforts}>
+          <button
+            type="button"
+            data-effort-back
+            className={styles.back}
+            onClick={(event) => turnPage(event, "", `.${styles.effortOpen}`)}
+          >
+            <ArrowLeft size={14} />
+            {t("common.back")}
+          </button>
+          <div className={`${styles.caption} ${styles.effortCaption}`}>
+            {t("agent.backend.reasoningEffort")}
+          </div>
+          <div
+            className={styles.choices}
+            role="group"
+            aria-label={t("agent.backend.reasoningEffort")}
+            onKeyDown={navigateChoices}
+          >
+            {!defaultEffort &&
+              choice("inherit", defaultLabel, !effort, {
+                reasoning_effort: null,
+              })}
+            {options.map((level) =>
+              choice(
+                level,
+                level,
+                effort === level,
+                { reasoning_effort: level === defaultEffort ? null : level },
+                level === defaultEffort ? defaultLabel : undefined,
+              ),
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
-
-  return (
-    <Popover
-      content={content}
-      trigger="click"
-      open={open}
-      onOpenChange={setOpen}
-      placement="bottomRight"
-      classNames={{ root: styles.overlay }}
-    >
-      <button
-        type="button"
-        className={`${styles.trigger} ${compact ? styles.triggerCompact : ""}`}
-        aria-label={selectedLabel}
-        title={compact ? selectedLabel : undefined}
-      >
-        <Cpu size={15} />
-        {!compact && (
-          <>
-            <span data-composer-collapse-content>
-              {loading ? t("common.loading") : selectedLabel}
-            </span>
-            <ChevronDown data-composer-collapse-content size={14} />
-          </>
-        )}
-      </button>
-    </Popover>
-  );
+  return {
+    label,
+    effort: capabilities?.reasoning_effort
+      ? current && !current.error
+        ? effort
+        : explicitEffort ?? inheritedEffort ?? hint?.defaultEffort
+      : undefined,
+    panel,
+  };
 }

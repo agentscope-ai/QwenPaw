@@ -33,6 +33,9 @@ class Plugin:
                     tool_stream=True,
                     session_resume=True,
                     fork_mode="turn",
+                    session_handoff=True,
+                    verified_resume=True,
+                    handoff_transport="native",
                     attachments=True,
                     qwenpaw_skills_projection=True,
                     qwenpaw_mcp_projection=True,
@@ -61,41 +64,39 @@ class Plugin:
                     approval_presets=(
                         HarnessApprovalPreset(
                             "ask",
-                            "Ask before changes",
-                            "Allow workspace changes and ask before "
-                            "elevated actions.",
+                            "Ask for approval",
+                            "Always ask to edit external files and use "
+                            "the internet",
                             {
                                 "sandbox": "workspace-write",
                                 "approval_policy": "on-request",
+                                "approvals_reviewer": "user",
                             },
+                            mode="workspace-ask",
                         ),
                         HarnessApprovalPreset(
-                            "read-only",
-                            "Read only",
-                            "Inspect files without changing them.",
-                            {
-                                "sandbox": "read-only",
-                                "approval_policy": "on-request",
-                            },
-                        ),
-                        HarnessApprovalPreset(
-                            "workspace",
-                            "Workspace access",
-                            "Allow workspace changes without confirmation.",
+                            "auto",
+                            "Approve for me",
+                            "Only ask for actions detected as potentially "
+                            "unsafe",
                             {
                                 "sandbox": "workspace-write",
-                                "approval_policy": "never",
+                                "approval_policy": "on-request",
+                                "approvals_reviewer": "auto_review",
                             },
+                            mode="auto",
                         ),
                         HarnessApprovalPreset(
                             "full-access",
                             "Full access",
-                            "Allow unrestricted local execution "
-                            "without confirmation.",
+                            "Unrestricted access to the internet and any "
+                            "file on your computer",
                             {
                                 "sandbox": "danger-full-access",
                                 "approval_policy": "never",
+                                "approvals_reviewer": "user",
                             },
+                            mode="full-access",
                         ),
                     ),
                 ),
@@ -104,7 +105,7 @@ class Plugin:
                         "name": "binary",
                         "type": "text",
                         "label": "Codex executable",
-                        "help": "Optional standalone Codex CLI path.",
+                        "help": "Defaults to a local Codex CLI, then the SDK.",
                     },
                 ),
                 description=(

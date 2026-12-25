@@ -2,6 +2,9 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import ComposedProvider from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/ChatAnywhere/ComposedProvider";
+import { ChatAnywhereMessagesContext } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereMessagesContext";
+import { HandoffHistory, useHandoffTarget } from "./handoffContext";
+import { HandoffPreview } from "./HandoffBoundary";
 import {
   AgentScopeRuntimeMessageType,
   AgentScopeRuntimeRunStatus,
@@ -86,7 +89,13 @@ vi.mock("@agentscope-ai/chat/lib/Bubble", () => ({
     ),
     {
       Spin: () => <span>loading</span>,
-      Interrupted: () => <span>interrupted</span>,
+      Interrupted: ({ title, desc }: { title?: string; desc?: string }) => (
+        <>
+          <span>interrupted</span>
+          <span>{title}</span>
+          <span>{desc}</span>
+        </>
+      ),
     },
   ),
 }));
@@ -145,6 +154,7 @@ function provider(children: ReactNode, fork = false) {
     <ComposedProvider
       options={{
         api: {},
+        welcome: { avatar: "/avatar.png", nick: "Team helper" },
         actions: fork
           ? {
               list: [
@@ -254,6 +264,115 @@ describe("response rendering continuity", () => {
   function card(data: ReturnType<typeof response>, id = "continuity-response") {
     return provider(<HostResponseCard id={id} data={data as never} />);
   }
+
+  it("previews only the pending switch and reconstructs it from recorded replies after send", () => {
+    function Picker({ harness }: { harness: string }) {
+      useHandoffTarget(
+        harness,
+        harness === "codex" ? "6.3 Astra" : "Other model",
+      );
+      return null;
+    }
+    const source = {
+      ...response(true, "completed"),
+      usage: { model_name: "qwen3.8-max" },
+    };
+    Object.assign(source.metadata, { harness: "qwenpaw" });
+    const turn = (id: string, data: ReturnType<typeof response>) => [
+      { id: id + "-user", role: "user" as const },
+      {
+        id,
+        role: "assistant" as const,
+        cards: [{ code: "AgentScopeRuntimeResponseCard", data }],
+      },
+    ];
+    function timeline(selected: string, sent?: string, history = false) {
+      const starting = sent === "starting";
+      const answer = response(history, "completed");
+      Object.assign(answer.output[0].metadata, {
+        qwenpaw_transcript_position: { harness: sent },
+        model_name: "gpt-6.2-sol",
+      });
+      const messages = [
+        ...turn("first", source),
+        ...(starting
+          ? [
+              { id: "second-user", role: "user" as const },
+              {
+                id: "second",
+                role: "assistant" as const,
+                msgStatus: "generating" as const,
+                cards: [],
+              },
+            ]
+          : sent
+          ? turn("second", answer)
+          : []),
+      ];
+      return provider(
+        <ChatAnywhereMessagesContext.Provider
+          value={{ messages: history ? [] : messages } as never}
+        >
+          <HandoffPreview enabled={selected === "codex" && (!sent || starting)}>
+            <Picker harness={selected} />
+            <HandoffHistory.Provider value={history ? messages : undefined}>
+              <HostResponseCard
+                id="first"
+                data={source as never}
+                isLast={!sent}
+              />
+              {sent && !starting && (
+                <HostResponseCard id="second" data={answer as never} isLast />
+              )}
+            </HandoffHistory.Provider>
+          </HandoffPreview>
+        </ChatAnywhereMessagesContext.Provider>,
+      );
+    }
+    const view = render(timeline("codex"));
+    expect(screen.getByRole("separator")).toHaveAccessibleName(
+      "chat.contextHandoffPending · Qwen3.8 Max → 6.3 Astra",
+    );
+    view.rerender(timeline("qwenpaw"));
+    expect(screen.queryByRole("separator")).toBeNull();
+    view.rerender(timeline("codex", undefined, true));
+    expect(screen.queryByRole("separator")).toBeNull();
+    view.rerender(timeline("codex", "starting"));
+    expect(screen.getByRole("separator")).toHaveAccessibleName(
+      "chat.contextHandoff · Qwen3.8 Max → 6.3 Astra",
+    );
+    view.rerender(timeline("qwenpaw", "codex"));
+    expect(screen.getByRole("separator")).toHaveAccessibleName(
+      "chat.contextHandoff · Qwen3.8 Max → 6.2 Sol",
+    );
+    view.rerender(timeline("codex", "codex", true));
+    expect(screen.getByRole("separator")).toHaveAccessibleName(
+      "chat.contextHandoff · Qwen3.8 Max → 6.2 Sol",
+    );
+    // Regenerating on the original Harness removes the old transition.
+    view.rerender(timeline("qwenpaw", "qwenpaw", true));
+    expect(screen.queryByRole("separator")).toBeNull();
+  });
+
+  it.each([false, true])(
+    "keeps the same Agent header for external replies (history=%s)",
+    (history) => {
+      const data = response(history, "completed");
+      Object.assign(data.output[0].metadata, {
+        qwenpaw_transcript_position: {
+          turn_id: data.metadata.turn_id,
+          harness: "claude-agent",
+        },
+        model_name: "test-receipt-model",
+      });
+      const view = render(card(data));
+      expect(screen.getByText("Team helper")).toBeInTheDocument();
+      expect(view.container).not.toHaveTextContent(
+        /claude|test-receipt-model/i,
+      );
+      expect(view.container.querySelector("[data-harness-icon]")).toBeNull();
+    },
+  );
 
   it.each([
     [false, "completed"],

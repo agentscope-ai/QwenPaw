@@ -83,6 +83,7 @@ from ..providers.error_utils import (
 from ..providers.fallback_chat_model import install_fallback_notice_sink
 from ..providers.model_capability_cache import get_capability_cache
 from ..providers.adapters.request_context import model_session
+from ..runtime.console_turn_state import REGENERATE_FROM
 from ..utils.tool_call_extra import (
     collect_transient_tool_call_extras,
     persist_tool_call_extras,
@@ -93,6 +94,9 @@ if TYPE_CHECKING:
     from ..config.config import AgentProfileConfig
 
 logger = logging.getLogger(__name__)
+
+# Marks messages that a Harness hand-off wrote into this history.
+HARNESS_HANDOFF_KEY = "harness_handoff"
 
 
 _VIDEO_COUNT_LIMIT_RE = re.compile(
@@ -346,6 +350,7 @@ class QwenPawAgent(Agent):
     _injected_events: asyncio.Queue[Any] | None = None
     # Reply ID, sole completion call ID and text from that model call.
     _goal_answer: tuple[str, str, str] | None = None
+    _harness_handoff: list[tuple[str, str]] | None = None
 
     def __init__(
         self,
@@ -364,6 +369,7 @@ class QwenPawAgent(Agent):
         context_manager: ContextManager | None = None,
         effective_skills: Optional[list[str]] = None,
         governor: Any = None,
+        harness_handoff: list[tuple[str, str]] | None = None,
     ):
         """Initialize QwenPawAgent.
 
@@ -373,6 +379,7 @@ class QwenPawAgent(Agent):
         """
         self._agent_config = agent_config
         self._request_context = dict(request_context or {})
+        self._harness_handoff = harness_handoff
         self._model_session_id = uuid.uuid4().hex
         self._workspace_dir = workspace_dir
         if any(
@@ -670,6 +677,14 @@ class QwenPawAgent(Agent):
         answer ``400 MissingParameter: input.content.text``.  Sessions
         poisoned before the save-time guard existed heal here.
         """
+        if getattr(self, "_harness_handoff", None) is not None:
+            # Copies the old session bridge wrote for other Harnesses. Their
+            # turns now arrive once through the hand-off below instead.
+            self.state.context = [
+                msg
+                for msg in self.state.context
+                if not (msg.metadata or {}).get("third_party_backend")
+            ]
         try:
             from .utils.tool_message_utils import _sanitize_tool_messages
 
@@ -1481,6 +1496,52 @@ class QwenPawAgent(Agent):
         if "image" in text or "media" in text:
             return False
         return bool(_MODALITY_ONLY_LIMIT_RE.search(text))
+
+    async def _handle_incoming_messages(
+        self,
+        msgs: Msg | list[Msg] | None,
+    ) -> None:
+        if self._harness_handoff:
+            self._write_harness_handoff(self._harness_handoff)
+        await super()._handle_incoming_messages(msgs)
+
+    def _write_harness_handoff(self, parts: list[tuple[str, str]]) -> None:
+        """Write the turns other Harnesses completed into this history once.
+
+        They go ahead of this turn's input under their original roles, as
+        plain text, and are saved with the turn like any other message. The
+        same hand-off is not written twice: a turn that is retried after its
+        state was saved finds it already in place.
+        """
+        digest = hashlib.sha256(
+            json.dumps(parts, ensure_ascii=False).encode("utf-8"),
+        ).hexdigest()
+        if any(
+            (msg.metadata or {}).get(HARNESS_HANDOFF_KEY) == digest
+            for msg in self.state.context
+        ):
+            return
+        # A regenerated turn took its hand-off with it and left the prompt a
+        # plugin put in front of its input. This one goes ahead of that too.
+        context = self.state.context
+        end = len(context)
+        request_context = getattr(self, "_request_context", None) or {}
+        while (
+            request_context.get(REGENERATE_FROM)
+            and end
+            and context[end - 1].name == "system"
+            and context[end - 1].role == "user"
+        ):
+            end -= 1
+        context[end:end] = (
+            Msg(
+                name="history",
+                role=role,
+                content=[TextBlock(type="text", text=text)],
+                metadata={HARNESS_HANDOFF_KEY: digest},
+            )
+            for role, text in parts
+        )
 
     async def _prepare_model_input(self) -> dict[str, Any]:
         """Freeze local images before they enter a provider request."""

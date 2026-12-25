@@ -11,8 +11,14 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+from jsonschema import ValidationError, validate
 
 from qwenpaw.app.chats import transcript_schema
+from qwenpaw.app.chats.harness_history import (
+    HistoryReadArguments,
+    chat_record_reader,
+    chat_record_tool,
+)
 from qwenpaw.app.chats.provider_migration import _record_matches, _signature
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.models import ChatSpec
@@ -20,6 +26,7 @@ from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.agents.context.scroll.history import HistoryStore
 from qwenpaw.agents.context.types import LogEntry
 from qwenpaw.schemas import Message, TextContent
+from tests.unit.app.harness_chat import HarnessChat
 
 
 def _message(message_id: str, text: str) -> Message:
@@ -1001,6 +1008,14 @@ def test_clone_session_copies_completed_history_and_agent_runtime(
     )
     history.close()
     _finish(catalog, "parent")
+    # A clear made after the last turn, outside any turn.
+    catalog.write_runtime_state(
+        session_id="parent",
+        user_id="user-1",
+        channel="console",
+        state={"agent": {"state": {"summary": "cleared"}}},
+        reset_context=True,
+    )
     catalog.replace_runtime_state(
         session_id="parent",
         user_id="user-1",
@@ -1081,6 +1096,11 @@ def test_clone_session_copies_completed_history_and_agent_runtime(
         assert connection.execute(
             "SELECT session_id, content FROM conversation_history",
         ).fetchall() == [("child", "recall before clone")]
+        # The clear is copied too, before the state that the chat ended with.
+        assert connection.execute(
+            "SELECT json_extract(payload_json, '$.reason') FROM event_log "
+            "WHERE event_type = 'runtime.committed' ORDER BY seq",
+        ).fetchall() == [("turn_commit",), ("clear",), ("snapshot",)]
     for turn_id, target in [
         ("turn-parent", "grandchild"),
         ("continued", "continued-fork"),
@@ -1290,8 +1310,15 @@ def test_fork_at_completed_turn_rebuilds_boundary_state(
             "SELECT payload_json FROM event_log "
             "WHERE event_type = 'session.forked'",
         ).fetchone()
+        cleared = connection.execute(
+            "SELECT turn_id FROM event_log "
+            "WHERE event_type = 'runtime.committed' "
+            "AND json_extract(payload_json, '$.reason') = 'clear'",
+        ).fetchall()
     finally:
         connection.close()
+    # The turn that cleared the context still does so in the copy.
+    assert cleared == [("turn-2",)]
     assert recalls == [("child", "recall-1"), ("child", "recall-2")]
     assert lineage is not None
     assert json.loads(lineage[0]) == {
@@ -1580,3 +1607,58 @@ def test_reset_preserves_raw_anonymous_identity(
         assert row == ("anonymous", "", channel)
     finally:
         catalog.close()
+
+
+def test_regeneration_promotes_the_new_native_thread_only_after_success(
+    tmp_path,
+):
+    chat = HarnessChat(tmp_path)
+    with closing(chat.catalog):
+        for turn, replaces, terminal in (
+            ("original", None, "completed"),
+            ("interrupted", "original", "cancelled"),
+            ("replacement", "original", "completed"),
+        ):
+            chat.begin(turn, "codex", replaces_turn_id=replaces)
+            chat.bind(turn, "codex", turn + "-receipt", thread=turn)
+            if replaces:
+                binding = chat.resume().binding
+                assert binding["external_session_id"] == "original"
+            chat.end(turn, terminal)
+            current = chat.resume()
+            active = "original" if terminal == "cancelled" else turn
+            assert current.binding["external_session_id"] == active
+            assert current.receipt == active + "-receipt"
+            assert not current.diverged
+
+
+@pytest.mark.asyncio
+async def test_history_tool_rejects_unknown_search_options_with_recovery(
+    tmp_path,
+):
+    schema = HistoryReadArguments.model_json_schema()
+    valid = {"ref": "#12.1.0", "offset": 35527}
+    validate(valid, schema)
+    for invalid in (
+        {"ref": 12},
+        {"ref": ["turn", "message", "block", "version"]},
+        {"query": "heading", "context_lines": 3},
+        {"offset": -1},
+    ):
+        with pytest.raises(ValidationError):
+            validate(invalid, schema)
+    with closing(TranscriptCatalog(tmp_path)) as catalog:
+        reader = chat_record_tool(
+            chat_record_reader(catalog, "empty", "owner", "console"),
+        )
+        assert reader._tool_descriptor.name == "recall_history"
+        for arguments, message in (
+            (
+                {"ref": "#12.1.0", "query": "heading", "context_lines": 3},
+                "same ref with its returned character offset",
+            ),
+            (valid, "unavailable in this chat"),
+        ):
+            response = await reader(**arguments)
+            assert response.state == "error"
+            assert message in response.content[0].text

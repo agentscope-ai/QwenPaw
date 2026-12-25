@@ -29,11 +29,13 @@ import GenericToolCard from "../cards/GenericToolCard";
 const STREAM_INPUT_PREVIEW_CHARS = 4 * 1024;
 const ERROR_STATUSES = new Set(["failed", "rejected", "canceled"]);
 const TOOL_ERROR_STATES = new Set(["error", "interrupted", "denied"]);
+const DECLINED_STATES = new Set(["declined", "denied", "rejected"]);
 
 interface DerivedToolStatus {
   status: ToolCallStatus;
   /** Error status caused by an interruption rather than a tool failure. */
   interrupted: boolean;
+  declined?: boolean;
 }
 
 /**
@@ -59,7 +61,18 @@ function deriveToolStatus(
   if (!resultItem) return unfinished;
 
   const resultData = (resultItem?.data ?? {}) as Record<string, unknown>;
-  const toolState = resultData.state as string;
+  // A completed delivery can carry a rejected or failed Harness command.
+  const toolState = String(resultData.state ?? "");
+  const outcome = String(resultData.status ?? "");
+  if (DECLINED_STATES.has(toolState) || DECLINED_STATES.has(outcome)) {
+    return { status: "error", interrupted: false, declined: true };
+  }
+  if (ERROR_STATUSES.has(outcome) || TOOL_ERROR_STATES.has(outcome)) {
+    return {
+      status: "error",
+      interrupted: ["interrupted", "canceled"].includes(outcome),
+    };
+  }
   if (toolState && TOOL_ERROR_STATES.has(toolState)) {
     return { status: "error", interrupted: toolState === "interrupted" };
   }
@@ -144,7 +157,11 @@ function parseV1Props(
 
   // Message-level status on *_call messages reflects delivery, not execution,
   // so the presence of an output block decides between running and finished.
-  const { status, interrupted } = deriveToolStatus(resultItem, data, turnEnded);
+  const { status, interrupted, declined } = deriveToolStatus(
+    resultItem,
+    data,
+    turnEnded,
+  );
 
   // Extract id — prefer call_id which carries the ToolCallBlock.id
   // (e.g. "toolu_…" / "call_…") from the AgentScope SSE stream.
@@ -170,6 +187,7 @@ function parseV1Props(
     result: result ?? undefined,
     status,
     interrupted,
+    declined,
   };
 
   return {

@@ -125,10 +125,16 @@ def legacy_backend_continuation(tmp_path):
                                 channel=channel,
                             )
                         )
-                        assert provider_state["binding"] == {
+                        expected_binding = {
                             "provider": provider,
                             "external_session_id": native,
                         }
+                        if provider == "codex":
+                            # The project is verified on resume. No original
+                            # account can be inferred from a legacy mapping.
+                            expected_binding["cwd"] = str(root)
+                            expected_binding["namespace"] = None
+                        assert provider_state["binding"] == expected_binding
                     await workspace.backend_runtime.close()
                     workspace._backend_runtime = None
                     if migrated:

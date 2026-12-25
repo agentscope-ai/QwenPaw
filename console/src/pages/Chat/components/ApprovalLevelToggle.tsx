@@ -19,7 +19,10 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   LEVELS,
+  approvalStorageKey,
+  savedApprovalLevel,
   normalizeLevel,
+  nativeApprovalName,
   type ToolExecutionLevel,
 } from "../../../utils/approval";
 import { useIsMobile } from "../../../hooks/useIsMobile";
@@ -37,10 +40,6 @@ const LEVEL_META: Record<
   OFF: { color: "#52c41a", icon: <CheckCircle size={12} /> },
 };
 
-function storageKey(chatId: string): string {
-  return `approval_level-${chatId}`;
-}
-
 interface ApprovalLevelToggleProps {
   /** Agent-scoped draft key or canonical Chat UUID. */
   sessionId: string;
@@ -50,6 +49,11 @@ interface ApprovalLevelToggleProps {
   decisionModelConfigured?: boolean;
   /** null = no session override, backend uses running-config */
   onChange?: (sessionOverride: ToolExecutionLevel | null) => void;
+  sessionControl?: {
+    selected?: ToolExecutionLevel;
+    save: (level: ToolExecutionLevel) => void;
+    disabled: boolean;
+  };
   compact?: boolean;
   className?: string;
 }
@@ -59,36 +63,31 @@ const ApprovalLevelToggle: React.FC<ApprovalLevelToggleProps> = ({
   runningConfigApprovalLevel,
   decisionModelConfigured,
   onChange,
+  sessionControl,
   compact = false,
   className,
 }) => {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
-  const [sessionLevel, setSessionLevel] = useState<ToolExecutionLevel | null>(
+  const [localLevel, setSessionLevel] = useState<ToolExecutionLevel | null>(
     null,
   );
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
   useEffect(() => {
-    const saved = localStorage.getItem(storageKey(sessionId));
-    if (saved && LEVELS.includes(saved as ToolExecutionLevel)) {
-      setSessionLevel(saved as ToolExecutionLevel);
-    } else {
-      setSessionLevel(null);
-    }
+    setSessionLevel(savedApprovalLevel(sessionId));
   }, [sessionId]);
 
+  const availableLevel = (level: ToolExecutionLevel) =>
+    level === "JEV" && decisionModelConfigured === false ? "STRICT" : level;
+  const defaultLevel = availableLevel(runningConfigApprovalLevel);
+  const sessionLevel = sessionControl?.selected ?? localLevel;
   const requestedLevel = sessionLevel ?? runningConfigApprovalLevel;
-  const effectiveLevel =
-    requestedLevel === "JEV" && decisionModelConfigured === false
-      ? "STRICT"
-      : requestedLevel;
+  const effectiveLevel = availableLevel(requestedLevel);
   const effectiveOverride =
-    requestedLevel === "JEV" && decisionModelConfigured === false
-      ? "STRICT"
-      : sessionLevel;
+    effectiveLevel === requestedLevel ? sessionLevel : effectiveLevel;
   const meta = LEVEL_META[effectiveLevel];
 
   useEffect(() => {
@@ -98,20 +97,39 @@ const ApprovalLevelToggle: React.FC<ApprovalLevelToggleProps> = ({
   const handleSelect = useCallback(
     (level: ToolExecutionLevel) => {
       if (level === "JEV" && decisionModelConfigured !== true) return;
-      setSessionLevel(level);
       setOpen(false);
-      localStorage.setItem(storageKey(sessionId), level);
+      if (sessionControl) {
+        if (!sessionControl.disabled) sessionControl.save(level);
+        return;
+      }
+      setSessionLevel(level);
+      localStorage.setItem(approvalStorageKey(sessionId), level);
       onChangeRef.current?.(level);
     },
-    [decisionModelConfigured, sessionId],
+    [decisionModelConfigured, sessionId, sessionControl],
   );
 
+  const optionName = useCallback(
+    (level: ToolExecutionLevel) => (
+      <>
+        {nativeApprovalName(t, level)}
+        {level === defaultLevel && (
+          <small
+            style={{ marginInlineStart: 8, color: "var(--app-text-secondary)" }}
+          >
+            {t("agent.backend.defaultBadge")}
+          </small>
+        )}
+      </>
+    ),
+    [defaultLevel, t],
+  );
   const menuItems: MenuProps["items"] = useMemo(() => {
     const items: MenuProps["items"] = [];
 
     for (const lv of LEVELS) {
       const m = LEVEL_META[lv];
-      const name = t(`agentConfig.toolExecutionLevel.${lv.toLowerCase()}`, lv);
+      const name = optionName(lv);
       const desc = t(
         `agentConfig.toolExecutionLevel.${lv.toLowerCase()}Desc`,
         "",
@@ -152,12 +170,21 @@ const ApprovalLevelToggle: React.FC<ApprovalLevelToggleProps> = ({
       });
     }
 
-    return items;
-  }, [decisionModelConfigured, handleSelect, t]);
+    return sessionControl
+      ? [
+          {
+            type: "group",
+            label: t("harnessSettings.permissionScope"),
+            children: items,
+          },
+        ]
+      : items;
+  }, [decisionModelConfigured, handleSelect, optionName, sessionControl, t]);
 
   const trigger = (
     <button
       className={[drawerStyles.trigger, className].filter(Boolean).join(" ")}
+      disabled={sessionControl?.disabled}
       aria-expanded={open}
       aria-haspopup="listbox"
       aria-label={t("agentConfig.toolExecutionLevelTitle")}
@@ -184,10 +211,7 @@ const ApprovalLevelToggle: React.FC<ApprovalLevelToggleProps> = ({
       {!compact && (
         <>
           <span data-composer-collapse-content>
-            {t(
-              `agentConfig.toolExecutionLevel.${effectiveLevel.toLowerCase()}`,
-              effectiveLevel,
-            )}
+            {nativeApprovalName(t, effectiveLevel)}
           </span>
           <ChevronDown data-composer-collapse-content size={12} />
         </>
@@ -228,13 +252,13 @@ const ApprovalLevelToggle: React.FC<ApprovalLevelToggleProps> = ({
                 <X size={18} />
               </button>
             </div>
+            {sessionControl && (
+              <small>{t("harnessSettings.permissionScope")}</small>
+            )}
             <div className={drawerStyles.optionList} role="listbox">
               {LEVELS.map((level) => {
                 const levelMeta = LEVEL_META[level];
-                const name = t(
-                  `agentConfig.toolExecutionLevel.${level.toLowerCase()}`,
-                  level,
-                );
+                const name = optionName(level);
                 const description = t(
                   `agentConfig.toolExecutionLevel.${level.toLowerCase()}Desc`,
                   "",

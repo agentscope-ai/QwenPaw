@@ -1,6 +1,5 @@
 export const messages = {
   zh: {
-    hint: "Qoder 账户或 PAT · 智能体工作区",
     account: "Qoder 账户",
     binary: "Qoder 可执行文件",
     binaryHelp:
@@ -33,9 +32,11 @@ export const messages = {
     copy: "复制",
     copied: "已复制到剪贴板",
     copyFailed: "复制到剪贴板失败",
+    checking: "正在检测…",
+    cancel: "取消连接",
+    unconfirmed: "登录状态待确认",
   },
   ja: {
-    hint: "Qoder アカウントまたは PAT · エージェントワークスペース",
     account: "Qoder アカウント",
     binary: "Qoder 実行ファイル",
     binaryHelp:
@@ -69,9 +70,11 @@ export const messages = {
     copy: "コピー",
     copied: "クリップボードにコピーしました",
     copyFailed: "クリップボードへのコピーに失敗しました",
+    checking: "確認中…",
+    cancel: "接続をキャンセル",
+    unconfirmed: "ログイン状態は未確認です",
   },
   ru: {
-    hint: "Учётная запись Qoder или PAT · Рабочая область агента",
     account: "Учётная запись Qoder",
     binary: "Исполняемый файл Qoder",
     binaryHelp:
@@ -105,9 +108,11 @@ export const messages = {
     copy: "Копировать",
     copied: "Скопировано в буфер обмена",
     copyFailed: "Не удалось скопировать в буфер обмена",
+    checking: "Проверка…",
+    cancel: "Отменить подключение",
+    unconfirmed: "Статус входа не подтверждён",
   },
   en: {
-    hint: "Qoder account or PAT · Agent workspace",
     account: "Qoder account",
     binary: "Qoder executable",
     binaryHelp:
@@ -141,9 +146,11 @@ export const messages = {
     copy: "Copy",
     copied: "Copied to clipboard",
     copyFailed: "Failed to copy to clipboard",
+    checking: "Checking…",
+    cancel: "Cancel connection",
+    unconfirmed: "Login status unconfirmed",
   },
   "pt-br": {
-    hint: "Conta Qoder ou PAT · Workspace do agente",
     account: "Conta do Qoder",
     binary: "Executável do Qoder",
     binaryHelp:
@@ -178,9 +185,11 @@ export const messages = {
     copy: "Copiar",
     copied: "Copiado para a area de transferencia",
     copyFailed: "Falha ao copiar para a area de transferencia",
+    checking: "Verificando…",
+    cancel: "Cancelar conexão",
+    unconfirmed: "Login ainda não confirmado",
   },
   vi: {
-    hint: "Tài khoản Qoder hoặc PAT · Không gian làm việc của tác nhân",
     account: "Tài khoản Qoder",
     binary: "Tệp thực thi Qoder",
     binaryHelp:
@@ -214,9 +223,11 @@ export const messages = {
     copy: "Sao chép",
     copied: "Đã sao chép",
     copyFailed: "Sao chép thất bại",
+    checking: "Đang kiểm tra…",
+    cancel: "Hủy kết nối",
+    unconfirmed: "Chưa xác nhận trạng thái đăng nhập",
   },
   id: {
-    hint: "Akun Qoder atau PAT · Ruang kerja agen",
     account: "Akun Qoder",
     binary: "File executable Qoder",
     binaryHelp:
@@ -250,6 +261,9 @@ export const messages = {
     copy: "Salin",
     copied: "Disalin ke papan klip",
     copyFailed: "Gagal menyalin ke papan klip",
+    checking: "Memeriksa…",
+    cancel: "Batalkan koneksi",
+    unconfirmed: "Status masuk belum dikonfirmasi",
   },
 } as const;
 

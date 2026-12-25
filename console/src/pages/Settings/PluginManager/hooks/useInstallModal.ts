@@ -9,7 +9,7 @@ import {
   type InstallPluginResult,
 } from "@/api/modules/plugin";
 import { readDirEntry, type LocalSelection } from "../utils";
-import { runPluginInstall } from "../dependencyUpgrade";
+import { notifyInstallResult, runPluginInstall } from "../dependencyUpgrade";
 
 export function useInstallModal(
   onSuccess: (result: InstallPluginResult) => void | Promise<void>,
@@ -120,7 +120,7 @@ export function useInstallModal(
 
       const result = await runPluginInstall(() => uploadPlugin(uploadFile), t);
       if (result === null) return;
-      message.success(`${t("pluginManager.installSuccess")}: ${result.name}`);
+      notifyInstallResult(message, t, result);
       setInstallOpen(false);
       setLocalSel(null);
       await onSuccess(result);
@@ -145,7 +145,7 @@ export function useInstallModal(
     try {
       const result = await runPluginInstall(() => installPlugin(source), t);
       if (result === null) return;
-      message.success(`${t("pluginManager.installSuccess")}: ${result.name}`);
+      notifyInstallResult(message, t, result);
       setInstallOpen(false);
       form.resetFields();
       await onSuccess(result);

@@ -21,6 +21,8 @@ export interface HarnessStatus {
   installed: boolean;
   authenticated: boolean;
   runtime_path?: string | null;
+  runtime_source?: string | null;
+  runtime_version?: string | null;
   error?: string | null;
   account?: { type?: string; email?: string; username?: string } | null;
   capabilities?: {
@@ -31,12 +33,15 @@ export interface HarnessStatus {
 }
 
 export interface HarnessText {
-  hint: string;
+  checking: string;
+  cancel: string;
+  unconfirmed: string;
   account: string;
   binary: string;
   binaryHelp: string;
   binaryPlaceholder: string;
   detected: string;
+  runtimeSources?: Record<string, string>;
   notFound: string;
   authHint: string;
   notSupported: string;
@@ -87,6 +92,7 @@ export function Settings({
     error,
     check,
     connect,
+    cancelLogin,
     disconnect,
     copyPath,
   } = useHarnessConnection({ value, open, backendId, text, loginMode });
@@ -102,7 +108,6 @@ export function Settings({
   return (
     <div className={`harness-settings harness-${backendId}-settings`}>
       <style>{settingsCss}</style>
-      <p className="providerHint">{text.hint}</p>
       <div className="binaryField">
         <label className="binaryLabel" htmlFor={binaryId}>
           {text.binary}
@@ -139,6 +144,7 @@ export function Settings({
                 <RefreshCw size={14} aria-hidden="true" focusable="false" />
               }
               loading={checking}
+              disabled={connecting}
               onClick={() => void check()}
             >
               <span className="detectLabel">{text.detect}</span>
@@ -146,25 +152,33 @@ export function Settings({
           }
         />
       </div>
-      {status?.runtime_path && (
+      {status?.installed && (
         <div className="binaryStatus detected">
           <strong className="binaryStatusLabel">
             <Check size={14} aria-hidden="true" focusable="false" />
             {text.detected}
+            {status.runtime_version && ` ${status.runtime_version}`}
+            {status.runtime_source &&
+              text.runtimeSources?.[status.runtime_source] &&
+              ` · ${text.runtimeSources[status.runtime_source]}`}
           </strong>{" "}
-          <Tooltip title={status.runtime_path}>
-            <code className="binaryPath">{status.runtime_path}</code>
-          </Tooltip>{" "}
-          <Tooltip title={text.copy}>
-            <button
-              className="copyPathButton"
-              type="button"
-              aria-label={text.copy}
-              onClick={() => void copyPath(status.runtime_path!)}
-            >
-              <Copy size={13} aria-hidden="true" focusable="false" />
-            </button>
-          </Tooltip>
+          {status.runtime_path && (
+            <>
+              <Tooltip title={status.runtime_path}>
+                <code className="binaryPath">{status.runtime_path}</code>
+              </Tooltip>{" "}
+              <Tooltip title={text.copy}>
+                <button
+                  className="copyPathButton"
+                  type="button"
+                  aria-label={text.copy}
+                  onClick={() => void copyPath(status.runtime_path!)}
+                >
+                  <Copy size={13} aria-hidden="true" focusable="false" />
+                </button>
+              </Tooltip>
+            </>
+          )}
         </div>
       )}
       {!checking && status && !status.installed && (
@@ -188,10 +202,15 @@ export function Settings({
             )}
             {status?.authenticated
               ? `${account}${identity ? ` · ${identity}` : ""}`
+              : checking
+              ? text.checking
+              : error || !status
+              ? text.unconfirmed
               : text.notConnected}
           </span>
         </div>
         <div className="accountAction">
+          {connecting && <Button onClick={cancelLogin}>{text.cancel}</Button>}
           {!status?.authenticated && (
             <Button
               icon={

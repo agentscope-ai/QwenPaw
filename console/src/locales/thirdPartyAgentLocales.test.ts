@@ -138,7 +138,6 @@ describe("third-party agent locale coverage", () => {
         qoderMessages(localeName),
       ]) {
         for (const key of [
-          "hint",
           "account",
           "binary",
           "binaryHelp",

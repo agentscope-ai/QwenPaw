@@ -32,14 +32,11 @@ interface AdvisorSetupPopoverProps {
  * model (worker). A choice here is saved for the agent through
  * /api/advisor-mode, the same setting the Advisor loop template shows.
  */
-export function AdvisorSetupPopover({
+export function AdvisorSetupPanel({
   open,
   onOpenChange,
-  children,
-  placement = "topLeft",
-}: AdvisorSetupPopoverProps) {
+}: Pick<AdvisorSetupPopoverProps, "open" | "onOpenChange">) {
   const { t } = useTranslation();
-  useSyncAdvisorMode();
   const { state, setAdvisorMode } = useAdvisorMode();
   const providers = useEligibleProviders(open);
   const [saving, setSaving] = useState(false);
@@ -102,7 +99,7 @@ export function AdvisorSetupPopover({
       })
     : t("loop.advisorSetup.noSubagent");
 
-  const content = (
+  return (
     // Escape closes it like the mode menu. Clicking the chat input does too.
     <div
       className={styles.advisorSetup}
@@ -147,11 +144,19 @@ export function AdvisorSetupPopover({
       </label>
     </div>
   );
+}
 
+export function AdvisorSetupPopover({
+  open,
+  onOpenChange,
+  children,
+  placement = "topLeft",
+}: AdvisorSetupPopoverProps) {
+  useSyncAdvisorMode();
   return (
     <Popover
       arrow={false}
-      content={content}
+      content={<AdvisorSetupPanel open={open} onOpenChange={onOpenChange} />}
       onOpenChange={onOpenChange}
       open={open}
       classNames={{ root: styles.modePopover }}

@@ -367,6 +367,8 @@ async def test_workspace_stop_at_steer_output_settles_history(
         transcript_store=catalog,
         session=None,
         _app_services=None,
+        chat_manager=None,
+        chat_harness=AsyncMock(return_value="qwenpaw"),
         steer_runs={},
         finalize_turn_usage=AsyncMock(),
     )

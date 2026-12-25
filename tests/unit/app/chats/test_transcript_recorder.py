@@ -294,6 +294,7 @@ async def test_regeneration_replaces_original_only_after_success(
             turn_id="original",
             message=message,
             ordinal=ordinal,
+            created_at="2025-10-10T08:00:00Z",
         )
     store.finish_turn(
         session_id="session-1",
@@ -317,6 +318,7 @@ async def test_regeneration_replaces_original_only_after_success(
     recorder = TranscriptRecorder(
         store=store,
         request=request,
+        harness="codex",
     )
     assistant = Message(
         id="assistant-replacement",
@@ -340,4 +342,10 @@ async def test_regeneration_replaces_original_only_after_success(
     )
     assert page is not None
     assert [message.id for message in page.messages] == expected_ids
+    if status == RunStatus.Completed:
+        assert page.messages[0].metadata["timestamp"] == "2025-10-10T08:00:00Z"
+        assert page.messages[1].metadata["timestamp"] != "2025-10-10T08:00:00Z"
+        for reply in (assistant, page.messages[1]):
+            position = reply.metadata["qwenpaw_transcript_position"]
+            assert position["harness"] == "codex"
     store.close()

@@ -101,6 +101,7 @@ describe("installed plugin status", () => {
 
   it.each([
     [false, false, "inactive", "common.enable", props.onEnable],
+    [true, true, "inactive", "common.enable", props.onEnable],
     [true, true, "failed", "pluginManager.repair", props.onRepair],
     [true, true, "active", "common.disable", props.onDisable],
   ] as const)(

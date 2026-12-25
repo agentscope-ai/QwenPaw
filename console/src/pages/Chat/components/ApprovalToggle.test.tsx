@@ -1,7 +1,9 @@
-import { screen } from "@testing-library/react";
+import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { request } from "@/api/request";
+import { notifyProjectDirectoryChanged } from "@/features/project-directory/projectDirectoryChangeEvent";
 import { migrateChatSessionPreferences } from "../chatSessionPreferences";
 import { renderWithProviders } from "@/test/common_setup";
 import ApprovalLevelToggle from "./ApprovalLevelToggle";
@@ -9,6 +11,11 @@ import BackendApprovalToggle from "./BackendApprovalToggle";
 
 const { mockUseIsMobile } = vi.hoisted(() => ({
   mockUseIsMobile: vi.fn(() => false),
+}));
+
+vi.mock("@/api/request", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/request")>()),
+  request: vi.fn(),
 }));
 
 vi.mock("../../../hooks/useIsMobile", () => ({
@@ -64,6 +71,35 @@ describe("compact approval controls", () => {
     expect(localStorage.getItem("approval_level-created-chat")).toBe("SMART");
   });
 
+  it.each([
+    [false, "AUTO", "STRICT"],
+    [true, "AUTO", "STRICT"],
+    [false, undefined, "AUTO"],
+  ] as const)(
+    "distinguishes the selected permission from the Agent default (mobile=%s, %s)",
+    async (mobile, selected, defaultLevel) => {
+      mockUseIsMobile.mockReturnValue(mobile);
+      if (selected) localStorage.setItem("approval_level-existing", "OFF");
+      const user = userEvent.setup();
+      const save = vi.fn();
+      const changed = vi.fn();
+      renderWithProviders(
+        <ApprovalLevelToggle
+          sessionId="existing"
+          runningConfigApprovalLevel={defaultLevel}
+          sessionControl={{ selected, save, disabled: false }}
+          onChange={changed}
+        />,
+      );
+      await user.click(screen.getByText(selected ?? defaultLevel));
+      const badge = await screen.findByText("agent.backend.defaultBadge");
+      expect(badge.parentElement).toHaveTextContent(defaultLevel);
+      await user.click(screen.getByText("SMART"));
+      expect(save).toHaveBeenCalledWith("SMART");
+      expect(changed).toHaveBeenLastCalledWith(selected ?? null);
+    },
+  );
+
   it("renders only the QwenPaw approval icon", () => {
     const { container } = renderWithProviders(
       <ApprovalLevelToggle
@@ -78,6 +114,92 @@ describe("compact approval controls", () => {
     expect(trigger).not.toBeNull();
     expect(trigger?.textContent).toBe("");
     expect(trigger?.querySelectorAll("svg")).toHaveLength(1);
+  });
+
+  it.each([false, true])(
+    "explains chat scope before choosing a permission (mobile=%s)",
+    async (mobile) => {
+      mockUseIsMobile.mockReturnValue(mobile);
+      const user = userEvent.setup();
+      const save = vi.fn();
+      renderWithProviders(
+        <BackendApprovalToggle
+          backend="codex"
+          sessionId="test"
+          onChange={vi.fn()}
+          sessionControl={{ selected: "unavailable", save }}
+          presets={["Read", "Write"].map((name) => ({
+            id: name,
+            name,
+            description: `${name} files`,
+            settings: {},
+          }))}
+        />,
+      );
+      await user.click(screen.getByText("harnessSettings.choosePermission"));
+      // jsdom does not position Ant's animated portal. Check the menu
+      // content and exercise the selection in both the menu and drawer.
+      expect(
+        await screen.findByText("harnessSettings.permissionScope"),
+      ).toBeInTheDocument();
+      expect(save).not.toHaveBeenCalled();
+      await user.click(screen.getByText("Write"));
+      expect(save).toHaveBeenCalledWith("Write");
+    },
+  );
+
+  it("shows the runtime permission without setting it or reusing a previous project's reply", async () => {
+    const save = vi.fn();
+    const scope = {
+      kind: "session",
+      sessionId: "draft",
+      agentId: "agent",
+    } as const;
+    const props = {
+      backend: "codex",
+      sessionId: "draft",
+      onChange: vi.fn(),
+      presets: [
+        {
+          id: "ask",
+          mode: "workspace-ask",
+          name: "Ask",
+          description: "Ask",
+          settings: {},
+        },
+      ],
+    };
+    let late!: (data: { mode: string }) => void;
+    vi.mocked(request)
+      .mockResolvedValueOnce({ mode: "read-only" })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            late = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ mode: "workspace-ask" });
+    const control = { selected: "inherited", inherited: true, scope, save };
+    const view = renderWithProviders(
+      <BackendApprovalToggle {...props} sessionControl={control} />,
+    );
+    expect(
+      await screen.findByRole("button", { name: "harnessSettings.readOnly" }),
+    ).toHaveTextContent("harnessSettings.readOnly");
+    act(() => notifyProjectDirectoryChanged(scope));
+    act(() => notifyProjectDirectoryChanged(scope));
+    await screen.findByText("Ask");
+    await act(async () => late({ mode: "read-only" }));
+    expect(screen.getByText("Ask")).toBeInTheDocument();
+    expect(save).not.toHaveBeenCalled();
+    expect(props.onChange).not.toHaveBeenCalled();
+    view.rerender(
+      <BackendApprovalToggle
+        {...props}
+        sessionControl={{ ...control, selected: "ask", inherited: false }}
+      />,
+    );
+    expect(request).toHaveBeenCalledTimes(3);
   });
 
   it("renders only the harness approval icon", () => {
@@ -265,7 +387,7 @@ describe("compact approval controls", () => {
     );
 
     const trigger = screen.getByRole("button", {
-      name: "agent.backend.approvalMode",
+      name: "agent.backend.approvalMode · Automatic approval",
     });
     await user.click(trigger);
 

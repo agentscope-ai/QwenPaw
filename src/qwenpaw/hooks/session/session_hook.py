@@ -18,10 +18,12 @@ from ...runtime._state_utils import StateProxy
 from ...runtime.console_turn_state import (
     prepare_console_regeneration,
     repair_invalid_history_images,
+    rewind_legacy_harness_turn,
     stamp_console_turn,
 )
 from ...runtime.hooks import HookContext, HookResult
 from ...runtime.phases import Phase
+from ...utils.io_utils import run_sync_io
 from ..._session_signals import (
     SESSION_SAVE_SUCCEEDED_KEY,
     TRANSCRIPT_RECORDING_READY_KEY,
@@ -34,6 +36,33 @@ logger = logging.getLogger(__name__)
 
 def _is_ephemeral_request(ctx: HookContext) -> bool:
     return is_ephemeral_request(ctx.request)
+
+
+async def _rewind_harness_turn(ctx: HookContext, user_id, channel) -> bool:
+    """Take out a regenerated Harness turn that ids do not find.
+
+    The transcript knows what such a turn added to the context: the end of
+    what a Harness saved, or nothing. It is read only for a Console chat.
+    """
+    request_context = getattr(ctx.request, "request_context", None) or {}
+    turn_id = request_context.get(TRANSCRIPT_TURN_ID_CONTEXT_KEY)
+    ready = turn_id and request_context.get(TRANSCRIPT_RECORDING_READY_KEY)
+    store = getattr(ctx.workspace, "transcript_store", None)
+    if not (channel == "console" and ready and store is not None):
+        return False
+    identity = dict(
+        session_id=ctx.session_id,
+        user_id=user_id,
+        channel=channel,
+        turn_id=str(turn_id),
+    )
+    context = (ctx.session_state.get("state") or {}).get("context") or [{}]
+    if (context[-1].get("metadata") or {}).get("third_party_backend"):
+        turn = await run_sync_io(store.replaced_append, **identity)
+        if turn is not None:
+            return rewind_legacy_harness_turn(ctx.session_state, turn)
+    # A Harness turn that saved no context left nothing to take out.
+    return await run_sync_io(store.replaces_unsaved_harness_turn, **identity)
 
 
 class SessionLoadHook(LifecycleHook):
@@ -74,7 +103,11 @@ class SessionLoadHook(LifecycleHook):
             logger.exception("session_load: failed")
             raise
         if ctx.session_state:
-            prepare_console_regeneration(ctx.session_state, ctx.request)
+            try:
+                prepare_console_regeneration(ctx.session_state, ctx.request)
+            except ValueError:
+                if not await _rewind_harness_turn(ctx, user_id, channel):
+                    raise
             if getattr(ctx.request, "channel", None) == "console":
                 await asyncio.to_thread(
                     repair_invalid_history_images,

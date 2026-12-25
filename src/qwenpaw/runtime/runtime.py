@@ -55,9 +55,11 @@ class Runtime:
         *,
         workspace: Any,
         app_services: Any,
+        project_harness_history: bool = False,
     ) -> None:
         self.workspace = workspace
         self.app_services = app_services
+        self.project_harness_history = project_harness_history
 
     async def run(self, request: Any) -> AsyncGenerator[Any, None]:
         """Stream one agent turn and release its Provider resources."""
@@ -96,6 +98,76 @@ class Runtime:
                 None  # pylint: disable=protected-access
             )
         ctx = self._build_context(request)
+        if self.project_harness_history:
+            from ..app.chats import harness_history
+            from .backends.handoff import build_handoff
+
+            identity = dict(
+                session_id=request.session_id,
+                user_id=request.user_id or request.session_id,
+                channel=request.channel,
+            )
+
+            def incoming_history():
+                store = self.workspace.transcript_store
+                resume = store.harness_resume_state(
+                    harness="qwenpaw",
+                    **identity,
+                )
+                if not resume.has_external_history:
+                    return None
+                if resume.handoff_after is None:
+                    return []
+                from ..config.config import (
+                    get_model_max_input_length,
+                    load_agent_config,
+                )
+
+                try:
+                    window = get_model_max_input_length(
+                        load_agent_config(ctx.agent_id),
+                    )
+                except Exception:  # pylint: disable=broad-except
+                    window = None
+                handoff = build_handoff(
+                    store,
+                    identity,
+                    after_turn=resume.handoff_after,
+                    transport="native",
+                    budget=harness_history.budget_for_window(window),
+                    foreign_only=True,
+                    recall_tool="recall_history",
+                )
+                return list(handoff.messages)
+
+            ctx.extras["harness_handoff"] = await asyncio.to_thread(
+                incoming_history,
+            )
+
+        async def keep_handoff_pending():
+            """A turn without the agent leaves quoted history for the next.
+
+            Its reply completes the turn's record, so this runs before it.
+            """
+            context = getattr(request, "request_context", None) or {}
+            turn_id = context.get(TRANSCRIPT_TURN_ID_CONTEXT_KEY)
+            # Once marked, this turn has nothing left to pass on.
+            if (
+                not turn_id
+                or not context.get(TRANSCRIPT_RECORDING_READY_KEY)
+                or not ctx.extras.pop("harness_handoff", None)
+            ):
+                return
+            await asyncio.to_thread(
+                self.workspace.transcript_store.record_delivery,
+                session_id=request.session_id,
+                user_id=request.user_id or request.session_id,
+                channel=request.channel,
+                turn_id=turn_id,
+                phase="unread",
+                data={"harness": "qwenpaw"},
+            )
+
         hooks = self.workspace.plugins.hook_registry
 
         envelope = Envelope(session_id=ctx.session_id)
@@ -126,6 +198,7 @@ class Runtime:
             # --- [phase 1] PRE_DISPATCH ---
             r = await hooks.run(Phase.PRE_DISPATCH, ctx)
             if r.action == HookAction.SHORT_CIRCUIT:
+                await keep_handoff_pending()
                 async for ev in envelope.from_msg(r.payload):
                     yield observe_completion(ev)
                 return
@@ -137,6 +210,7 @@ class Runtime:
             cmd_registry = self.workspace.plugins.slash_command_registry
             cmd_msg = await cmd_registry.dispatch(text or "", ctx)
             if cmd_msg is not None:
+                await keep_handoff_pending()
                 async for ev in envelope.from_msg(cmd_msg):
                     yield observe_completion(ev)
                 skip_agent = True
@@ -144,6 +218,7 @@ class Runtime:
                 # --- [phase 2] POST_DISPATCH ---
                 r = await hooks.run(Phase.POST_DISPATCH, ctx)
                 if r.action == HookAction.SHORT_CIRCUIT:
+                    await keep_handoff_pending()
                     async for ev in envelope.from_msg(r.payload):
                         yield observe_completion(ev)
                     skip_agent = True
@@ -154,6 +229,7 @@ class Runtime:
                 # --- [phase 3] PRE_AGENT_BUILD ---
                 r = await hooks.run(Phase.PRE_AGENT_BUILD, ctx)
                 if r.action == HookAction.SHORT_CIRCUIT:
+                    await keep_handoff_pending()
                     async for ev in envelope.from_msg(r.payload):
                         yield observe_completion(ev)
                     skip_agent = True
@@ -174,6 +250,7 @@ class Runtime:
                 # --- [phase 5] PRE_EXECUTE ---
                 r = await hooks.run(Phase.PRE_EXECUTE, ctx)
                 if r.action == HookAction.SHORT_CIRCUIT:
+                    await keep_handoff_pending()
                     async for ev in envelope.from_msg(r.payload):
                         yield observe_completion(ev)
                     skip_agent = True
@@ -215,6 +292,9 @@ class Runtime:
                         if ev is exhausted:
                             break
                         yield ev
+
+            if skip_agent:
+                await keep_handoff_pending()
 
             # --- [phase 6] POST_RESPONSE ---
             await hooks.run(Phase.POST_RESPONSE, ctx)

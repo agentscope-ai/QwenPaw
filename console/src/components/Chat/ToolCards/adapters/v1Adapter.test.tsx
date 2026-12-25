@@ -19,6 +19,7 @@ const Probe = ({
   isStreaming?: boolean;
 }) => (
   <div>
+    <span data-testid="declined">{String(Boolean(content.declined))}</span>
     <span data-testid="status">{content.status}</span>
     <span data-testid="streaming">{String(Boolean(isStreaming))}</span>
     <span data-testid="interrupted">
@@ -83,6 +84,19 @@ const renderCard = (props: unknown, turnEnded: boolean) =>
   );
 
 describe("v1Adapter tool status", () => {
+  it.each(["declined", "failed"])(
+    "shows %s even after a successful delivery",
+    (status) => {
+      const props = withOutputProps("");
+      Object.assign(props.data.content[1].data, { status, name: "shell" });
+      render(<WrappedProbe {...props} />);
+      expect(screen.getByTestId("status")).toHaveTextContent("error");
+      expect(screen.getByTestId("declined")).toHaveTextContent(
+        String(status === "declined"),
+      );
+    },
+  );
+
   it("keeps a pending call running while its turn streams", () => {
     renderCard(callOnlyProps, false);
 

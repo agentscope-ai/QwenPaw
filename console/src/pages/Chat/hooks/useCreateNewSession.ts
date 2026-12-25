@@ -6,6 +6,7 @@ import { useAgentStore } from "../../../stores/agentStore";
 import sessionApi from "../sessionApi";
 import { rotatePendingComposer } from "../chatInputDraft";
 import { clearPendingModel } from "../../../features/session-settings/sessionModel";
+import { startBackendDraft } from "@/features/session-settings/sessionBackend";
 import { dispatchSessionModelChanged } from "../../../features/session-settings/sessionModelEvents";
 import { clearPendingThinking } from "../../../features/thinking/sessionThinkingApi";
 
@@ -23,6 +24,7 @@ export function useCreateNewSession(): () => Promise<void> {
     sessionApi.lastActiveChatId = null;
     sessionApi.preferredChatId = null;
     const agents = useAgentStore.getState();
+    startBackendDraft(agents.selectedAgent);
     clearPendingModel(agents.selectedAgent, "new");
     clearPendingThinking(agents.selectedAgent, "new");
     agents.removeLastChatId(agents.selectedAgent);

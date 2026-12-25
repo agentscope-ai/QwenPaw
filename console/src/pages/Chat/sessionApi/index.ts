@@ -325,7 +325,7 @@ function buildUserCard(
 const buildResponseCard = (
   outputMessages: OutputMessage[],
   terminal?: { status?: string; error?: unknown; finished_at?: string },
-  turnId?: string,
+  position?: TranscriptPosition,
   userTimestamp = 0,
   history = false,
   steerScope?: string | null,
@@ -357,6 +357,7 @@ const buildResponseCard = (
   }));
 
   const turnUsage = extractTurnUsageFromOutputMessages(outputMessages);
+  const turnId = position?.turn_id;
   const messageId = turnId ? `history-turn:${turnId}` : stableId;
 
   return {
@@ -370,6 +371,7 @@ const buildResponseCard = (
           output: normalizedMessages,
           metadata: {
             turn_id: turnId,
+            harness: position?.harness,
             steer_scope: steerScope,
             qwenpaw_history: history,
             can_fork: canFork,
@@ -462,7 +464,7 @@ const convertMessages = (
       | { status?: string; error?: unknown; finished_at?: string }
       | undefined;
     let userTimestamp = 0;
-    let turnId: string | undefined;
+    let position: TranscriptPosition | undefined;
     let userId: string | undefined;
     if (
       sourceMessages[i].role === ROLE_USER &&
@@ -478,11 +480,12 @@ const convertMessages = (
       }
       userTimestamp = parseTimestamp(user);
       terminal = getTurnState(user);
-      turnId = getTranscriptPosition(user)?.turn_id;
+      position = getTranscriptPosition(user);
       result.push(buildUserCard(user, userId));
     }
     const startIdx = i;
-    turnId ??= getTranscriptPosition(sourceMessages[i])?.turn_id;
+    position ??= getTranscriptPosition(sourceMessages[i]);
+    const turnId = position?.turn_id;
     while (
       i < len &&
       (sourceMessages[i].role !== ROLE_USER ||
@@ -513,7 +516,7 @@ const convertMessages = (
         buildResponseCard(
           outputMsgs,
           terminal,
-          turnId,
+          position,
           userTimestamp,
           history,
           steerScope,
@@ -1137,6 +1140,9 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
           next_before: result.next_before,
           snapshot: result.snapshot,
         };
+        // A probe above the first message must not create a history range.
+        if (beforeMessageId && !messages.length && !result.has_more)
+          return { messages, noMore: true };
         const ranges =
           window ?? new HistoryRanges([], page, mergeHistoryMessages);
         const visible = ranges.prepend(messages, next, accumulate);

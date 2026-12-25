@@ -9,6 +9,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from functools import partialmethod
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Iterator
@@ -22,6 +23,7 @@ from .repo.json_repo import (
 )
 from .models import ChatSpec, session_storage_identity
 from .legacy_status import migration_status, validate_source_binding
+from .harness_session import HarnessResumeState
 from .transcript import (
     RuntimeSnapshot,
     TranscriptCursor,
@@ -636,6 +638,46 @@ class TranscriptCatalog:
             with self._condition:
                 handle.running_turns.add(str(kwargs["turn_id"]))
 
+    def _on_store(
+        self,
+        method: str,
+        missing: str | None = None,
+        *,
+        session_id: str,
+        user_id: str,
+        channel: str,
+        **arguments: Any,
+    ) -> Any:
+        """Call one store method for a conversation that already exists."""
+        with self._lease(
+            create=False,
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+        ) as handle:
+            if handle is not None:
+                return getattr(handle.store, method)(
+                    session_id=session_id,
+                    **arguments,
+                )
+        if missing:
+            raise ValueError(missing)
+        return None
+
+    delivery_status = partialmethod(_on_store, "delivery_status")
+    latest_delivery_notice = partialmethod(_on_store, "latest_delivery_notice")
+    legacy_harness = partialmethod(_on_store, "legacy_harness")
+    record_delivery = partialmethod(
+        _on_store,
+        "record_delivery",
+        "submission transcript missing",
+    )
+    authorize_harness_replacement = partialmethod(
+        _on_store,
+        "authorize_harness_replacement",
+        "Conversation history is unavailable.",
+    )
+
     def read_provider_state(self, **identity: Any) -> dict[str, Any]:
         """Read native session and Turn bindings for one conversation."""
         with self._lease(create=False, **identity) as handle:
@@ -644,10 +686,35 @@ class TranscriptCatalog:
                     "binding": None,
                     "boundaries": {},
                     "has_history": False,
+                    "has_failed_delivery": False,
                 }
             return handle.store.read_provider_state(
                 session_id=identity["session_id"],
             )
+
+    def harness_resume_state(self, **call: Any) -> HarnessResumeState:
+        """Look up a Harness thread only inside the caller's conversation."""
+        state = self._on_store("harness_resume_state", **call)
+        return state or HarnessResumeState()
+
+    def public_handoff(self, **call: Any) -> Any:
+        quoted = self._on_store(
+            "public_handoff",
+            None
+            if call.get("foreign_only")
+            else "Conversation history is unavailable.",
+            **call,
+        )
+        return quoted or ([] if call.get("native_messages") else "")
+
+    def read_public_history(self, **call: Any) -> dict[str, Any]:
+        from .harness_history import HISTORY_REFERENCE_UNAVAILABLE
+
+        return self._on_store(
+            "read_public_history",
+            HISTORY_REFERENCE_UNAVAILABLE,
+            **call,
+        )
 
     def read_legacy_turn_blocks(self, **identity: Any) -> dict:
         """Read imported turns under the conversation identity lease."""
@@ -1035,6 +1102,23 @@ class TranscriptCatalog:
             if handle is None:
                 return False
             return handle.store.turn_context_exists(**kwargs)
+
+    def replaced_append(self, *, turn_id, **identity):
+        """Read what the turn replaced by ``turn_id`` added to the context."""
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return None
+            return handle.store.replaced_append(turn_id=turn_id, **identity)
+
+    def replaces_unsaved_harness_turn(self, *, turn_id, **identity):
+        """Whether ``turn_id`` replaces a Harness turn that saved nothing."""
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return False
+            return handle.store.replaces_unsaved_harness_turn(
+                turn_id=turn_id,
+                **identity,
+            )
 
     def update_runtime_state(
         self,
@@ -1515,6 +1599,12 @@ class TranscriptCatalog:
             if snapshot is not None:
                 result.append((session_id, channel, snapshot.state))
         return result
+
+    def regeneration_input(self, *, turn_id, **identity):
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return None
+            return handle.store.regeneration_input(turn_id=turn_id, **identity)
 
     def find_turn_for_message(self, **kwargs: Any) -> str | None:
         session_id = str(kwargs["session_id"])

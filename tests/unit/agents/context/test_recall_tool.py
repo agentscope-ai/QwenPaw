@@ -1279,3 +1279,65 @@ def test_governance_registers_internal_type():
         DEFAULT_REGISTRY.python_to_policy_name("recall_history")
         == "RecallHistory"
     )
+
+
+async def test_without_op_the_same_tool_reads_the_chat_record(
+    history_db: Path,
+):
+    """One recall tool: scroll ops by ``op``, the chat's own record by ``ref``.
+
+    The chat record also holds turns other Harnesses ran. An external Harness
+    reads it with ``recall_history(ref=…)`` over MCP; the built-in agent uses
+    the same call on its own tool.
+    """
+    calls = []
+
+    async def read_chat_record(**arguments):
+        calls.append(arguments)
+        if arguments["ref"] == "#9.0.0":
+            raise ValueError("History reference is unavailable in this chat.")
+        return {"text": "RECORD-BODY", "offset": 0, "next_offset": None}
+
+    recall = make_recall_history(
+        history_db_path=str(history_db),
+        session_id="s1",
+        agent_id="ag1",
+        read_chat_record=read_chat_record,
+    )
+    page = await recall(ref="#2.3.0", offset=40)
+    assert page.state == ToolResultState.SUCCESS
+    assert '"text": "RECORD-BODY"' in _text(page)
+    await recall(query="release token", cursor="abc.8")
+    await recall(include_harness=True)
+    default = {"ref": None, "offset": 0, "query": "", "cursor": None}
+    assert calls == [
+        {**default, "ref": "#2.3.0", "offset": 40},
+        {**default, "query": "release token", "cursor": "abc.8"},
+        {**default, "include_harness": True},
+    ]
+    missing = await recall(ref="#9.0.0")
+    assert missing.state == ToolResultState.ERROR
+    assert _text(missing) == "History reference is unavailable in this chat."
+    # A call that names nothing is told both ways to call the tool.
+    empty = await recall()
+    assert empty.state == ToolResultState.ERROR
+    assert "expand" in _text(empty)
+    assert 'ref="#turn.message.block"' in _text(empty)
+    # With an op, nothing changes: the scroll archive answers.
+    assert "AA231" in _text(await recall(op="search", query="flight"))
+    assert len(calls) == 4
+
+    schema = FunctionTool(recall).input_schema
+    assert "op" not in schema.get("required", [])
+    assert {"op", "ref", "offset", "include_harness"} <= set(
+        schema["properties"],
+    )
+
+
+async def test_without_op_and_without_a_chat_record_the_ops_are_named(tool):
+    chunk = await tool(ref="#1.0.0")
+    assert chunk.state == ToolResultState.ERROR
+    assert _text(chunk) == (
+        "RECALL FAILED — pass op (one of: expand, search, recall_tool, "
+        "days_between)."
+    )

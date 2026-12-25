@@ -1,6 +1,9 @@
 import { chatExtensions } from "../../plugins/registry/chatExtensions";
 import { ChatList } from "../../plugins/registry/slotKeys";
-import { attachClientMessageId } from "../../utils/clientMessageId";
+import {
+  attachClientMessageId,
+  createClientMessageId,
+} from "../../utils/clientMessageId";
 
 /** Both foreground SDK sends and host background sends use this pipeline. */
 export function applyChatPayloadTransforms(
@@ -12,6 +15,17 @@ export function applyChatPayloadTransforms(
   ],
   controls?: Record<string, unknown>,
 ): Record<string, unknown> {
+  const frozen: Record<string, unknown> = {};
+  for (const key of [
+    "expected_session_backend",
+    "expected_approval",
+    "approval_level",
+    "backend_controls",
+    "qwenpaw_regenerate_from",
+    "delivery_id",
+  ]) {
+    if (controls?.[key] !== undefined) frozen[key] = controls[key];
+  }
   let requestBody = payload;
   for (const entry of transforms
     .slice()
@@ -35,19 +49,23 @@ export function applyChatPayloadTransforms(
   }
   // Host approval/backend controls are frozen when the user submits. A
   // background handoff or a plugin replacement must not drop that policy.
-  if (controls && (controls.approval_level || controls.backend_controls)) {
+  if (Object.keys(frozen).length) {
     const existing = requestBody.request_context;
     requestBody = {
       ...requestBody,
       request_context: {
         ...(existing && typeof existing === "object" ? existing : {}),
-        ...(controls.approval_level
-          ? { approval_level: controls.approval_level }
-          : {}),
-        ...(controls.backend_controls
-          ? { backend_controls: controls.backend_controls }
-          : {}),
+        ...frozen,
       },
+    };
+  }
+  const context = requestBody.request_context as
+    | Record<string, unknown>
+    | undefined;
+  if (context?.qwenpaw_regenerate_from && !context.delivery_id) {
+    requestBody = {
+      ...requestBody,
+      request_context: { ...context, delivery_id: createClientMessageId() },
     };
   }
   return requestBody;

@@ -71,6 +71,7 @@ export function getCollapsedStepRenderKey(
 
 export function getCollapsedStepPresentation(
   status: AgentScopeRuntimeRunStatus,
+  messages: IAgentScopeRuntimeMessage[] = [],
 ): CollapsedStepPresentation {
   if (
     status === AgentScopeRuntimeRunStatus.Created ||
@@ -99,6 +100,20 @@ export function getCollapsedStepPresentation(
       defaultOpen: false,
     };
   }
+  // A failed existence check can precede a read-only write refusal.
+  const results = messages
+    .flatMap((message) => message.content ?? [])
+    .map((part) => ("data" in part ? part.data : undefined))
+    .filter((data): data is Record<string, unknown> => !!data);
+  const declined = results.filter((result) => result.status === "declined");
+  const titleKey = declined.some((result) => result.read_only === true)
+    ? "chat.stepsReadOnly"
+    : declined.length
+    ? "chat.stepsDeclined"
+    : results.some((result) => result.status === "failed")
+    ? "chat.stepsWithFailure"
+    : undefined;
+  if (titleKey) return { status: "error", titleKey, defaultOpen: false };
   return {
     status: "finished",
     titleKey: "chat.messageDisplay.stepsCompleted",

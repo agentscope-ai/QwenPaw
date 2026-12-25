@@ -516,7 +516,7 @@
       "column": "バックエンド",
       "eyebrow": "エージェントアーキテクチャ",
       "typeTitle": "このエージェントの動作方式を選択",
-      "typeDescription": "エージェントの種類は、Chat、Coding、Channel のすべての会話に適用されます。",
+      "typeDescription": "保存すると、新しいチャットと、このエージェントの既定値に従うチャットに適用されます。",
       "nativeTitle": "QwenPaw ネイティブエージェント",
       "nativeBadge": "ネイティブ",
       "nativeDescription": "設定済みの LLM、Skills、ツール、メモリ、QwenPaw ランタイムを使用します。",
@@ -3103,7 +3103,7 @@
       "jev": "判断モデルモード",
       "jevRequiresDecision": "先にモデル設定で判断モデルを設定してください",
       "auto": "自動モード",
-      "autoDesc": "ツールとファイルの承認ルールに一致する操作のみ承認が必要です（デフォルト）",
+      "autoDesc": "ツールとファイルの承認ルールに一致する操作のみ承認が必要です",
       "off": "オフモード",
       "offDesc": "ツールとファイルの承認を無効にします"
     },
@@ -3496,6 +3496,17 @@
   },
   "chat": {
     "recoveryExhausted": "再接続に繰り返し失敗したため、自動再接続を停止しました。ページを更新して再試行してください。",
+    "harnessUnavailableTitle": "{{harness}} プラグインを利用できません",
+    "harnessUnavailableDescription": "プラグインマーケットでインストールまたは有効化してから、このチャットに戻ってください。下書きと履歴は保存されています。",
+    "harnessUpdateTitle": "{{harness}} プラグインを更新してください",
+    "harnessUpdateDescription": "プラグインマーケットで新版の ZIP をインストールして、このチャットに戻ってください。下書きと履歴は保存されています。",
+    "harnessOpenMarket": "プラグインマーケットを開く",
+    "harnessReplacementTitle": "新しい {{harness}} スレッドで続けますか？",
+    "harnessReplacementDescription": "元のスレッドを再開できるか確認できません。{{project}} に新しいスレッドを作成し、このチャットに表示されているやり取りを引き継ぎます。元のスレッドは残ります。",
+    "harnessReplacementAction": "新規スレッドを作成して送信",
+    "harnessDeliveryUnknown": "前回のリクエストの実行結果を確認できません。自動再試行は停止しました。再送する前にツールの結果やプロジェクトのファイルを確認してください。",
+    "harnessDeliveryNotSent": "前回のリクエストは送信前に中断されました。そのメッセージから再生成できます。",
+    "harnessResumeUnverified": "元の {{harness}} スレッドを確認できませんでした。下書きは保存されています。Harness のアカウントとこのチャットのプロジェクトを確認してください。",
     "fork": "分岐",
     "forkTitle": "このターンから分岐しますか？",
     "forkDescription": "このターンとそれ以前のすべての会話を含む、独立した会話を作成します。",
@@ -3504,6 +3515,8 @@
     "forkPreparing": "分岐を準備しています",
     "forkUnavailable": "このターンからは分岐できません",
     "forkUnsupported": "このエージェントのバックエンドは分岐に対応していません",
+    "contextHandoffPending": "コンテキストの引き継ぎ待ち",
+    "contextHandoff": "コンテキストの引き継ぎ",
     "forkBoundaryMissing": "このターンには完了済みのネイティブ分岐境界がないため、まだ分岐できません",
     "openingConversation": "{{name}} を開いています…",
     "openingConversationShort": "読み込み中…",
@@ -4965,7 +4978,8 @@
         "cancel": "Keep enabled"
       }
     },
-    "kindProtocol": "プロトコル"
+    "kindProtocol": "プロトコル",
+    "kindHarness": "Harness"
   },
   "approvalNotifications": {
     "settingTitle": "承認のデスクトップ通知",
@@ -5866,5 +5880,40 @@
   "authorBadges": {
     "official": "Platform 公式",
     "resourceMaintainer": "リソースメンテナー"
+  },
+  "harnessSettings": {
+    "readOnly": "読み取り専用",
+    "workspaceWrite": "ワークスペース書き込み可",
+    "permissionUnknown": "権限未確認",
+    "returnSettings": "Harness 設定に戻る",
+    "continueSetup": "{{name}} の設定を続ける",
+    "waitApproval": "承認後に切り替えられます。",
+    "waitTurn": "応答の完了後に切り替えられます。",
+    "installZip": "ZIP からインストール",
+    "catalogEmpty": "一致する公式 Harness プラグインがありません。ローカルの ZIP ファイルからインストールできます。",
+    "unsavedProbe": "未保存の設定のテスト結果",
+    "draftChanged": "元の下書きが変更されました。",
+    "checkConnection": "接続を確認 · {{name}}",
+    "chooseForChat": "このチャットの Harness を選択。現在は {{name}}",
+    "unavailableModel": "{{name}} は利用できなくなりました。",
+    "emptyModels": "この Harness にはモデルがありません。",
+    "defaultHarness": "既定の Harness",
+    "manage": "Harness を管理",
+    "installedHarness": "導入済みの Harness",
+    "busy": "接続確認またはタスクの実行中です。編集内容は保持されます。完了したらもう一度保存してください。",
+    "native": "モデル設定でサービスに接続し、QwenPaw が使用するモデルを選択します。",
+    "binary": "{{name}} の実行ファイルのパス",
+    "binaryHelp": "空欄の場合は既定の実行ファイルを使用します。",
+    "title": "Harness",
+    "scope": "Codex などの Harness の実行環境とアカウントをこの端末で設定します。設定はすべてのエージェントで共有されます。",
+    "add": "Harness プラグインを追加",
+    "override": "このエージェント専用の設定です。空欄にするとHarness の既定値を使います。",
+    "empty": "Harness プラグインはまだありません。プラグインマーケットから追加できます。",
+    "connection": "接続状態",
+    "signedIn": "ログイン済み",
+    "cliLogin": "実行ファイルを検出しました。この端末の CLI でログインしてください。",
+    "missing": "実行ファイルが見つかりません",
+    "check": "再確認",
+    "saved": "端末設定を保存しました"
   }
 }

@@ -134,7 +134,7 @@ describe("ShellCard", () => {
     render(<ShellCard content={createContent({ status: "error" })} />);
 
     expect(titleText()).toBe(
-      'tool.shell[{"command":"Inspect workspace files"}]',
+      'tool.shellFailed[{"command":"Inspect workspace files"}]',
     );
   });
 

@@ -1,4 +1,5 @@
 import { Modal } from "antd";
+import type { MessageInstance } from "antd/es/message/interface";
 import type { TFunction } from "i18next";
 import { buildAuthHeaders } from "@/api/authHeaders";
 import { getApiUrl } from "@/api/config";
@@ -272,6 +273,17 @@ function trackUpgrade(
   const task = { promise: tracking, foreground };
   active.set(taskKey, task);
   return task;
+}
+
+/** Installation can finish even though the plugin then fails to activate. */
+export function notifyInstallResult(
+  message: Pick<MessageInstance, "success" | "error">,
+  t: TFunction,
+  result: Pick<InstallPluginResult, "name" | "status">,
+) {
+  if (result.status === "failed")
+    message.error(`${result.name} · ${t("agent.backend.states.failed")}`);
+  else message.success(`${t("pluginManager.installSuccess")}: ${result.name}`);
 }
 
 export async function runPluginInstall<T>(

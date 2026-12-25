@@ -1,4 +1,5 @@
 import type { IAgentScopeRuntimeWebUIMessage } from "@agentscope-ai/chat";
+import { extractTranscriptTurnId } from "./utils";
 import { extractClientMessageId } from "../../utils/clientMessageId";
 
 type Bubble = IAgentScopeRuntimeWebUIMessage;
@@ -99,9 +100,13 @@ export function preserveLiveBubbleIds(
     if (!historyIds.has(bubble.id)) replacements.set(savedIndex, bubble.id);
 
     const reply = previous[index + 1];
+    const stored = history[savedIndex + 1];
+    if (reply?.role !== "assistant" || stored?.role !== "assistant") return;
+    // A regeneration reuses the original user input. Its receipt must not
+    // give the new bubble ID to a different, still visible response.
+    const turn = responseTurnId(reply);
     if (
-      reply?.role === "assistant" &&
-      history[savedIndex + 1]?.role === "assistant" &&
+      (!turn || turn === responseTurnId(stored)) &&
       !historyIds.has(reply.id)
     ) {
       replacements.set(savedIndex + 1, reply.id);
@@ -133,6 +138,7 @@ export interface LiveTurnOwner {
   receipt?: string;
   visit: object;
   freshUser: boolean;
+  sentAt?: number;
 }
 type OwnedBubble = Bubble & {
   [liveTurn]?: LiveTurnOwner;
@@ -140,10 +146,21 @@ type OwnedBubble = Bubble & {
 };
 
 export function responseTurnId(bubble: Bubble): string | undefined {
-  const id = bubble.cards?.find(
+  const response = bubble.cards?.find(
     ({ code }) => code === "AgentScopeRuntimeResponseCard",
-  )?.data?.metadata?.turn_id;
-  return typeof id === "string" && id ? id : undefined;
+  )?.data;
+  return response && extractTranscriptTurnId(response);
+}
+
+/** Once idle, the transcript owns both a successful replacement and a
+ * failed one's original answer. Release only this action's temporary pair. */
+export function releaseRegeneration(messages: Bubble[], owner: LiveTurnOwner) {
+  for (const message of messages as (OwnedBubble & {
+    [submittedUser]?: LiveTurnOwner;
+  })[]) {
+    if (message[liveTurn] === owner) delete message[liveTurn];
+    if (message[submittedUser] === owner) delete message[submittedUser];
+  }
 }
 
 /** Follow a stored reply when a question fragment restores its SDK ID. */
@@ -201,8 +218,16 @@ export function captureLiveTurn(
   );
   if (users.length !== 1 || replies.length !== 1) return;
   const user = users[0] as Bubble & { [submittedUser]?: LiveTurnOwner };
+  const sentAt = user.cards?.find(
+    (card) =>
+      card.code === "AgentScopeRuntimeRequestCard" &&
+      card.data?.input?.some((value: unknown) => value === input),
+  )?.data?.created_at;
   const owner = {
     userId: user.id,
+    ...(typeof sentAt === "number" &&
+      sentAt > 0 &&
+      sentAt <= Date.now() / 1000 && { sentAt }),
     responseId: replies[0].id,
     receipt,
     visit,

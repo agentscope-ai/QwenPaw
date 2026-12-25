@@ -42,7 +42,7 @@ function readTools(bottom: HTMLElement): Tool[] {
   return Array.from(roots).flatMap((root) =>
     Array.from(
       root.querySelectorAll<HTMLElement>(
-        "[data-composer-responsive-item], [data-composer-context], button:not([data-composer-responsive-item] button):not([data-composer-context] button)",
+        "[data-composer-responsive-item], [data-composer-context]:not(:empty), button:not([data-composer-responsive-item] button):not([data-composer-context] button)",
       ),
     ).map((element, index) => {
       const button =

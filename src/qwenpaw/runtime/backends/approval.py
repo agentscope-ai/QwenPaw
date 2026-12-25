@@ -1,0 +1,159 @@
+# -*- coding: utf-8 -*-
+"""Resolve Console approval choices without starting provider processes."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+
+from ...config.config import agent_backend_settings
+from ...plugins.harnesses import HarnessApprovalMode, HarnessApprovalPreset
+
+
+# AUTO is the native rule-based implementation of chat auto approval.
+# SMART and JEV use native-specific risk and decision-model policies.
+_NATIVE_MODES: dict[str, HarnessApprovalMode | None] = {
+    "STRICT": "ask",
+    "AUTO": "auto",
+    "OFF": "full-access",
+    "SMART": None,
+    "JEV": None,
+}
+NATIVE_PRESETS = tuple(
+    HarnessApprovalPreset(
+        level,
+        level,
+        settings={"approval_level": level},
+        mode=mode,
+    )
+    for level, mode in _NATIVE_MODES.items()
+)
+
+
+# Compare only presets of the same Harness during admission and migration.
+_NARROWER = {
+    "full-access": ("auto", "workspace-ask", "workspace", "ask", "read-only"),
+    "auto": ("workspace-ask", "ask", "read-only"),
+    # Never grant an escalation path to a no-escalation workspace.
+    "workspace": ("read-only",),
+    "workspace-ask": ("ask", "read-only"),
+    "ask": ("read-only",),
+    "read-only": (),
+}
+
+
+class ApprovalChanged(ValueError):
+    """The previously displayed choice no longer covers the current one."""
+
+    def __init__(self, current):
+        self.current = current
+        super().__init__(
+            "The chat permissions changed. Review them before sending.",
+        )
+
+
+@dataclass(frozen=True)
+class Approval:
+    key: str
+    settings: dict
+    preset: HarnessApprovalPreset | None = None
+
+    def accepts(
+        self,
+        expected: str,
+        presets: tuple[HarnessApprovalPreset, ...],
+    ) -> bool:
+        if expected == self.key:
+            return True
+        previous = next((p for p in presets if p.id == expected), None)
+        return bool(
+            previous
+            and self.preset
+            and previous.mode is not None
+            and self.preset.mode in _NARROWER.get(previous.mode, ()),
+        )
+
+
+def resolve_approval(
+    config,
+    backend: str,
+    presets: tuple[HarnessApprovalPreset, ...],
+    runtime=None,
+) -> Approval | None:
+    """Use only permission fields. Never expose arbitrary Agent settings."""
+    saved = (runtime or {}).get("harness_settings") or {}
+    if selected := saved.get(backend, {}).get("approval_preset"):
+        for preset in presets:
+            if preset.id == selected:
+                return Approval(preset.id, preset.settings, preset)
+        return Approval("unavailable", {})
+    if backend == "qwenpaw" or not presets:
+        return None
+    default = next((p for p in presets if p.is_default), None)
+    effective = dict(default.settings) if default else {}
+    settings = agent_backend_settings(config, backend)
+    for key in {k for preset in presets for k in preset.settings}:
+        if settings.get(key) not in (None, ""):
+            effective[key] = settings[key]
+    if not effective and default is None:
+        # Let the native runtime resolve its own defaults and managed policy.
+        return Approval("inherited", {})
+    for preset in presets:
+        if preset.settings == effective:
+            return Approval(preset.id, effective, preset)
+    digest = hashlib.sha256(json.dumps(effective, sort_keys=True).encode())
+    return Approval("custom:" + digest.hexdigest(), effective)
+
+
+def chat_approval(
+    config,
+    backend: str,
+    runtime,
+    capabilities,
+    expected: str | None = None,
+) -> Approval | None:
+    """An expectation can stop a dispatch, never grant or restore permissions."""
+    if backend == "qwenpaw":
+        presets = NATIVE_PRESETS
+    elif capabilities is None:
+        # Missing plugins are reported by the existing installation check.
+        return None
+    else:
+        presets = (
+            capabilities.approval_presets
+            if capabilities.session_handoff
+            else ()
+        )
+    result = resolve_approval(config, backend, presets, runtime)
+    if backend == "qwenpaw" and result is None and expected == "inherited":
+        return None
+    if result and result.key == "unavailable":
+        return result
+    if expected is not None and (
+        not result or not result.accepts(expected, presets)
+    ):
+        raise ApprovalChanged(result.key if result else None)
+    return result
+
+
+def preview_switch(config, capabilities_for, runtime, source, target):
+    """Resolve both sides without starting a CLI or modifying a chat."""
+
+    def resolve(backend):
+        approval = chat_approval(
+            config,
+            backend,
+            runtime,
+            capabilities_for(backend),
+        )
+        return approval.key if approval else None
+
+    return {
+        "expected_switch": {
+            "source": source,
+            "source_approval": resolve(source),
+            "target": target,
+            "target_approval": resolve(target),
+        },
+    }

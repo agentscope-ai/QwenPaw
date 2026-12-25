@@ -43,6 +43,48 @@ def _start(
     )
 
 
+OWNER = dict(session_id="session-1", user_id="user-1", channel="console")
+
+
+@pytest.mark.parametrize(
+    "phase,expected",
+    [
+        (None, "not_sent"),
+        ("dispatch", "unknown"),
+        ("accepted", "unknown"),
+    ],
+)
+def test_delivery_survives_interruption_and_projection_rebuild(
+    tmp_path,
+    phase,
+    expected,
+):
+    path = tmp_path / "session.db"
+    claim = dict(turn_id="client:one", harness="codex", claim_delivery=True)
+    key = dict(session_id="session-1", turn_id="client:one")
+    sent = dict(phase="dispatch", data={"harness": "codex"})
+    store = TranscriptStore(path)
+    store.start_turn(**OWNER, **claim)
+    with pytest.raises(ValueError, match="already recorded"):
+        store.start_turn(**OWNER, **claim)
+    if phase:
+        store.record_delivery(**key, **sent)
+        with pytest.raises(ValueError, match="already dispatched"):
+            store.record_delivery(**key, **sent)
+    if phase == "accepted":
+        data = {"receipt": "native-turn"}
+        store.record_delivery(**key, phase="accepted", data=data)
+    store.close()
+    reopened = TranscriptStore(path)
+    assert reopened.recover_running_turns() == 1
+    reopened.rebuild_projections()
+    assert reopened.delivery_status(**key) == expected
+    assert reopened.latest_delivery_notice(session_id="session-1") == expected
+    with pytest.raises(ValueError, match="already recorded"):
+        reopened.start_turn(**OWNER, **claim)
+    reopened.close()
+
+
 def test_message_round_trip_preserves_attachment_and_metadata(tmp_path):
     store = TranscriptStore(tmp_path / "session.db")
     _start(store, "turn-1")
@@ -78,6 +120,23 @@ def test_message_round_trip_preserves_attachment_and_metadata(tmp_path):
     assert restored.metadata["custom"] == {"value": 1}
     assert restored.metadata["timestamp"]
     assert page.messages[0].content[1].filename == "report.txt"
+    steer = _message("steer-1", "continue")
+    steer.metadata["input_kind"] = "steer"
+    store.upsert_message(
+        session_id="session-1",
+        turn_id="turn-1",
+        message=steer,
+        ordinal=1,
+    )
+    original = store.regeneration_input(**OWNER, turn_id="turn-1")
+    assert original["message_id"] == message.id
+    assert original["content"] == [
+        part.model_dump(mode="json") for part in message.content
+    ]
+    assert store.regeneration_input(**OWNER, turn_id="other") is None
+    stranger = {**OWNER, "user_id": "other"}
+    with pytest.raises(ValueError, match="identity mismatch"):
+        store.regeneration_input(**stranger, turn_id="turn-1")
     store.close()
 
 

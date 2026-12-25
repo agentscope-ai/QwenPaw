@@ -26,6 +26,7 @@ export interface ToolCallContent {
   status: ToolCallStatus;
   /** Error status caused by an interruption rather than a tool failure. */
   interrupted?: boolean;
+  declined?: boolean;
 }
 
 export interface ToolCardProps<T = Record<string, unknown>> {

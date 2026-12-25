@@ -4,13 +4,20 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import os
+import re
+from contextlib import asynccontextmanager
+from uuid import uuid4
 import json
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from qwenpaw.plugins import SDKError
 from qwenpaw.plugins.harnesses import (
+    HarnessApprovalMode,
     HarnessApprovalSummary,
     HarnessAttachment,
     HarnessAttachmentKind,
@@ -25,13 +32,15 @@ from qwenpaw.plugins.harnesses import (
     HarnessLogin,
     HarnessModel,
     HarnessOperationNotSupportedError,
+    HarnessPreparedTurn,
+    HarnessThreadBinding,
     HarnessRunRequest,
     HarnessRuntimeCapabilities,
     HarnessStatus,
 )
 from .io_helpers import finish, run_io, stop_process
 from .app_server import CodexAppServerClient, CodexAppServerError
-from .projection import project_runtime
+from .projection import codex_server_name, project_runtime
 from .discovery import CODEX_RUNTIME_NOT_FOUND
 
 _TOOL_ITEM_TYPES = {
@@ -51,7 +60,98 @@ _TOOL_PROGRESS_METHODS = {
     "item/mcpToolCall/progress": "message",
 }
 
+# CodexErrorInfo values for a request the provider declined or would not
+# bill. The host keeps such a request out of the history given to others.
+_PROVIDER_FAILURES = {
+    **dict.fromkeys(
+        (
+            "cyberPolicy",
+            "bioPolicy",
+            "misalignmentPolicyViolation",
+            "inferenceHookDenied",
+        ),
+        "provider_refusal",
+    ),
+    **dict.fromkeys(
+        (
+            "usageLimitExceeded",
+            "sessionBudgetExceeded",
+            "apiKeySpendLimitExceeded",
+            "projectSpendLimitExceeded",
+            "organizationSpendLimitExceeded",
+        ),
+        "provider_quota",
+    ),
+}
+
 _CODEX_CLI_INSTALL_MESSAGE = CODEX_RUNTIME_NOT_FOUND
+
+
+@dataclass(frozen=True)
+class CodexStatus(HarnessStatus):
+    runtime_version: str | None = None
+
+
+@dataclass(frozen=True)
+class _CodexPreparedTurn(HarnessPreparedTurn):
+    model: str | None = None
+    configured_effort: str | None = None
+
+
+def _cached_window(model):
+    """New threads do not have a usage notification yet. Use local CLI metadata."""
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    try:
+        catalog = json.loads((home / "models_cache.json").read_bytes())
+        for item in catalog["models"]:
+            if item["slug"] == model:
+                window = item.get("context_window")
+                percent = item.get("effective_context_window_percent", 95)
+                if (
+                    isinstance(window, int)
+                    and isinstance(percent, int)
+                    and 0 < percent <= 100
+                ):
+                    return window * percent // 100
+    except (KeyError, TypeError, ValueError, OSError):
+        pass
+    return None
+
+
+async def _history_budget(client, thread, model, config, resumed, prompt):
+    # 'total' accumulates every API call. Only 'last' describes the context.
+    usage = client.thread_usage.get(thread, {})
+    last = usage.get("last")
+    used = last.get("totalTokens") if isinstance(last, dict) else None
+    window = usage.get("modelContextWindow")
+    configured = config.get("model_context_window")
+    if (
+        not window
+        and not configured
+        and model
+        and config.get("model_provider") in (None, "openai")
+    ):
+        window = await run_io(_cached_window, model)
+    limits = [
+        n
+        for n in (
+            window,
+            configured,
+            config.get("model_auto_compact_token_limit"),
+        )
+        if isinstance(n, int) and n > 0
+    ]
+    # An older CLI may report neither the window nor the restored usage.
+    # Never treat an unknown resumed thread as empty.
+    fallback = max(0, 128 * 1024 - len(prompt.encode()))
+    if not limits:
+        return fallback
+    limit = min(limits)
+    if not resumed:
+        return HarnessPreparedTurn.history_bytes(limit, prompt)
+    if not isinstance(used, int) or used < 0:
+        return min(fallback, HarnessPreparedTurn.history_bytes(limit, prompt))
+    return HarnessPreparedTurn.history_bytes(limit - used, prompt)
 
 
 class CodexBackend:
@@ -81,6 +181,7 @@ class CodexBackend:
         self._prepared = False
         self._closed = False
         self._loaded_threads: set[tuple[int, str]] = set()
+        self._accepted_turns = {}
         self._thread_contexts: dict[str, HarnessCallContext] = {}
         self._mcp_tasks: set[asyncio.Task] = set()
         self._mcp_processes: set[Any] = set()
@@ -197,21 +298,23 @@ class CodexBackend:
                     for key in ("type", "email", "planType")
                     if key in account
                 }
-            return HarnessStatus(
+            return CodexStatus(
                 available=True,
                 installed=True,
                 authenticated=bool(account),
                 account=public_account,
                 runtime_path=runtime_path,
                 runtime_source=runtime_source,
+                runtime_version=getattr(self._client, "runtime_version", None),
             )
         except CodexAppServerError as exc:
-            return HarnessStatus(
+            return CodexStatus(
                 available=True,
                 installed=True,
                 error=str(exc),
                 runtime_path=runtime_path,
                 runtime_source=runtime_source,
+                runtime_version=getattr(self._client, "runtime_version", None),
             )
 
     async def start_login(
@@ -241,19 +344,98 @@ class CodexBackend:
         await self._client.start()
         await self._client.request("account/logout", {})
 
+    async def preview_approval(
+        self,
+        context: HarnessCallContext,
+    ) -> HarnessApprovalMode | None:
+        """Resolve native defaults without resuming, binding or sending a turn."""
+        # config/read omits defaults chosen from project trust and account
+        # policy. Only the thread handshake reports the resolved permissions.
+        client = CodexAppServerClient(
+            binary=self._binary,
+            config_overrides=(
+                "features.hooks=false",
+                "features.apps=false",
+                "features.plugins=false",
+            ),
+        )
+        try:
+            config = await self._read_config(client, context.cwd)
+            opened = await client.request(
+                "thread/start",
+                {
+                    **self._thread_options(context.cwd, context.settings),
+                    "ephemeral": True,
+                    "config": {
+                        "mcp_servers": {
+                            name: {"enabled": False}
+                            for name in config.get("mcp_servers") or {}
+                        },
+                    },
+                },
+            )
+        finally:
+            await client.stop()
+        sandbox = (opened.get("sandbox") or {}).get("type")
+        policy = opened.get("approvalPolicy")
+        reviewer = opened.get("approvalsReviewer")
+        if sandbox == "readOnly":
+            return "read-only"
+        if sandbox == "dangerFullAccess" and policy == "never":
+            return "full-access"
+        if sandbox == "workspaceWrite":
+            if policy == "never":
+                return "workspace"
+            if policy == "on-request":
+                if reviewer == "user":
+                    return "workspace-ask"
+                if reviewer in ("auto_review", "guardian_subagent"):
+                    return "auto"
+        return None
+
     async def models(
         self,
         context: HarnessCallContext,
     ) -> tuple[HarnessModel, ...]:
         """Return the complete Codex model picker catalog."""
-        del context
         await self._client.start()
+        return await self._read_models(self._client, context.cwd)
+
+    async def _turn_effort(self, client, cwd, model, effort, prepared):
+        """Send the level shown in the picker, without another CLI process.
+
+        Codex does not validate a level. An omitted one keeps the level of the
+        previous turn, or uses a CLI setting that the model may not support.
+        """
+        if not model:
+            return effort
+        try:
+            models = await self._read_models(client, cwd, prepared)
+        except CodexAppServerError:
+            return effort
+        for item in models:
+            if item.id == model and effort not in item.reasoning_efforts:
+                return item.default_reasoning_effort
+        return effort
+
+    async def _read_models(self, client, cwd, prepared=None):
+        # An omitted turn effort inherits the CLI setting before the model
+        # recommendation. Only expose it on models that support the level.
+        if prepared:
+            configured = getattr(prepared, "configured_effort", None)
+        else:
+            try:
+                config = await self._read_config(client, cwd)
+                configured = config.get("model_reasoning_effort")
+            except CodexAppServerError:
+                configured = None
         models: list[HarnessModel] = []
         cursor: str | None = None
         while True:
-            result = await self._client.request(
+            result = await client.request(
                 "model/list",
                 {"cursor": cursor, "includeHidden": False},
+                start_if_needed=not prepared,
             )
             for item in (result or {}).get("data", []):
                 efforts = [
@@ -274,9 +456,9 @@ class CodexBackend:
                         is_default=bool(item.get("isDefault")),
                         reasoning_efforts=tuple(efforts),
                         default_reasoning_effort=(
-                            str(item["defaultReasoningEffort"])
-                            if item.get("defaultReasoningEffort")
-                            else None
+                            configured
+                            if configured in efforts
+                            else item.get("defaultReasoningEffort")
                         ),
                     ),
                 )
@@ -509,6 +691,282 @@ class CodexBackend:
                 history.extend(self._history_item(item))
         return tuple(history)
 
+    async def _read_bound_thread(self, client, binding, context, namespace):
+        if binding.legacy:
+            await self.prepare()
+            async with self._session_lock:
+                mapped = self._threads.get(
+                    self._session_key(context),
+                    self._threads.get(context.session_id),
+                )
+            # Upstream stored the child mapping in the chat DB at fork time.
+            # Its plugin-side entry only appeared on the first ordinary send.
+            if not binding.receipt or (
+                mapped != binding.thread_id
+                and not (mapped is None and binding.legacy_fork_parent)
+            ):
+                raise CodexAppServerError(
+                    "The original Codex chat mapping or turn boundary is missing",
+                )
+        elif namespace != binding.namespace:
+            raise CodexAppServerError(
+                "The saved Codex thread belongs to another account or profile",
+            )
+        seen = await client.request(
+            "thread/read",
+            {"threadId": binding.thread_id, "includeTurns": True},
+        )
+        thread = self._check_bound_thread(seen, binding, context.cwd)
+        if binding.legacy_fork_parent and (
+            thread.get("forkedFromId") != binding.legacy_fork_parent
+        ):
+            raise CodexAppServerError(
+                "The original Codex fork parent could not be verified",
+            )
+        return thread
+
+    async def verify_thread(self, context, *, binding):
+        """Admission check with fresh account data and no native resume or send."""
+        client = CodexAppServerClient(binary=self._binary)
+        try:
+            await client.start()
+            namespace, _ = await self._current_profile(client, context.cwd)
+            await self._read_bound_thread(
+                client,
+                binding,
+                context,
+                namespace,
+            )
+        finally:
+            await finish(client.stop())
+
+    @asynccontextmanager
+    async def prepare_turn(
+        self,
+        context,
+        binding: HarnessThreadBinding | None,
+    ):
+        """Keep the process carrying this turn's MCP grant until submission ends."""
+        await self.prepare()
+        capabilities = (
+            context.runtime_capabilities or HarnessRuntimeCapabilities()
+        )
+        projection = project_runtime(capabilities)
+        client = CodexAppServerClient(
+            binary=self._binary,
+            config_overrides=projection.config_overrides,
+            environment=projection.environment,
+        )
+        client.set_server_request_handler(
+            lambda message: self._handle_server_request(
+                message,
+                owner=context,
+            ),
+        )
+        try:
+            await client.start()
+            await client.request(
+                "skills/extraRoots/set",
+                {"extraRoots": list(projection.skill_roots)},
+            )
+            namespace, config = await self._current_profile(
+                client,
+                context.cwd,
+            )
+            options = self._thread_options(context.cwd, context.settings)
+            if binding is not None:
+                await self._read_bound_thread(
+                    client,
+                    binding,
+                    context,
+                    namespace,
+                )
+                opened = await client.request(
+                    "thread/resume",
+                    {"threadId": binding.thread_id, **options},
+                )
+                thread = self._check_bound_thread(
+                    opened,
+                    binding,
+                    context.cwd,
+                )
+                if binding.legacy_fork_parent:
+                    async with self._session_lock:
+                        key = self._session_key(context)
+                        mapped = self._threads.get(
+                            key,
+                            self._threads.get(context.session_id),
+                        )
+                        if mapped is None:
+                            threads = {**self._threads, key: binding.thread_id}
+                            await self._context.storage.awrite_json(
+                                "codex_sessions.json",
+                                threads,
+                            )
+                            self._threads = threads
+                        elif mapped != binding.thread_id:
+                            raise CodexAppServerError(
+                                "The original Codex chat mapping changed",
+                            )
+            else:
+                opened = await client.request("thread/start", options)
+                thread = opened.get("thread") or {}
+                if not self._same_thread(
+                    thread,
+                    thread.get("id"),
+                    context.cwd,
+                ):
+                    raise CodexAppServerError(
+                        "Codex did not prepare the requested worktree",
+                    )
+            # Verify the effective policy before sending history or user input.
+            requested = self._sandbox_policy(options.get("sandbox"))
+            if requested and (
+                opened.get("approvalsReviewer", "user")
+                != options["approvalsReviewer"]
+                or opened.get("approvalPolicy", options["approvalPolicy"])
+                != options["approvalPolicy"]
+                or (
+                    "sandbox" in opened
+                    and opened["sandbox"].get("type") != requested["type"]
+                )
+            ):
+                raise CodexAppServerError(
+                    "Codex could not apply the selected permissions. "
+                    "Check the CLI version and workspace policy.",
+                )
+            # Continuing an old local mapping does not attest its historical account.
+            yield _CodexPreparedTurn(
+                None if binding and binding.legacy else namespace,
+                thread["id"],
+                client,
+                model=opened.get("model"),
+                configured_effort=config.get("model_reasoning_effort"),
+                handoff_budget=lambda prompt: _history_budget(
+                    client,
+                    thread["id"],
+                    opened.get("model") or options.get("model"),
+                    config,
+                    binding is not None,
+                    prompt,
+                ),
+            )
+        finally:
+            await finish(client.stop())
+
+    @classmethod
+    def _check_bound_thread(cls, result, binding, cwd):
+        thread = (result or {}).get("thread") or {}
+        if not cls._same_thread(thread, binding.thread_id, cwd):
+            raise CodexAppServerError(
+                "Codex thread identity or project changed",
+            )
+        turns = thread.get("turns")
+        if not isinstance(turns, list):
+            raise CodexAppServerError(
+                "Codex did not confirm the thread history",
+            )
+        tip = turns[-1] if turns else {}
+        expected = "interrupted" if binding.interrupted else "completed"
+        if tip.get("id") != binding.receipt or (
+            turns and tip.get("status") != expected
+        ):
+            raise CodexAppServerError(
+                "Codex thread history no longer matches this chat",
+            )
+        return thread
+
+    @staticmethod
+    def _same_thread(thread, expected_id, cwd):
+        reported_cwd = thread.get("cwd")
+        return bool(
+            expected_id
+            and thread.get("id") == expected_id
+            and reported_cwd
+            and Path(os.path.normpath(reported_cwd))
+            == Path(os.path.normpath(cwd)),
+        )
+
+    @staticmethod
+    async def _read_config(client, cwd):
+        result = await client.request(
+            "config/read",
+            {"cwd": str(cwd), "includeLayers": False},
+        )
+        return (result or {}).get("config") or {}
+
+    async def _current_profile(self, client, cwd):
+        account = await client.request("account/read", {"refreshToken": False})
+        if account.get("requiresOpenaiAuth") and not account.get("account"):
+            raise CodexAppServerError(
+                "Sign in to Codex before switching to this backend",
+            )
+        config = await self._read_config(client, cwd)
+        return (
+            self._account_namespace(account.get("account") or {}, config),
+            config,
+        )
+
+    @staticmethod
+    def _account_namespace(account, config):
+        # API-key and custom providers can omit an account identifier. In
+        # that case rebuild from the archive instead of reusing another login.
+        identity = account.get("accountId") or account.get("email")
+        if not isinstance(identity, str) or not identity:
+            return "unidentified-" + uuid4().hex
+        provider = config.get("model_provider") or "openai"
+        provider_config = (config.get("model_providers") or {}).get(
+            provider,
+        ) or {}
+        profile = [
+            str(os.environ.get("CODEX_HOME") or Path.home() / ".codex"),
+            provider,
+            provider_config.get("base_url") or config.get("openai_base_url"),
+            config.get("forced_chatgpt_workspace_id"),
+            account.get("type"),
+            identity,
+        ]
+        return hashlib.sha256(
+            json.dumps(profile, sort_keys=True).encode(),
+        ).hexdigest()
+
+    async def inject_history(self, context, prepared, messages):
+        """Write quoted chat history into the thread as model-visible items."""
+        items = [
+            {
+                "type": "message",
+                "role": role,
+                "content": [
+                    {
+                        "type": "input_text"
+                        if role == "user"
+                        else "output_text",
+                        "text": text,
+                    },
+                ],
+            }
+            for role, text in messages
+        ]
+        try:
+            await prepared.handle.request(
+                "thread/inject_items",
+                {"threadId": prepared.thread_id, "items": items},
+                start_if_needed=False,
+            )
+        except CodexAppServerError as exc:
+            # Some CLIs reject unknown methods while decoding the request
+            # enum (-32600). Other errors may follow a partial write.
+            unsupported = exc.rpc_code == -32601 or (
+                exc.rpc_code == -32600
+                and str(exc).startswith(
+                    "Invalid request: unknown variant `thread/inject_items`,",
+                )
+            )
+            if unsupported and prepared.handle.connected:
+                return False
+            raise
+        return True
+
     # The preserved notification/turn protocol has several terminal cases.
     # pylint: disable-next=too-many-branches
     async def run_turn(
@@ -517,21 +975,26 @@ class CodexBackend:
         request: HarnessRunRequest,
     ) -> AsyncIterator[HarnessEvent]:
         """Start or resume a Codex thread and stream one turn."""
-        await self.prepare()
-        session_id = self._session_key(context)
+        prepared = request.prepared
         cwd, settings = context.cwd, context.settings
-        client = await self._prepare_runtime(
-            session_id,
-            context.runtime_capabilities,
-        )
-        thread_id = await self._thread_for_session(
-            client,
-            context,
-            cwd,
-            settings,
-        )
+        if prepared:
+            client, thread_id = prepared.handle, prepared.thread_id
+        else:
+            await self.prepare()
+            client = await self._prepare_runtime(
+                self._session_key(context),
+                context.runtime_capabilities,
+            )
+            thread_id = await self._thread_for_session(
+                client,
+                context,
+                cwd,
+                settings,
+            )
         self._thread_contexts[thread_id] = context
         yield self._binding_event(thread_id)
+        receipt = asyncio.get_running_loop().create_future()
+        self._accepted_turns[(thread_id, id(context))] = receipt
         queue = client.subscribe()
         turn_id = ""
         try:
@@ -542,16 +1005,44 @@ class CodexBackend:
             }
             if settings.get("model"):
                 params["model"] = settings["model"]
-            if settings.get("reasoning_effort"):
-                params["effort"] = settings["reasoning_effort"]
+            effort = await self._turn_effort(
+                client,
+                cwd,
+                settings.get("model") or getattr(prepared, "model", None),
+                settings.get("reasoning_effort"),
+                prepared,
+            )
+            if effort:
+                params["effort"] = effort
             params["summary"] = settings.get("reasoning_summary") or "auto"
-            if settings.get("approval_policy"):
-                params["approvalPolicy"] = settings["approval_policy"]
+            params.update(self._approval_options(settings))
             sandbox_policy = self._sandbox_policy(settings.get("sandbox"))
             if sandbox_policy:
                 params["sandboxPolicy"] = sandbox_policy
-            result = await client.request("turn/start", params)
-            turn_id = str((result or {}).get("turn", {}).get("id", ""))
+            result = await client.request(
+                "turn/start",
+                params,
+                start_if_needed=not prepared,
+            )
+            turn = (result or {}).get("turn") or {}
+            turn_id = turn.get("id")
+            # Preserve this submission's model, including the default
+            # resolved by thread/start or thread/resume. Never read the picker.
+            model = (
+                turn.get("model")
+                or settings.get("model")
+                or getattr(prepared, "model", None)
+            )
+            if not isinstance(turn_id, str) or not turn_id:
+                raise CodexAppServerError(
+                    "Codex returned no native input receipt",
+                )
+            receipt.set_result(turn_id)
+            if prepared:
+                yield HarnessEvent(
+                    HarnessEventKind.INPUT_ACCEPTED,
+                    item_id=turn_id,
+                )
             yield self._boundary_event(thread_id, turn_id)
             while True:
                 message = await queue.get()
@@ -559,16 +1050,40 @@ class CodexBackend:
                 if params.get("threadId") != thread_id:
                     continue
                 notification_turn_id = self._notification_turn_id(message)
+                if prepared and message.get("method") in (
+                    "turn/started",
+                    "turn/completed",
+                ):
+                    # A prepared process serves exactly one host submission.
+                    # An unrelated lifecycle cannot satisfy its receipt. Exit
+                    # the owning context so it closes this process and grant.
+                    native_id = (params.get("turn") or {}).get("id")
+                    if notification_turn_id != turn_id or (
+                        native_id is not None and native_id != turn_id
+                    ):
+                        raise CodexAppServerError(
+                            "Codex reported a different or missing turn ID "
+                            "before confirming the submitted turn. Its "
+                            "outcome is unknown.",
+                        )
                 if turn_id and notification_turn_id not in (None, turn_id):
                     continue
-                event = self._convert_notification(message)
+                event = self._convert_notification(
+                    message,
+                    model=model,
+                    read_only=settings.get("sandbox") == "read-only",
+                )
                 if event is not None:
                     yield event
                 if message.get("method") == "turn/completed":
                     break
         except (asyncio.CancelledError, GeneratorExit):
             if turn_id:
-                await finish(self._interrupt_turn(client, thread_id, turn_id))
+                acknowledged = await finish(
+                    self._interrupt_turn(client, thread_id, turn_id),
+                )
+                if acknowledged and request.on_interrupt:
+                    request.on_interrupt(turn_id)
             raise
         finally:
             client.unsubscribe(queue)
@@ -606,6 +1121,32 @@ class CodexBackend:
         """Run one Codex app-server command."""
         del arguments
         await self.prepare()
+        if context.managed_session:
+            if command == "status":
+                return await self._command_result(
+                    self._client,
+                    "",
+                    context,
+                    command,
+                )
+            if not context.thread_binding and command == "compact":
+                raise SDKError("This chat has no Codex thread to compact")
+            async with self.prepare_turn(
+                context,
+                context.thread_binding,
+            ) as prepared:
+                events = await self._command_result(
+                    prepared.handle,
+                    prepared.thread_id,
+                    context,
+                    command,
+                )
+                # A command can open the chat's first thread. Attest its
+                # account as an ordinary turn does.
+                for event in events:
+                    if event.kind == HarnessEventKind.SESSION_BOUND:
+                        event.data["namespace"] = prepared.namespace
+                return events
         session_id = self._session_key(context)
         cwd, settings = context.cwd, context.settings
         client = await self._prepare_runtime(
@@ -618,8 +1159,13 @@ class CodexBackend:
             cwd,
             settings,
         )
+        return await self._command_result(client, thread_id, context, command)
+
+    async def _command_result(self, client, thread_id, context, command):
+        cwd, settings = context.cwd, context.settings
         if command == "compact":
             queue = client.subscribe()
+            turn_id = None
             try:
                 await client.request(
                     "thread/compact/start",
@@ -630,12 +1176,16 @@ class CodexBackend:
                     params = notification.get("params") or {}
                     if params.get("threadId") != thread_id:
                         continue
+                    turn = params.get("turn") or {}
+                    if notification.get("method") == "turn/started":
+                        turn_id = turn_id or turn.get("id")
                     if notification.get("method") != "turn/completed":
                         continue
-                    turn = params.get("turn") or {}
+                    if not turn_id or turn.get("id") != turn_id:
+                        continue
                     if turn.get("status") != "completed":
                         raise CodexAppServerError(
-                            f"Codex compaction failed: {turn.get('error')}",
+                            "Codex compaction did not complete",
                         )
                     return (
                         self._binding_event(thread_id),
@@ -680,7 +1230,11 @@ class CodexBackend:
         await self.prepare()
         async with self._session_lock:
             session_id = self._session_key(context)
-            thread_id = await self._claim_thread(context)
+            thread_id = (
+                self._threads.get(session_id)
+                if context.managed_session
+                else await self._claim_thread(context)
+            )
             self._threads.pop(session_id, None)
             if thread_id:
                 self._loaded_threads = {
@@ -752,21 +1306,16 @@ class CodexBackend:
                 if loaded_key not in self._loaded_threads:
                     await client.request(
                         "thread/resume",
-                        {"threadId": thread_id},
+                        {
+                            "threadId": thread_id,
+                            **self._approval_options(settings),
+                        },
                     )
                     self._loaded_threads.add(loaded_key)
                     return thread_id
             if thread_id:
                 return thread_id
-            params = {
-                "cwd": str(cwd),
-                "sandbox": settings.get("sandbox") or "workspace-write",
-                "approvalPolicy": (
-                    settings.get("approval_policy") or "on-request"
-                ),
-            }
-            if settings.get("model"):
-                params["model"] = settings["model"]
+            params = self._thread_options(cwd, settings)
             result = await client.request("thread/start", params)
             thread_id = str((result or {}).get("thread", {}).get("id", ""))
             if not thread_id:
@@ -775,6 +1324,28 @@ class CodexBackend:
             self._loaded_threads.add((id(client), thread_id))
             await self._save_threads()
             return thread_id
+
+    @staticmethod
+    def _approval_options(settings):
+        # Leave an unconfigured session to Codex. Older Agent settings
+        # specified a sandbox/policy only and used manual review.
+        policy = settings.get("approval_policy")
+        reviewer = settings.get("approvals_reviewer")
+        if not (reviewer or policy or settings.get("sandbox")):
+            return {}
+        return {
+            "approvalPolicy": policy or "on-request",
+            "approvalsReviewer": reviewer or "user",
+        }
+
+    @classmethod
+    def _thread_options(cls, cwd, settings):
+        params = {"cwd": str(cwd), **cls._approval_options(settings)}
+        if "approvalPolicy" in params:
+            params["sandbox"] = settings.get("sandbox") or "workspace-write"
+        if settings.get("model"):
+            params["model"] = settings["model"]
+        return params
 
     async def _prepare_runtime(
         self,
@@ -827,9 +1398,12 @@ class CodexBackend:
     async def _handle_server_request(
         self,
         message: dict[str, Any],
+        *,
+        owner=None,
     ) -> dict[str, Any]:
         method = str(message.get("method") or "")
         if method not in {
+            "mcpServer/elicitation/request",
             "item/commandExecution/requestApproval",
             "item/fileChange/requestApproval",
             "item/permissions/requestApproval",
@@ -838,13 +1412,30 @@ class CodexBackend:
         params = dict(message.get("params") or {})
         context = self._thread_contexts.get(str(params.get("threadId") or ""))
         is_permissions = "permissions" in method
-        if context is None:
-            return (
-                {"permissions": {}, "scope": "turn"}
-                if is_permissions
-                else {"decision": "decline"}
-            )
+        mcp = method == "mcpServer/elicitation/request"
+        denied = (
+            {"action": "decline", "content": None, "_meta": None}
+            if mcp
+            else {"permissions": {}, "scope": "turn"}
+            if is_permissions
+            else {"decision": "decline"}
+        )
+        if context is None or (owner is not None and context is not owner):
+            return denied
+        # A read-only turn must never be upgraded by a native approval.
+        if context.settings.get("sandbox") == "read-only":
+            return denied
+        key = (str(params.get("threadId") or ""), id(context))
+        receipt = self._accepted_turns.get(key)
+        if receipt is not None:
+            accepted = await asyncio.shield(receipt)
+            if not accepted or params.get("turnId") != accepted:
+                return denied
+        summary = self._mcp_approval(context, params) if mcp else None
+        if mcp and (receipt is None or summary is None):
+            return denied
         command = str(params.get("command") or "")
+        grant_root = params.get("grantRoot")
         is_command = "commandExecution" in method
         name = (
             "Codex command"
@@ -855,26 +1446,43 @@ class CodexBackend:
                 else "Codex file change"
             )
         )
-        key = (str(params.get("threadId") or ""), id(context))
         task = asyncio.current_task()
         self._approval_tasks.setdefault(key, set()).add(task)
         try:
             decision = await context.request_approval(
-                HarnessApprovalSummary(
+                summary
+                or HarnessApprovalSummary(
                     tool_name=name,
                     title=name,
                     description=command
                     or str(params.get("reason") or "")
                     or name,
                     severity=(
-                        "high" if is_command or is_permissions else "medium"
+                        "high"
+                        if is_command or is_permissions or grant_root
+                        else "medium"
                     ),
                     parameters={
                         "provider": "codex",
                         "provider_item_id": params.get("itemId"),
-                        "command": command,
+                        # Input for a running terminal is not a new command.
+                        # Older servers name no kind and mean a command.
+                        "kind": str(params.get("kind") or "command")
+                        if is_command
+                        else None,
+                        # As given: an empty command is not an absent one.
+                        "command": params.get("command"),
                         "cwd": params.get("cwd"),
                         "permissions": params.get("permissions"),
+                        "network": params.get("networkApprovalContext"),
+                        "grant_root": grant_root,
+                        # Codex keeps granted permissions until the turn
+                        # ends, and may keep a granted root for the session.
+                        "scope": "session"
+                        if grant_root
+                        else "turn"
+                        if is_permissions
+                        else None,
                     },
                 ),
                 timeout=300,
@@ -885,6 +1493,12 @@ class CodexBackend:
                 tasks.discard(task)
                 if not tasks:
                     self._approval_tasks.pop(key, None)
+        if mcp:
+            return (
+                {"action": "accept", "content": {}, "_meta": None}
+                if decision == "approved"
+                else denied
+            )
         if is_permissions:
             return {
                 "permissions": (
@@ -896,7 +1510,52 @@ class CodexBackend:
             }
         return {"decision": "accept" if decision == "approved" else "decline"}
 
+    @staticmethod
+    def _mcp_approval(context, params):
+        meta = params.get("_meta") or {}
+        if (
+            params.get("mode") != "form"
+            or meta.get("codex_approval_kind") != "mcp_tool_call"
+            or params.get("requestedSchema")
+            != {"type": "object", "properties": {}}
+        ):
+            return None
+        server_name = params.get("serverName") or ""
+        match = re.fullmatch(
+            r"Allow the "
+            + re.escape(server_name)
+            + r' MCP server to run tool "([^"]+)"\?',
+            params.get("message") or "",
+        )
+        if not match or context.runtime_capabilities is None:
+            return None
+        tool = match[1]
+        for server in context.runtime_capabilities.mcp_servers:
+            if codex_server_name(server.name) != server_name:
+                continue
+            if (
+                server.tools is not None and tool not in server.tools
+            ) or server.tool_policies.get(
+                tool,
+                server.default_policy,
+            ) == "deny":
+                return None
+            return HarnessApprovalSummary(
+                tool_name=f"{server.name}.{tool}",
+                title=f"Run {tool} on {server.display_name}",
+                description=str(meta.get("tool_description") or tool),
+                parameters={
+                    "server": server.name,
+                    "tool": tool,
+                    "arguments": meta.get("tool_params") or {},
+                },
+            )
+        return None
+
     async def _release_context(self, thread_id, context):
+        receipt = self._accepted_turns.pop((thread_id, id(context)), None)
+        if receipt is not None and not receipt.done():
+            receipt.set_result(None)
         if self._thread_contexts.get(thread_id) is context:
             self._thread_contexts.pop(thread_id, None)
         tasks = tuple(self._approval_tasks.get((thread_id, id(context)), ()))
@@ -1019,13 +1678,36 @@ class CodexBackend:
         context: HarnessCallContext,
         *,
         boundary: dict[str, Any],
-    ) -> str:
+    ) -> str | HarnessThreadBinding:
         """Fork native stored history through the requested Codex turn."""
         if boundary["boundary_kind"] != "turn":
             raise ValueError("invalid Codex fork boundary")
         client = CodexAppServerClient(binary=self._binary)
         try:
             await client.start()
+            binding = (
+                context.thread_binding if context.managed_session else None
+            )
+            if binding is not None:
+                namespace, _ = await self._current_profile(client, context.cwd)
+                if boundary["external_session_id"] != binding.thread_id:
+                    raise CodexAppServerError(
+                        "Cannot verify the source thread of this fork",
+                    )
+                thread = await self._read_bound_thread(
+                    client,
+                    binding,
+                    context,
+                    namespace,
+                )
+                if not any(
+                    turn["id"] == boundary["boundary_id"]
+                    and turn["status"] == "completed"
+                    for turn in thread["turns"]
+                ):
+                    raise CodexAppServerError(
+                        "The source thread does not contain this completed turn",
+                    )
             result = await client.request(
                 "thread/fork",
                 {
@@ -1034,13 +1716,27 @@ class CodexBackend:
                     "cwd": str(context.cwd),
                 },
             )
+            thread_id = (result or {}).get("thread", {}).get("id")
+            if not thread_id or thread_id == boundary["external_session_id"]:
+                raise CodexAppServerError(
+                    "Codex did not return an independent fork",
+                )
+            if binding is None:
+                return thread_id
+            forked = await client.request(
+                "thread/read",
+                {"threadId": thread_id, "includeTurns": True},
+            )
+            child = HarnessThreadBinding(
+                namespace,
+                thread_id,
+                boundary["boundary_id"],
+            )
+            self._check_bound_thread(forked, child, context.cwd)
+            return child
         finally:
             # Release the native writer before a runtime resumes the child.
             await finish(client.stop())
-        thread_id = str((result or {}).get("thread", {}).get("id") or "")
-        if not thread_id:
-            raise CodexAppServerError("Codex fork returned no thread id")
-        return thread_id
 
     @staticmethod
     def _binding_event(thread_id: str) -> HarnessEvent:
@@ -1067,14 +1763,15 @@ class CodexBackend:
         client: Any,
         thread_id: str,
         turn_id: str,
-    ) -> None:
+    ) -> bool:
         try:
             await client.request(
                 "turn/interrupt",
                 {"threadId": thread_id, "turnId": turn_id},
             )
         except CodexAppServerError:
-            return
+            return False
+        return True
 
     @staticmethod
     def _notification_turn_id(message: dict[str, Any]) -> str | None:
@@ -1091,12 +1788,16 @@ class CodexBackend:
     # pylint: disable=too-many-branches,too-many-return-statements
     def _convert_notification(
         message: dict[str, Any],
+        *,
+        model: str | None = None,
+        read_only: bool = False,
     ) -> HarnessEvent | None:
         method = message.get("method")
         params = message.get("params") or {}
         if method == "item/agentMessage/delta":
             return HarnessEvent(
                 kind=HarnessEventKind.TEXT_DELTA,
+                data={"model": model} if model else {},
                 text=str(params.get("delta") or ""),
                 item_id=str(params.get("itemId") or ""),
             )
@@ -1139,25 +1840,43 @@ class CodexBackend:
             item = params.get("item") or {}
             item_type = str(item.get("type") or "")
             if item_type in _TOOL_ITEM_TYPES:
-                return CodexBackend._tool_event(
+                event = CodexBackend._tool_event(
                     HarnessEventKind.TOOL_COMPLETED,
                     item,
                 )
+                # Use the policy of the actual turn, even after the user
+                # changes the picker. A read-only turn never asks for approval.
+                if read_only and item.get("status") == "declined":
+                    event.data["read_only"] = True
+                return event
         if method == "error" and not params.get("willRetry", False):
-            error = params.get("error") or {}
-            text = str(error.get("message") or "Codex turn failed")
-            return HarnessEvent(kind=HarnessEventKind.ERROR, text=text)
+            return CodexBackend._error_event(params.get("error") or {})
         if method == "turn/completed":
             turn = params.get("turn") or {}
-            status = str(turn.get("status") or "completed")
+            status = turn.get("status")
             if status == "failed":
-                error = turn.get("error") or {}
-                text = str(error.get("message") or "Codex turn failed")
-                return HarnessEvent(kind=HarnessEventKind.ERROR, text=text)
+                return CodexBackend._error_event(turn.get("error") or {})
             if status in {"cancelled", "interrupted"}:
                 return HarnessEvent(kind=HarnessEventKind.CANCELLED)
-            return HarnessEvent(kind=HarnessEventKind.COMPLETED)
+            if status == "completed":
+                return HarnessEvent(kind=HarnessEventKind.COMPLETED)
+            return HarnessEvent(
+                kind=HarnessEventKind.ERROR,
+                text="Codex reported an unknown turn status",
+            )
         return None
+
+    @staticmethod
+    def _error_event(error: dict[str, Any]) -> HarnessEvent:
+        info = error.get("codexErrorInfo")
+        failure = (
+            _PROVIDER_FAILURES.get(info) if isinstance(info, str) else None
+        )
+        return HarnessEvent(
+            kind=HarnessEventKind.ERROR,
+            text=str(error.get("message") or "Codex turn failed"),
+            data={"failure": failure} if failure else {},
+        )
 
     @staticmethod
     def _tool_event(
@@ -1165,18 +1884,28 @@ class CodexBackend:
         item: dict[str, Any],
     ) -> HarnessEvent:
         item_type = str(item.get("type") or "tool")
+        data = {
+            "arguments": CodexBackend._tool_arguments(item),
+            "provider_type": item_type,
+            "status": item.get("status"),
+            "exit_code": item.get("exitCode"),
+            "duration_ms": item.get("durationMs"),
+        }
+        if (
+            item_type == "commandExecution"
+            and kind == HarnessEventKind.TOOL_COMPLETED
+        ):
+            data["output_evidence"] = (
+                "reported"
+                if isinstance(item.get("aggregatedOutput"), str)
+                else "unverified"
+            )
         return HarnessEvent(
             kind=kind,
             item_id=str(item.get("id") or ""),
             tool_name=CodexBackend._tool_name(item),
             text=CodexBackend._tool_output(item),
-            data={
-                "arguments": CodexBackend._tool_arguments(item),
-                "provider_type": item_type,
-                "status": item.get("status"),
-                "exit_code": item.get("exitCode"),
-                "duration_ms": item.get("durationMs"),
-            },
+            data=data,
         )
 
     @staticmethod
@@ -1319,7 +2048,8 @@ class CodexBackend:
     def _tool_output(item: dict[str, Any]) -> str:
         item_type = str(item.get("type") or "")
         if item_type == "commandExecution":
-            return str(item.get("aggregatedOutput") or "")
+            output = item.get("aggregatedOutput")
+            return output if isinstance(output, str) else ""
         if item_type == "mcpToolCall":
             value = item.get("result") or item.get("error")
         elif item_type == "dynamicToolCall":
