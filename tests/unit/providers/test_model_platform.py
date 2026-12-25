@@ -167,9 +167,9 @@ def test_atomic_shard_update_and_new_template_lookup(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     f"model_id,protocol",
     [
-        (f"union-alpha", f"anthropic"),
-        (f"muse-spark-1.3-contributor-free", f"responses"),
-        (f"mimo-v2.5-free", f"chat"),
+        (f"claude-fable-5-2", f"anthropic"),
+        (f"gpt-6.2-sol", f"responses"),
+        (f"mimo-v2.6-flash-free", f"chat"),
     ],
 )
 def test_opencode_uses_native_protocol_without_losing_session(
@@ -284,7 +284,7 @@ async def test_manual_add_overrides_ranking_gate_and_survives_restore():
         name=f"OpenCode",
         models=[ModelInfo(id=model.id, name=model.name, is_free=True)],
     )
-    ProviderManager._restore_builtin_provider(restored, provider)
+    ProviderManager._restore_provider_config(restored, provider)
     assert restored.configured_models()[0].source == f"user"
 
 

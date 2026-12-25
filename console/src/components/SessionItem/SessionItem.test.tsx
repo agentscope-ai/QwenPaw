@@ -1,4 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import SessionItem from ".";
 
@@ -18,7 +20,8 @@ vi.mock("../../utils/clipboard", () => ({
   copyText: mocks.copyText,
 }));
 
-vi.mock("react-i18next", () => ({
+vi.mock("react-i18next", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react-i18next")>()),
   useTranslation: () => ({
     t: (key: string) =>
       key === "appCenter.moreActions" ? "More actions" : key,
@@ -58,6 +61,25 @@ describe("SessionItem status indicator", () => {
 });
 
 describe("SessionItem keyboard selection", () => {
+  it("exposes only the primary row and more actions in tab order", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <SessionItem sessionId="chat-tab-order" name="Tab order" />,
+    );
+
+    const row = screen.getByRole("button", { name: "Tab order" });
+    const more = screen.getByRole("button", { name: "More actions" });
+    expect(row.querySelector("button, [role='button']")).toBeNull();
+    expect(container.querySelectorAll('[tabindex="0"], button')).toHaveLength(
+      2,
+    );
+
+    await user.tab();
+    expect(row).toHaveFocus();
+    await user.tab();
+    expect(more).toHaveFocus();
+  });
+
   it.each(["Enter", " "])("selects the focused session with %s", (key) => {
     const onClick = vi.fn();
     render(
@@ -110,6 +132,15 @@ describe("SessionItem keyboard selection", () => {
     expect(row).toHaveAttribute("aria-disabled", "true");
     fireEvent.keyDown(row, { key: "Enter" });
     expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it("exposes the active conversation as the current page", () => {
+    render(<SessionItem sessionId="chat-active" name="Active chat" active />);
+
+    expect(screen.getByRole("button", { name: "Active chat" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
   });
 });
 
@@ -282,6 +313,85 @@ describe("SessionItem info card", () => {
 });
 
 describe("Session action surface", () => {
+  it("restores focus to the session after dismissing its context menu with Escape", async () => {
+    const user = userEvent.setup();
+    render(<SessionItem sessionId="escape-chat" name="Escape chat" />);
+    const row = screen.getByRole("button", { name: "Escape chat" });
+    row.focus();
+    fireEvent.contextMenu(row);
+    const rename = await screen.findByRole("menuitem", {
+      name: "chat.contextMenu.rename",
+    });
+    await waitFor(() => expect(rename).toHaveFocus());
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
+    expect(row).toHaveFocus();
+  });
+
+  it("preserves focus on an outside input when dismissing the context menu", async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <SessionItem sessionId="outside-chat" name="Outside chat" />
+        <input aria-label="Search conversations" />
+      </>,
+    );
+    const row = screen.getByRole("button", { name: "Outside chat" });
+    row.focus();
+    fireEvent.contextMenu(row);
+    await screen.findByRole("menuitem", {
+      name: "chat.contextMenu.rename",
+    });
+    const outside = screen.getByRole("textbox", {
+      name: "Search conversations",
+    });
+    await user.click(outside);
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
+    expect(outside).toHaveFocus();
+  });
+
+  it("keeps the rename input focused after the context menu finishes closing", async () => {
+    const user = userEvent.setup();
+    const onEditCancel = vi.fn();
+    function EditableSession() {
+      const [editing, setEditing] = useState(false);
+      const [value, setValue] = useState("Original");
+      return (
+        <SessionItem
+          sessionId="rename-chat"
+          name="Original"
+          editing={editing}
+          editValue={value}
+          onEdit={() => setEditing(true)}
+          onEditChange={setValue}
+          onEditCancel={() => {
+            onEditCancel();
+            setEditing(false);
+          }}
+        />
+      );
+    }
+    render(<EditableSession />);
+    const row = screen.getByRole("button", { name: "Original" });
+    row.focus();
+    fireEvent.contextMenu(row);
+    await user.click(
+      await screen.findByRole("menuitem", {
+        name: "chat.contextMenu.rename",
+      }),
+    );
+    const input = await screen.findByRole("textbox");
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
+    expect(input).toHaveFocus();
+    expect(onEditCancel).not.toHaveBeenCalled();
+  });
+
   it("moves through the group picker without selecting the conversation", async () => {
     const onMove = vi.fn();
     const onClick = vi.fn();

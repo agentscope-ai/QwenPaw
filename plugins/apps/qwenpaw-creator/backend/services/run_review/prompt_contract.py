@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping, Sequence
 import re
 from typing import Any
 
+from models.reference_markers import canonical_marker_indices
 from models import config as model_config
 from models.reference_markers import CANONICAL_MARKER_PATTERN
 from models.video_capabilities import (
@@ -168,6 +169,64 @@ def _expected_reference_roles(
     a slot whose owner cannot be resolved stays ``None`` and is never gated,
     because a false block on a paid call is worse than a missed label.
     """
+
+    if creation.get("generation_plan") is not None:
+        project = load_project()
+        if project is None:
+            return []
+        from services.media_files.element_adapter import find_timeline_element
+        from services.media_files.visual_reference_resolution import (
+            implicit_r2v_visual_slots,
+            preview_r2v_reference_order,
+            project_ref_media_kind,
+        )
+
+        rows = preview_r2v_reference_order(project, element_id)["references"]
+        entity_roles = _bound_entity_roles(creation)
+        plan = creation["generation_plan"]
+        if plan["method"] != "video_extend" and not creation.get(
+            "video_reference_version_ids",
+        ):
+            _, live_element = find_timeline_element(project, element_id)
+            slots = tuple(
+                implicit_r2v_visual_slots(project, live_element.creation),
+            )
+            if any(version_id is None for _, version_id in slots):
+                # The preview only sends published references. Keep pending
+                # authored slots in the review sequence so their later
+                # publication does not turn a valid prompt into a false swap.
+                roles = [
+                    "storyboard" if row["kind"] == "storyboard" else None
+                    for row in rows
+                    if row["kind"] in {"storyboard", "continuity"}
+                ]
+                seen = {
+                    row["versionId"]
+                    for row in rows
+                    if row["kind"] == "storyboard"
+                }
+                for owner, version_id in slots:
+                    if version_id is not None:
+                        if version_id in seen:
+                            continue
+                        seen.add(version_id)
+                        if (
+                            project_ref_media_kind(project, version_id)
+                            == "video"
+                        ):
+                            continue
+                    roles.append(entity_roles.get(owner))
+                return roles
+        owners = _version_owner_entities(project_json)
+        return [
+            (
+                "storyboard"
+                if row["kind"] == "storyboard"
+                else entity_roles.get(owners.get(row["versionId"]))
+            )
+            for row in rows
+            if row["imageIndex"] is not None
+        ]
 
     explicit = list(
         dict.fromkeys(
@@ -381,8 +440,13 @@ def check_changed_r2v_prompt_contracts(
             video_pointer = f"{base}/creation/video_prompt"
             reviewed_pointers.extend([storyboard_pointer, video_pointer])
 
+            generation_plan = creation.get("generation_plan")
+            include_storyboard = (
+                not isinstance(generation_plan, Mapping)
+                or generation_plan.get("use_storyboard") is True
+            )
             storyboard_prompt = str(creation.get("storyboard_prompt") or "")
-            if not storyboard_prompt.strip():
+            if include_storyboard and not storyboard_prompt.strip():
                 findings.append(
                     _finding(
                         code="STORYBOARD_PROMPT_EMPTY",
@@ -392,7 +456,7 @@ def check_changed_r2v_prompt_contracts(
                         suggestion="直接编写制作级分镜 Prompt，不得使用一句话兜底。",
                     ),
                 )
-            else:
+            elif include_storyboard:
                 if not _ratio_is_declared(storyboard_prompt, aspect_ratio):
                     findings.append(
                         _finding(
@@ -473,14 +537,20 @@ def check_changed_r2v_prompt_contracts(
                             suggestion="将已写明的台词原文、说话者和声音方式保留在视频提示词中。",
                         ),
                     )
-                reference_violation = (
-                    video_prompt_storyboard_reference_violation(
-                        video_prompt,
-                        video_model,
-                        video_backend,
-                        language=language,
+                reference_violation = None
+                if not isinstance(generation_plan, Mapping):
+                    reference_violation = (
+                        video_prompt_storyboard_reference_violation(
+                            video_prompt,
+                            video_model,
+                            video_backend,
+                            language=language,
+                        )
                     )
-                )
+                elif generation_plan.get(
+                    "method",
+                ) == "video_extend" and canonical_marker_indices(video_prompt):
+                    reference_violation = "视频延长只接收所选前段视频，不能在正文引用图片。"
                 if reference_violation:
                     findings.append(
                         _finding(

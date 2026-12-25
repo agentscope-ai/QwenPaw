@@ -5,23 +5,240 @@
   "remote_id": "alibaba-token-plan",
   "template_owner": false,
   "default_model_ids": [
+    "qwen4-max",
+    "qwen4-35b-a3b",
+    "auto",
     "qwen3.8-max",
+    "qwen3.8-flash",
     "qwen3.7-plus",
     "qwen3.7-max",
-    "qwen3.6-plus",
     "qwen3.6-flash",
+    "deepseek-v4.1-flash-1214",
+    "deepseek-v4.1-flash-1017",
+    "deepseek-v4.1-flash",
+    "deepseek-v4-pro-0813",
     "deepseek-v4-pro",
-    "deepseek-v4-flash",
-    "deepseek-v3.2",
-    "glm-5.2",
-    "glm-5.1",
-    "glm-5",
-    "MiniMax-M2.5",
-    "kimi-k2.7-code",
-    "kimi-k2.6",
-    "kimi-k2.5"
+    "deepseek-v4-flash-0731",
+    "glm-5.4",
+    "glm-5.3",
+    "glm-5.2"
   ],
   "models": [
+    {
+      "id": "qwen4-max",
+      "name": "Qwen4 Max",
+      "supports_image": true,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "is_recommended": true,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1000000,
+      "max_input_length_configured": false,
+      "input_token_limit": 983616,
+      "input_token_limit_source": "catalog",
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "max_output_length": 262144,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "billing_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-11-16",
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "low",
+          "high",
+          "xhigh"
+        ],
+        "supports_off": true,
+        "wire": "native"
+      },
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+          "updated_at": "2026-12-21",
+          "note": "Thinking mode limits (983,616 max input / 262,144 max output within 1,000,000 context window); non-thinking mode is 991,808 / 131,072."
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+          "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+          "updated_at": "2026-12-21",
+          "note": "Default thinking-mode max input (983,616); non-thinking mode is 991,808."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+          "updated_at": "2026-12-21",
+          "note": "Default thinking-mode max output (262,144); non-thinking mode is 131,072."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-max",
+          "updated_at": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "qwen4-35b-a3b",
+      "name": "Qwen4 35B-A3B",
+      "max_input_length": 1000000,
+      "supports_image": true,
+      "probe_source": "documentation",
+      "billing": "paid",
+      "is_free": false,
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "The model is available in both Personal and Team Token Plans."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-35b-a3b",
+          "updated_at": "2026-12-24"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-35b-a3b",
+          "updated_at": "2026-12-24",
+          "note": "The model card lists approximate, mode-dependent input limits.",
+          "status": "unknown"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen4-35b-a3b",
+          "updated_at": "2026-12-24",
+          "note": "The model card lists approximate, mode-dependent output limits.",
+          "status": "unknown"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwenpaw",
+          "updated_at": "2026-12-24"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
+        }
+      }
+    },
+    {
+      "id": "auto",
+      "name": "Auto (Smart Router)",
+      "supports_image": false,
+      "supports_video": false,
+      "supports_audio": false,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "billing_source": "catalog",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Dynamic Token Plan router. Context window, output cap, and tool calling depend on the routed model; official Token Plan table and QwenPaw guide declare text/reasoning only (supports_image=false), and auto does not support tool_choice or thinking_budget."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Dynamic router; depends on routed model at runtime."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Dynamic router; depends on routed model at runtime."
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Dynamic router; depends on routed model at runtime."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21"
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Dynamic router; depends on routed model at runtime."
+        }
+      }
+    },
     {
       "id": "qwen3.8-max",
       "name": "Qwen3.8 Max",
@@ -46,6 +263,116 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-max",
+          "updated_at": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "qwen3.8-flash",
+      "name": "Qwen3.8 Flash",
+      "supports_image": true,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1000000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "billing_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-08-26",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-22"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-flash",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-8-flash",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -64,7 +391,7 @@
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
-      "max_output_length": 65536,
+      "max_output_length": 131072,
       "max_output_length_source": "catalog",
       "billing": "paid",
       "supports_tool_calling": true,
@@ -73,6 +400,43 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-plus",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -100,33 +464,43 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
-    },
-    {
-      "id": "qwen3.6-plus",
-      "name": "Qwen3.6 Plus",
-      "supports_image": true,
-      "supports_video": true,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_input_length": 1000000,
-      "max_input_length_configured": false,
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "max_output_length": 65536,
-      "max_output_length_source": "catalog",
-      "billing": "paid",
-      "supports_tool_calling": true,
-      "supports_audio": false,
-      "released_at": "2026-04-02",
-      "capability_provenance": {
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-7-max",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -154,6 +528,313 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-flash",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-flash",
+          "updated_at": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "deepseek-v4.1-flash-1214",
+      "name": "DeepSeek-V4.1 Flash 1214",
+      "supports_image": true,
+      "supports_video": false,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1000000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "max_output_length": 393216,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "billing_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-12-14",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-22"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "deepseek-v4.1-flash-1017",
+      "name": "DeepSeek-V4.1 Flash 1017",
+      "max_input_length": 1000000,
+      "max_output_length": 393216,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_image": true,
+      "supports_audio": false,
+      "supports_video": false,
+      "billing": "paid",
+      "is_free": false,
+      "released_at": "2026-10-17",
+      "probe_source": "documentation",
+      "source": "builtin",
+      "relay_reasoning": true,
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
+        }
+      }
+    },
+    {
+      "id": "deepseek-v4.1-flash",
+      "name": "DeepSeek-V4.1 Flash",
+      "supports_image": true,
+      "supports_video": false,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1000000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "max_output_length": 393216,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "billing_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-09-10",
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-22"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-1-flash",
+          "updated_at": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "deepseek-v4-pro-0813",
+      "name": "DeepSeek-V4 Pro 0813",
+      "max_input_length": 1000000,
+      "max_output_length": 393216,
+      "max_output_length_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_image": false,
+      "supports_audio": false,
+      "supports_video": false,
+      "released_at": "2026-08-13",
+      "probe_source": "documentation",
+      "source": "builtin",
+      "billing": "paid",
+      "is_free": false,
+      "relay_reasoning": true,
+      "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
         }
       }
     },
@@ -172,7 +853,7 @@
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
-      "max_output_length": 384000,
+      "max_output_length": 393216,
       "max_output_length_source": "catalog",
       "billing": "paid",
       "supports_tool_calling": true,
@@ -181,39 +862,199 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-v4-pro",
+          "updated_at": "2026-12-22"
         }
       }
     },
     {
-      "id": "deepseek-v4-flash",
-      "name": "DeepSeek-V4 Flash",
-      "supports_image": false,
-      "supports_video": false,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
+      "id": "deepseek-v4-flash-0731",
+      "name": "DeepSeek-V4 Flash 0731",
       "max_input_length": 1000000,
-      "max_input_length_configured": false,
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "max_output_length": 384000,
+      "max_output_length": 393216,
       "max_output_length_source": "catalog",
-      "billing": "paid",
       "supports_tool_calling": true,
+      "supports_image": false,
       "supports_audio": false,
-      "released_at": "2026-04-24",
+      "supports_video": false,
+      "released_at": "2026-07-31",
+      "probe_source": "documentation",
+      "source": "builtin",
+      "billing": "paid",
+      "is_free": false,
+      "relay_reasoning": true,
       "capability_provenance": {
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwenpaw",
+          "updated_at": "2026-12-24"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-api",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-api",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-api",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-api",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deepseek-api",
+          "updated_at": "2026-12-22"
+        },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
         }
       }
     },
     {
-      "id": "deepseek-v3.2",
-      "name": "DeepSeek-V3.2",
+      "id": "glm-5.4",
+      "name": "GLM-5.4",
+      "supports_image": true,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1048576,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "max_output_length": 131072,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "billing_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-11-23",
+      "thinking_control": {
+        "kind": "effort",
+        "efforts": [
+          "low",
+          "high",
+          "max"
+        ],
+        "supports_off": false,
+        "wire": "compat_effort"
+      },
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21"
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-22"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-4",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-4",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-4",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-4",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-4",
+          "updated_at": "2026-12-22"
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/deep-thinking",
+          "updated_at": "2026-12-23"
+        }
+      }
+    },
+    {
+      "id": "glm-5.3",
+      "name": "GLM-5.3",
       "supports_image": false,
       "supports_video": false,
       "probe_source": "documentation",
@@ -222,19 +1063,65 @@
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 131072,
+      "max_input_length": 1048576,
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
-      "max_output_length": 65536,
+      "max_output_length": 131072,
       "max_output_length_source": "catalog",
       "billing": "paid",
+      "billing_source": "catalog",
       "supports_tool_calling": true,
       "supports_audio": false,
-      "released_at": "2025-12-03",
+      "released_at": "2026-08-14",
       "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21"
+        },
         "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-22"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-3",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-3",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-3",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-3",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-3",
+          "updated_at": "2026-12-22"
         }
       }
     },
@@ -249,7 +1136,7 @@
       "availability_status": "unverified",
       "availability_retryable": true,
       "config_overrides": [],
-      "max_input_length": 1000000,
+      "max_input_length": 1048576,
       "max_input_length_configured": false,
       "generate_kwargs": {},
       "relay_reasoning": true,
@@ -262,12 +1149,119 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-personal-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-2",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-2",
+          "updated_at": "2026-12-22"
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-2",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-2",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-2",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-2",
+          "updated_at": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "qwen3.6-plus",
+      "name": "Qwen3.6 Plus (Team)",
+      "supports_image": true,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1000000,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "max_output_length": 65536,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-04-02",
+      "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-22"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-plus",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-plus",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/qwen3-6-plus",
+          "updated_at": "2026-12-22"
         }
       }
     },
     {
       "id": "glm-5.1",
-      "name": "GLM-5.1",
+      "name": "GLM-5.1 (Team)",
       "supports_image": false,
       "supports_video": false,
       "probe_source": "documentation",
@@ -289,12 +1283,45 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-1",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-1",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/glm-5-1",
+          "updated_at": "2026-12-22"
         }
       }
     },
     {
       "id": "glm-5",
-      "name": "GLM-5",
+      "name": "GLM-5 (Team)",
       "supports_image": false,
       "supports_video": false,
       "probe_source": "documentation",
@@ -316,12 +1343,323 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "kimi-k3.1-pro",
+      "name": "Kimi K3.1 Pro (Team)",
+      "supports_image": true,
+      "supports_video": false,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_input_length": 1048576,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "billing": "paid",
+      "billing_source": "catalog",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-10-23",
+      "thinking_control": null,
+      "capability_provenance": {
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
+        },
+        "billing": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-24",
+          "note": "Usage is deducted from paid subscription credits."
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "status": "unknown",
+          "note": "Aliyun Token Plan Team Edition docs do not declare a separate maximum output length for kimi-k3.1-pro."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-22"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-22",
+          "note": "Aliyun Model Studio kimi-k3.1-pro doc declares text and image input only (video unsupported)."
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k3-1-pro",
+          "updated_at": "2026-12-22"
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-24",
+          "status": "unknown",
+          "note": "Token Plan Team does not specify the reasoning effort levels or whether thinking can be disabled for this model."
+        }
+      }
+    },
+    {
+      "id": "kimi-k2.7-code",
+      "name": "Kimi K2.7 Code (Team)",
+      "supports_image": true,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_output_length": 16384,
+      "max_input_length": 262144,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-06-12",
+      "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-22"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k2-7-code",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k2-7-code",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k2-7-code",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k2-7-code",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k2-7-code",
+          "updated_at": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "kimi-k2.6",
+      "name": "Kimi K2.6 (Team)",
+      "supports_image": true,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_output_length": 16384,
+      "max_input_length": 262144,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-04-21",
+      "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-22"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k2-6",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k2-6",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k2-6",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k2-6",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k2-6",
+          "updated_at": "2026-12-22"
+        }
+      }
+    },
+    {
+      "id": "kimi-k2.5",
+      "name": "Kimi K2.5 (Team)",
+      "supports_image": true,
+      "supports_video": true,
+      "probe_source": "documentation",
+      "is_free": false,
+      "source": "builtin",
+      "availability_status": "unverified",
+      "availability_retryable": true,
+      "config_overrides": [],
+      "max_output_length": 16384,
+      "max_input_length": 262144,
+      "max_input_length_configured": false,
+      "generate_kwargs": {},
+      "relay_reasoning": true,
+      "max_output_length_source": "catalog",
+      "billing": "paid",
+      "supports_tool_calling": true,
+      "supports_audio": false,
+      "released_at": "2026-01",
+      "capability_provenance": {
+        "billing": {
+          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-22"
+        },
+        "max_input_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k2-5",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k2-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k2-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k2-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/kimi-k2-5",
+          "updated_at": "2026-12-22"
         }
       }
     },
     {
       "id": "MiniMax-M2.5",
-      "name": "MiniMax M2.5",
+      "name": "MiniMax M2.5 (Team)",
       "supports_image": false,
       "supports_video": false,
       "probe_source": "documentation",
@@ -343,201 +1681,46 @@
       "capability_provenance": {
         "billing": {
           "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
+        },
+        "model_card": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Available in Aliyun Token Plan Team Edition only; Personal Edition requests may return 403 AccessDenied.Unpurchased."
+        },
+        "input_token_limit": {
+          "source": "documentation",
+          "status": "unknown",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-21",
+          "note": "Official Aliyun Token Plan docs do not declare an independent input token limit."
+        },
+        "supports_image": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/token-plan-team-overview",
+          "updated_at": "2026-12-22"
+        },
+        "max_output_length": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/minimax-m2-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_video": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/minimax-m2-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_audio": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/minimax-m2-5",
+          "updated_at": "2026-12-22"
+        },
+        "supports_tool_calling": {
+          "source": "documentation",
+          "reference": "https://docs.modelstudio.console.alibabacloud.com/en/model-studio/minimax-m2-5",
+          "updated_at": "2026-12-22"
         }
       }
-    },
-    {
-      "id": "kimi-k2.7-code",
-      "name": "Kimi K2.7 Code",
-      "supports_image": true,
-      "supports_video": true,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_output_length": 32768,
-      "max_input_length": 262144,
-      "max_input_length_configured": false,
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "max_output_length_source": "catalog",
-      "billing": "paid",
-      "supports_tool_calling": true,
-      "supports_audio": false,
-      "released_at": "2026-06-12",
-      "capability_provenance": {
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
-    },
-    {
-      "id": "kimi-k2.6",
-      "name": "Kimi K2.6",
-      "supports_image": true,
-      "supports_video": true,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_output_length": 32768,
-      "max_input_length": 262144,
-      "max_input_length_configured": false,
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "max_output_length_source": "catalog",
-      "billing": "paid",
-      "supports_tool_calling": true,
-      "supports_audio": false,
-      "released_at": "2026-04-21",
-      "capability_provenance": {
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
-    },
-    {
-      "id": "kimi-k2.5",
-      "name": "Kimi K2.5",
-      "supports_image": true,
-      "supports_video": true,
-      "probe_source": "documentation",
-      "is_free": false,
-      "source": "builtin",
-      "availability_status": "unverified",
-      "availability_retryable": true,
-      "config_overrides": [],
-      "max_output_length": 32768,
-      "max_input_length": 262144,
-      "max_input_length_configured": false,
-      "generate_kwargs": {},
-      "relay_reasoning": true,
-      "max_output_length_source": "catalog",
-      "billing": "paid",
-      "supports_tool_calling": true,
-      "supports_audio": false,
-      "released_at": "2026-01",
-      "capability_provenance": {
-        "billing": {
-          "note": "Bundled manual preset, not automatically retrieved at runtime. Live provider pricing takes precedence."
-        }
-      }
-    },
-    {
-      "id": "deepseek-v4-pro-0813",
-      "name": "deepseek-v4-pro-0813",
-      "max_input_length": 1000000,
-      "max_output_length": 384000,
-      "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_image": false,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2026-08-12"
-    },
-    {
-      "id": "deepseek-v4-flash-0731",
-      "name": "deepseek-v4-flash-0731",
-      "max_input_length": 1000000,
-      "max_output_length": 384000,
-      "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_image": false,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2026-07-31"
-    },
-    {
-      "id": "qwen3.8-max-preview",
-      "name": "qwen3.8-max-preview",
-      "max_input_length": 1000000,
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_image": true,
-      "supports_audio": false,
-      "supports_video": true,
-      "released_at": "2026-07-19"
-    },
-    {
-      "id": "wan2.7-image-pro",
-      "name": "wan2.7-image-pro",
-      "max_input_length": 8192,
-      "supports_tool_calling": false,
-      "supports_image": false,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2026-05-29"
-    },
-    {
-      "id": "deepseek-v4.1-flash",
-      "name": "deepseek-v4.1-flash",
-      "max_input_length": 1000000,
-      "max_output_length": 384000,
-      "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_image": true,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2026-09-10"
-    },
-    {
-      "id": "qwen-image-2.0-pro",
-      "name": "qwen-image-2.0-pro",
-      "max_input_length": 8192,
-      "supports_tool_calling": false,
-      "supports_image": false,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2026-03-03"
-    },
-    {
-      "id": "qwen-image-2.0",
-      "name": "qwen-image-2.0",
-      "max_input_length": 8192,
-      "supports_tool_calling": false,
-      "supports_image": false,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2026-03-03"
-    },
-    {
-      "id": "qwen3.8-flash",
-      "name": "qwen3.8-flash",
-      "max_input_length": 1000000,
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_image": true,
-      "supports_audio": false,
-      "supports_video": true,
-      "released_at": "2026-08-26"
-    },
-    {
-      "id": "glm-5.3",
-      "name": "glm-5.3",
-      "max_input_length": 1000000,
-      "max_output_length": 131072,
-      "max_output_length_source": "catalog",
-      "supports_tool_calling": true,
-      "supports_image": false,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2026-08-14"
-    },
-    {
-      "id": "wan2.7-image",
-      "name": "wan2.7-image",
-      "max_input_length": 8192,
-      "supports_tool_calling": false,
-      "supports_image": false,
-      "supports_audio": false,
-      "supports_video": false,
-      "released_at": "2026-05-29"
     }
   ]
 }

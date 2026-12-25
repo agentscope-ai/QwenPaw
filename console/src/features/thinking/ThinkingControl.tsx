@@ -1,6 +1,7 @@
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type ReactNode,
@@ -51,6 +52,7 @@ export function ThinkingControl({
   const high = control.budget_max ?? low;
   const offPosition = low - Math.max(1, Math.round((high - low) * 0.12));
   const [editingBudget, setEditingBudget] = useState(false);
+  const [budgetEdited, setBudgetEdited] = useState(false);
   const initial = Math.min(
     high,
     Math.max(low, displayed.budget_tokens ?? control.budget_default ?? low),
@@ -64,6 +66,7 @@ export function ThinkingControl({
     Math.max(0, efforts.indexOf(displayed.level)),
   );
   const [adjusting, setAdjusting] = useState(false);
+  const capturedSliderKey = useRef<string | null>(null);
   useEffect(() => {
     setEffortIndex(Math.max(0, efforts.indexOf(displayed.level)));
     setAdjusting(false);
@@ -98,6 +101,7 @@ export function ThinkingControl({
   function commitBudget(next: number) {
     const bounded = Math.min(high, Math.max(low, Math.round(next)));
     setBudget(bounded);
+    setBudgetEdited(false);
     setAdjusting(false);
     onChange({ level: "budget", budget_tokens: bounded });
   }
@@ -114,9 +118,6 @@ export function ThinkingControl({
           }), var(--thinking-${ratio < 0.5 ? "mid" : "end"}) ${Math.round(
             (ratio < 0.5 ? ratio * 2 : (ratio - 0.5) * 2) * 100,
           )}%)`,
-          "--thinking-low-position": `${
-            ((low - offPosition) / (high - offPosition)) * 100
-          }%`,
         } as CSSProperties
       }
       onKeyDownCapture={(event) => {
@@ -136,6 +137,7 @@ export function ThinkingControl({
         ) {
           event.preventDefault();
           event.stopPropagation();
+          capturedSliderKey.current = event.key;
           const last = event.key === "End";
           if (isBudget) commitBudget(last ? high : low);
           else
@@ -158,6 +160,7 @@ export function ThinkingControl({
         if ((off && increase) || (!off && budget === low && decrease)) {
           event.preventDefault();
           event.stopPropagation();
+          capturedSliderKey.current = event.key;
           if (off) commitBudget(low);
           else {
             setBudget(offPosition);
@@ -165,6 +168,12 @@ export function ThinkingControl({
             onChange({ level: "off" });
           }
         }
+      }}
+      onKeyUpCapture={(event) => {
+        if (capturedSliderKey.current !== event.key) return;
+        event.preventDefault();
+        event.stopPropagation();
+        capturedSliderKey.current = null;
       }}
     >
       <header className={styles.header}>
@@ -184,16 +193,17 @@ export function ThinkingControl({
                 onChange={(next) => {
                   if (next !== null) {
                     setBudget(next);
+                    setBudgetEdited(true);
                     setAdjusting(true);
                     onPreview?.({ level: "budget", budget_tokens: next });
                   }
                 }}
                 onBlur={() => {
-                  if (adjusting) commitBudget(budget);
+                  if (budgetEdited) commitBudget(budget);
                   setEditingBudget(false);
                 }}
                 onPressEnter={() => {
-                  if (adjusting) commitBudget(budget);
+                  if (budgetEdited) commitBudget(budget);
                   setEditingBudget(false);
                 }}
               />

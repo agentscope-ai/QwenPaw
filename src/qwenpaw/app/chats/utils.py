@@ -10,6 +10,7 @@ from urllib.parse import unquote, urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from agentscope.message import Msg
+from agentscope.state import AgentState
 from pydantic import ValidationError
 from qwenpaw.agents.context.scroll.serialize import strip_headline
 from qwenpaw.schemas import (
@@ -37,6 +38,7 @@ from ...constant import (
     SCROLL_MEMORY_MESSAGE_TAG,
     SYNTHETIC_USER_MESSAGE_TAGS,
 )
+from ...utils.media_paths import normalize_windows_verbatim_file_url
 
 # Maximum characters of a single ``tool_result`` output included in served
 # chat history when ``truncate_oversized_outputs=True``. Tool outputs such as
@@ -237,6 +239,26 @@ def parse_legacy_memory_state(
     return messages, summary
 
 
+def session_state_to_messages(state: dict) -> List[Message]:
+    """Convert persisted agent state into user-visible history messages."""
+    agent_raw = state.get("agent") or {}
+    memories: List[Msg] = []
+    state_raw = agent_raw.get("state")
+    if isinstance(state_raw, dict):
+        try:
+            memories = list(AgentState.model_validate(state_raw).context)
+        except Exception:
+            logger.debug(
+                "Failed to parse agent.state, falling back to legacy",
+                exc_info=True,
+            )
+    if not memories:
+        memory_raw = agent_raw.get("memory") or {}
+        if memory_raw:
+            memories, _summary = parse_legacy_memory_state(memory_raw)
+    return agentscope_msg_to_message(memories)
+
+
 def build_env_context(
     session_id: Optional[str] = None,
     user_id: Optional[str] = None,
@@ -346,7 +368,7 @@ def _is_local_file_url(url: str) -> bool:
     """True if url is a local file reference (file:// or absolute path)."""
     if not url or not isinstance(url, str):
         return False
-    s = url.strip()
+    s = normalize_windows_verbatim_file_url(url.strip())
     if not s:
         return False
     lower = s.lower()
@@ -368,7 +390,7 @@ def _abspath_from_url(url: str) -> str:
 
     Percent-decodes the path so non-ASCII filenames resolve correctly.
     """
-    s = url.strip()
+    s = normalize_windows_verbatim_file_url(url.strip())
     if s.lower().startswith("file:"):
         parsed = urlparse(s)
         if parsed.netloc and parsed.netloc.lower() != "localhost":

@@ -14,6 +14,7 @@ import {
   ListTodo,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { isMemoryReindexConflict } from "@/utils/error";
 import { agentsApi } from "@/api";
 import type { ReMeLightMemoryConfig } from "@/api/types/agent";
 import { useAppMessage } from "@/hooks/useAppMessage";
@@ -21,6 +22,7 @@ import { useAgentStore } from "@/stores/agentStore";
 import styles from "../index.module.less";
 import { useMemoryMaintenance } from "../memoryMaintenanceContext";
 import { ReMeStatusModal } from "./ReMeStatusModal";
+import { MemoryModelChoice } from "./MemoryModelChoice";
 
 const AUTO_FIN_MAX_WINDOW_HOURS = 168;
 
@@ -139,10 +141,15 @@ export function ReMeLightMemoryCard() {
           );
           message.success(t("agentConfig.rebuildBm25IndexSuccess"));
         } catch (error) {
-          const detail = error instanceof Error ? error.message : String(error);
-          message.error(
-            t("agentConfig.rebuildMemoryIndexFailed", { error: detail }),
-          );
+          if (isMemoryReindexConflict(error)) {
+            message.error(t("agentConfig.memoryIndexMaintenanceConflict"));
+          } else {
+            const detail =
+              error instanceof Error ? error.message : String(error);
+            message.error(
+              t("agentConfig.rebuildMemoryIndexFailed", { error: detail }),
+            );
+          }
           throw error;
         } finally {
           setReindexing(false);
@@ -333,6 +340,26 @@ export function ReMeLightMemoryCard() {
         </div>
       </section>
 
+      <section className={styles.memoryConfigPanel}>
+        <div className={styles.memorySectionHeader}>
+          <div
+            className={`${styles.memorySectionIcon} ${styles.memorySectionIconPrimary}`}
+          >
+            LLM
+          </div>
+          <div>
+            <h3>{t("agentConfig.memoryModelTitle")}</h3>
+            <p>{t("agentConfig.memoryModelDescription")}</p>
+          </div>
+        </div>
+        <Form.Item
+          label={t("agentConfig.memoryModelLabel")}
+          name={["reme_light_memory_config", "memory_model"]}
+        >
+          <MemoryModelChoice />
+        </Form.Item>
+      </section>
+
       <div className={styles.memoryConfigGrid}>
         <section className={styles.memoryConfigPanel}>
           <div className={styles.memorySectionHeader}>
@@ -350,27 +377,47 @@ export function ReMeLightMemoryCard() {
           <SettingsField
             label={t("agentConfig.memoryAutoRecordFrequency")}
             name={["reme_light_memory_config", "auto_memory_interval"]}
-            rules={[
-              {
-                required: true,
-                message: t("agentConfig.autoMemoryIntervalRequired"),
-              },
-              {
-                type: "number",
-                min: 0,
-                message: t("agentConfig.autoMemoryIntervalMin"),
-              },
-            ]}
+            rules={
+              autoMemoryEnabled
+                ? [
+                    {
+                      required: true,
+                      message: t("agentConfig.autoMemoryIntervalRequired"),
+                    },
+                    {
+                      type: "integer",
+                      min: 1,
+                      message: t("agentConfig.memoryPositiveIntegerRequired"),
+                    },
+                  ]
+                : []
+            }
             tooltip={t("agentConfig.autoMemoryIntervalTooltip")}
           >
             <InputNumber
               style={{ width: "100%" }}
               min={autoMemoryEnabled ? 1 : 0}
               step={1}
+              precision={0}
               disabled={!autoMemoryEnabled}
               placeholder={t("agentConfig.autoMemoryIntervalPlaceholder")}
             />
           </SettingsField>
+
+          <div className={styles.memoryToggleRow}>
+            <div>
+              <strong>{t("agentConfig.memoryImagesTitle")}</strong>
+              <span>{t("agentConfig.memoryImagesDescription")}</span>
+            </div>
+            <SettingsField
+              name={["reme_light_memory_config", "auto_memory_include_images"]}
+              initialValue={false}
+              valuePropName="checked"
+              noStyle
+            >
+              <Switch aria-label={t("agentConfig.memoryImagesTitle")} />
+            </SettingsField>
+          </div>
 
           <div className={styles.memoryToggleRow}>
             <div>
@@ -386,7 +433,26 @@ export function ReMeLightMemoryCard() {
               valuePropName="checked"
               noStyle
             >
-              <Switch />
+              <Switch
+                aria-label={`${t("agentConfig.memoryJournalTitle")} · ${t(
+                  "agentConfig.memoryNotifyTitle",
+                )}`}
+              />
+            </SettingsField>
+          </div>
+
+          <div className={styles.memoryToggleRow}>
+            <div>
+              <strong>{t("agentConfig.memoryTagsTitle")}</strong>
+              <span>{t("agentConfig.memoryTagsDescription")}</span>
+            </div>
+            <SettingsField
+              name={["reme_light_memory_config", "auto_memory_generate_tags"]}
+              initialValue={false}
+              valuePropName="checked"
+              noStyle
+            >
+              <Switch aria-label={t("agentConfig.memoryTagsTitle")} />
             </SettingsField>
           </div>
 
@@ -440,6 +506,7 @@ export function ReMeLightMemoryCard() {
                   noStyle
                 >
                   <Switch
+                    aria-label={t("agentConfig.memoryDailyPaperTitle")}
                     onChange={(enabled) => {
                       if (enabled) setDailyPaperExpanded(true);
                     }}
@@ -510,7 +577,10 @@ export function ReMeLightMemoryCard() {
                     valuePropName="checked"
                     noStyle
                   >
-                    <Switch disabled={!dailyPaperCronEnabled} />
+                    <Switch
+                      aria-label={t("agentConfig.dailyPaperUseHfMirror")}
+                      disabled={!dailyPaperCronEnabled}
+                    />
                   </SettingsField>
                 </div>
 
@@ -528,7 +598,11 @@ export function ReMeLightMemoryCard() {
                     valuePropName="checked"
                     noStyle
                   >
-                    <Switch />
+                    <Switch
+                      aria-label={`${t(
+                        "agentConfig.memoryDailyPaperTitle",
+                      )} · ${t("agentConfig.memoryNotifyTitle")}`}
+                    />
                   </SettingsField>
                 </div>
               </div>
@@ -572,6 +646,7 @@ export function ReMeLightMemoryCard() {
                   noStyle
                 >
                   <Switch
+                    aria-label={t("agentConfig.memoryAutoFinTitle")}
                     onChange={(enabled) => {
                       if (enabled) setAutoFinExpanded(true);
                     }}
@@ -678,7 +753,11 @@ export function ReMeLightMemoryCard() {
                     valuePropName="checked"
                     noStyle
                   >
-                    <Switch />
+                    <Switch
+                      aria-label={`${t("agentConfig.memoryAutoFinTitle")} · ${t(
+                        "agentConfig.memoryNotifyTitle",
+                      )}`}
+                    />
                   </SettingsField>
                 </div>
 
@@ -749,7 +828,11 @@ export function ReMeLightMemoryCard() {
                 valuePropName="checked"
                 noStyle
               >
-                <Switch />
+                <Switch
+                  aria-label={`${t(
+                    "agentConfig.memoryOrganizeSectionTitle",
+                  )} · ${t("agentConfig.memoryNotifyTitle")}`}
+                />
               </SettingsField>
             </div>
           </section>
@@ -772,7 +855,7 @@ export function ReMeLightMemoryCard() {
                 valuePropName="checked"
                 noStyle
               >
-                <Switch />
+                <Switch aria-label={t("agentConfig.memorySearchToolTitle")} />
               </SettingsField>
             </div>
             <div className={styles.memoryToggleRow}>
@@ -790,7 +873,7 @@ export function ReMeLightMemoryCard() {
                 valuePropName="checked"
                 noStyle
               >
-                <Switch />
+                <Switch aria-label={t("agentConfig.memoryAutoRecallTitle")} />
               </SettingsField>
             </div>
             <div className={styles.memorySettingRow}>
@@ -814,9 +897,9 @@ export function ReMeLightMemoryCard() {
                     message: t("agentConfig.autoMaxResultsRequired"),
                   },
                   {
-                    type: "number",
+                    type: "integer",
                     min: 1,
-                    message: t("agentConfig.autoMaxResultsMin"),
+                    message: t("agentConfig.memoryPositiveIntegerRequired"),
                   },
                 ]}
               >
@@ -824,6 +907,8 @@ export function ReMeLightMemoryCard() {
                   style={{ width: "100%" }}
                   min={1}
                   step={1}
+                  precision={0}
+                  aria-label={t("agentConfig.autoMaxResults")}
                   disabled={!autoSearchEnabled}
                 />
               </SettingsField>

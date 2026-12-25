@@ -8,6 +8,7 @@ import {
   Copy,
   Pencil,
   Power,
+  PowerOff,
   Trash2,
   ChevronRight,
 } from "lucide-react";
@@ -30,6 +31,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { useTranslation } from "react-i18next";
 import { SharedModal } from "@/components/interaction/SharedModal";
 import { AgentStatusIndicator } from "@/components/AgentStatusIndicator";
+import { resolveAgentStatus } from "@/components/AgentStatusIndicator/status";
 import { getAgentDisplayName } from "@/utils/agentDisplayName";
 import type { AgentSummary } from "@/api/types/agents";
 import styles from "./AgentGallery.module.less";
@@ -71,7 +73,12 @@ const AgentTile = memo(function AgentTile({
   const locked =
     disabled ||
     agent.id === "default" ||
-    ["pending", "starting"].includes(agent.startup_status ?? "");
+    (agent.enabled &&
+      ["pending", "starting"].includes(agent.startup_status ?? ""));
+  const effectiveStatus = resolveAgentStatus(
+    agent.startup_status,
+    agent.enabled,
+  );
   const sortable = useSortable({
     id: agent.id,
     disabled: disabled || agent.id === "default",
@@ -81,6 +88,7 @@ const AgentTile = memo(function AgentTile({
       <article
         className={styles.card}
         style={{ borderRadius: 12 }}
+        data-agent-status={effectiveStatus}
         data-dragging={sortable.isDragging || undefined}
       >
         <div className={styles.top}>
@@ -160,11 +168,18 @@ const AgentTile = memo(function AgentTile({
             )}
             disabled={locked}
             onConfirm={() => onToggle(agent.id, agent.enabled)}
+            okText={t(
+              agent.enabled
+                ? "confirmation.disableAgent"
+                : "confirmation.enableAgent",
+            )}
           >
             <Button
               type="text"
               disabled={locked}
-              icon={<Power size={16} />}
+              icon={
+                agent.enabled ? <PowerOff size={16} /> : <Power size={16} />
+              }
               aria-label={t(agent.enabled ? "common.disable" : "common.enable")}
               title={t(agent.enabled ? "common.disable" : "common.enable")}
             />
@@ -175,6 +190,7 @@ const AgentTile = memo(function AgentTile({
     [
       agent,
       disabled,
+      effectiveStatus,
       locked,
       onCopy,
       onEdit,
@@ -228,8 +244,9 @@ export function AgentGallery(props: AgentGalleryProps) {
   const locked =
     !agent ||
     agent.id === "default" ||
-    agent.startup_status === "pending" ||
-    agent.startup_status === "starting";
+    (agent.enabled &&
+      (agent.startup_status === "pending" ||
+        agent.startup_status === "starting"));
   return (
     <>
       <Spin spinning={loading}>
@@ -323,17 +340,29 @@ export function AgentGallery(props: AgentGalleryProps) {
                     : "agent.enableConfirmDesc",
                 )}
                 onConfirm={() => onToggle(agent.id, agent.enabled)}
+                okText={t(
+                  agent.enabled
+                    ? "confirmation.disableAgent"
+                    : "confirmation.enableAgent",
+                )}
                 disabled={locked}
               >
-                <Button disabled={locked} icon={<Power size={16} />}>
+                <Button
+                  disabled={locked}
+                  icon={
+                    agent.enabled ? <PowerOff size={16} /> : <Power size={16} />
+                  }
+                >
                   {t(agent.enabled ? "common.disable" : "common.enable")}
                 </Button>
               </Popconfirm>
               <Popconfirm
                 title={t("agent.deleteConfirm")}
                 description={t("agent.deleteConfirmDesc")}
-                onConfirm={() => {
-                  onDelete(agent.id);
+                okText={t("confirmation.deleteAgent")}
+                okButtonProps={{ danger: true }}
+                onConfirm={async () => {
+                  await onDelete(agent.id);
                   setSelected(null);
                 }}
                 disabled={locked}

@@ -14,13 +14,22 @@ from __future__ import annotations
 
 import json
 import re
+import runpy
 import sqlite3
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+if __package__:
+    from ....utils.sqlite_uri import sqlite_uri
+else:
+    # The isolated REPL imports this file without importing qwenpaw.
+    sqlite_uri = runpy.run_path(
+        str(Path(__file__).resolve().parents[3] / "utils/sqlite_uri.py"),
+    )["sqlite_uri"]
 
 _DEFAULT_ROW_CAP = 1000
 _DEFAULT_SEARCH_TURN_MAX_BYTES = 4 * 1024 * 1024
@@ -47,12 +56,15 @@ _RECALL_EXCL_PLACEHOLDERS = ", ".join("?" for _ in _RECALL_TOOL_NAMES)
 # working on the task."). They are not real requests: the active-turn floor
 # must anchor on the request that STARTED the turn, or the floor jumps to the
 # stub and the real request becomes searchable mid-turn again (echo loop).
+# Background-task completion notices are injected the same way: the model
+# must act on them, but they are not the user's request.
 # Values must match SYNTHETIC_USER_MESSAGE_TAGS in qwenpaw.constant (this
 # module stays stdlib-only for the sandboxed REPL, so no import).
 _SYNTHETIC_USER_TAGS = (
     "loop_continuation",
     "auto_continue",
     "rubric_evaluation",
+    "task_notification",
 )
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -322,12 +334,22 @@ def _authorize(  # noqa: ANN001  # pylint: disable=unused-argument
     * ``INSERT``/``UPDATE``/``DELETE`` on ``hist`` — defense-in-depth over the
       read-only file handle (and these transitively block DDL on ``hist``).
 
+    * Immutable event/content tables are not model-facing Recall data.
+
     Everything else (scratch reads/writes, ``SELECT`` and read pragmas such as
     ``data_version`` on ``hist``, functions, transactions) is allowed.
     """
     if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH):
         return sqlite3.SQLITE_DENY
     if db_name == "hist" and action in _HIST_WRITE_ACTIONS:
+        return sqlite3.SQLITE_DENY
+    if (
+        db_name == "hist"
+        and action == sqlite3.SQLITE_READ
+        and arg1 in {"content_objects", "event_log"}
+    ):
+        # Immutable facts can contain quarantined originals. Recall reads
+        # the safe projection, never the conflict archive behind it.
         return sqlite3.SQLITE_DENY
     return sqlite3.SQLITE_OK
 
@@ -388,7 +410,7 @@ class MemorySpace:
             self._history_root = abs_path.parent
             self._conn.execute(
                 "ATTACH DATABASE ? AS hist",
-                (f"file:{abs_path}?mode=ro",),
+                (sqlite_uri(abs_path, "ro"),),
             )
         # Lock the connection down AFTER our own ATTACH: the model runs
         # arbitrary SQL through sql_query/sql_exec, so guard at the engine
@@ -440,13 +462,18 @@ class MemorySpace:
 
     def _select(self, sql: str, params: tuple | dict) -> list[dict]:
         """Execute a read query and return capped, dict-shaped rows."""
-        cur = self._conn.execute(sql, params)
+        return self._capped_rows(self._conn.execute(sql, params))
+
+    def _capped_rows(
+        self,
+        matches: Iterable[sqlite3.Row | dict],
+    ) -> list[dict]:
         rows: list[dict] = []
-        for i, row in enumerate(cur):
+        for i, row in enumerate(matches):
             if i >= self._row_cap:
                 rows.append({"_truncated": True, "_row_cap": self._row_cap})
                 break
-            rows.append({k: row[k] for k in row.keys()})
+            rows.append(dict(row))
         return rows
 
     # -- intent-named recall over the read-only history -----------------------
@@ -490,19 +517,72 @@ class MemorySpace:
         ``all_agents=True`` only when you mean to. Returns the matching rows
         oldest-first (typically the call turn followed by its result).
         """
-        where = ["tool_call_id = ?"]
-        params: list = [str(tool_call_id)]
+        # Only the last call is indexed in the turn's scalar columns.
+        # Prefilter serialized blocks before decoding, then match the exact
+        # block id (an argument or text block can also mention the id).
+        tool_call_id = str(tool_call_id)
+        needles = [json.dumps(tool_call_id)]
+        if not tool_call_id.isascii():
+            needles.append(json.dumps(tool_call_id, ensure_ascii=False))
+        contains = " OR ".join("instr(blocks, ?)" for _ in needles)
+        where = [
+            f"(tool_call_id = ? OR (kind = 'model_turn' AND ({contains})))",
+        ]
+        params: list = [tool_call_id, *needles]
         if not all_agents and self._agent_id:
             where.append("agent_id = ?")
             params.append(self._agent_id)
-        rows = self._select(
+        candidates = self._conn.execute(
             "SELECT seq, kind, role, name, tool_input, tool_state, content, "
-            "blocks, metadata, created_at "
+            "blocks, metadata, created_at, tool_call_id "
             "FROM hist.conversation_history "
             "WHERE " + " AND ".join(where) + " ORDER BY seq",
             tuple(params),
         )
+        rows = self._capped_rows(
+            self._matching_tool_rows(candidates, tool_call_id),
+        )
         return self._attach_saved_tool_file_matches(rows, "")
+
+    @staticmethod
+    def _matching_tool_rows(
+        candidates: Iterable[sqlite3.Row],
+        tool_call_id: str,
+    ) -> Iterable[dict]:
+        for candidate in candidates:
+            row = dict(candidate)
+            direct = row.pop("tool_call_id") == tool_call_id
+            if row["kind"] != "model_turn":
+                yield row
+                continue
+            try:
+                blocks = json.loads(row["blocks"] or "[]")
+            except ValueError:
+                blocks = []
+            if not isinstance(blocks, list):
+                blocks = []
+            for block in blocks:
+                if (
+                    not isinstance(block, dict)
+                    or block.get("type") != "tool_call"
+                    or block.get("id") != tool_call_id
+                ):
+                    continue
+                value = block.get("input")
+                if value is not None and not isinstance(value, str):
+                    value = json.dumps(value)
+                row.update(
+                    name=block.get("name"),
+                    tool_input=value,
+                    blocks=json.dumps([block]),
+                    content="",
+                )
+                yield row
+                break
+            else:
+                # Legacy scalar-only history can lack structured blocks.
+                if direct and not blocks:
+                    yield row
 
     def sessions(
         self,

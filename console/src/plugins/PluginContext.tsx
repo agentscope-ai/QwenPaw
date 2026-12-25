@@ -17,6 +17,9 @@ import {
   subscribe as registrySubscribe,
 } from "./registry/store";
 
+const STARTUP_RETRY_MS = 3_000;
+const STARTUP_TIMEOUT_MS = 5 * 60_000;
+
 /** Derive the legacy PluginRouteDeclaration[] shape from routeRegistry. */
 function derivePluginRoutes(): PluginRouteDeclaration[] {
   // Include both legacy (registerRoutes shim) routes and any new route.add
@@ -74,7 +77,9 @@ export function PluginProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let retryTimer: ReturnType<typeof setTimeout>;
     // Re-sync state whenever any plugin registers new capabilities — both
     // the legacy pluginSystem (toolRenderers) and the new registry
     // (routes via shim + direct route.add) notify on change.
@@ -92,18 +97,24 @@ export function PluginProvider({ children }: { children: React.ReactNode }) {
       ]);
       installHostSdk();
       registerBuiltinCards();
-      return loadAllPlugins();
+      return loadAllPlugins(signal);
     };
 
-    const runWhenIdle = () => {
-      void initialize()
-        .then(({ failed }) => {
-          if (!cancelled && failed.length > 0) {
-            setError(failed.join("; "));
+    const deadline = Date.now() + STARTUP_TIMEOUT_MS;
+    const run = (load: ReturnType<typeof loadAllPlugins>) => {
+      void load
+        .then(({ failed, pending }) => {
+          if (signal.aborted) return;
+          setError(failed.length ? failed.join("; ") : null);
+          if (pending && Date.now() + STARTUP_RETRY_MS <= deadline) {
+            retryTimer = setTimeout(
+              () => run(loadAllPlugins(signal)),
+              STARTUP_RETRY_MS,
+            );
           }
         })
         .catch((loadError: unknown) => {
-          if (!cancelled) {
+          if (!signal.aborted) {
             setError(
               loadError instanceof Error
                 ? loadError.message
@@ -112,7 +123,7 @@ export function PluginProvider({ children }: { children: React.ReactNode }) {
           }
         })
         .finally(() => {
-          if (!cancelled) setLoading(false);
+          if (!signal.aborted) setLoading(false);
         });
     };
 
@@ -120,12 +131,14 @@ export function PluginProvider({ children }: { children: React.ReactNode }) {
       requestIdleCallback?: (callback: () => void) => number;
       cancelIdleCallback?: (handle: number) => void;
     };
+    const runWhenIdle = () => run(initialize());
     const handle = idleWindow.requestIdleCallback
       ? idleWindow.requestIdleCallback(runWhenIdle)
       : window.setTimeout(runWhenIdle, 1000);
 
     return () => {
-      cancelled = true;
+      controller.abort();
+      clearTimeout(retryTimer);
       unsubA();
       unsubB();
       if (idleWindow.cancelIdleCallback) {

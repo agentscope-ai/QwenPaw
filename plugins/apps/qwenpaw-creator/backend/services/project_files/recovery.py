@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import copy
+import json
+import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -28,7 +30,10 @@ from services.runtime_files.atomic_store import (
     AtomicJsonRecordStore,
     RecordSnapshot,
 )
-from services.runtime_files.errors import RecordNotFoundError
+from services.runtime_files.errors import (
+    CorruptRecordError,
+    RecordNotFoundError,
+)
 from services.runtime_files.locking import CrossProcessFileLock
 from services.runtime_files.path_safety import is_link_stat, is_link_path
 from services.runtime_files.models import (
@@ -46,11 +51,14 @@ from services.runtime_files.models import (
 )
 
 from .commit import (
+    DIFF_SEMANTICS_MIGRATED,
     CommitJournalState,
+    ProjectCommitError,
     ProjectCommitJournal,
     _candidate_hash,
     _review_operation_id,
     _runtime_change,
+    _runtime_path_segment,
     _update_manual_edit_buffer,
     _validate_same_round,
     is_protected_pointer,
@@ -65,6 +73,144 @@ from .store import ProjectSnapshot, ProjectStore
 
 logger = logging.getLogger("qwenpaw.creator.project_files.recovery")
 
+# Boot re-audits every terminal transaction by re-deriving business diffs and
+# ETags over frozen snapshots: 455 entries cost 236 seconds on one imported
+# Project, every single boot, for results no branch consumes.  The ledger
+# records an audit's outcome against a fingerprint of the bytes it audited, so
+# the next boot pays a stat per file instead of a deepcopy per megabyte.  Any
+# byte that moves changes the fingerprint and forces a real audit again.
+AUDIT_LEDGER_FILE_NAME = ".recovery-audit-ledger.json"
+_AUDIT_LEDGER_ENV = "CREATOR_RECOVERY_AUDIT_LEDGER"
+_DISABLED_VALUES = frozenset({"0", "false", "no", "off"})
+_FINGERPRINT_FILES = (
+    "journal.json",
+    "base.json",
+    "candidate.json",
+    "final.json",
+    "latest.json",
+    "round.json",
+    "changeset.json",
+)
+
+
+def audit_ledger_enabled() -> bool:
+    """Whether boot may reuse a previous audit of unchanged frozen bytes."""
+
+    raw = os.environ.get(_AUDIT_LEDGER_ENV, "").strip()
+    return raw.casefold() not in _DISABLED_VALUES
+
+
+_LIGHT_TERMINAL_ENV = "CREATOR_RECOVERY_LIGHT_TERMINAL"
+
+
+def light_terminal_audit_enabled() -> bool:
+    """Whether a terminal entry may be decided without reading its snapshots."""
+
+    raw = os.environ.get(_LIGHT_TERMINAL_ENV, "").strip()
+    return raw.casefold() not in _DISABLED_VALUES
+
+
+def _audit_fingerprint(
+    transaction_root: Path,
+    runtime_root: Path | None = None,
+) -> dict[str, Any]:
+    """Size and mtime of every file the audit's conclusion depends on.
+
+    Stats only: reading the journal costs a cross-process lock per entry, and
+    hashing 30 MB of snapshots would cost the seconds this ledger exists to
+    save.  Corruption that preserves both size and mtime is beyond what any
+    boot-time audit claims to catch.
+
+    ``runtime_root`` extends the fingerprint past the transaction directory
+    to the files the light-audit path reads but the transaction directory
+    does not own: ``state.json``, the aggregate ChangeRound at
+    ``change-rounds/{round_id}/round.json``, and the live ``project.json``
+    whose ETag the audit cross-checks against the Runtime state. Missing
+    those from the fingerprint cached an ALREADY_FINALIZED outcome even
+    after a crash deleted the Runtime fact it was derived from -- or after
+    project.json moved on its own -- and every later boot hit the cache
+    instead of running the repair branch that would have republished them
+    (review #243 r4548690109). Callers that still pass only
+    ``transaction_root`` -- the fingerprint helper's old shape -- keep
+    working byte-for-byte, they just do not see the new coverage.
+    """
+
+    files = {}
+    for name in _FINGERPRINT_FILES:
+        try:
+            info = (transaction_root / name).lstat()
+        except OSError:
+            files[name] = None
+            continue
+        files[name] = [info.st_size, info.st_mtime_ns]
+    if runtime_root is not None:
+        for label, path in _audit_runtime_dependencies(
+            transaction_root,
+            runtime_root,
+        ).items():
+            try:
+                info = path.lstat()
+            except OSError:
+                files[label] = None
+                continue
+            files[label] = [info.st_size, info.st_mtime_ns]
+    if "review" in files:
+        # Older audit ledgers could classify a published pending review as
+        # finalized solely because its snapshots were from another schema.
+        return {"files": files, "review_audit_version": 2}
+    return {"files": files}
+
+
+def _audit_runtime_dependencies(
+    transaction_root: Path,
+    runtime_root: Path,
+) -> dict[str, Path]:
+    """Files outside the transaction directory that decide the outcome.
+
+    The aggregate round's path is derived from the transaction's own
+    ``round.json``; if that file is missing or unreadable the light-audit
+    path already refuses to trust it, so the fingerprint simply omits the
+    aggregate entry and the transaction-side fingerprint is what decides.
+    """
+
+    deps = {
+        "runtime-state": runtime_root / "state.json",
+        # The light audit cross-checks the live Project's ETag against the
+        # Runtime state, so the verdict also depends on project.json. A commit
+        # rewrites it together with state.json, so fingerprinting it adds no
+        # extra invalidation in normal operation; it only catches a
+        # project.json that moved or corrupted on its own, which would
+        # otherwise replay a stale ALREADY_FINALIZED on every hot boot.
+        "project-document": runtime_root.parent / "project.json",
+    }
+    try:
+        raw = json.loads(
+            (transaction_root / "round.json").read_text(encoding="utf-8"),
+        )
+    except (OSError, ValueError):
+        return deps
+    if not isinstance(raw, dict):
+        return deps
+    round_id = raw.get("round_id")
+    if isinstance(round_id, str) and round_id:
+        try:
+            _runtime_path_segment(round_id)
+        except ProjectCommitError:
+            # A tampered round.json must not smuggle a traversal segment
+            # into the dependency paths; omit the aggregate entries the
+            # same way an unreadable round.json does.
+            return deps
+        label = "aggregate-round"
+        if raw.get("status") == TransactionStatus.ACTIVE.value:
+            # Pre-fix caches could call a frozen ACTIVE round finalized.
+            label = "active-aggregate-round"
+        deps[label] = runtime_root / "change-rounds" / round_id / "round.json"
+        if raw.get("review_policy") == ReviewPolicy.REQUIRE_REVIEW.value:
+            deps["review"] = (
+                runtime_root / "reviews" / f"review-{round_id}" / "review.json"
+            )
+    return deps
+
 
 class RecoveryAction(StrEnum):
     ABORTED_UNPUBLISHED = "aborted_unpublished"
@@ -73,6 +219,17 @@ class RecoveryAction(StrEnum):
     ALREADY_FINALIZED = "already_finalized"
     SKIPPED_ABORTED = "skipped_aborted"
     INTEGRITY_ERROR = "integrity_error"
+
+
+# Only terminal, repair-free verdicts may be replayed from the ledger.  A
+# non-terminal or repair action found in the file is tampering or an old
+# writer's bug; trusting it could skip the deep audit's repair branches.
+_CACHEABLE_ACTIONS = frozenset(
+    {
+        RecoveryAction.ALREADY_FINALIZED,
+        RecoveryAction.SKIPPED_ABORTED,
+    },
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +343,14 @@ class ProjectCommitRecoveryCoordinator:
     ) -> None:
         self.store = store
         self.lock_timeout_seconds = lock_timeout_seconds
+        # One ledger read per pass per Project: re-parsing a thousand-entry
+        # ledger for every entry turned the fast path quadratic (42 s).
+        self._ledger_tables: dict[str, dict[str, Any]] = {}
+        self._ledger_dirty: set[str] = set()
+        # Recovery never rewrites project.json, yet the full audit re-read and
+        # re-validated the live document once per transaction entry: hundreds
+        # of identical 8 MB parses per Project per boot.
+        self._current_cache: dict[str, ProjectSnapshot] = {}
 
     def recover_project(
         self,
@@ -193,10 +358,20 @@ class ProjectCommitRecoveryCoordinator:
         *,
         _lifecycle_lock_held: bool = False,
     ) -> ProjectRecoveryReport:
-        if _lifecycle_lock_held:
-            return self._recover_project_lifecycle_locked(project_id)
-        with self.store.lifecycle_lock(project_id):
-            return self._recover_project_lifecycle_locked(project_id)
+        # A live snapshot may be reused within one pass, never across passes.
+        # This coordinator is long-lived, so a generation cached by the startup
+        # audit let a later HTTP compensation read judge an already-published
+        # PREPARED transaction as unpublished and mark it ABORTED, leaving the
+        # runtime behind. Clearing on entry and exit keeps the cache scoped to
+        # exactly the call that holds the lock.
+        self._current_cache.pop(project_id, None)
+        try:
+            if _lifecycle_lock_held:
+                return self._recover_project_lifecycle_locked(project_id)
+            with self.store.lifecycle_lock(project_id):
+                return self._recover_project_lifecycle_locked(project_id)
+        finally:
+            self._current_cache.pop(project_id, None)
 
     def _recover_project_lifecycle_locked(
         self,
@@ -244,6 +419,7 @@ class ProjectCommitRecoveryCoordinator:
                 )
                 if not entry.name.startswith(".")
             )
+            self._flush_audit_ledger(runtime_root)
         return ProjectRecoveryReport(project_id=project_id, outcomes=outcomes)
 
     def recover_all(self) -> CreatorRecoveryReport:
@@ -282,6 +458,251 @@ class ProjectCommitRecoveryCoordinator:
         )
         return report
 
+    def _audit_ledger_store(
+        self,
+        runtime_root: Path,
+    ) -> AtomicJsonRecordStore[dict[str, Any]]:
+        return AtomicJsonRecordStore(
+            runtime_root / AUDIT_LEDGER_FILE_NAME,
+            None,
+        )
+
+    def _ledger_hit(
+        self,
+        runtime_root: Path,
+        transaction_root: Path,
+    ) -> TransactionRecoveryOutcome | None:
+        """The cached outcome for these exact bytes, if a boot audited them."""
+
+        stored = self._ledger_table(runtime_root)
+        entry = stored.get(transaction_root.name)
+        if not isinstance(entry, dict):
+            return None
+        if entry.get("fingerprint") != _audit_fingerprint(
+            transaction_root,
+            runtime_root,
+        ):
+            return None
+        for action in RecoveryAction:
+            if action not in _CACHEABLE_ACTIONS:
+                continue
+            if action.value != entry.get("action"):
+                continue
+            try:
+                state_before = (
+                    CommitJournalState(entry["state_before"])
+                    if entry.get("state_before")
+                    else None
+                )
+                state_after = (
+                    CommitJournalState(entry["state_after"])
+                    if entry.get("state_after")
+                    else None
+                )
+            except ValueError:
+                # Valid JSON carrying an unknown journal-state enum is a stale
+                # or forged entry, not a verdict. Treat it as a miss so the
+                # caller runs a real audit; letting the ValueError escape
+                # would fail-close the whole Project as an integrity error,
+                # the very false alarm the corrupt-file path avoids.
+                return None
+            return TransactionRecoveryOutcome(
+                transaction_id=str(entry.get("transaction_id", "")),
+                action=action,
+                state_before=state_before,
+                state_after=state_after,
+                detail="terminal transaction (audit ledger hit)",
+            )
+        return None
+
+    def _ledger_record(
+        self,
+        runtime_root: Path,
+        transaction_root: Path,
+        outcome: TransactionRecoveryOutcome,
+    ) -> TransactionRecoveryOutcome:
+        """Remember an outcome against the bytes it was derived from."""
+
+        stored = self._ledger_table(runtime_root)
+        stored[transaction_root.name] = {
+            "fingerprint": _audit_fingerprint(transaction_root, runtime_root),
+            "action": outcome.action.value,
+            "transaction_id": outcome.transaction_id,
+            "state_before": (
+                outcome.state_before.value if outcome.state_before else None
+            ),
+            "state_after": (
+                outcome.state_after.value if outcome.state_after else None
+            ),
+        }
+        self._ledger_dirty.add(str(runtime_root))
+        return outcome
+
+    def _ledger_table(self, runtime_root: Path) -> dict[str, Any]:
+        key = str(runtime_root)
+        stored = self._ledger_tables.get(key)
+        if stored is None:
+            try:
+                loaded = self._audit_ledger_store(runtime_root).read_or_none()
+            except (OSError, CorruptRecordError):
+                # The ledger is a cache: unreadable or corrupt bytes cost a
+                # full re-audit, never a false integrity verdict, and the
+                # next flush overwrites the damaged file.
+                loaded = None
+            stored = loaded if isinstance(loaded, dict) else {}
+            self._ledger_tables[key] = stored
+        return stored
+
+    def _flush_audit_ledger(self, runtime_root: Path) -> None:
+        key = str(runtime_root)
+        if key not in self._ledger_dirty:
+            return
+        self._ledger_dirty.discard(key)
+        store = self._audit_ledger_store(runtime_root)
+        try:
+            store.write(self._ledger_table(runtime_root))
+        except OSError:
+            logger.warning(
+                "recovery audit ledger cannot be written: %s",
+                store.path,
+            )
+
+    def _current_snapshot(self, project_id: str) -> ProjectSnapshot:
+        """The live Project, read once per pass per Project."""
+
+        cached = self._current_cache.get(project_id)
+        if cached is None:
+            cached = self.store.read(project_id)
+            self._current_cache[project_id] = cached
+        return cached
+
+    def _audit_terminal_inputs(
+        self,
+        project_id: str,
+        runtime_root: Path,
+        transaction_root: Path,
+        journal: ProjectCommitJournal,
+    ) -> TransactionRecoveryOutcome | None:
+        """Decide a terminal entry from its small Runtime facts alone.
+
+        A terminal transaction publishes nothing, and whether it still needs
+        a repair is provable from journal + Round + ChangeSet + state, all
+        small files.  The frozen Project snapshots therefore stay unread on
+        the common path: reading them cost a deepcopy, a migration and an
+        ETag derivation per entry per boot.  Anything this cannot prove
+        returns ``None`` and the caller runs the full audit, so the only
+        signals lost are log-only alarms about snapshot bytes a terminal
+        entry no longer acts on.
+        """
+
+        if journal.state is CommitJournalState.ABORTED:
+            return TransactionRecoveryOutcome(
+                transaction_id=journal.transaction_id,
+                action=RecoveryAction.SKIPPED_ABORTED,
+                state_before=journal.state,
+                state_after=journal.state,
+            )
+        if journal.state is not CommitJournalState.RUNTIME_FINALIZED:
+            # PROJECT_REPLACED still promotes its journal and republishes
+            # Runtime facts; PREPARED is live.  Both keep the full audit.
+            return None
+        if not journal.final_etag:
+            raise _IntegrityProblem(
+                "RUNTIME_FINALIZED journal has no final_etag",
+            )
+        transaction_round = _read_optional_snapshot(
+            AtomicJsonRecordStore(
+                transaction_root / "round.json",
+                ChangeRoundRecord,
+            ),
+        )
+        aggregate_round = _read_optional_snapshot(
+            AtomicJsonRecordStore(
+                runtime_root
+                / "change-rounds"
+                / journal.round_id
+                / "round.json",
+                ChangeRoundRecord,
+            ),
+        )
+        if aggregate_round is None or transaction_round is None:
+            # A missing aggregate is either an integrity error or the narrow
+            # PREPARED recreate window; both belong to the full audit.
+            return None
+        round_record = transaction_round.value
+        if (
+            round_record.round_id != journal.round_id
+            or round_record.project_id != project_id
+        ):
+            raise _IntegrityProblem(
+                "ChangeRound identity does not match journal",
+            )
+        try:
+            _validate_same_round(aggregate_round.value, round_record)
+        except Exception as exc:
+            raise _IntegrityProblem(
+                "aggregate ChangeRound provenance conflicts with transaction",
+            ) from exc
+        changeset = AtomicJsonRecordStore(
+            transaction_root / "changeset.json",
+            RuntimeChangeSet,
+        ).read_or_none()
+        state = AtomicJsonRecordStore(
+            self.store.project_root(project_id) / "runtime" / "state.json",
+            RuntimeProjectState,
+        ).read_or_none()
+        if changeset is None or state is None:
+            return None
+        _validate_changeset_provenance(changeset, round_record, journal)
+        expected_round_status = _terminal_round_status(
+            round_record,
+            has_changes=bool(changeset.changes),
+        )
+        if (
+            round_record.review_policy is ReviewPolicy.REQUIRE_REVIEW
+            and round_record.status is TransactionStatus.COMMITTED
+            and state.active_round_id != round_record.round_id
+            and state.accepted_generation >= changeset.final_generation
+        ):
+            expected_round_status = TransactionStatus.COMMITTED
+        if round_record.status is not expected_round_status:
+            return None
+        if state.project_id != journal.project_id:
+            raise _IntegrityProblem(
+                "RuntimeProjectState belongs to another Project",
+            )
+        if state.last_project_generation < changeset.final_generation:
+            return None
+        if (
+            state.last_project_generation == changeset.final_generation
+            and state.last_project_etag != changeset.final_etag
+        ):
+            raise _IntegrityProblem(
+                "RuntimeProjectState final ETag conflicts with ChangeSet",
+            )
+        current = self._current_snapshot(project_id)
+        if (
+            current.generation == state.last_project_generation
+            and current.etag != state.last_project_etag
+        ):
+            raise _IntegrityProblem(
+                "RuntimeProjectState conflicts with current Project",
+            )
+        if (
+            round_record.review_policy is ReviewPolicy.REQUIRE_REVIEW
+            and changeset.changes
+            and round_record.status is TransactionStatus.PENDING_REVIEW
+        ):
+            # Proving the Review consistent needs the recovered business
+            # changes, i.e. the snapshots this path exists to leave unread.
+            return None
+        return TransactionRecoveryOutcome(
+            transaction_id=journal.transaction_id,
+            action=RecoveryAction.ALREADY_FINALIZED,
+            state_before=journal.state,
+            state_after=journal.state,
+        )
+
     def _recover_entry(
         self,
         project_id: str,
@@ -290,6 +711,7 @@ class ProjectCommitRecoveryCoordinator:
     ) -> TransactionRecoveryOutcome:
         transaction_id = transaction_root.name
         state_before: CommitJournalState | None = None
+        inputs = None
         try:
             entry_stat = transaction_root.lstat()
             if is_link_stat(entry_stat) or not stat.S_ISDIR(
@@ -298,6 +720,10 @@ class ProjectCommitRecoveryCoordinator:
                 raise _IntegrityProblem(
                     "transaction entry must be a real directory",
                 )
+            if audit_ledger_enabled():
+                cached = self._ledger_hit(runtime_root, transaction_root)
+                if cached is not None:
+                    return cached
             journal_path = transaction_root / "journal.json"
             try:
                 journal_stat = journal_path.lstat()
@@ -326,6 +752,19 @@ class ProjectCommitRecoveryCoordinator:
             )
             probe_snapshot = probe_store.read_snapshot()
             probe_journal = probe_snapshot.value
+            if light_terminal_audit_enabled():
+                light = self._audit_terminal_inputs(
+                    project_id,
+                    runtime_root,
+                    transaction_root,
+                    probe_journal,
+                )
+                if light is not None:
+                    return self._ledger_record(
+                        runtime_root,
+                        transaction_root,
+                        light,
+                    )
             if probe_journal.state in (
                 CommitJournalState.ABORTED,
                 CommitJournalState.PROJECT_REPLACED,
@@ -356,7 +795,45 @@ class ProjectCommitRecoveryCoordinator:
                         )
                     except Exception:  # noqa: BLE001 - unreadable snapshot
                         skip_terminal = True
-                if skip_terminal:
+                incomplete_policy = (
+                    self._incomplete_frozen_round_policy(
+                        transaction_root,
+                        runtime_root,
+                        probe_journal,
+                    )
+                    if skip_terminal
+                    else None
+                )
+                if incomplete_policy is ReviewPolicy.REQUIRE_REVIEW:
+                    # A durable review boundary still needs an actionable
+                    # decision. Propagate a failed proof as an integrity
+                    # outcome, leaving the journal and the evidence in place.
+                    inputs = self._load_inputs(
+                        project_id,
+                        runtime_root,
+                        transaction_root,
+                    )
+                elif (
+                    skip_terminal
+                    and (
+                        probe_journal.state
+                        is CommitJournalState.PROJECT_REPLACED
+                        or incomplete_policy is not None
+                    )
+                    and isinstance(probe_base, Mapping)
+                    and isinstance(probe_base.get("schema_version"), int)
+                    and 0
+                    < probe_base["schema_version"]
+                    < CURRENT_PROJECT_SCHEMA_VERSION
+                ):
+                    # The first migration and an original historical writer
+                    # can both leave a fully provable publication behind.
+                    inputs = self._verified_frozen_publication(
+                        project_id,
+                        runtime_root,
+                        transaction_root,
+                    )
+                if skip_terminal and inputs is None:
                     state_after = probe_journal.state
                     if (
                         probe_journal.state
@@ -379,20 +856,27 @@ class ProjectCommitRecoveryCoordinator:
                             value=promoted,
                         )
                         state_after = CommitJournalState.RUNTIME_FINALIZED
-                    return TransactionRecoveryOutcome(
-                        transaction_id=probe_journal.transaction_id,
-                        action=(
-                            RecoveryAction.SKIPPED_ABORTED
-                            if probe_journal.state
-                            is CommitJournalState.ABORTED
-                            else RecoveryAction.ALREADY_FINALIZED
+                    return self._ledger_record(
+                        runtime_root,
+                        transaction_root,
+                        TransactionRecoveryOutcome(
+                            transaction_id=probe_journal.transaction_id,
+                            action=(
+                                RecoveryAction.SKIPPED_ABORTED
+                                if probe_journal.state
+                                is CommitJournalState.ABORTED
+                                else RecoveryAction.ALREADY_FINALIZED
+                            ),
+                            state_before=probe_journal.state,
+                            state_after=state_after,
+                            detail=(
+                                "terminal transaction "
+                                "(frozen-model snapshots)"
+                            ),
                         ),
-                        state_before=probe_journal.state,
-                        state_after=state_after,
-                        detail="terminal transaction (frozen-model snapshots)",
                     )
 
-            inputs = self._load_inputs(
+            inputs = inputs or self._load_inputs(
                 project_id,
                 runtime_root,
                 transaction_root,
@@ -400,14 +884,18 @@ class ProjectCommitRecoveryCoordinator:
             transaction_id = inputs.journal.transaction_id
             state_before = inputs.journal.state
             if state_before is CommitJournalState.ABORTED:
-                return TransactionRecoveryOutcome(
-                    transaction_id=transaction_id,
-                    action=RecoveryAction.SKIPPED_ABORTED,
-                    state_before=state_before,
-                    state_after=state_before,
+                return self._ledger_record(
+                    runtime_root,
+                    transaction_root,
+                    TransactionRecoveryOutcome(
+                        transaction_id=transaction_id,
+                        action=RecoveryAction.SKIPPED_ABORTED,
+                        state_before=state_before,
+                        state_after=state_before,
+                    ),
                 )
 
-            current = self.store.read(project_id)
+            current = self._current_snapshot(project_id)
             if state_before is CommitJournalState.PREPARED:
                 if inputs.journal.final_etag is None:
                     return self._abort_unpublished(inputs)
@@ -478,11 +966,15 @@ class ProjectCommitRecoveryCoordinator:
 
             if inputs.journal.state is CommitJournalState.RUNTIME_FINALIZED:
                 if self._runtime_metadata_complete(inputs, current):
-                    return TransactionRecoveryOutcome(
-                        transaction_id=transaction_id,
-                        action=RecoveryAction.ALREADY_FINALIZED,
-                        state_before=state_before,
-                        state_after=state_before,
+                    return self._ledger_record(
+                        runtime_root,
+                        transaction_root,
+                        TransactionRecoveryOutcome(
+                            transaction_id=transaction_id,
+                            action=RecoveryAction.ALREADY_FINALIZED,
+                            state_before=state_before,
+                            state_after=state_before,
+                        ),
                     )
                 if (
                     not inputs.journal.final_etag
@@ -525,6 +1017,77 @@ class ProjectCommitRecoveryCoordinator:
                 state_after=state_before,
                 detail=f"{type(exc).__name__}: {exc}",
             )
+
+    @staticmethod
+    def _incomplete_frozen_round_policy(
+        transaction_root: Path,
+        runtime_root: Path,
+        journal: ProjectCommitJournal,
+    ) -> ReviewPolicy | None:
+        if (
+            journal.state is CommitJournalState.ABORTED
+            or journal.round_id is None
+        ):
+            return None
+        round_id = _runtime_path_segment(journal.round_id)
+        transaction_round = AtomicJsonRecordStore(
+            transaction_root / "round.json",
+            ChangeRoundRecord,
+        ).read_or_none()
+        aggregate = AtomicJsonRecordStore(
+            runtime_root / "change-rounds" / round_id / "round.json",
+            ChangeRoundRecord,
+        ).read_or_none()
+        record = aggregate or transaction_round
+        if record is None:
+            return None
+        if (
+            record.round_id != round_id
+            or record.project_id != journal.project_id
+        ):
+            raise _IntegrityProblem(
+                "Frozen review Round identity conflicts with journal",
+            )
+        if transaction_round is not None and aggregate is not None:
+            _validate_same_round(aggregate, transaction_round)
+        if record.status is TransactionStatus.ACTIVE:
+            return record.review_policy
+        if record.status is TransactionStatus.PENDING_REVIEW:
+            review = (
+                runtime_root / "reviews" / f"review-{round_id}" / "review.json"
+            )
+            if (
+                journal.state is CommitJournalState.PROJECT_REPLACED
+                or not review.is_file()
+                or not (runtime_root / "state.json").is_file()
+            ):
+                return record.review_policy
+        return None
+
+    def _verified_frozen_publication(
+        self,
+        project_id: str,
+        runtime_root: Path,
+        transaction_root: Path,
+    ) -> _RecoveryInputs | None:
+        """Verify publication from frozen snapshots and the live Project authority."""
+        try:
+            inputs = self._load_inputs(
+                project_id,
+                runtime_root,
+                transaction_root,
+            )
+            if inputs.final_data is None:
+                return None
+            self._prove_current_is_published(
+                inputs,
+                self._current_snapshot(project_id),
+            )
+        except (
+            Exception
+        ):  # Unverifiable frozen history keeps its original handling.
+            return None
+        return inputs
 
     def _load_inputs(
         self,
@@ -666,7 +1229,26 @@ class ProjectCommitRecoveryCoordinator:
                     "prepared final generation must equal or follow latest generation",
                 )
 
-        requested = diff_json(base_data, candidate_data)
+        # touched_pointers were recorded against the representation the
+        # committing boundary diffed, tagged by journal.diff_semantics.  A
+        # current (MIGRATED) journal normalized base.json to the model_dump --
+        # the same representation candidate.json is built from -- so system
+        # normalization (defaulted fields, timestamp canonicalisation) is not
+        # mistaken for a user edit.  A legacy (SOURCE) journal diffed the raw
+        # base.json verbatim; replaying it against the migrated model_dump
+        # would surface a load-time repair (e.g. muting an older overlapping
+        # narration) as a phantom edit and brick an otherwise valid
+        # transaction.  See _diff_base_document / commit._snapshot_document.
+        requested = diff_json(
+            _diff_base_document(
+                journal.diff_semantics,
+                base_data,
+                base_project,
+                candidate_data,
+                journal.touched_pointers,
+            ),
+            candidate_data,
+        )
         protected = sorted(
             change.pointer
             for change in requested
@@ -827,7 +1409,19 @@ class ProjectCommitRecoveryCoordinator:
                 raise _IntegrityProblem(
                     "current Project differs from prepared final.json",
                 )
-            changes = _business_changes(inputs.latest_data, inputs.final_data)
+            # Recompute against the representation the journal recorded
+            # (journal.diff_semantics) so this matches the ChangeSet commit
+            # persisted from its own base/candidate documents; see
+            # _diff_latest_document and _business_changes.
+            changes = _business_changes(
+                _diff_latest_document(
+                    inputs.journal.diff_semantics,
+                    inputs.latest_data,
+                    inputs.latest_project,
+                    inputs.final_data,
+                ),
+                inputs.final_data,
+            )
             if not changes:
                 raise _IntegrityProblem(
                     "prepared Project publication has no business changes",
@@ -839,9 +1433,20 @@ class ProjectCommitRecoveryCoordinator:
                 "pre-publish latest cannot be reconstructed safely",
             )
         candidate_changes = _business_changes(
-            inputs.base_data,
+            _diff_base_document(
+                inputs.journal.diff_semantics,
+                inputs.base_data,
+                inputs.base_project,
+                inputs.candidate_data,
+                inputs.journal.touched_pointers,
+            ),
             inputs.candidate_data,
         )
+        # ``current`` is always freshly loaded and normalized, and
+        # base_project.model_dump() is the matching normalized base, so this
+        # side is representation-independent: each pair is internally
+        # consistent and a load-time repair cancels out.  Only the raw
+        # candidate side above must follow the journal's recorded semantics.
         current_changes = _business_changes(
             inputs.base_project.model_dump(mode="json"),
             current.project.model_dump(mode="json"),
@@ -1057,9 +1662,9 @@ class ProjectCommitRecoveryCoordinator:
         state = _build_runtime_state(
             inputs=inputs,
             current=current,
-            existing=existing_state.value
-            if existing_state is not None
-            else None,
+            existing=(
+                existing_state.value if existing_state is not None else None
+            ),
             accepted=accepted,
             active_round_id=active_round_id,
         )
@@ -1302,9 +1907,11 @@ class ProjectCommitRecoveryCoordinator:
                     "candidate_generation": current.generation,
                     "candidate_etag": current.etag,
                     "decision_token": secrets.token_urlsafe(24),
-                    "status": ReviewStatus.PENDING
-                    if pending
-                    else ReviewStatus.RESOLVED,
+                    "status": (
+                        ReviewStatus.PENDING
+                        if pending
+                        else ReviewStatus.RESOLVED
+                    ),
                     "operations": operations,
                     "updated_at": _now(),
                 },
@@ -1402,7 +2009,115 @@ def _replace_journal(
     )
 
 
+def _writer_document(
+    project: Project,
+    writer: dict[str, Any],
+    touched_pointers: list[str],
+) -> dict[str, Any]:
+    """Reproduce the model dump of the writer that prepared these snapshots.
+
+    The final snapshot is the writer's canonical model dump. A candidate
+    predating publication has the same shape except for explicitly requested
+    removals. Only fields introduced by the other edition differ here.
+    """
+    document = project.model_dump(mode="json")
+    for field, empty in (
+        ("narrative_edges", []),
+        ("interactive_presentation", None),
+    ):
+        if field not in writer and f"/{field}" not in touched_pointers:
+            document.pop(field, None)
+        elif field not in document:
+            # A linear reader accepts only the interactive writer's empty
+            # presentation. Its validated source supplies the original shape.
+            document[field] = writer.get(field, empty)
+    if (
+        "name_source" not in writer
+        and "/name_source" not in touched_pointers
+        and "interactive_presentation" not in writer
+    ):
+        # The linear writer preceding both provenance and native audio did
+        # not serialize these fields, even inside whole-element change values.
+        document.pop("name_source", None)
+        for timeline in document["timelines"]["items"].values():
+            for element in timeline["elements_by_id"].values():
+                creation = element["creation"]
+                if creation["type"] in {"r2v", "t2v", "i2v"}:
+                    creation.pop("generate_audio", None)
+    return document
+
+
+def _diff_base_document(
+    diff_semantics: int,
+    base_data: dict[str, Any],
+    base_project: Project,
+    writer: dict[str, Any],
+    touched_pointers: list[str],
+) -> dict[str, Any]:
+    """Base document to diff, matching the journal's recorded semantics.
+
+    A ``DIFF_SEMANTICS_MIGRATED`` journal recorded ``touched_pointers`` and
+    business changes against the migrated ``model_dump`` (the representation
+    ``candidate.json`` is built from), so recovery replays that.  A legacy
+    ``DIFF_SEMANTICS_SOURCE`` journal -- including any persisted before the
+    field existed, which default to source -- diffed the raw ``base.json``
+    verbatim; replaying it against the ``model_dump`` would resurface a
+    load-time repair (e.g. muting an older overlapping narration) as a phantom
+    edit and brick an otherwise valid transaction.  See
+    ``commit._snapshot_document``.
+    """
+
+    if diff_semantics >= DIFF_SEMANTICS_MIGRATED:
+        version = writer.get("schema_version")
+        if (
+            isinstance(version, int)
+            and version == base_data.get("schema_version")
+            and version < CURRENT_PROJECT_SCHEMA_VERSION
+        ):
+            # The historical before/after pair has one writer schema. Verify
+            # its own pointers and value hashes without inserting v10 defaults.
+            return base_data
+        return _writer_document(base_project, writer, touched_pointers)
+    return base_data
+
+
+def _diff_latest_document(
+    diff_semantics: int,
+    latest_data: dict[str, Any] | None,
+    latest_project: Project | None,
+    writer: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Pre-publish latest document to diff; see :func:`_diff_base_document`.
+
+    ``None`` when the transaction never prepared a ``latest.json`` snapshot.
+    """
+
+    if latest_project is None or latest_data is None:
+        return None
+    return _diff_base_document(
+        diff_semantics,
+        latest_data,
+        latest_project,
+        writer,
+        [],
+    )
+
+
 def _business_changes(before: Any, after: Any) -> tuple[JsonChange, ...]:
+    """Non-protected changes between two documents of one representation.
+
+    Both sides must be the SAME representation, selected by the journal's
+    ``diff_semantics`` via :func:`_diff_base_document` /
+    :func:`_diff_latest_document`.  For a ``DIFF_SEMANTICS_MIGRATED`` journal
+    that is the normalized ``model_dump`` on both sides, so system
+    normalization (defaulted fields, timestamp canonicalisation) and load-time
+    repairs never surface as phantom user edits.  For a legacy
+    ``DIFF_SEMANTICS_SOURCE`` journal it is the raw persisted source on both
+    sides, so recovery replays exactly what the committing boundary recorded.
+    Mixing the two -- a migrated base against a raw candidate -- is what
+    diverges from the ChangeSet ``commit`` persisted and bricks recovery.
+    """
+
     return tuple(
         change
         for change in diff_json(before, after)
@@ -1413,9 +2128,26 @@ def _business_changes(before: Any, after: Any) -> tuple[JsonChange, ...]:
 def _prepared_business_changes(
     inputs: _RecoveryInputs,
 ) -> tuple[JsonChange, ...]:
-    if inputs.latest_data is not None and inputs.final_data is not None:
-        return _business_changes(inputs.latest_data, inputs.final_data)
-    return _business_changes(inputs.base_data, inputs.candidate_data)
+    if inputs.latest_project is not None and inputs.final_data is not None:
+        return _business_changes(
+            _diff_latest_document(
+                inputs.journal.diff_semantics,
+                inputs.latest_data,
+                inputs.latest_project,
+                inputs.final_data,
+            ),
+            inputs.final_data,
+        )
+    return _business_changes(
+        _diff_base_document(
+            inputs.journal.diff_semantics,
+            inputs.base_data,
+            inputs.base_project,
+            inputs.candidate_data,
+            inputs.journal.touched_pointers,
+        ),
+        inputs.candidate_data,
+    )
 
 
 def _change_signatures(
@@ -1433,24 +2165,39 @@ def _same_changeset(left: RuntimeChangeSet, right: RuntimeChangeSet) -> bool:
     return left_data == right_data
 
 
-def _validate_changeset_identity(
+def _validate_changeset_provenance(
     changeset: RuntimeChangeSet,
-    inputs: _RecoveryInputs,
+    round_record: ChangeRoundRecord,
+    journal: ProjectCommitJournal,
 ) -> None:
+    """The ChangeSet's own fields against the journal and Round, no snapshots."""
+
     if (
-        changeset.round_id != inputs.round_record.round_id
-        or changeset.project_id != inputs.journal.project_id
-        or changeset.origin is not inputs.round_record.origin
-        or changeset.review_policy is not inputs.round_record.review_policy
-        or changeset.caused_by_request_id
-        != inputs.round_record.caused_by_request_id
+        changeset.round_id != round_record.round_id
+        or changeset.project_id != journal.project_id
+        or changeset.origin is not round_record.origin
+        or changeset.review_policy is not round_record.review_policy
+        or changeset.caused_by_request_id != round_record.caused_by_request_id
         or changeset.caused_by_message_seq
-        != inputs.round_record.caused_by_message_seq
-        or changeset.final_etag != inputs.journal.final_etag
+        != round_record.caused_by_message_seq
+        or changeset.final_etag != journal.final_etag
     ):
         raise _IntegrityProblem(
             "ChangeSet identity/provenance conflicts with journal",
         )
+    if not changeset.changes and changeset.base_etag != changeset.final_etag:
+        raise _IntegrityProblem("no-change ChangeSet must use one ETag")
+
+
+def _validate_changeset_identity(
+    changeset: RuntimeChangeSet,
+    inputs: _RecoveryInputs,
+) -> None:
+    _validate_changeset_provenance(
+        changeset,
+        inputs.round_record,
+        inputs.journal,
+    )
     if changeset.changes:
         # A stale but field-disjoint candidate may have been merged onto a
         # newer pre-publish Project.  The journal's base_etag is the caller's
@@ -1466,8 +2213,6 @@ def _validate_changeset_identity(
             raise _IntegrityProblem(
                 "ChangeSet base ETag conflicts with prepared publication",
             )
-    elif changeset.base_etag != changeset.final_etag:
-        raise _IntegrityProblem("no-change ChangeSet must use one ETag")
 
 
 def _same_project_changes(

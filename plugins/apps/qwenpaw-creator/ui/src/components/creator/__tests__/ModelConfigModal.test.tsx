@@ -1,4 +1,12 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import * as modelChoices from "../ModelConfigModal";
+import { message } from "antd";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import ModelConfigModal, {
   ASR_PROTOCOLS,
@@ -15,7 +23,8 @@ import ModelConfigModal, {
   VLM_PROTOCOLS,
   modelSupportsImage,
 } from "../ModelConfigModal";
-import type { HostProviderInfo } from "@/api/creator";
+import type { HostProviderInfo, SkillItem } from "@/api/creator";
+import i18n from "@/i18n";
 import { installMockFetch } from "@/test/mockFetch";
 import en from "@/locales/en.json";
 import zh from "@/locales/zh.json";
@@ -153,6 +162,7 @@ const capabilities = {
       transport: "http",
       systemVoices: ["Cherry", "Ethan"],
       supportsDesign: true,
+      providers: ["bailian"],
     },
   ],
 };
@@ -223,6 +233,169 @@ function configRoutes(json: unknown, testJson?: Record<string, unknown>) {
 }
 
 describe("ModelConfigModal configuration lifecycle", () => {
+  it("loads the config on each open, but not while closed", async () => {
+    const configResponse = { json: speechBaseConfig };
+    const { calls } = installMockFetch([
+      { match: "/models/config", method: "GET", response: configResponse },
+      { match: "/api/models", method: "GET", response: { json: [] } },
+    ]);
+    const onClose = vi.fn();
+    const { rerender } = render(
+      <ModelConfigModal open={false} onClose={onClose} />,
+    );
+    expect(
+      calls.filter((call) => call.url.endsWith("/models/config")),
+    ).toHaveLength(0);
+
+    rerender(<ModelConfigModal open onClose={onClose} />);
+    expect(await screen.findByDisplayValue("qwen3.7-plus")).toBeInTheDocument();
+    expect(
+      calls.filter((call) => call.url.endsWith("/models/config")),
+    ).toHaveLength(1);
+
+    rerender(<ModelConfigModal open={false} onClose={onClose} />);
+    configResponse.json = {
+      ...speechBaseConfig,
+      llm: { ...speechBaseConfig.llm, model_name: "updated-model" },
+    };
+    rerender(<ModelConfigModal open onClose={onClose} />);
+    expect(
+      await screen.findByDisplayValue("updated-model"),
+    ).toBeInTheDocument();
+    expect(
+      calls.filter((call) => call.url.endsWith("/models/config")),
+    ).toHaveLength(2);
+  });
+
+  it("changes the UI language without refetching config or losing unsaved model edits", async () => {
+    const { calls } = installMockFetch([
+      ...configRoutes(speechBaseConfig),
+      { match: "/api/models", method: "GET", response: { json: [] } },
+    ]);
+    const { unmount } = render(<ModelConfigModal open onClose={vi.fn()} />);
+    try {
+      const modelInput = await screen.findByDisplayValue("qwen3.7-plus");
+      expect(
+        screen.getByRole("button", { name: /保存配置/ }),
+      ).toBeInTheDocument();
+      fireEvent.change(modelInput, { target: { value: "unsaved-model" } });
+      expect(modelInput).toHaveValue("unsaved-model");
+      expect(
+        calls.filter((call) => call.url.endsWith("/models/config")),
+      ).toHaveLength(1);
+
+      await act(async () => {
+        await i18n.changeLanguage("en");
+      });
+
+      expect(
+        screen.getByRole("button", { name: /Save Config/ }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: /保存配置/ }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByDisplayValue("unsaved-model")).toBe(modelInput);
+      expect(
+        calls.filter((call) => call.url.endsWith("/models/config")),
+      ).toHaveLength(1);
+      expect(
+        calls.filter((call) => call.url.endsWith("/api/models")),
+      ).toHaveLength(1);
+      expect(calls.some((call) => call.method === "POST")).toBe(false);
+    } finally {
+      unmount();
+      await act(async () => {
+        await i18n.changeLanguage("zh");
+      });
+    }
+  });
+
+  it("manually reloads config and refreshes the open Skills pane", async () => {
+    const passed = vi
+      .spyOn(message, "success")
+      .mockImplementation(() => undefined);
+    const skillsResponse = { items: [] as SkillItem[] };
+    const { calls } = installMockFetch([
+      ...configRoutes(speechBaseConfig),
+      { match: "/api/models", method: "GET", response: { json: [] } },
+      { match: "/skills", method: "GET", response: { json: skillsResponse } },
+    ]);
+    render(<ModelConfigModal open onClose={vi.fn()} />);
+    await screen.findByDisplayValue("qwen3.7-plus");
+    fireEvent.click(screen.getByRole("button", { name: /技能/ }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.url.endsWith("/skills"))).toHaveLength(
+        1,
+      ),
+    );
+    skillsResponse.items = [
+      {
+        name: "refreshed-skill",
+        description: "Loaded by manual reload",
+        enabled: true,
+        status: "available",
+        reason: null,
+        builtin: false,
+      },
+    ];
+
+    fireEvent.click(screen.getByRole("button", { name: /重新加载配置/ }));
+
+    expect(await screen.findByText("refreshed-skill")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(passed).toHaveBeenCalledWith(zh.modelConfig.configReloaded),
+    );
+    expect(
+      calls.filter((call) => call.url.endsWith("/models/config")),
+    ).toHaveLength(2);
+    expect(calls.filter((call) => call.url.endsWith("/skills"))).toHaveLength(
+      2,
+    );
+  });
+
+  it.each(["config", "providers"] as const)(
+    "does not report a successful reload when the %s lookup fails",
+    async (lookup) => {
+      const passed = vi
+        .spyOn(message, "success")
+        .mockImplementation(() => undefined);
+      const failed = vi
+        .spyOn(message, "error")
+        .mockImplementation(() => undefined);
+      const configResponse = { ok: true, status: 200, json: speechBaseConfig };
+      const providerResponse = { ok: true, status: 200, json: [] };
+      const { calls } = installMockFetch([
+        { match: "/models/config", method: "GET", response: configResponse },
+        { match: "/api/models", method: "GET", response: providerResponse },
+      ]);
+      render(<ModelConfigModal open onClose={vi.fn()} />);
+      await screen.findByDisplayValue("qwen3.7-plus");
+      const response = lookup === "config" ? configResponse : providerResponse;
+      response.ok = false;
+      response.status = 500;
+
+      fireEvent.click(screen.getByRole("button", { name: /重新加载配置/ }));
+
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: /重新加载配置/ }),
+        ).not.toHaveClass("ant-btn-loading"),
+      );
+      expect(
+        calls.filter((call) => call.url.endsWith("/models/config")),
+      ).toHaveLength(2);
+      expect(
+        calls.filter((call) => call.url.endsWith("/api/models")),
+      ).toHaveLength(2);
+      expect(passed).not.toHaveBeenCalled();
+      if (lookup === "providers") {
+        expect(failed).toHaveBeenCalledWith(
+          zh.modelConfig.hostProvidersUnavailable,
+        );
+      }
+    },
+  );
+
   it("preserves the saved governance mode when returning to full confirmation", async () => {
     const { calls } = installMockFetch(
       configRoutes({
@@ -311,6 +484,74 @@ describe("ModelConfigModal configuration lifecycle", () => {
     );
   });
 
+  /** Opens the LLM card and answers its connectivity test with *probe*. */
+  async function testLlmCardProbe(probe: Record<string, unknown>) {
+    installMockFetch([
+      ...configRoutes(
+        {
+          ...emptyConfig,
+          llm: {
+            ...emptyConfig.llm,
+            model_name: "qwen3.7-plus",
+            api_key: "saved-secret",
+            base_url: "https://provider.test/v1",
+          },
+        },
+        probe,
+      ),
+      {
+        match: "/models/real-api-key/llm",
+        method: "GET",
+        response: { json: { apiKey: "saved-secret" } },
+      },
+    ]);
+    render(<ModelConfigModal open onClose={() => {}} />);
+    await waitFor(() =>
+      expect(screen.getAllByText("qwen3.7-plus").length).toBeGreaterThan(0),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /测试连通性/ }));
+  }
+
+  it("downgrades a credential-only probe to a separate verdict", async () => {
+    // A free read-only request proves the key and nothing about the
+    // modality, so a green light must not be worded as a verified model.
+    // The toast itself is spied rather than queried: antd keeps an earlier
+    // test's message mounted, which would satisfy a DOM absence check by
+    // accident and hide the branch this is meant to pin down.
+    const warned = vi
+      .spyOn(message, "warning")
+      .mockImplementation(() => undefined);
+    const passed = vi
+      .spyOn(message, "success")
+      .mockImplementation(() => undefined);
+
+    await testLlmCardProbe({ ok: true, ms: 8, capability_verified: false });
+
+    await waitFor(() =>
+      expect(warned).toHaveBeenCalledWith(
+        zh.modelConfig.connectionTestCredentialOnly,
+      ),
+    );
+    expect(passed).not.toHaveBeenCalledWith(
+      zh.modelConfig.connectionTestSuccess,
+    );
+    warned.mockRestore();
+    passed.mockRestore();
+  });
+
+  it("keeps reporting a real request as a verified capability", async () => {
+    const passed = vi
+      .spyOn(message, "success")
+      .mockImplementation(() => undefined);
+
+    await testLlmCardProbe({ ok: true, ms: 8, capability_verified: true });
+
+    await waitFor(() =>
+      expect(passed).toHaveBeenCalledWith(zh.modelConfig.connectionTestSuccess),
+    );
+    passed.mockRestore();
+  });
+
   it("stays unconfigured until the user tests and saves entered model data", async () => {
     const onClose = vi.fn();
     const { calls } = installMockFetch(
@@ -372,7 +613,7 @@ describe("ModelConfigModal configuration lifecycle", () => {
       api_key: "saved-secret",
       base_url: "https://provider.test/v1",
     },
-    video: { ...emptyConfig.video, reuse_llm_key: true },
+    video: { ...emptyConfig.video, api_key: "video-key", reuse_llm_key: false },
   };
 
   it.each<[string, Record<string, unknown>, boolean]>([
@@ -407,6 +648,103 @@ describe("ModelConfigModal configuration lifecycle", () => {
       }
     },
   );
+
+  async function openVideoCard(): Promise<HTMLInputElement> {
+    fireEvent.click(await screen.findByRole("button", { name: /媒体生成/ }));
+    fireEvent.click(await screen.findByText("视频生成模型"));
+    return (await screen.findByRole("checkbox", {
+      name: "视频生成模型",
+    })) as HTMLInputElement;
+  }
+
+  it("saves a disable without probing an unavailable provider", async () => {
+    const { calls } = installMockFetch(
+      configRoutes(
+        {
+          ...llmConfiguredVideoOff,
+          video: { ...llmConfiguredVideoOff.video, enabled: true },
+        },
+        { ok: false, error: "expired key" },
+      ),
+    );
+    render(<ModelConfigModal open onClose={vi.fn()} />);
+    const toggle = await openVideoCard();
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("button", { name: /保存配置/ }));
+
+    await waitFor(() =>
+      expect(
+        calls.find(
+          (call) =>
+            call.method === "POST" && call.url.endsWith("/models/config"),
+        )?.body,
+      ).toMatchObject({ video: { enabled: false } }),
+    );
+    expect(calls.some((call) => call.url.endsWith("/models/test"))).toBe(false);
+  });
+
+  it("discards an enable probe if the model changes while it is pending", async () => {
+    const config = {
+      ...llmConfiguredVideoOff,
+      video: { ...llmConfiguredVideoOff.video, model_name: "original-model" },
+    };
+    const { calls, fetchMock } = installMockFetch(
+      configRoutes(config, { ok: true }),
+    );
+    const fetchResponse = fetchMock.getMockImplementation()!;
+    let releaseProbe!: () => void;
+    const pendingProbe = new Promise<void>((resolve) => {
+      releaseProbe = resolve;
+    });
+    fetchMock.mockImplementation(async (input, init) => {
+      const response = await fetchResponse(input, init);
+      if (String(input).endsWith("/models/test")) await pendingProbe;
+      return response;
+    });
+    render(<ModelConfigModal open onClose={vi.fn()} />);
+    const toggle = await openVideoCard();
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(calls.some((call) => call.url.endsWith("/models/test"))).toBe(
+        true,
+      ),
+    );
+    fireEvent.change(screen.getByDisplayValue("original-model"), {
+      target: { value: "new-model" },
+    });
+    releaseProbe();
+    await waitFor(() => expect(toggle).not.toBeDisabled());
+    expect(toggle).not.toBeChecked();
+  });
+
+  it("keeps the reuse switch visible off-Bailian and still tests its own key", async () => {
+    // A saved reuse flag cannot take effect outside the wan channel, so the
+    // switch stays on screen and its credential field stays typeable instead
+    // of locking the section behind a control the user never sees.
+    const { calls } = installMockFetch(
+      configRoutes(
+        {
+          ...llmConfiguredVideoOff,
+          video: { ...llmConfiguredVideoOff.video, reuse_llm_key: true },
+        },
+        { ok: true },
+      ),
+    );
+    render(<ModelConfigModal open onClose={vi.fn()} />);
+    await openVideoCard();
+    const reuse = (await screen.findByRole("checkbox", {
+      name: /复用.*API Key/,
+    })) as HTMLInputElement;
+    expect(reuse).toBeChecked();
+    expect(screen.getByDisplayValue("video-key")).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: /测试连通性/ }));
+    await waitFor(() =>
+      expect(
+        calls.find((call) => call.url.endsWith("/models/test"))?.body,
+      ).toMatchObject({ type: "video", api_key: "video-key" }),
+    );
+  });
 
   it("maps every protocol option to a label key present in both locales", () => {
     // Guards the display-label map against drift into raw Chinese values.
@@ -641,5 +979,56 @@ describe("ModelConfigModal OpenCode support", () => {
     expect(
       modelSupportsImage("deepseek", "deepseek-chat", hostProviders),
     ).toBeUndefined();
+  });
+});
+
+describe("TTS model choices by protocol", () => {
+  const models = [
+    "qwen-audio-3.0-tts-plus",
+    "qwen-audio-3.0-tts-flash",
+    "cosyvoice-v3.5-plus",
+  ].map((model) => ({
+    model,
+    label: model,
+    family: "cosyvoice",
+    transport: "websocket",
+    systemVoices: ["longanlingxin"],
+    supportsDesign: true,
+    providers: ["bailian", "gateway"],
+  }));
+
+  function modelNamesFor(protocol: string) {
+    const choiceApi = modelChoices as {
+      ttsModelChoices?: (
+        provider: string,
+        candidates: typeof models,
+      ) => { model: string }[];
+      ttsModelsForProtocol?: (
+        candidates: typeof models,
+        provider: string,
+      ) => { value: string }[];
+    };
+    return choiceApi.ttsModelChoices
+      ? choiceApi.ttsModelChoices(protocol, models).map(({ model }) => model)
+      : choiceApi.ttsModelsForProtocol!(models, protocol).map(
+          ({ value }) => value,
+        );
+  }
+
+  it("narrows Token Plan to the plan's documented synthesis model", () => {
+    // The plan's model table lists exactly one speech-synthesis model; the
+    // others here are Bailian-direct models the plan gateway answers
+    // "Model not exist" for.
+    expect(modelNamesFor("Aliyun Token Plan")).toEqual([
+      "qwen-audio-3.0-tts-plus",
+    ]);
+  });
+
+  it("keeps the capability table where the protocol has no roster", () => {
+    expect(modelNamesFor("DashScope（百炼）")).toEqual([
+      "qwen-audio-3.0-tts-plus",
+      "qwen-audio-3.0-tts-flash",
+      "cosyvoice-v3.5-plus",
+    ]);
   });
 });

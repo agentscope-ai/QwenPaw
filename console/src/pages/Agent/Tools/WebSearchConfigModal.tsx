@@ -62,16 +62,23 @@ export function WebSearchConfigModal({
       .then((config) => {
         if (gen !== fetchGen.current) return;
         const provider =
-          (typeof config?.provider === "string" && config.provider) || "tavily";
-        form.setFieldsValue({ ...(config || {}), provider });
+          (typeof config?.provider === "string" && config.provider) ||
+          "anysearch";
+        // Loading saved values (including a masked key) is not a user edit.
+        form.setFields(
+          Object.entries({ ...config, provider }).map(([name, value]) => ({
+            name,
+            value,
+            touched: false,
+          })),
+        );
         setLoadState({ status: "ready", provider });
       })
       .catch(() => {
         if (gen !== fetchGen.current) return;
-        // Do not force provider to "tavily" here — that would make Retry
-        // load the tavily slot and let auto-save overwrite a saved
-        // anysearch (or other) selection. Leave the form provider alone
-        // until a successful load recovers the saved config.
+        // Do not force a default provider here — that would make Retry
+        // load its slot and let auto-save overwrite a saved selection.
+        // Leave the form provider alone until a successful load recovers it.
         form.setFieldValue("api_key", undefined);
         setLoadState({ status: "error", provider: null });
       });
@@ -85,7 +92,7 @@ export function WebSearchConfigModal({
         .getToolConfig(tool.name, { provider })
         .then((config) => {
           if (gen !== fetchGen.current) return;
-          form.setFieldsValue({ api_key: config?.api_key ?? "" });
+          form.setFieldValue("api_key", config?.api_key ?? "");
           setLoadState({ status: "ready", provider });
         })
         .catch(() => {
@@ -139,11 +146,12 @@ export function WebSearchConfigModal({
   });
 
   useEffect(() => {
-    if (canSubmit && form.isFieldsTouched()) schedule();
+    // A user-selected provider is saved only after its key slot is loaded.
+    if (canSubmit && form.isFieldTouched("provider")) schedule();
   }, [canSubmit, form, schedule]);
 
-  const isAnysearch = providerValue === "anysearch";
-  const isTavily = providerValue === "tavily" || !providerValue;
+  const isAnysearch = providerValue === "anysearch" || !providerValue;
+  const isTavily = providerValue === "tavily";
   const isLoading = loadState.status === "loading";
   const isError = loadState.status === "error";
 
@@ -172,7 +180,8 @@ export function WebSearchConfigModal({
           <Form.Item
             name="provider"
             label={t("tools.webSearchProviderLabel")}
-            initialValue="tavily"
+            data-settings-target="tools.webSearchProviderLabel"
+            initialValue="anysearch"
           >
             <Select
               suffixIcon={<ChevronDown size={16} aria-hidden />}

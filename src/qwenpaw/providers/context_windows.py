@@ -43,6 +43,31 @@ from __future__ import annotations
 # when the user intentionally chooses exactly 128k.
 DEFAULT_CONTEXT_WINDOW = 128 * 1024
 
+# Exact full-ID matches (case-insensitive) for newly added models whose
+# windows should not rely on broad family prefixes that could misclassify
+# unreleased or differently configured gateway snapshots.
+_EXACT_CONTEXT_WINDOWS: dict[str, int] = {
+    f"qwen4-max": 1_000_000,
+    f"qwen4-35b-a3b": 1_000_000,
+    f"gpt-6.3-astra": 1_050_000,
+    f"gpt-6.2-sol": 1_050_000,
+    f"gpt-6.2-astra": 1_050_000,
+    f"gpt-6.1-sol": 1_050_000,
+    f"gpt-6.1-terra": 1_050_000,
+    f"gpt-6-astra": 1_050_000,
+    f"gpt-6-luna": 1_050_000,
+    f"gpt-6-sol": 1_050_000,
+    f"minimax-m4": 1_000_000,
+    f"minimax-m4-highspeed": 1_000_000,
+    f"deepseek-v4-pro": 1_048_576,
+    f"deepseek-flash": 1_048_576,
+    f"doubao-seed-evolving": 1_048_576,
+    f"doubao-seed-2-2-turbo-261215": 1_048_576,
+    f"mimo-v2.6-pro": 1_048_576,
+    f"mimo-v2.6-flash": 1_048_576,
+    f"mimo-v2.6-pro-ultraspeed": 1_048_576,
+}
+
 # (pattern, max input tokens) — longest pattern wins (see _PATTERNS below).
 _KNOWN_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     # --- Qwen / DashScope --------------------------------------------------
@@ -77,11 +102,20 @@ _KNOWN_CONTEXT_WINDOWS: tuple[tuple[str, int], ...] = (
     #     is 204.8k. Legacy M2.5/M2.1/M2 keep the conservative default.) -----
     ("minimax-m3", 1_000_000),
     ("minimax-m2.7", 204_800),
+    # --- Zhipu GLM (windows vary across generations: 4.5v is 64k, 4.6v is
+    #     128k, 4.6/4.7/5/5.1 are 200k, and 5.2/5.3/5.4 are 1M) -------------
+    (f"glm-5.4", 1_000_000),
+    (f"glm-5.3", 1_000_000),
+    (f"glm-5.2", 1_000_000),
+    (f"glm-5.1", 200_000),
+    (f"glm-5", 200_000),
+    (f"glm-4.7", 200_000),
+    (f"glm-4.6v", 128_000),
+    (f"glm-4.6", 200_000),
+    (f"glm-4.5v", 64_000),
     # --- Others -------------------------------------------------------------
     ("kimi-k3", 1_000_000),
     ("kimi-k2", 262_144),
-    ("glm-5.2", 1_000_000),
-    ("glm-4.6", 200_000),
     ("grok-4-fast", 2_000_000),
     ("grok-4", 256_000),
 )
@@ -117,6 +151,8 @@ def known_context_size(model_id: str) -> int | None:
     normalized = (model_id or "").lower()
     if not normalized:
         return None
+    if normalized in _EXACT_CONTEXT_WINDOWS:
+        return _EXACT_CONTEXT_WINDOWS[normalized]
     for pattern, tokens in _PATTERNS:
         if _matches_at_boundary(normalized, pattern):
             return tokens

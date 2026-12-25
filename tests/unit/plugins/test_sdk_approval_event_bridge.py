@@ -9,7 +9,13 @@ import time
 
 import pytest
 
+from qwenpaw.app.approvals.service import PendingApproval
+from qwenpaw.plugins._events import approval_snapshot
+from qwenpaw.plugins.events import ApprovalDisplay
+
 from .sdk_author_fixture import make_plugin
+
+from .timing import WAIT_TIMEOUT
 
 SOURCE = """
 from dataclasses import FrozenInstanceError
@@ -46,6 +52,39 @@ class Plugin:
 
 plugin = Plugin()
 """
+
+
+def test_approval_display_defaults_to_unknown():
+    """Keep existing SDK display constructors backwards compatible."""
+    assert ApprovalDisplay().approval_behavior == "unknown"
+
+
+@pytest.mark.parametrize(
+    "behavior",
+    [None, "once", "session_rule", "strict", "session_app", "unknown"],
+)
+async def test_approval_snapshot_preserves_approval_behavior(behavior):
+    """Forward approval semantics without dropping SDK event snapshots."""
+    extra = {}
+    if behavior is not None:
+        extra = {"display": {"approval_behavior": behavior}}
+    pending = PendingApproval(
+        request_id="approval-1",
+        session_id="session-1",
+        root_session_id="session-1",
+        owner_agent_id="agent-1",
+        user_id="test-user",
+        channel="console",
+        agent_id="agent-1",
+        tool_name="shell",
+        created_at=time.time(),
+        future=asyncio.get_running_loop().create_future(),
+        extra=extra,
+    )
+
+    snapshot = approval_snapshot(pending)
+
+    assert snapshot.display.approval_behavior == (behavior or "unknown")
 
 
 @pytest.mark.parametrize("observer_raises", [False, True])
@@ -127,11 +166,12 @@ async def test_approval_resolve_supersede_cancel_and_gc_results(
             cancelled.request_id: "approval.cancelled",
             expired.request_id: "approval.timeout",
         }
-        for _ in range(100):
-            observed = ctx.storage.read_json("approvals.json", [])
-            if len(observed) >= 8:
-                break
-            await asyncio.sleep(0.01)
+        async with asyncio.timeout(WAIT_TIMEOUT):
+            while True:
+                observed = ctx.storage.read_json("approvals.json", [])
+                if len(observed) >= 8:
+                    break
+                await asyncio.sleep(0.01)
         for request_id, terminal in expected.items():
             rows = [row for row in observed if row[0] == request_id]
             assert [row[1] for row in rows] == ["approval.pending", terminal]

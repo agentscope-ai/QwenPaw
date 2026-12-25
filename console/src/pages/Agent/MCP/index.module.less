@@ -1,6 +1,16 @@
 @import (reference) "../../../styles/scaledTypography.less";
 
 .mcpPage {
+  --mcp-inset: 24px;
+
+  @media (max-width: 768px) {
+    --mcp-inset: 16px;
+  }
+
+  :global([data-core-settings="true"]) & {
+    --mcp-inset: 16px;
+  }
+
   .scaled-control-typography();
   display: flex;
   font-size: var(--app-font-body);
@@ -13,9 +23,8 @@
   min-width: 0;
   flex: 1;
   flex-direction: column;
-  gap: 20px;
-  padding: 20px;
-  overflow: auto;
+  gap: 28px;
+  padding: 8px var(--mcp-inset) 24px;
 }
 
 .mcpSection {
@@ -417,6 +426,10 @@
   text-align: center;
   padding: 60px;
   color: var(--app-text-tertiary);
+}
+
+.loadWarning {
+  margin: 0 var(--mcp-inset) 16px;
 }
 
 .modalFooter {
@@ -980,6 +993,16 @@
 }
 
 @media (max-width: 768px) {
+  .mcpPage :global(.ant-btn),
+  .mcpPage :global(.qwenpaw-btn) {
+    min-height: var(--app-hit-touch);
+  }
+
+  .mcpPage :global(.ant-btn-icon-only),
+  .mcpPage :global(.qwenpaw-btn-icon-only) {
+    min-width: var(--app-hit-touch);
+  }
+
   .pageHeader {
     flex-direction: column;
     align-items: flex-start;
@@ -1015,10 +1038,6 @@
 
 /* Page-specific settings refinement. */
 
-.mcpSections {
-  padding: 8px 16px 24px;
-  gap: 28px;
-}
 .mcpSection {
   padding: 0;
   background: transparent;
@@ -1047,11 +1066,6 @@
   font-family: ui-monospace, monospace;
   font-size: var(--app-font-caption);
 }
-@media (max-width: 600px) {
-  .mcpSections {
-    padding-inline: 0;
-  }
-}
 
 .mcpSection {
   padding: 0;
@@ -1069,22 +1083,13 @@
   gap: 16px;
   padding: 0;
 }
-.mcpSections {
-  overflow: visible;
-  padding: 8px 16px 24px;
-}
-@media (max-width: 600px) {
-  .mcpSections {
-    padding-inline: 0;
-  }
-}
 
 .collectionToolbar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
-  margin: 0 16px 24px;
+  margin: 16px var(--mcp-inset) 24px;
   > :first-child {
     flex: 0 1 360px;
     min-width: 0;
@@ -1096,8 +1101,6 @@
 }
 @media (max-width: 600px) {
   .collectionToolbar {
-    margin-inline: 0;
-
     > :first-child {
       flex-basis: 100%;
     }

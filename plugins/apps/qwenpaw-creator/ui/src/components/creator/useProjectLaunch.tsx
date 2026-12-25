@@ -6,22 +6,35 @@ import type {
   CreatorContentPart,
   CreatorScenario,
   ModelConfigData,
+  SubtitleAnimationPolicy,
+  SubtitleStyle,
 } from "@/contracts/creator";
 import {
   createAssetImport,
   createProject,
+  getAssetContentUrl,
   getAssetImport,
   getTask,
+  importTimelineScript,
   ingestAssetFile,
   ingestAssetValue,
   newClientId,
   sendCreatorMessage,
 } from "@/api/creator";
+import {
+  detectScriptUpload,
+  type ScriptUploadKind,
+} from "@/lib/scriptUploadDetect";
 import { useModelConfigStore } from "@/store/modelConfigStore";
 import { useLaunchUploadStore } from "@/store/launchUploadStore";
 import { taskErrorMessage } from "@/lib/taskPresentation";
 import { creatorStatusLabel } from "@/lib/creatorPresentation";
 import { useRouter } from "@/routing/navigation";
+
+// A freshly created Project always ships this default Timeline (see backend
+// models.Project.new), so a script attachment can land on it right after
+// createProject returns and before the first Agent message.
+const DEFAULT_TIMELINE_ID = "timeline:main";
 
 export type AttachmentDraft =
   | {
@@ -30,6 +43,11 @@ export type AttachmentDraft =
       file: File;
       source: "file" | "folder";
       relativePath?: string;
+      // Detection result + the user's current choice. The default is 素材
+      // (asScript=false); at most one attachment carries asScript=true at
+      // creation (single default Timeline).
+      scriptKind: ScriptUploadKind;
+      asScript: boolean;
     }
   | { kind: "url"; id: string; url: string };
 
@@ -39,6 +57,14 @@ export const MODES = [
 ] as const;
 
 export const AUTO_PROJECT_NAME_LENGTH = 20;
+
+// Frontend-only pseudo template: no fixed source, the user uploads the video
+// and materials. The ``ui:`` namespace keeps it visibly out of the backend's
+// ``builtin:`` template registry; it is never sent as a template id.
+export const GENERIC_REPLICA_TEMPLATE_ID = "ui:replica_generic";
+// Stable, non-localized marker: the agent prompt treats its presence as an
+// explicit instruction to start the replica run (no confirmation round).
+export const GENERIC_REPLICA_MARKER = "[REPLICA_TASK]";
 
 export const SCENARIO_OPTIONS: { key: CreatorScenario; labelKey: string }[] = [
   { key: "short_drama", labelKey: "scenario.shortDrama" },
@@ -132,6 +158,8 @@ async function mapWithConcurrency<T>(
 interface LaunchContinuation {
   project: Awaited<ReturnType<typeof createProject>>;
   goal: string;
+  scriptAttachment: Extract<AttachmentDraft, { kind: "file" }> | null;
+  scriptIdempotencyKey: string;
   folderFiles: Extract<AttachmentDraft, { kind: "file" }>[];
   looseFiles: Extract<AttachmentDraft, { kind: "file" }>[];
   urlAttachments: Extract<AttachmentDraft, { kind: "url" }>[];
@@ -146,6 +174,8 @@ interface LaunchContinuation {
 async function continueLaunchInBackground({
   project,
   goal,
+  scriptAttachment,
+  scriptIdempotencyKey,
   folderFiles,
   looseFiles,
   urlAttachments,
@@ -154,11 +184,66 @@ async function continueLaunchInBackground({
   const progress = useLaunchUploadStore.getState();
   progress.begin(
     projectId,
-    folderFiles.length + looseFiles.length + urlAttachments.length,
+    folderFiles.length +
+      looseFiles.length +
+      urlAttachments.length +
+      (scriptAttachment ? 1 : 0),
   );
   const refs: string[] = [];
   const remoteContentParts: CreatorContentPart[] = [];
   try {
+    // Land a user-provided script directly on the default Timeline before the
+    // first Agent message: it becomes the selected timeline_script version
+    // without creating a ProjectSource, so it never enters material
+    // understanding and the Agent reuses it instead of re-drafting.
+    if (scriptAttachment) {
+      const scriptName = scriptAttachment.file.name;
+      useLaunchUploadStore.getState().fileStarted(projectId, scriptName);
+      try {
+        await importTimelineScript(
+          project.projectId,
+          DEFAULT_TIMELINE_ID,
+          { file: scriptAttachment.file },
+          scriptIdempotencyKey || undefined,
+        );
+        useLaunchUploadStore
+          .getState()
+          .fileFinished(projectId, scriptName, true);
+      } catch (error) {
+        // Never lose the user's file: warn and fall back to material ingest.
+        message.warning(
+          i18n.t("home.scriptImportAtLaunchFailed", {
+            detail: (error as Error).message,
+          }),
+        );
+        try {
+          const accepted = await ingestAssetFile(
+            project.projectId,
+            scriptAttachment.file,
+            "NONE",
+            { clientRequestId: newClientId("asset") },
+          );
+          const taskRefs = accepted.assetVersionId
+            ? [`asset-version:${accepted.assetVersionId}`]
+            : await waitForTask(project.projectId, accepted.taskId);
+          refs.push(...taskRefs);
+          useLaunchUploadStore
+            .getState()
+            .fileFinished(projectId, scriptName, true);
+        } catch (fallbackError) {
+          useLaunchUploadStore
+            .getState()
+            .fileFinished(projectId, scriptName, false);
+          message.warning(
+            i18n.t("lib.attachmentIngestFailed", {
+              name: scriptName,
+              detail: (fallbackError as Error).message,
+            }),
+          );
+        }
+      }
+    }
+
     if (folderFiles.length > 0) {
       const files = folderFiles.map((att) => att.file);
       try {
@@ -343,6 +428,14 @@ export function useProjectLaunch(options?: {
     resolution: string;
     aspectRatio: string;
     sourceUrls: string[];
+    projectId?: string;
+    templateId?: string | null;
+    sourceFiles?: {
+      name: string;
+      mediaKind: string;
+      assetId: string;
+      versionId: string;
+    }[];
   };
 }) {
   const { t } = useTranslation();
@@ -366,8 +459,24 @@ export function useProjectLaunch(options?: {
     initialValues?.aspectRatio ?? "16:9",
   );
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(
+    initialValues?.templateId ?? null,
+  );
+  // Captions are opt-in: a new project starts without them so the first cut
+  // is never surprised by burned-in text the user did not ask for.
+  const [subtitlePolicy, setSubtitlePolicy] = useState<"auto" | "on" | "off">(
+    "off",
+  );
+  // JianYing-like subtitle style pack; null keeps the AI on smart recommend.
+  const [subtitleTemplate, setSubtitleTemplate] = useState<string | null>(null);
+  // Standard subtitle-bar overrides (colour / font size / outline); null
+  // keeps every renderer default.
+  const [subtitleStyle, setSubtitleStyle] = useState<SubtitleStyle | null>(
     null,
   );
+  // Project-level caption motion default (entrance / exit / loop); null
+  // leaves every decision to the selected style pack.
+  const [subtitleAnimation, setSubtitleAnimation] =
+    useState<SubtitleAnimationPolicy | null>(null);
   const [attachments, setAttachments] = useState<AttachmentDraft[]>(() =>
     (initialValues?.sourceUrls ?? []).map((url) => ({
       kind: "url" as const,
@@ -375,6 +484,46 @@ export function useProjectLaunch(options?: {
       url,
     })),
   );
+  // Re-creation carries the original uploaded materials: refetch each source
+  // asset as a local File draft so the composer shows (and re-uploads) them.
+  useEffect(() => {
+    const pid = initialValues?.projectId;
+    const files = initialValues?.sourceFiles;
+    if (!pid || !files?.length) return;
+    let cancelled = false;
+    (async () => {
+      const drafts: AttachmentDraft[] = [];
+      for (const item of files) {
+        try {
+          const resp = await fetch(
+            getAssetContentUrl(pid, item.assetId, item.versionId),
+          );
+          if (!resp.ok) continue;
+          const blob = await resp.blob();
+          if (cancelled) return;
+          drafts.push({
+            kind: "file",
+            id: `att-recreate-${item.versionId}`,
+            file: new File([blob], item.name, {
+              type: blob.type || "application/octet-stream",
+            }),
+            source: "file",
+            scriptKind: "none" as ScriptUploadKind,
+            asScript: false,
+          });
+        } catch {
+          // Unreadable source: skip it, the rest still travel.
+        }
+      }
+      if (!cancelled && drafts.length) {
+        setAttachments((prev) => [...prev, ...drafts]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [urlDraft, setUrlDraft] = useState("");
   const [launching, setLaunching] = useState(false);
   const [dragOver, setDragOver] = useState(false);
@@ -451,11 +600,12 @@ export function useProjectLaunch(options?: {
 
   const addFiles = useCallback(
     (files: FileList | File[], source: "file" | "folder" = "file") => {
-      if (stopOnOversizedFiles(Array.from(files))) {
+      const incoming = Array.from(files);
+      if (stopOnOversizedFiles(incoming)) {
         return;
       }
-      const drafts: AttachmentDraft[] = Array.from(files).map((file) => ({
-        kind: "file",
+      const drafts = incoming.map((file) => ({
+        kind: "file" as const,
         id: newClientId("att"),
         file,
         source,
@@ -464,8 +614,31 @@ export function useProjectLaunch(options?: {
             ? (file as File & { webkitRelativePath?: string })
                 .webkitRelativePath || file.name
             : undefined,
+        scriptKind: "none" as ScriptUploadKind,
+        asScript: false,
       }));
       setAttachments((prev) => [...prev, ...drafts]);
+      // Detect script-like files in the background and patch the chips in
+      // place. Media short-circuits to "none" without reading; text reads only
+      // the first screen. Detection just reveals the 剧本/素材 switch — the
+      // default stays 素材 (asScript=false), so a file is imported as a script
+      // only when the user explicitly opts in via its chip.
+      void Promise.all(
+        drafts.map(async (draft) => ({
+          id: draft.id,
+          detected: await detectScriptUpload(draft.file),
+        })),
+      ).then((results) => {
+        const detectedById = new Map(results.map((r) => [r.id, r.detected]));
+        setAttachments((prev) =>
+          prev.map((att) => {
+            if (att.kind !== "file") return att;
+            const detected = detectedById.get(att.id);
+            if (!detected || detected === "none") return att;
+            return { ...att, scriptKind: detected };
+          }),
+        );
+      });
     },
     [],
   );
@@ -487,6 +660,21 @@ export function useProjectLaunch(options?: {
   const removeAttachment = (id: string) => {
     setAttachments((prev) => prev.filter((att) => att.id !== id));
   };
+
+  // Flip a file between "import as script" and "understand as material".
+  // Marking one as script clears any other, so creation lands at most one
+  // script on the single default Timeline.
+  const toggleAttachmentScript = useCallback((id: string) => {
+    setAttachments((prev) => {
+      const target = prev.find((att) => att.id === id);
+      const next = !(target && target.kind === "file" && target.asScript);
+      return prev.map((att) => {
+        if (att.kind !== "file") return att;
+        if (att.id === id) return { ...att, asScript: next };
+        return next ? { ...att, asScript: false } : att;
+      });
+    });
+  }, []);
 
   const isVideoEdit = scenario === "video_edit";
   const hasMissingModels =
@@ -531,6 +719,13 @@ export function useProjectLaunch(options?: {
     try {
       const resolvedProjectName =
         projectName.trim() || projectNameFromDescription(projectDescription);
+      const isGenericReplica =
+        selectedTemplateId === GENERIC_REPLICA_TEMPLATE_ID;
+      const goalText = isGenericReplica
+        ? `${t(
+            "home.genericReplicaGoalPrefix",
+          )}\n${GENERIC_REPLICA_MARKER}\n${projectDescription.trim()}`
+        : projectDescription.trim();
       const projectPayload = {
         // Resolve the stage from the saved permission mode on the server,
         // so a stale client snapshot cannot override the user's choice.
@@ -540,14 +735,18 @@ export function useProjectLaunch(options?: {
         resolution,
         aspectRatio,
         contentType: isVideoEdit ? contentType : null,
-        templateId: selectedTemplateId ?? undefined,
+        templateId: isGenericReplica
+          ? undefined
+          : selectedTemplateId ?? undefined,
+        subtitlePolicy,
+        subtitleTemplate: subtitleTemplate ?? undefined,
+        subtitleStyle: subtitleStyle ?? undefined,
+        subtitleAnimation: subtitleAnimation ?? undefined,
         // With no assets, let Project creation persist the first Goal and
         // message atomically.  This avoids an observable IDLE Project between
         // navigation and the follow-up /messages request.
         initialGoal:
-          attachments.length === 0 && !pendingUrl
-            ? projectDescription.trim()
-            : undefined,
+          attachments.length === 0 && !pendingUrl ? goalText : undefined,
       };
       const projectSignature = JSON.stringify(projectPayload);
       const project = await createProject({
@@ -559,12 +758,20 @@ export function useProjectLaunch(options?: {
         (att): att is Extract<AttachmentDraft, { kind: "file" }> =>
           att.kind === "file",
       );
-      const folderFiles = fileAttachments.filter(
+      // A file the user marked as a script lands directly (no source ingest);
+      // everything else keeps the unchanged material-understanding path.
+      const scriptAttachment =
+        fileAttachments.find((att) => att.asScript) ?? null;
+      const scriptIdempotencyKey = scriptAttachment
+        ? requestIdFor(`script:${scriptAttachment.id}`)
+        : "";
+      const materialFiles = scriptAttachment
+        ? fileAttachments.filter((att) => att.id !== scriptAttachment.id)
+        : fileAttachments;
+      const folderFiles = materialFiles.filter(
         (att) => att.source === "folder",
       );
-      const looseFiles = fileAttachments.filter(
-        (att) => att.source !== "folder",
-      );
+      const looseFiles = materialFiles.filter((att) => att.source !== "folder");
       const committedUrlAttachments = attachments.filter(
         (att): att is Extract<AttachmentDraft, { kind: "url" }> =>
           att.kind === "url",
@@ -598,7 +805,9 @@ export function useProjectLaunch(options?: {
       sourceRequestIds.current.clear();
       void continueLaunchInBackground({
         project,
-        goal: projectDescription.trim(),
+        goal: goalText,
+        scriptAttachment,
+        scriptIdempotencyKey,
         folderFiles,
         looseFiles,
         urlAttachments,
@@ -625,10 +834,20 @@ export function useProjectLaunch(options?: {
     setAspectRatio,
     selectedTemplateId,
     setSelectedTemplateId,
+    isGenericReplica: selectedTemplateId === GENERIC_REPLICA_TEMPLATE_ID,
+    subtitlePolicy,
+    setSubtitlePolicy,
+    subtitleTemplate,
+    setSubtitleTemplate,
+    subtitleStyle,
+    setSubtitleStyle,
+    subtitleAnimation,
+    setSubtitleAnimation,
     attachments,
     addFiles,
     addUrl,
     removeAttachment,
+    toggleAttachmentScript,
     urlDraft,
     setUrlDraft,
     launching,
