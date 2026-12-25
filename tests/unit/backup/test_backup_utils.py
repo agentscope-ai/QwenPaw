@@ -96,6 +96,8 @@ class TestGetSystemInfo:
         )
         monkeypatch.setattr(platform, "system", lambda: "Windows")
         monkeypatch.setattr(platform, "release", lambda: "10")
+        monkeypatch.setattr(platform, "version", lambda: "10.0.26320")
+        monkeypatch.setattr(platform, "machine", lambda: "AMD64")
 
         info = bm.get_system_info()
         assert info["os_release"] == "11"

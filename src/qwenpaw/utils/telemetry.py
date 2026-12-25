@@ -54,6 +54,7 @@ def get_system_info() -> dict[str, Any]:
     - install_method: How QwenPaw was installed (docker/desktop/pip)
     - os: Operating system (Windows/Darwin/Linux)
     - os_version: OS version string
+    - os_build: Windows build number, when available
     - python_version: Python version running qwenpaw (major.minor)
     - architecture: CPU architecture (x86_64/arm64/etc)
     - has_gpu: GPU availability detection
