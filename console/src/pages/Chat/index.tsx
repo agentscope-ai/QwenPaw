@@ -28,10 +28,12 @@ import { useAdvisorDecisionAvailability } from "./hooks/useAdvisorDecisionAvaila
 import { loadSessionModel } from "../../features/session-settings/sessionModel";
 import {
   clearSavedSessionSettings,
+  hasPendingSessionSettings,
   migratePendingSessionSettings,
   readPendingSessionSettings,
   savePendingSessionSettings,
   withPendingSessionSettings,
+  type PendingSessionSettings,
 } from "@/features/session-settings/pendingSessionSettings";
 import { setPendingThinking } from "@/features/thinking/sessionThinkingApi";
 import { SessionThinking } from "@/features/thinking/SessionThinking";
@@ -2248,16 +2250,25 @@ export default function ChatPage() {
     async (name: string) => {
       // The draft's picks ride on the first typed request. A panel sends
       // none, so they are stored before anything can run in the chat.
-      const picks = readPendingSessionSettings(selectedAgent, queueSessionId);
-      const created = await sessionApi.createSession({ name }, (id) =>
-        savePendingSessionSettings(selectedAgent, id, picks),
-      );
+      let picks!: PendingSessionSettings;
+      // A pick that changed meanwhile is not stored, and a cleared one stays
+      // stored. The panel then opens no chat, and the draft keeps its picks.
+      const unchanged = () => {
+        if (!hasPendingSessionSettings(selectedAgent, queueSessionId, picks))
+          throw new DOMException("Picks changed", "AbortError");
+      };
+      const created = await sessionApi.createSession({ name }, async (id) => {
+        picks = readPendingSessionSettings(selectedAgent, queueSessionId);
+        await savePendingSessionSettings(selectedAgent, id, picks);
+        unchanged();
+      });
       if (Array.isArray(created) || isLocalTimestampId(created.session.id))
         throw new Error("Chat was not created");
       // The chat stays, as it does after a superseded creation in sessionApi.
       // A message typed meanwhile may have joined that creation.
       if (!isChatActiveRef.current || queueVisitRef.current !== queueVisit)
         throw new DOMException("Chat changed", "AbortError");
+      unchanged();
       clearSavedSessionSettings(selectedAgent, queueSessionId, picks);
       sessionApi.activateCreatedSession(created.session.id);
       return created.session.id;
@@ -4476,8 +4487,10 @@ export default function ChatPage() {
             historyMessageWindow.setCanLoadNewer(sessionId, false);
             return;
           }
+          // Only the latest range is known to end the transcript.
+          const browsing = sessionApi.isBrowsingHistory(sessionId);
           if (mode === "replace")
-            historyMessageWindow.setCanLoadNewer(sessionId, !isLatestTarget);
+            historyMessageWindow.setCanLoadNewer(sessionId, browsing);
           if (!historyMessageWindow.getSnapshot()) {
             const messagesApi = chatRef.current?.messages;
             if (messagesApi) {
@@ -4495,6 +4508,8 @@ export default function ChatPage() {
                 true,
               );
               if (session && historyMessageWindow.getSnapshot()) {
+                if (mode === "replace")
+                  historyMessageWindow.setCanLoadNewer(sessionId, browsing);
                 // Keep the response card owned by the active stream mounted.
                 messagesApi.setSessionMessages(
                   sessionId,

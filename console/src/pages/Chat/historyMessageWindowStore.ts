@@ -195,8 +195,13 @@ export const historyMessageWindow = {
       publish({ ...snapshot, onReturnToLatest });
   },
   setCanLoadNewer(sessionId: string, canLoadNewer: boolean) {
+    // Past the end nothing is left to fill, whatever the last page asked for.
     if (snapshot?.sessionId === sessionId)
-      publish({ ...snapshot, canLoadNewer });
+      publish({
+        ...snapshot,
+        canLoadNewer,
+        pendingForwardFill: canLoadNewer && snapshot.pendingForwardFill,
+      });
   },
   setNewerLoadFailed(sessionId: string, newerLoadFailed: boolean) {
     if (snapshot?.sessionId === sessionId)

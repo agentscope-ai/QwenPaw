@@ -193,7 +193,12 @@ class OpenAILiveWorker(VoiceWorker):
         super().__init__()
         self._turn = ""
         self._words = ""
+        self._heard_in = 0  # the generation that these words belong to
         self._speaking = False  # a delegation does not end an utterance
+        # Where the latest words end, and up to where words are known to
+        # be from before the latest mute. Its own time is not known.
+        self._end: float = -1
+        self._muted_end: float = -1
         self._flush_timer: asyncio.TimerHandle | None = None
         self._segment_timer: asyncio.TimerHandle | None = None
 
@@ -223,6 +228,8 @@ class OpenAILiveWorker(VoiceWorker):
 
     async def _unmute(self) -> None:
         self._flush()
+        # No audio was sent while muted, so all words so far are older.
+        self._muted_end = self._end
         await super()._unmute()
 
     async def interrupt(self, _params: dict, _request: Any = None) -> dict:
@@ -237,9 +244,9 @@ class OpenAILiveWorker(VoiceWorker):
         if self._flush_timer:
             self._flush_timer.cancel()
             self._flush_timer = None
-        # Words that arrive while muted were said before. They are a record.
-        generation = self._generation - self._muted
-        self._emit_final(self._turn, self._words, generation)
+        # Old words can come while the microphone is on, so the words keep
+        # the generation that they were heard in.
+        self._emit_final(self._turn, self._words, self._heard_in)
         self._turn = self._words = ""
         self._speaking = False
 
@@ -250,14 +257,27 @@ class OpenAILiveWorker(VoiceWorker):
         )
 
     def _heard(self, event: UserSpeechEvent) -> None:
-        delta = event.text
+        delta, end = event.text, event.end_ms
+        if end is not None:
+            self._end = max(self._end, end)
         if not (self._turn or delta.strip()):
             return
+        # Words that arrive while muted were said before. So were words
+        # that end no later than some that were here when the microphone
+        # came on again. They are a record, apart from what is said now.
+        # Later words of old speech cannot be told from new speech.
+        old = self._muted or (end is not None and end <= self._muted_end)
+        generation = self._generation - old
+        if self._turn and generation != self._heard_in:
+            speaking = self._speaking
+            self._flush()
+            self._speaking = speaking  # the utterance of now goes on
         if self._flush_timer:
             self._flush_timer.cancel()
         self._turn = self._turn or new_id("asr_")
+        self._heard_in = generation
         self._words += delta
-        if not self._muted:
+        if not old:
             if not self._speaking:  # the first word, as in Codex
                 self._speaking = True
                 self._said("voice")

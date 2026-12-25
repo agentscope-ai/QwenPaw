@@ -958,6 +958,71 @@ it("keeps the actions with the agent when a display-only reply comes last", () =
   expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
+it.each([
+  ["a display-only user row", ["said"], false, 1],
+  ["a failed receipt", [], true, 1],
+  ["a display-only user row and a failed receipt", ["said"], true, 1],
+  ["a display-only user row and an empty message", ["said", "empty"], false, 1],
+  ["a display-only user row and an answer", ["said", "answer"], false, 1],
+  ["a display-only user row and no error", ["said"], false, 0],
+])(
+  "shows the error of a turn once, with only %s",
+  async (_name, ids, receipt, errors) => {
+    const { useSteerStore } = await import("../../stores/steerStore");
+    vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(
+      ({ content }) => <span>{content}</span>,
+    );
+    const rows: Record<string, object> = {
+      said: {
+        role: "user",
+        content: [{ type: "text", text: "spoken" }],
+        metadata: { input_kind: "steer", display_only: true },
+      },
+      // What the recorder stores for a turn that failed before any output.
+      empty: { role: "assistant", content: [] },
+      answer: { role: "assistant", content: [{ type: "text", text: "half" }] },
+    };
+    const scope = `scope-${_name}`;
+    if (receipt)
+      useSteerStore.getState().merge(scope, [
+        {
+          turn_id: "turn",
+          client_message_id: "c",
+          user_message_id: "",
+          content: [{ type: "text", text: "typed" }],
+          status: "failed",
+          revision: 1,
+          append_seq: 1,
+        },
+      ]);
+    const view = render(
+      provider(
+        <HostResponseCard
+          id="turn"
+          data={
+            {
+              id: "r",
+              status: errors ? "failed" : "completed",
+              error: errors ? { code: "500", message: "model failed" } : null,
+              output: ids.map((id) => ({
+                id,
+                type: "message",
+                status: "completed",
+                ...rows[id],
+              })),
+              metadata: { turn_id: "turn", steer_scope: scope },
+            } as never
+          }
+        />,
+      ),
+    );
+    expect(view.queryAllByText("interrupted")).toHaveLength(errors);
+    expect(view.queryAllByLabelText("chat.steer.user")).toHaveLength(
+      Number(ids.includes("said")) + Number(receipt),
+    );
+  },
+);
+
 it("keeps streaming content and all attachment previews through steer receipt states", async () => {
   const { useSteerStore } = await import("../../stores/steerStore");
   vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(

@@ -385,6 +385,7 @@ async def _listen(
     while True:
         frame = await call.socket.receive()
         if frame["type"] == "websocket.disconnect":
+            call.begin_ending()
             return
         raw = frame.get("bytes")
         if raw is not None:
@@ -397,6 +398,8 @@ async def _listen(
             continue
         msg = json.loads(frame["text"])
         if msg["type"] == "stop":
+            # Before the wait: the worker's events go on during it.
+            call.begin_ending()
             await audio.join()
             return
         if msg["type"] == "input.text":
@@ -463,6 +466,7 @@ async def _attached(call: VoiceCall, input_rate: int) -> None:
         for job in done:
             job.result()
     finally:
+        call.begin_ending()  # however it ended, and before the jobs do
         for job in jobs:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)

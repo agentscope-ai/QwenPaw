@@ -47,14 +47,23 @@ it.each([
   expect(socket.json().map(({ type }) => type)).not.toContain("input.text");
 });
 
-// The call belongs to the chat that was open at the click.
+// The call belongs to the visit of the chat in which it was started. Coming
+// back to that chat is another visit.
 it.each([
-  { name: "another chat", from: "a", to: "b", connects: false },
-  { name: "a chat opened from a new one", to: "b", connects: false },
-  { name: "the chat it created", to: "new", connects: true },
+  { name: "the same chat", chats: ["a"], connects: "a" },
+  { name: "a new chat, which it creates", chats: [undefined], connects: "new" },
+  { name: "another chat", chats: ["a", "b"] },
+  { name: "the same chat, opened again", chats: ["a", "b", "a"] },
+  { name: "a chat opened from a new one", chats: [undefined, "b"] },
+  { name: "a new chat, opened again", chats: [undefined, "b", undefined] },
+  {
+    name: "the same chat, after another agent",
+    chats: ["a", "a", "a"],
+    agents: ["agent", "other", "agent"],
+  },
 ])(
-  "answers the microphone prompt after the chat became $name",
-  async ({ from, to, connects }) => {
+  "answers the microphone prompt in $name",
+  async ({ chats, agents, connects }) => {
     const { sockets, track, getUserMedia } = fakeBrowser();
     let grant = () => {};
     getUserMedia.mockReturnValue(
@@ -65,34 +74,37 @@ it.each([
     const { host, fetch } = fakeHost();
     vi.stubGlobal("QwenPaw", { host, fetch });
     const createChat = vi.fn(async () => "new");
-    const panel = (chatId?: string) => (
+    const panel = (chatId?: string, agentId = "agent") => (
       <App>
         <VoiceEntry />
         <VoicePanel
-          agentId="agent"
+          agentId={agentId}
           chatId={chatId}
           createChat={createChat}
           refreshHistory={() => {}}
         />
       </App>
     );
-    const { rerender } = render(panel(from));
+    const { rerender } = render(panel(chats[0]));
     fireEvent.click(
       await screen.findByRole("button", { name: "Start voice chat" }),
     );
+    chats.slice(1).forEach((chat, i) => rerender(panel(chat, agents?.[i + 1])));
+    grant();
     const sessions = () =>
       fetch.mock.calls.filter(([path]) => path.endsWith("/sessions"));
     if (connects) {
-      grant();
-      await vi.waitFor(() => expect(createChat).toHaveBeenCalledOnce());
-      rerender(panel(to));
+      if (!chats[0]) {
+        await vi.waitFor(() => expect(createChat).toHaveBeenCalledOnce());
+        rerender(panel(connects)); // the page opens the chat of the call
+      }
       await vi.waitFor(() => expect(sockets).toHaveLength(1));
-      expect(JSON.parse(sessions()[0][1]!.body as string).chat_id).toBe(to);
+      const body = JSON.parse(sessions()[0][1]!.body as string);
+      expect(body.chat_id).toBe(connects);
+      expect(createChat).toHaveBeenCalledTimes(chats[0] ? 0 : 1);
       expect(track.stop).not.toHaveBeenCalled();
       return;
     }
-    rerender(panel(to));
-    grant();
     await vi.waitFor(() => expect(track.stop).toHaveBeenCalledOnce());
     await act(async () => {});
     expect(createChat).not.toHaveBeenCalled();

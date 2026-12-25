@@ -1,5 +1,6 @@
 import React, {
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -41,6 +42,10 @@ export function VoicePanel(props: ChatPanelProps) {
   const [call, setCall] = useState<VoiceCall>();
   const latest = useRef(props);
   latest.current = props;
+  // A -> B -> A is a new visit of A, also if nothing else has changed.
+  const visit = useMemo(() => ({}), [agentId, chatId]);
+  const latestVisit = useRef(visit);
+  latestVisit.current = visit;
 
   useEffect(() => {
     let current = true;
@@ -73,10 +78,9 @@ export function VoicePanel(props: ChatPanelProps) {
         agentId,
         capabilities,
         approvalLevel,
-        // The microphone prompt can outlast the chat it was answered for.
+        // The microphone prompt can outlast the visit it was answered for.
         chat: async () => {
-          const now = latest.current;
-          if (now.chatId !== chatId || now.agentId !== agentId)
+          if (latestVisit.current !== visit)
             throw new DOMException("Chat changed", "AbortError");
           return chatId ?? props.createChat(t("title"));
         },

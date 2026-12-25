@@ -597,6 +597,31 @@ async def test_speech_is_stored_only_in_the_same_conversation(console):
     assert not await dialogue.chat.save(console, exchange)
 
 
+@pytest.mark.parametrize("first", ["typed", "voice"])
+async def test_unseen_speech_stays_in_the_chat_it_was_said_in(console, first):
+    """A new chat can get the session, user and generation of a deleted one."""
+    chats = {CHAT.chat_id: console.chat_manager.get_chat.return_value}
+    console.chat_manager.get_chat.side_effect = chats.get
+    old = new_dialogue(console, CHAT, True)
+    old.note(["1"], "user", "Delete the old report.")
+    chats["new"] = chats.pop(CHAT.chat_id)
+    recreated = Conversation("agent", "new", "session", "default", 0)
+    if first == "voice":
+        new = new_dialogue(console, recreated, True)
+        assert not said(new)  # what a call opens with
+        new.note(["1"], "user", "Use the red one.")
+        # The call of the deleted chat only ends now.
+        old.note(["2"], "assistant", "Deleting it.")
+        await old.close()
+        assert said(new) == ["Use the red one."]
+        injected, _ = await before_run(console, typed("build it"))
+        text = injected.get_text_content()
+        assert "Use the red one." in text
+        assert "report" not in text and "Deleting" not in text
+    assert len(await before_run(console, typed("go on"))) == 1
+    assert not hooks(console)[0].unseen  # nobody can get the old words
+
+
 async def test_hanging_up_never_leaves_half_a_record(console, monkeypatch):
     store, loop = console.transcript_store, asyncio.get_running_loop()
     started, release = asyncio.Event(), threading.Event()
@@ -1919,7 +1944,7 @@ async def test_a_plugin_learns_which_input_a_run_took(
         await speaker.call.close()
 
 
-async def test_a_typed_follow_up_is_told_from_one_of_a_call():
+async def test_a_typed_follow_up_counts_when_it_is_admitted_and_only_then():
     events = []
 
     async def follow(*_):
@@ -1934,10 +1959,8 @@ async def test_a_typed_follow_up_is_told_from_one_of_a_call():
         Mock(),
         PLUGIN.Replies(False),
         on_event=events.append,
-        follow_ups=(follow_ups := []),
     )
-    spoken_one, earlier = Handoff("a", "r"), Handoff("b", "old")
-    follow_ups += [spoken_one.id, earlier.id]
+    spoken_one = Handoff("a", "r")
     turn.unapplied[spoken_one.id] = spoken_one
 
     def took(command, status="completed", **fields):
@@ -1946,16 +1969,18 @@ async def test_a_typed_follow_up_is_told_from_one_of_a_call():
         turn._observe(message("u", status, "private", **fields))
 
     took(spoken_one.id)
-    took(earlier.id)  # of a call that has ended
+    # That the run applies an input does not tell when it was typed. The
+    # call can attach after the run took it, and before it shows it.
+    took("earlier")
     took(None)  # a row that only shows speech
     took("mine", "failed")
     took("mine", role="assistant", type="plugin_call")
+    delegated = {"event": "delegation", "run": turn.key, "reply": "r"}
+    assert events == [delegated]
     for _ in range(2):
-        took("voice-mine")  # its name does not tell where it came from
-    assert events == [
-        {"event": "delegation", "run": turn.key, "reply": "r"},
-        {"event": "typed", "run": turn.key},
-    ]
+        turn.typed("mine")  # what the run tells when it admits an input
+    took("mine")
+    assert events == [delegated, {"event": "typed", "run": turn.key}]
 
 
 @pytest.mark.parametrize("status", ["completed", "failed", "cancelled", None])
@@ -2461,13 +2486,29 @@ async def test_a_typed_steer_is_reported_before_it_is_applied(
     await dialogue.close()
 
 
-@pytest.mark.parametrize("started_by", ["typing", "a call", "a notice"])
+@pytest.mark.parametrize(
+    ("started_by", "typed_when"),
+    [
+        ("typing", "before the call"),
+        ("typing", "during it"),
+        ("a call", "before the call"),
+        ("a call", "during it"),
+        ("a notice", None),
+    ],
+)
 async def test_a_call_follows_the_turn_that_runs_when_it_opens(
     console,
     started_by,
+    typed_when,
 ):
-    """What is typed to that turn has to silence the voice as well."""
+    """What is typed to that turn during the call silences the voice.
+
+    A follow-up from before the call does not, also if the turn only reads
+    it later: the answer to what is said in the call would be silent.
+    """
     tracker, model = console.task_tracker, console.model
+    follow_up = [{"type": "text", "text": "typed"}]
+    followed = started_by != "a notice"
     model.uses_tool = True
     if started_by == "a call":
         earlier = new_dialogue(console, CHAT, False)
@@ -2485,6 +2526,9 @@ async def test_a_call_follows_the_turn_that_runs_when_it_opens(
         )
         await tracker.detach_subscriber(CHAT.chat_id, queue)
     await asyncio.wait_for(model.started.wait(), 5)  # the tool is running
+    (control,) = console.steer_runs.values()
+    if followed and typed_when == "before the call":
+        await control.accept("mine", follow_up)
 
     async def opened():
         dialogue = new_dialogue(console, CHAT, False)
@@ -2500,20 +2544,22 @@ async def test_a_call_follows_the_turn_that_runs_when_it_opens(
     assert not tracker._runs[CHAT.chat_id].queues
     assert await tracker.list_active_tasks() == [CHAT.chat_id]
     dialogue = await opened()
-    if started_by == "a notice":
+    during = typed_when == "during it"
+    if not followed:
         # A request has to replace that run, so it is not followed.
         assert dialogue.turn is None
-    else:
-        (control,) = console.steer_runs.values()
+    for _ in range(2 * followed):  # the turn can be asked again
+        await control.accept("mine", follow_up)
         typed_to = {"event": "typed", "run": dialogue.turn.key}
-        for _ in range(2):
-            await control.accept("mine", [{"type": "text", "text": "typed"}])
-            assert list(dialogue.run_events) == [typed_to]
+        assert list(dialogue.run_events) == [typed_to] * during
     await dialogue.submit(spoken("spoken", "1", "1"))
     model.release.set()
     await settle(dialogue)
-    assert len(console.requests) == 1 + (started_by == "a notice")
+    assert len(console.requests) == 1 + (not followed)
+    if followed:
+        receipts = console.transcript_store.list_steers(**CHAT.identity)
+        assert [r["status"] for r in receipts] == ["applied"] * 2
     events = [event["event"] for event in dialogue.run_events]
-    assert events.count("typed") == (started_by != "a notice")
+    assert events.count("typed") == during
     assert events.count("delegation") == events.count("ended") == 1
     await dialogue.close()

@@ -1267,6 +1267,8 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       previous ?? new HistoryRanges([], undefined, mergeHistoryMessages);
     // A directory anchor is a position, not a request for fresher data.
     // Replaying the last page here would lose an already assembled prefix.
+    // That the target is the last entry only says where to look for it:
+    // its anchor ends at its own turn, and turns without a question follow.
     if (
       mode === "replace" &&
       isLatest &&
@@ -1336,7 +1338,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         ));
       }
       this.historyPageRequests.delete(backendId);
-      const range = window.jump(messages, historyPage, isLatest);
+      const range = window.jump(messages, historyPage);
       this.historyWindows.set(backendId, window);
       return { messages: range.messages, noMore: !range.page?.has_more };
     }

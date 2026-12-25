@@ -481,6 +481,19 @@ async def test_stop_waits_for_every_accepted_audio_frame(connect):
     connect.worker.stop.assert_awaited_once()
 
 
+CLIP = [
+    {"type": "output.start", "id": "c"},
+    {
+        "type": "output.transcript",
+        "id": "c",
+        "text": "Bye",
+        "sources": ["p"],
+        "parts": [["p", "Bye"]],
+    },
+    {"type": "output.audio", "id": "c", "pcm": "AQI="},
+]
+
+
 @pytest.mark.parametrize("end", ["stop", "offline", "timeout", "older"])
 async def test_hanging_up_takes_the_last_words_of_the_worker(
     connect,
@@ -513,6 +526,8 @@ async def test_hanging_up_takes_the_last_words_of_the_worker(
             # The reply comes once every event of it was acknowledged.
             await event({"type": "input.final", **words})
             await event({"type": "handoff", **handoff, "entries": [entry]})
+            for clip in CLIP:  # which nobody hears any more
+                await event(clip)
             if end == "timeout":
                 assert timeout == realtime_voice.FINISH_SECONDS == 1
                 raise TimeoutError
@@ -528,6 +543,66 @@ async def test_hanging_up_takes_the_last_words_of_the_worker(
     submit.assert_not_awaited()
     assert browser.sent.empty() and browser.code == 1000
     worker.stop.assert_awaited_once()
+
+
+@pytest.mark.parametrize("finishes", [True, False])
+@pytest.mark.parametrize("end", ["stop", "offline"])
+async def test_a_call_is_ending_once_the_browser_stopped_or_left(
+    connect,
+    monkeypatch,
+    end,
+    finishes,
+):
+    """The worker's events go on while the host lets go of the input."""
+    rows, worker, submit = [], connect.worker, AsyncMock()
+
+    async def save(_self, _workspace, new, _key):
+        rows.extend(new)
+        return True
+
+    monkeypatch.setattr(Conversation, "save", save)
+    monkeypatch.setattr(VoiceDialogue, "submit", submit)
+    worker.call.return_value = {"protocol": 3, "finish": finishes}
+    browser, task = await connect()
+    event = worker.register_method.call_args.args[1]
+    busy, release = asyncio.Event(), asyncio.Event()
+    entry = {"role": "user", "text": "goodbye", "sources": ["t"]}
+    late = [
+        {"type": "input.final", "turn": "t", "text": "goodbye"},
+        {"type": "handoff", "event_id": "e", "reply": "r", "missing": False},
+        *CLIP,
+    ]
+
+    async def arrive():
+        for item in late:
+            await event({"generation": 0, "entries": [entry], **item})
+
+    async def upload(method, _frame, **_):
+        if method == "voice.audio":
+            busy.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                await arrive()  # while the jobs of the call are cancelled
+                raise
+        return {}
+
+    worker.call.side_effect = upload
+    browser.frames.put_nowait(b"ab")
+    await asyncio.wait_for(busy.wait(), 2)
+    if end == "stop":
+        browser.frames.put_nowait('{"type": "stop"}')
+        await asyncio.sleep(0.05)
+        assert not task.done()  # the frame is still being uploaded
+        await arrive()
+        release.set()
+    else:
+        browser.frames.put_nowait(None)
+    await asyncio.wait_for(task, 2)
+    # The words are kept. They start no work, and nothing of it was played.
+    submit.assert_not_awaited()
+    assert rows == [("user", "goodbye", False)]
+    assert browser.sent.empty() and browser.code == 1000
 
 
 @pytest.fixture
@@ -1687,6 +1762,51 @@ async def test_a_mute_makes_an_announcement_old_but_not_typed_text(call):
     await call.close()
     await call.event(announcement("4", generation=2))
     assert not call.state._active.reply
+
+
+async def test_a_request_from_before_the_hang_up_still_runs(call):
+    await say(call, "1", "Check the disk.", handoff=False)
+    await call.event(announcement("1"))
+    async with call.order:  # an earlier event is still being handled
+        waiting = asyncio.create_task(delegate(call, "1"))
+        await asyncio.sleep(0)
+        for _ in range(2):
+            call.begin_ending()
+    await waiting
+    assert submitted(call) == ["Check the disk."]
+    # Later ones are only recorded, and switch nothing.
+    await call.event(announcement("2"))
+    await say(call, "2", "And drive F.")
+    assert submitted(call) == ["Check the disk."]
+    assert call.state._active.reply == "reply-1"
+    await call.event({"type": "delegation.dropped", "event_id": "event-1"})
+    assert not call.state._active.reply
+    await call.close()
+    assert [text for _, text, _ in saved(call)] == [
+        "Check the disk.",
+        "And drive F.",
+    ]
+
+
+async def test_nothing_new_counts_as_played_once_a_call_is_ending(call):
+    await speak(call, "a", "Hello")
+    await speak(call, "n", "never heard", played="none")
+    async with call.order:  # it arrived before the hang-up, but waits
+        queued = asyncio.create_task(
+            call.event({"type": "output.start", "id": "q"}),
+        )
+        await asyncio.sleep(0)
+        call.begin_ending()
+    await queued
+    await speak(call, "b", "nobody listens", played=None)
+    assert not call.state.playing
+    # Words of what was played before can still arrive.
+    for ident, text in (("a", "Hello there"), ("n", "never heard at all")):
+        caption = {"id": ident, "text": text, "sources": [ident]}
+        caption["parts"] = [[ident, text]]
+        await call.event({"type": "output.transcript", **caption})
+    await call.close()
+    assert saved(call) == [("assistant", "Hello there", False)]
 
 
 async def test_a_plugin_without_announcements_still_works(call):

@@ -249,7 +249,7 @@ class VoiceCall:
         self._heard_turns: set[str] = set()
         self._handoffs: set[str] = set()
         self._closed = False
-        self._ending = False  # hung up, and taking the worker's last words
+        self._ending = False  # see begin_ending
         self._announced: set[str] = set()
         self.accepts_text = False  # the worker says so once it is open
         self.finishes = False  # and so that it has voice.finish
@@ -291,7 +291,9 @@ class VoiceCall:
         if kind in ("delegation", "delegation.dropped"):
             self._delegation(kind, data)  # must not wait for a submission
             return {}
-        late = self._ending  # it came after the hang-up, so it starts no work
+        # One that came after the hang-up starts no work. One that was
+        # waiting here before it is still what the user asked for.
+        late = self._ending
         async with self.order:
             if self._closed or late and kind == "handoff":
                 return {}
@@ -346,6 +348,8 @@ class VoiceCall:
     async def _output(self, kind: str, data: dict) -> None:
         ident = data["id"]
         fields: dict[str, str] = {}
+        if self._ending and kind in ("output.start", "output.audio"):
+            return  # nobody listens any more, so none of it was played
         if kind == "output.audio":
             # Segments never overlap: bytes belong to the last output.start.
             if ident in self.state.playing:
@@ -418,6 +422,8 @@ class VoiceCall:
             return
         if kind == "delegation.dropped":
             tell(self.state, "settle", event)
+        elif self._ending:
+            return  # its request starts no work either
         # The worker can be ahead by a mute that is still waiting here. Only
         # one that it had not seen makes the event old, except typed text.
         elif reply and (
@@ -598,14 +604,22 @@ class VoiceCall:
             first=turn.replies.first,
         )
 
+    def begin_ending(self) -> None:
+        """The browser stopped or left, or the call failed.
+
+        From here on no request starts work and no speech counts as played.
+        What was said before is still recorded. Call it before anything
+        that waits, as the worker's events go on until ``close`` is done.
+        """
+        self._ending = True
+        self.socket = _Closed()
+
     async def _finish(self) -> None:
         """Take what the worker still has of what was said, if it can tell.
 
         Only the chat gets it. The worker's events need the order, so this
         must not hold it.
         """
-        self._ending = True
-        self.socket = _Closed()
         try:
             await self.worker.call("voice.finish", {}, timeout=FINISH_SECONDS)
         except Exception as exc:  # pylint: disable=broad-except
@@ -613,11 +627,11 @@ class VoiceCall:
 
     async def close(self) -> None:
         """Store what is left. A running chat turn continues in Console."""
+        self.begin_ending()
         if self.finishes:
             await self._finish()
         async with self.order:
             self._closed = True
-            self.socket = _Closed()
             try:
                 self._show(self.state.close())
             finally:

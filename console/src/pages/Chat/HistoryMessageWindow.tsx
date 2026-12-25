@@ -573,12 +573,11 @@ export function HistoryMessageWindowCard() {
     pendingBottomRef.current = undefined;
     // The bottom belongs to the newly published range, even if the last
     // question has an SDK alias or only the end of its reply is mounted.
-    if (
-      pending.sessionId === current.sessionId &&
-      pending.rows !== turnRows &&
-      current.canLoadNewer === false
-    ) {
+    if (pending.sessionId === current.sessionId && pending.rows !== turnRows) {
       followBottom();
+      // A range that is not the latest one can end before the transcript
+      // does. Read on from its end, as after a jump in the directory.
+      if (current.canLoadNewer !== false) scrollIntentRef.current = "newer";
     }
   }, [current, turnRows, portalTarget, followBottom]);
 

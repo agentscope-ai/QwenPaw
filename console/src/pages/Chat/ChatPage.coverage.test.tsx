@@ -1030,10 +1030,12 @@ describe("ChatPage coverage", () => {
       panel = props;
       return <div data-testid="plugin-panel" />;
     });
-    vi.mocked(sessionApi.createSession).mockResolvedValueOnce({
-      session: { id: "created-chat", name: "Voice chat", messages: [] },
-      sessions: [],
-    } as never);
+    vi.mocked(sessionApi.createSession).mockImplementationOnce(
+      async (_session, initialize) => {
+        await initialize?.("created-chat");
+        return { session: { id: "created-chat" }, sessions: [] } as never;
+      },
+    );
     vi.mocked(sessionApi.refreshSession).mockResolvedValue({
       id: "test-session",
       name: "Voice chat",
@@ -1069,7 +1071,7 @@ describe("ChatPage coverage", () => {
   }
 
   // A panel's first turn sends no typed request that could carry the picks.
-  async function openDraftWithPicks() {
+  async function openDraftWithPicks(held = false) {
     const model = { provider_id: "openai", model: "gpt-4" };
     const dirs = [
       { path: "/work", label: null },
@@ -1084,6 +1086,8 @@ describe("ChatPage coverage", () => {
       return { promise: promise as Promise<never>, resolve, reject };
     };
     const steps = { dirs: step(), model: step(), thinking: step() };
+    const shared = { stored: step(), published: step() };
+    if (!held) shared.published.resolve();
     setPendingProjectDirectory("default", "new", dirs);
     setPendingThinking("default", "new", { level: "high" }, "openai:gpt-4");
     setPendingThinking("default", "new", { level: "low" }, "openai:other");
@@ -1098,6 +1102,9 @@ describe("ChatPage coverage", () => {
     vi.mocked(sessionApi.createSession).mockImplementationOnce(
       async (_session, initialize) => {
         await initialize?.("created-chat");
+        shared.stored.resolve();
+        // The creation is shared, so it can go on after this caller's part.
+        await shared.published.promise;
         return { session: { id: "created-chat" }, sessions: [] } as never;
       },
     );
@@ -1124,7 +1131,8 @@ describe("ChatPage coverage", () => {
     vi.mocked(sessionApi.activateCreatedSession).mockClear();
     const created = mounted.panel!.createChat("Voice chat");
     created.catch(() => undefined);
-    return { created, steps, setThinking, model, dirs, view, ChatHarness };
+    const draft = { created, steps: { ...steps, ...shared } };
+    return { ...draft, setThinking, model, dirs, view, ChatHarness };
   }
   const draftDirs = () => getPendingProjectDirs("default", "new")?.dirs;
   const draftThinking = (model: string) =>
@@ -1200,15 +1208,37 @@ describe("ChatPage coverage", () => {
     },
   );
 
-  it("keeps a pick that changed while the others were stored", async () => {
-    const { created, steps } = await openDraftWithPicks();
-    const changed = [{ path: "/elsewhere", label: null }];
-    setPendingProjectDirectory("default", "new", changed);
-    for (const step of Object.values(steps)) step.resolve();
-    await expect(created).resolves.toBe("created-chat");
-    expect(draftDirs()).toEqual(changed);
-    expect(draftThinking("gpt-4")).toBeNull();
-    expect(clearPendingModel).toHaveBeenCalledWith("default", "new");
+  // What the chat has stored must be what the draft shows when it opens.
+  const pick = (model: string) => () =>
+    vi
+      .mocked(readPendingModel)
+      .mockReturnValue({ provider_id: "openai", model });
+  it.each([
+    ["a model that changed during a save", false, pick("gpt-5")],
+    ["a level that changed with its model", false, pick("other")],
+    [
+      "directories that were cleared during a save",
+      false,
+      () => setPendingProjectDirectory("default", "new", null),
+    ],
+    // A draft's model is only published when its preview has loaded.
+    ["a model that was published after the saves", true, pick("gpt-5")],
+  ])("opens no chat for a panel after %s", async (_name, late, change) => {
+    const { created, steps } = await openDraftWithPicks(late);
+    const shown = () => [draftDirs(), ...["gpt-4", "other"].map(draftThinking)];
+    steps.dirs.resolve();
+    await waitFor(() => expect(saveSessionModel).toHaveBeenCalled());
+    if (!late) change();
+    steps.model.resolve();
+    steps.thinking.resolve();
+    if (late) await steps.stored.promise.then(change);
+    const kept = shown();
+    steps.published.resolve();
+
+    await expect(created).rejects.toMatchObject({ name: "AbortError" });
+    expect(sessionApi.activateCreatedSession).not.toHaveBeenCalled();
+    expect(shown()).toEqual(kept);
+    expect(clearPendingModel).not.toHaveBeenCalled();
   });
 
   it("sends composer text through the chat beside a panel", async () => {
@@ -3907,6 +3937,81 @@ describe("ChatPage coverage", () => {
       );
     },
   );
+
+  it.each([
+    ["a range before the latest one", true],
+    ["the latest range", false],
+  ])("offers newer history after a jump into %s", async (_name, browsing) => {
+    const { historyMessageWindow } = await import(
+      "./historyMessageWindowStore"
+    );
+    const load = vi.mocked(sessionApi.loadHistoryAtAnchor);
+    const isBrowsing = vi.mocked(sessionApi.isBrowsingHistory);
+    isBrowsing.mockReturnValue(browsing);
+    try {
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      await screen.findByTestId("chat-ui");
+      await act(async () => {});
+      const last = {
+        messageId: "last-user",
+        preview: "",
+        createdAt: "",
+        anchor: "last-anchor",
+      };
+      const directory = capturedOptions.theme.rightHeader.props.children.find(
+        (child: any) => typeof child?.props?.onNavigate === "function",
+      );
+      // The first jump opens the window and the second one replaces its
+      // rows. That its target is the last entry does not tell where it ends.
+      for (const opens of [true, false]) {
+        load.mockResolvedValueOnce({
+          messages: [storedUser("last-user")],
+          noMore: true,
+        });
+        await act(async () =>
+          opens
+            ? directory.props.onNavigate(last)
+            : historyMessageWindow
+                .getSnapshot()!
+                .onNavigateToUserMessage(last, "replace"),
+        );
+        await waitFor(() =>
+          expect(historyMessageWindow.getSnapshot()).toMatchObject({
+            loading: false,
+            canLoadNewer: browsing,
+          }),
+        );
+        historyMessageWindow.setUserMessages("test-session", [last]);
+      }
+      expect(load.mock.calls.map((call) => call[5])).toEqual([false, true]);
+      if (!browsing) return;
+
+      // A page of a split turn asks to be filled, and then the end comes.
+      load.mockResolvedValueOnce({
+        messages: [storedUser("later")],
+        noMore: true,
+        pendingForwardFill: true,
+      });
+      for (const end of [false, true]) {
+        await act(async () =>
+          historyMessageWindow
+            .getSnapshot()!
+            .onNavigateToUserMessage(last, "append-newer"),
+        );
+        await waitFor(() =>
+          expect(historyMessageWindow.getSnapshot()).toMatchObject({
+            loading: false,
+            canLoadNewer: !end,
+            pendingForwardFill: !end,
+          }),
+        );
+      }
+    } finally {
+      isBrowsing.mockReturnValue(false);
+    }
+  });
 
   it.each([
     ["paged out", true, -580, "old-reply", true],

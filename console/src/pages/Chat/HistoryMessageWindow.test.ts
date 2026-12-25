@@ -154,9 +154,9 @@ describe("history message window store", () => {
     expect(onNavigateToUserMessage).not.toHaveBeenCalled();
   });
 
-  it.each(["alias", "reply-only", "failure", "cancel"])(
+  it.each(["alias", "reply-only", "browsing", "failure", "cancel"])(
     "follows the published range only after a successful return (%s)",
-    (kind) => {
+    async (kind) => {
       const id = "chat-1";
       const cancel = vi.fn();
       const navigate = vi.fn(() => historyMessageWindow.setLoading(id, true));
@@ -189,7 +189,10 @@ describe("history message window store", () => {
       });
       scroll.scrollTop = 600;
       fireEvent.scroll(scroll);
-      fireEvent.click(view.getByRole("button", { name: "Scroll to bottom" }));
+      // A real click also ends the follow that the window began with.
+      const bottom = view.getByRole("button", { name: "Scroll to bottom" });
+      fireEvent.pointerDown(bottom);
+      fireEvent.click(bottom);
       expect(navigate).toHaveBeenCalledOnce();
       if (kind === "cancel") {
         fireEvent.wheel(scroll, { deltaY: -20 });
@@ -197,7 +200,7 @@ describe("history message window store", () => {
       }
       act(() => {
         if (kind !== "failure") {
-          historyMessageWindow.setCanLoadNewer(id, false);
+          historyMessageWindow.setCanLoadNewer(id, kind === "browsing");
           historyMessageWindow.setTurnRows(
             id,
             [
@@ -215,6 +218,18 @@ describe("history message window store", () => {
       if (kind === "cancel" || kind === "failure")
         expect(scroll.scrollTop).toBe(600);
       else expect(scroll.scrollTop).toBeGreaterThanOrEqual(2500);
+      // A range that is not the latest one can end before the transcript.
+      await new Promise(requestAnimationFrame);
+      expect(navigate.mock.calls.slice(1)).toEqual(
+        kind === "browsing"
+          ? [
+              [
+                expect.objectContaining({ messageId: "sdk-user" }),
+                "append-newer",
+              ],
+            ]
+          : [],
+      );
     },
   );
 
@@ -257,7 +272,7 @@ describe("history message window store", () => {
     );
   });
 
-  it.each(["live", "projected", "unprojected"])(
+  it.each(["live", "projected", "unprojected", "nested"])(
     "requires a stored paging identity for a %s UUID bubble",
     (kind) => {
       const durable = kind === "projected";
@@ -268,6 +283,20 @@ describe("history message window store", () => {
         ...storedUser(id),
         history: kind !== "live",
         cards: kind === "unprojected" ? [] : storedUser(id).cards,
+        // An anchor can hold a follow-up without the question of its turn.
+        // The reply that shows it has a display ID, which is no boundary.
+        ...(kind === "nested"
+          ? {
+              id: "history-turn:t1",
+              role: "assistant" as const,
+              cards: [
+                {
+                  code: "AgentScopeRuntimeResponseCard",
+                  data: { output: [{ id, role: "user" }] },
+                },
+              ],
+            }
+          : {}),
       };
       historyMessageWindow.begin({
         sessionId: "chat-1",
@@ -985,10 +1014,14 @@ describe("history message window store", () => {
       scrollHeight: { value: 3000 },
     });
     act(() => vi.runAllTimers());
-    expect(navigate).toHaveBeenCalledWith(
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ messageId: "boundary" }),
       "append-newer",
     );
+    // The page found the end. A fill that is still asked for ends with it.
+    act(() => historyMessageWindow.setCanLoadNewer("chat-1", false));
+    act(() => vi.runAllTimers());
+    expect(navigate).toHaveBeenCalledOnce();
     expect(fill).not.toHaveBeenCalled();
     vi.useRealTimers();
   });

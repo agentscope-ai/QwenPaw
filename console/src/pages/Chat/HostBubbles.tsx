@@ -804,6 +804,10 @@ function SteerResponseCard({
           ) : null}
         </React.Fragment>
       ))}
+      {/* Without a row of the agent, no card above has shown the error. */}
+      {lastAssistant < 0 && props.data.error ? (
+        <ResponseError data={props.data.error} />
+      ) : null}
       {actionSegment < 0 ? props.contentAppend : null}
     </div>
   );

@@ -95,17 +95,24 @@ export async function savePendingSessionSettings(
     );
 }
 
-/** Drop the stored picks from the draft, except those changed meanwhile. */
+/** Whether the draft still has exactly these picks, cleared ones included. */
+export function hasPendingSessionSettings(
+  agentId: string,
+  sessionId: string,
+  picks: PendingSessionSettings,
+) {
+  const now = readPendingSessionSettings(agentId, sessionId);
+  return JSON.stringify(now) === JSON.stringify(picks);
+}
+
+/** Drop the stored picks from the draft, which still has exactly them. */
 export function clearSavedSessionSettings(
   agentId: string,
   sessionId: string,
   saved: PendingSessionSettings,
 ) {
-  const now = readPendingSessionSettings(agentId, sessionId);
-  const kept = (key: "dirs" | "model" | "thinking") =>
-    saved[key] && JSON.stringify(now[key]) === JSON.stringify(saved[key]);
-  if (kept("dirs")) setPendingProjectDirectory(agentId, sessionId, null);
-  if (kept("thinking") && now.modelKey === saved.modelKey)
+  if (saved.dirs) setPendingProjectDirectory(agentId, sessionId, null);
+  if (saved.thinking)
     setPendingThinking(agentId, sessionId, null, saved.modelKey);
-  if (kept("model")) clearPendingModel(agentId, sessionId);
+  if (saved.model) clearPendingModel(agentId, sessionId);
 }

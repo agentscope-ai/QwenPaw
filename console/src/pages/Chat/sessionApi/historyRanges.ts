@@ -146,11 +146,8 @@ export class HistoryRanges {
   containsLatest(target: string) {
     return hasHistoryQuestion(this.latest.messages, target);
   }
-  jump(messages: Bubble[], page: ChatHistoryMetadata, isLatest: boolean) {
-    if (isLatest) {
-      this.refresh(messages, page, false);
-      return this.restore();
-    }
+  /** An anchor ends at its own turn. Only `restore` shows the latest range. */
+  jump(messages: Bubble[], page: ChatHistoryMetadata) {
     this.pages = [{ messages, page }];
     this.forwardFragment = undefined;
     this.forwardTurn = undefined;

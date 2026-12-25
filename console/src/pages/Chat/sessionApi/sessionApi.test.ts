@@ -1780,18 +1780,111 @@ describe("durable transcript pagination", () => {
     ).toEqual(["user-1", "said-1", "said-2", "user-2"]);
   });
 
+  // The anchor of a question ends at its own turn. Turns that a voice
+  // handoff started come after it and have no directory entry.
+  it.each([
+    ["one turn after it", ["said-1"], false],
+    ["several turns after it", ["said-1", "said-2"], false],
+    ["nothing after it", [], false],
+    ["the newest page holding it", ["said-1"], true],
+  ])("jumps to the last question with %s", async (_name, later, cached) => {
+    const chatId = "68686868-6868-4868-8868-686868686868";
+    const turns = [["user-1", "answer"], ...later.map((id) => [id])];
+    const page = (ids: string[] = []) => ({
+      messages: ids.map((id) => {
+        const turn = turns.findIndex((items) => items.includes(id));
+        return msg({
+          id,
+          role: id === "user-1" ? "user" : "assistant",
+          metadata: {
+            qwenpaw_transcript_position: {
+              turn_id: `turn-${turn}`,
+              turn_seq: turn + 1,
+              ordinal: turns[turn].indexOf(id),
+            },
+          },
+        });
+      }),
+      has_more: false,
+      next_before: null,
+    });
+    const newest = cached ? turns.flat() : turns.flat().slice(-1);
+    vi.spyOn(api, "getChat").mockResolvedValue({
+      messages: page(newest).messages,
+      status: "idle",
+      history: { has_more: !cached, next_before: cached ? null : "older" },
+    });
+    const request = vi
+      .spyOn(api, "getChatMessages")
+      .mockImplementation(async (_id, { before, after_message_id } = {}) =>
+        before
+          ? page(turns[0])
+          : page(
+              turns[
+                turns.findIndex((turn) => turn.includes(after_message_id!)) + 1
+              ],
+            ),
+      );
+    const stored = (rows: { cards?: { data?: unknown }[] }[] | null) =>
+      (rows ?? []).flatMap((row) => {
+        const { input, output } = row.cards![0].data as Record<
+          string,
+          { id: string }[] | undefined
+        >;
+        return (input ?? output ?? []).map((item) => item.id);
+      });
+    await sessionApi.getSession(chatId);
+
+    // The directory names its last entry. That says nothing of the end.
+    const rows = stored(
+      (
+        await sessionApi.loadHistoryAtAnchor(
+          chatId,
+          "anchor",
+          "user-1",
+          undefined,
+          "replace",
+          true,
+        )
+      ).messages,
+    );
+    expect(sessionApi.isBrowsingHistory(chatId)).toBe(!cached);
+    for (let more = !cached; more; ) {
+      const { messages } = await sessionApi.loadHistoryAtAnchor(
+        chatId,
+        "",
+        "user-1",
+        undefined,
+        "append-newer",
+      );
+      rows.push(...stored(messages));
+      more = messages.length > 0;
+    }
+
+    expect(rows).toEqual(turns.flat());
+    expect(
+      request.mock.calls.map(
+        ([, query]) => query?.before ?? query?.after_message_id,
+      ),
+    ).toEqual(cached ? [] : ["anchor", "user-1", ...later]);
+    expect(stored(sessionApi.showLatestHistory(chatId))).toEqual(newest);
+  });
+
   // A voice handoff starts a turn whose input was stored before it. The
   // store reads one turn here, newest messages first, two to a page.
   it.each([
-    ["stored from ordinal 0", [0, 1, 2, 3, 4]],
-    ["whose ordinal 0 was reserved and never stored", [1, 2, 3, 4, 5]],
-    ["whose first message is split", ["head", "tail", 1, 2, 3]],
+    ["stored from ordinal 0", [0, 1, 2, 3, 4], false],
+    ["whose ordinal 0 was reserved and never stored", [1, 2, 3, 4, 5], false],
+    ["whose first message is split", ["head", "tail", 1, 2, 3], false],
+    ["the last one, split, stored from ordinal 1", ["head", "tail", 2], true],
   ])(
     "pages forward through a long turn without a user message, %s",
-    async (_name, second) => {
+    async (_name, second, last) => {
       const chatId = "77777777-7777-4777-8777-777777777777";
+      // A split message has the ordinal before the first whole one.
+      const whole = second.find((part) => typeof part === "number") as number;
       const stored = (turn: number, part: number | string, role: string) => {
-        const ordinal = typeof part === "number" ? part : 0;
+        const ordinal = typeof part === "number" ? part : whole - 1;
         const slice = { head: 0, tail: 1 }[part];
         return msg({
           id: `${role}-${turn}-${ordinal}`,
@@ -1819,7 +1912,7 @@ describe("durable transcript pagination", () => {
       const turns = [
         [stored(0, 0, "user"), stored(0, 1, "assistant")],
         second.map((part) => stored(1, part, "assistant")),
-        [stored(2, 0, "user"), stored(2, 1, "assistant")],
+        ...(last ? [] : [[stored(2, 0, "user"), stored(2, 1, "assistant")]]),
       ];
       const place = (item: Raw) => {
         const { qwenpaw_transcript_position: at, qwenpaw_history_fragment } =
@@ -1860,16 +1953,19 @@ describe("durable transcript pagination", () => {
       let rows = (await sessionApi.loadHistoryAtAnchor(chatId, "anchor", "x"))
         .messages;
       let steps = 0;
+      let filling: boolean | undefined;
       for (; steps < 10; steps++) {
         const user = [...rows].reverse().find((item) => item.role === "user");
-        const { messages } = await sessionApi.loadHistoryAtAnchor(
-          chatId,
-          "",
-          historyPagingId(user),
-          undefined,
-          "append-newer",
-        );
+        const { messages, pendingForwardFill } =
+          await sessionApi.loadHistoryAtAnchor(
+            chatId,
+            "",
+            historyPagingId(user),
+            undefined,
+            "append-newer",
+          );
         if (!messages.length) break;
+        filling = pendingForwardFill;
         rows = T.mergeHistoryMessages(rows, messages);
       }
 
@@ -1888,12 +1984,14 @@ describe("durable transcript pagination", () => {
         "user-0-0",
         "assistant-0-1",
         ...new Set(turns[1].map((item) => item.id)),
-        "user-2-0",
-        "assistant-2-1",
+        ...(last ? [] : ["user-2-0", "assistant-2-1"]),
       ]);
       if (split) expect(parts[2].text).toBe("headtail");
       // Three pages of the long turn, the turn after it, and the end.
-      expect(steps).toBe(4);
+      // The last turn has two pages, and the end comes right after them.
+      expect(steps).toBe(last ? 2 : 4);
+      // The end is an empty page. The one before it may have asked for more.
+      expect(Boolean(filling)).toBe(last);
       const asked = request.mock.calls.map(
         ([, query]) => query?.before ?? query?.after_message_id,
       );

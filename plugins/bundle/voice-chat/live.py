@@ -250,6 +250,8 @@ class LiveWorker(VoiceWorker):
         super().__init__()
         self._end: float = -1  # end of the latest user transcript
         self._latest = ""  # and its ID
+        # Speech up to here is known to be from before the latest mute. It
+        # never goes back. The time of the mute itself is not known.
         self._muted_end: float = -1
         self._pending: list[_Pending] = []
 
@@ -270,9 +272,14 @@ class LiveWorker(VoiceWorker):
         )
 
     async def _mute(self) -> None:
+        # A delegation that waits names speech from before this point,
+        # whose transcript may only come once the microphone is on again.
+        self._before_mute(self._end, *(item.end for item in self._pending))
         self._drop_pending()
-        self._muted_end = self._end
         await super()._mute()
+
+    def _before_mute(self, *ends: float) -> None:
+        self._muted_end = max(self._muted_end, *ends)
 
     async def stop(self) -> None:
         self._drop_pending()
@@ -294,6 +301,8 @@ class LiveWorker(VoiceWorker):
         self._trace("delegation.created", ref=reply)
         ident = event.event_id or new_id("event_")
         typed = event.source == "frontend"  # which a mute does not make old
+        if self._muted and end is not None:
+            self._before_mute(end)  # no audio is sent while muted
         if not typed and (
             self._muted or (end is not None and end <= self._muted_end)
         ):
@@ -330,9 +339,11 @@ class LiveWorker(VoiceWorker):
         if end is not None and end > self._end:
             self._end, self._latest = end, ident
         if self._muted:
-            self._muted_end = self._end
+            self._before_mute(self._end)
         if self._muted or (end is not None and end <= self._muted_end):
             # Said before the mute. The chat keeps it, but as a record only.
+            # A transcript that ends later counts as new, also if it began
+            # before the mute, as its text cannot be split.
             self._emit_final(ident, text, self._generation - 1)
             return
         ready = [item for item in self._pending if item.end <= self._end]

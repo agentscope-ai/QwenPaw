@@ -242,9 +242,13 @@ def _speech(rows: Iterable[Row] = ()) -> deque[Row]:
 
 @dataclass
 class _Unseen:
-    """Speech the chat agent has not received yet."""
+    """Speech the chat agent has not received yet.
 
-    generation: int
+    It belongs to the conversation it was said in. No other chat, and no
+    later context of the same chat, can read or remove it.
+    """
+
+    owner: Conversation
     rows: deque[Row] = field(default_factory=_speech)
 
     def remove(self, taken: Iterable[Row]) -> None:
@@ -292,11 +296,10 @@ class VoiceContextHook(HookBase):
     priority = 10
 
     def __init__(self) -> None:
-        self.unseen: dict[tuple, _Unseen] = {}  # by session
+        # By owner, so that a call that ends late cannot touch the speech
+        # of a chat that has taken over its session.
+        self.unseen: dict[Conversation, _Unseen] = {}
         self.calls: dict[VoiceDialogue, tuple] = {}  # open ones, and session
-        # IDs of the latest follow-ups that calls sent. A run can apply one
-        # after its call has ended, and it was not typed then either.
-        self.follow_ups: deque[str] = deque(maxlen=256)
 
     @classmethod
     def of(cls, workspace: Any) -> VoiceContextHook:
@@ -361,20 +364,28 @@ class VoiceContextHook(HookBase):
         self.allow_interrupts(call.workspace, key)
 
     async def _take(self, workspace: Any, identity: dict) -> str:
-        """Consume the speech that the next typed input should know about."""
+        """Consume the speech that the next typed input should know about.
+
+        The input names its session, not its chat. Speech of the session
+        is its own only while the owner is still the chat of the session,
+        and was not cleared. Otherwise nobody gets it any more.
+        """
         key = session_storage_identity(**identity)
-        unseen = self.unseen.get(key)
-        if unseen is None:
-            return ""
-        rows = list(unseen.rows)
-        current = await context_generation(workspace, identity)
-        unseen.remove(rows)
-        for call, session in self.calls.items():
-            if session == key:
-                call.carried(rows)
-        if not unseen.rows and self.unseen.get(key) is unseen:
-            del self.unseen[key]
-        return _background(rows) if current == unseen.generation else ""
+        rows: list[Row] = []
+        for owner, unseen in list(self.unseen.items()):
+            if session_storage_identity(**owner.identity) != key:
+                continue
+            current = await owner.current(workspace)
+            if self.unseen.get(owner) is not unseen:
+                continue  # another input took it meanwhile
+            del self.unseen[owner]
+            if current is None:
+                continue
+            rows += unseen.rows
+            for call in self.calls:
+                if call.chat == owner:
+                    call.carried(unseen.rows)
+        return _background(rows)
 
 
 def _background(rows: Iterable[Row]) -> str:
@@ -480,11 +491,9 @@ class ChatTurn:
         replies: VoiceReplies,
         wake: Callable[[], None] = lambda: None,
         on_event: Callable[[dict], None] = lambda _: None,
-        follow_ups: Collection[str] = (),  # sent by any call, so not typed
     ):
         self.key = uuid4().hex  # names the run to the plugin
         self._on_event = on_event
-        self._follow_ups = follow_ups
         self._typed: set[str] = set()  # typed inputs that it took
         self.replies = replies
         self.latest: Handoff | None = None
@@ -521,8 +530,13 @@ class ChatTurn:
         self._on_event({"event": event, "run": self.key, **fields})
 
     def typed(self, command: str = "") -> None:
-        """The run took typed input: its first one, or a follow-up."""
-        if command not in self._typed and command not in self._follow_ups:
+        """The run took typed input: its first one, or a follow-up.
+
+        Only the admission of an input tells that, see ``allow_interrupts``.
+        The run can apply one that it took before the call attached, which
+        is nothing new then.
+        """
+        if command not in self._typed:
             self._typed.add(command)
             self._report("typed")
 
@@ -578,8 +592,6 @@ class ChatTurn:
             command = metadata.get("client_message_id")
             if command in self.unapplied:
                 self.join(self.unapplied.pop(command), applied=True)
-            elif command and event.get("status") != "failed":
-                self.typed(command)
             return
         if event.get("role") != "assistant" or event.get("type") != "message":
             return  # tool and system text is not public
@@ -738,21 +750,19 @@ class VoiceDialogue:
 
     # Speech that no input has carried yet
 
-    def _unseen(self) -> _Unseen | None:
-        unseen = self._context.get(self._key)
-        if unseen and unseen.generation == self.chat.generation:
-            return unseen
-        return None
+    def _unseen(self, make: bool = False) -> _Unseen | None:
+        """What this conversation has, and nothing of any other."""
+        unseen = self._context.get(self.chat)
+        if unseen is None and make:
+            unseen = self._context[self.chat] = _Unseen(self.chat)
+        return unseen
 
     def note(self, sources: Iterable[str], role: str, text: str) -> None:
         """Remember speech until the agent's next input."""
         row = Row(frozenset(sources), role, text)
         if row.sources <= self._delivered or not text or contains_secret(text):
             return
-        unseen = self._unseen()
-        if unseen is None:
-            unseen = _Unseen(self.chat.generation)
-            self._context[self._key] = unseen
+        unseen = self._unseen(make=True)
         whole = (known.sources for known in unseen.rows if known.whole)
         if not row.sources <= self._delivered.union(*whole):
             unseen.rows.append(row)
@@ -770,8 +780,7 @@ class VoiceDialogue:
         rows = [row for row in rows if not row.sources <= self._delivered]
         if not rows:
             return
-        unseen = self._unseen() or _Unseen(self.chat.generation)
-        self._context[self._key] = unseen
+        unseen = self._unseen(make=True)
         taken = frozenset().union(*(row.sources for row in rows))
         before: list[Row] = []
         after: list[Row] = []
@@ -828,7 +837,7 @@ class VoiceDialogue:
         unseen.remove(taken)
         self._taken[item.id] = taken
         if not unseen.rows:
-            del self._context[self._key]
+            del self._context[self.chat]
 
     def _give_back(self, item: Handoff) -> None:
         """The run ended before it read this input. The next one should."""
@@ -837,9 +846,8 @@ class VoiceDialogue:
         )
         taken = self._taken.pop(item.id, [])
         if taken:
-            unseen = self._unseen() or _Unseen(self.chat.generation)
+            unseen = self._unseen(make=True)
             unseen.rows = _speech([*taken, *unseen.rows])
-            self._context[self._key] = unseen
 
     # Typed runs
 
@@ -887,7 +895,6 @@ class VoiceDialogue:
             self._replies(typed),
             self.wake.set,
             self._run_event,
-            self._hook.follow_ups,
         )
         if typed:
             turn.typed()
@@ -1017,8 +1024,6 @@ class VoiceDialogue:
         """Try the first queued input. None keeps it queued, as it is."""
         # Register first: the stream can apply it before accept returns.
         turn.unapplied[item.id] = item
-        if item.id not in self._hook.follow_ups:  # it can be tried again
-            self._hook.follow_ups.append(item.id)
         try:
             await control.accept(
                 item.id,

@@ -19,6 +19,9 @@ import pytest
 from agentscope import realtime as rt
 
 from qwenpaw.app.realtime_voice import VoiceCall
+
+# ChatTurn imports this on first use. That takes longer than a test waits.
+from qwenpaw.app.routers import console as _console  # noqa: F401
 from qwenpaw.app.voice_dialogue import (
     ChatTurn,
     Conversation,
@@ -1119,6 +1122,110 @@ async def test_muting_separates_old_speech_from_new(live):
     assert [e["text"] for e in event["entries"]] == ["new"]
 
 
+@pytest.mark.parametrize("named", ["before the mute", "while muted"])
+async def test_speech_that_was_known_of_before_unmuting_stays_old(live, named):
+    """Its transcript can come later, and after its delegation."""
+    await live.start()
+    provider, peer = live.provider, live.peer
+    old = delegation("old", asr("delete it", 900))
+    await live.worker.audio({"pcm": SOUND})
+    if named == "before the mute":
+        provider.push("delegation.created", **old)  # waits for its words
+        await flush()
+    await live.worker.audio({"discard": True})
+    if named == "while muted":
+        provider.push("delegation.created", **old)
+    provider.heard("u1", "well", 700)  # an older time moves nothing back
+    await flush()
+    await live.worker.text({"text": "check the disk"})
+    await live.worker.audio({"pcm": SOUND})
+    provider.heard("u2", "delete it", 900)
+    provider.push("delegation.created", **{**old, "event_id": "again"})
+    await flush()
+    assert not peer.of("handoff")
+    rows = [asr("delete it", 900), keyed("check the disk", 5760)]
+    provider.push("delegation.created", **delegation("typed", *rows))
+    await flush()
+    for mute in (True, False):  # a second one
+        await live.worker.audio({"discard": True} if mute else {"pcm": SOUND})
+    provider.heard("u3", "delete it", 900)
+    provider.heard("u4", "what time is it", 2000)
+    rows = [asr("what time is it", 2000)]
+    provider.push("delegation.created", **delegation("new", *rows))
+    await flush()
+    finals = [e for e in peer.of("input.final") if "typed" not in e]
+    assert [(e["text"], e["generation"]) for e in finals] == [
+        ("well", 0),
+        ("delete it", 0),
+        ("delete it", 1),
+        ("what time is it", 2),
+    ]
+    assert [
+        (e["reply"], e["generation"], [row["text"] for row in e["entries"]])
+        for e in peer.of("handoff")
+    ] == [("typed", 1, ["check the disk"]), ("new", 2, ["what time is it"])]
+
+
+async def test_gpt_live_keeps_words_from_before_a_mute_apart(gpt):
+    worker = gpt.worker
+    gpt.heard("delete", 400)
+    await worker.audio({"discard": True})
+    gpt.heard(" it", 900)
+    await worker.text({"text": "check the disk"})
+    await worker.audio({"pcm": SOUND})
+    # No later than words that were here before the microphone was on again.
+    gpt.heard(" all", 900)
+    gpt.heard("what", 1500)
+    gpt.heard(" now", 400)  # does not end the utterance around it
+    gpt.heard(" time", 1800)
+    gpt.delegate("d")
+    gpt.heard(" really", 900)
+    worker._flush()  # as after 0.6 s without a word
+    finals = gpt.events("input.final")
+    assert [(e["text"], e["generation"]) for e in finals] == [
+        ("delete", 0),
+        (" it", 0),
+        ("check the disk", 1),
+        (" all", 0),
+        ("what", 1),
+        (" now", 0),
+        (" time", 1),
+        (" really", 0),
+    ]
+    (handoff,) = gpt.events("handoff")
+    assert handoff["generation"] == 1
+    assert [e["text"] for e in handoff["entries"]] == [
+        "check the disk",
+        "what time",
+    ]
+    assert worker._client.generation == 3  # delete, the text, what time
+
+
+async def test_words_first_heard_of_after_unmuting_pass_for_new_speech(
+    live,
+    gpt,
+):
+    """The limit that remains, with both providers.
+
+    The words were said before the mute, but neither a transcript nor a
+    delegation came before the microphone was on again. Their times are
+    positions in the session, and nothing tells where the mute is in it.
+    """
+    await live.start()
+    for worker in (live.worker, gpt.worker):
+        for frame in ({"pcm": SOUND}, {"discard": True}, {"pcm": SOUND}):
+            await worker.audio(frame)
+    live.provider.heard("u", "delete it", 900)
+    request = delegation("d", asr("delete it", 900))
+    live.provider.push("delegation.created", **request)
+    await flush()
+    gpt.heard("delete it", 900)
+    gpt.delegate("d")
+    for (handoff,) in (live.peer.of("handoff"), gpt.events("handoff")):
+        assert handoff["generation"] == 1 and not handoff["missing"]
+        assert [e["text"] for e in handoff["entries"]] == ["delete it"]
+
+
 # Typed text
 
 
@@ -1237,8 +1344,8 @@ def gpt(shared):  # pylint: disable=unused-argument
         if event is not None:
             worker._on(event)
 
-    def heard(delta):
-        push("input_transcript.delta", delta=delta, start_ms=0, end_ms=9)
+    def heard(delta, end=9):
+        push("input_transcript.delta", delta=delta, start_ms=0, end_ms=end)
 
     def delegate(reply, target="client"):
         delegation = {"id": reply, "target": target}
