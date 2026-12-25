@@ -856,7 +856,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return _page_payload(
-            [listed_user.to_dict() for listed_user in users],
+            [listed_user.to_admin_dict() for listed_user in users],
             page,
             page_size,
             total,
@@ -873,6 +873,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 username=body.username,
                 password=body.password,
                 role=body.role,
+                admin_note=body.admin_note,
             )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -883,7 +884,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
             user.user_id,
             {"role": user.role, "username": user.username},
         )
-        return user.to_dict()
+        return user.to_admin_dict()
 
     @app.patch("/api/hub/admin/users/{user_id}")
     async def patch_user(
@@ -898,6 +899,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
                 role=body.role,
                 disabled=body.disabled,
                 actor_user_id=admin.user_id,
+                admin_note=body.admin_note,
                 profile=(
                     body.profile.model_dump(exclude_unset=True)
                     if body.profile is not None
@@ -918,7 +920,7 @@ def create_hub_app(  # pylint: disable=too-many-statements
             user_id,
             {"disabled": user.disabled, "role": user.role},
         )
-        return user.to_dict()
+        return user.to_admin_dict()
 
     @app.get("/api/hub/admin/settings")
     async def get_hub_settings(
