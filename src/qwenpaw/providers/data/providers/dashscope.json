@@ -58,9 +58,12 @@
       "thinking_control": {
         "kind": "effort",
         "efforts": [
+          "minimal",
           "low",
+          "medium",
           "high",
-          "xhigh"
+          "xhigh",
+          "max"
         ],
         "supports_off": true,
         "wire": "native"
@@ -75,7 +78,8 @@
         "thinking_control": {
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/qwen4-max",
-          "updated_at": "2026-12-24"
+          "updated_at": "2026-12-25",
+          "note": "Serving API accepts the full effort ladder minimal/low/medium/high/xhigh/max (live probe 2026-12-25 on the Token Plan gateway, same model backend); reasoning depth scales with the tier. reasoning_effort and thinking_budget are mutually exclusive."
         },
         "billing": {
           "source": "documentation",
@@ -142,6 +146,14 @@
       "supports_tool_calling": true,
       "supports_audio": false,
       "released_at": "2026-12-04",
+      "thinking_control": {
+        "kind": "budget",
+        "budget_min": 1,
+        "budget_max": 262144,
+        "budget_default": 131072,
+        "supports_off": true,
+        "wire": "compat_budget"
+      },
       "capability_provenance": {
         "model_card": {
           "source": "documentation",
@@ -192,6 +204,12 @@
           "source": "documentation",
           "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
           "updated_at": "2026-12-22"
+        },
+        "thinking_control": {
+          "source": "documentation",
+          "reference": "https://help.aliyun.com/zh/model-studio/qwen4-35b-a3b",
+          "updated_at": "2026-12-25",
+          "note": "Control surface verified live on 2026-12-25 against the Token Plan gateway (same model backend as the packaged endpoint): thinking_budget caps reasoning tokens exactly (32 -> 32), values above 262144 are rejected, and enable_thinking=false disables thinking. reasoning_effort is accepted but mutually exclusive with thinking_budget, so the budget wire is declared. Effort tiers are accepted but their reasoning gradient was not reproducible across samples, so the precisely enforced budget wire is declared. budget_default mirrors the qwen3.8-max family preset; the API publishes no default."
         }
       }
     },

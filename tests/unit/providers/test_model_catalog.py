@@ -44,6 +44,35 @@ def _write_catalog(
     return content
 
 
+def test_aliyun_live_verified_thinking_controls() -> None:
+    """Controls declared from the 2026-12-25 live probe of the Token Plan gateway."""
+    catalog = model_catalog.load_model_catalog()
+    full_ladder = [f"minimal", f"low", f"medium", f"high", f"xhigh", f"max"]
+    for key in (f"dashscope", f"aliyun-tokenplan"):
+        models = {model.id: model for model in catalog[key]}
+        q4 = models[f"qwen4-max"]
+        assert q4.thinking_enabled is True
+        assert q4.thinking_control.kind == f"effort"
+        assert q4.thinking_control.efforts == full_ladder
+        assert q4.thinking_control.supports_off is True
+        assert q4.thinking_control.wire == f"native"
+        for model_id in (f"qwen3.8-max", f"qwen4-35b-a3b"):
+            card = models[model_id]
+            control = card.thinking_control
+            assert control is not None
+            assert card.thinking_enabled is True
+            assert control.kind == f"budget"
+            assert control.budget_min == 1
+            assert control.budget_max == 262_144
+            assert control.budget_default == 131_072
+            assert control.supports_off is True
+            assert control.wire == f"compat_budget"
+            origin = card.capability_provenance[f"thinking_control"]
+            assert origin[f"source"] == f"documentation"
+            if not (key == f"dashscope" and model_id == f"qwen3.8-max"):
+                assert origin[f"updated_at"] == f"2026-12-25"
+
+
 def test_packaged_catalog_snapshot() -> None:
     catalog = model_catalog.load_model_catalog()
 
@@ -67,9 +96,12 @@ def test_packaged_catalog_snapshot() -> None:
     assert catalog[f"dashscope"][0].thinking_enabled is True
     assert catalog[f"dashscope"][0].thinking_control is not None
     assert catalog[f"dashscope"][0].thinking_control.efforts == [
+        f"minimal",
         f"low",
+        f"medium",
         f"high",
         f"xhigh",
+        f"max",
     ]
     assert catalog[f"dashscope"][0].thinking_control.supports_off is True
     assert [model.id for model in catalog[f"deepseek"]] == [
