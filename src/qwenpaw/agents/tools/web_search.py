@@ -4,8 +4,8 @@
 """Web search and fetch tools.
 
 web_search delegates to a pluggable search provider (AnySearch by
-default, Tavily or Firecrawl when the per-agent Console config
-selects them).
+default, or Tavily, Firecrawl or Desearch when selected in the per-agent
+Console configuration).
 web_fetch uses direct HTTP GET + a stdlib HTML-to-Markdown converter.
 """
 
@@ -143,7 +143,7 @@ async def web_search(search_term: str) -> ToolChunk:
     - Current events or technology news.
     - Informational queries similar to what you might search on the web.
 
-    FALLBACK - This tool uses a free API with rate limits. If it returns an error due to network issues or quota limits, fall back to execute_shell_command with curl.
+    FALLBACK - For network or quota errors from AnySearch, Tavily, or Firecrawl, use the curl fallback described in the tool error. For Desearch, follow the provider error.
 
     Args:
         search_term: The search term to look up on the web. Be specific and include relevant keywords for better results. For technical queries, include version numbers or dates if relevant.
@@ -164,6 +164,7 @@ async def web_search(search_term: str) -> ToolChunk:
             ],
         )
 
+    provider = None
     try:
         provider = get_search_provider()
         results = await provider.search(
@@ -180,7 +181,9 @@ async def web_search(search_term: str) -> ToolChunk:
         )
     except Exception as exc:
         logger.warning(f"web_search failed: {exc}")
-        text = f"web_search failed: {exc}\n\n" f"{_SEARCH_FALLBACK_HINT}"
+        text = f"web_search failed: {exc}"
+        if provider is None or provider.name != "desearch":
+            text += f"\n\n{_SEARCH_FALLBACK_HINT}"
 
     return ToolChunk(
         is_last=True,
