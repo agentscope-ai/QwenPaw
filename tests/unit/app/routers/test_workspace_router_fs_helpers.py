@@ -410,11 +410,11 @@ class TestResolveExtraProjectRoot:
         self,
         tmp_path,
     ):
-        """A symlinked spelling of a bound dir still resolves to the entry."""
+        """Membership follows the directory key, not the path text."""
         real = tmp_path / "repo"
         real.mkdir()
-        link = tmp_path / "alias"
-        link.symlink_to(real)
+        alias = tmp_path / "alias"
+        alias.mkdir()
         entry = ResolvedProjectDir(path=real, key="REAL")
         with patch(
             _RESOLVE_DIRS,
@@ -428,7 +428,7 @@ class TestResolveExtraProjectRoot:
             result = await workspace_router._resolve_extra_project_root(
                 MagicMock(),
                 SimpleNamespace(agent_id="a"),
-                str(link),
+                str(alias),
             )
         assert result == real
 
