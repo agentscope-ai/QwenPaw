@@ -20,6 +20,8 @@ from qwenpaw.app.chats.manager import ChatManager
 from qwenpaw.app.chats.repo import JsonChatRepository
 from qwenpaw.config.config import AgentProfileConfig, ModelSlotConfig
 from qwenpaw.exceptions import ProviderError
+from qwenpaw.providers.openai_provider import OpenAIProvider
+from qwenpaw.providers.provider import ModelInfo, ProviderInfo
 from qwenpaw.providers.provider_manager import ProviderManager
 from qwenpaw.providers.thinking import ThinkingPreference
 from qwenpaw.runtime.commands.control.base import ControlContext
@@ -421,28 +423,28 @@ class TestShowCurrentModel:
 class TestListModels:
     @staticmethod
     def _provider_info(
-        name="openai",
+        name=f"openai",
         require_api_key=True,
-        api_key="k",
-        models=("m1",),
+        api_key=f"k",
+        models=(f"m1",),
         extra_models=(),
+        enabled=True,
+        hidden_model_ids=(),
+        removed_model_ids=(),
     ):
         def _model(mid):
-            return SimpleNamespace(
-                id=mid,
-                model_type="chat",
-                supports_image=False,
-                supports_video=False,
-            )
+            return ModelInfo(id=mid, name=mid)
 
-        return SimpleNamespace(
+        return ProviderInfo(
             id=name,
-            provider_id=name,
             name=name,
+            enabled=enabled,
             require_api_key=require_api_key,
             api_key=api_key,
             models=[_model(m) for m in models],
             extra_models=[_model(m) for m in extra_models],
+            hidden_model_ids=list(hidden_model_ids),
+            removed_model_ids=list(removed_model_ids),
         )
 
     async def test_no_configured_providers(self, handler):
@@ -497,6 +499,27 @@ class TestListModels:
         assert "No Providers Configured" not in result
         assert "openai" in result
 
+    async def test_hidden_and_removed_models_filtered(self, handler):
+        infos = [
+            self._provider_info(
+                models=(f"visible", f"hidden", f"removed"),
+                hidden_model_ids=(f"hidden",),
+                removed_model_ids=(f"removed",),
+            ),
+        ]
+        manager = SimpleNamespace(
+            get_active_model=lambda: None,
+            list_provider_info=AsyncMock(return_value=infos),
+        )
+        with patch(
+            f"qwenpaw.providers.provider_manager.ProviderManager.get_instance",
+            return_value=manager,
+        ):
+            result = await handler._list_models(_context())
+        assert f"`visible`" in result
+        assert f"`hidden`" not in result
+        assert f"`removed`" not in result
+
     @classmethod
     def _hub_list_manager(cls, tmp_path, active_slot):
         personal_info = cls._provider_info(
@@ -505,7 +528,8 @@ class TestListModels:
         )
         disabled_info = cls._provider_info(
             name=f"disabled",
-            api_key=f"",
+            enabled=False,
+            api_key=f"k",
             models=(f"old",),
         )
         manager = ProviderManager.__new__(ProviderManager)
@@ -710,10 +734,19 @@ class TestSessionModelWrites:
             )
             await manager.set_session_model(chat.id, old_model)
 
+        provider = OpenAIProvider(
+            id=f"demo",
+            name=f"Demo",
+            api_key=f"sk-test",
+            models=[ModelInfo(id=f"replacement", name=f"Replacement")],
+        )
+        provider_mgr = SimpleNamespace(
+            get_provider=lambda pid: provider if pid == f"demo" else None,
+        )
         with patch.object(
-            handler,
-            f"_validate_model",
-            AsyncMock(return_value=(True, f"")),
+            ProviderManager,
+            f"get_instance",
+            return_value=provider_mgr,
         ):
             context.args[f"_raw_args"] = f"demo:replacement"
             result = await handler.handle(context)
@@ -871,23 +904,85 @@ class TestSessionModelWrites:
         stored = await manager.get_chat(chat.id)
         assert stored.meta[f"runtime_context"][f"model"] == selected
 
-    async def test_switch_rejects_disabled_provider(self, handler, context):
-        disabled = SimpleNamespace(
-            enabled=False,
-            has_model=lambda _mid: True,
-            validate_chat_model=lambda _mid: None,
+    @pytest.mark.parametrize(
+        (f"target", f"provider_kwargs", f"model_kwargs", f"expected_error"),
+        [
+            (f"candidate:m1", {f"enabled": False}, {}, f"disabled"),
+            (f"candidate:m1", {f"api_key": f""}, {}, f"unavailable"),
+            (
+                f"candidate:m1",
+                {},
+                {f"availability_status": f"permission_denied"},
+                f"permission_denied",
+            ),
+            (
+                f"candidate:m1",
+                {},
+                {f"remote_missing": True},
+                f"unavailable",
+            ),
+            (
+                f"candidate:m1",
+                {},
+                {f"model_type": f"decision"},
+                f"not a chat model",
+            ),
+            (f"candidate:missing", {}, {}, f"not found"),
+        ],
+    )
+    async def test_list_and_switch_share_availability_rules(
+        self,
+        handler,
+        context,
+        target,
+        provider_kwargs,
+        model_kwargs,
+        expected_error,
+    ):
+        manager = context.workspace.chat_manager
+        chat = await manager.get_or_create_chat(
+            context.session_id,
+            context.user_id,
+            f"feishu",
         )
-        providers = SimpleNamespace(get_provider=lambda _pid: disabled)
-        context.args[f"_raw_args"] = f"disabled:model"
+        previous = {f"provider_id": f"demo", f"model": f"pinned"}
+        await manager.set_session_model(chat.id, previous)
+        provider_options = {f"api_key": f"sk-test", **provider_kwargs}
+        provider = OpenAIProvider(
+            id=f"candidate",
+            name=f"Candidate",
+            is_custom=True,
+            models=[ModelInfo(id=f"m1", name=f"M1", **model_kwargs)],
+            **provider_options,
+        )
+        info = await provider.get_info(include_candidates=False)
+        assert len(info.models) == 1
+        provider_mgr = SimpleNamespace(
+            get_provider=lambda pid: (
+                provider if pid == f"candidate" else None
+            ),
+            list_provider_info=AsyncMock(return_value=[info]),
+        )
         with patch.object(
             ProviderManager,
             f"get_instance",
-            return_value=providers,
+            return_value=provider_mgr,
         ):
-            result = await handler.handle(context)
-        assert f"Switch Failed" in result
-        assert f"disabled" in result.lower()
-        assert await context.workspace.chat_manager.list_chats() == []
+            context.args[f"_raw_args"] = f"list"
+            listed = await handler.handle(context)
+            context.args[f"_raw_args"] = target
+            switched = await handler.handle(context)
+
+        target_model = target.split(f":", 1)[1]
+        assert f"`{target_model}`" not in listed
+        if target_model == f"m1":
+            assert f"candidate" not in listed
+        else:
+            assert f"`m1`" in listed
+        assert f"Switch Failed" in switched
+        assert expected_error in switched.lower()
+        stored = await manager.get_chat(chat.id)
+        assert stored.meta[f"runtime_context"][f"model"] == previous
 
     async def test_switch_reports_provider_error_from_lookup(
         self,

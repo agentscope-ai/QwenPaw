@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 
 from ....config.config import ModelSlotConfig
-from ....exceptions import ProviderError
+from ....exceptions import ModelNotFoundException, ProviderError
 from ....providers.hub_managed import (
     PROVIDER_ID,
     HubModelUnavailableError,
@@ -140,18 +140,6 @@ class ModelCommandHandler(BaseControlCommandHandler):
         selected, source = await self._conversation_model(context)
         if selected:
             return selected, source
-        return await self._default_model(
-            context,
-            validate_hub=validate_hub,
-        )
-
-    @staticmethod
-    async def _default_model(
-        context: ControlContext,
-        *,
-        validate_hub: bool = True,
-    ) -> tuple[ModelSlotConfig | None, str]:
-        """Return the model inherited by a conversation without an override."""
         active = context.workspace.config.active_model
 
         def _resolve_agent_or_global():
@@ -167,11 +155,7 @@ class ModelCommandHandler(BaseControlCommandHandler):
                         if callable(get_provider)
                         else None
                     )
-                    if provider is not None and not getattr(
-                        provider,
-                        f"enabled",
-                        True,
-                    ):
+                    if provider is not None and not provider.enabled:
                         fallback_slot, _ = resolve_disabled_provider_fallback(
                             manager,
                             is_hub=is_hub,
@@ -242,23 +226,31 @@ class ModelCommandHandler(BaseControlCommandHandler):
         # Get all provider infos
         all_provider_infos = await manager.list_provider_info()
 
-        # Filter to only show configured providers
-        # (providers that have API key configured or don't require one)
-        configured_providers = []
+        # Filter to providers that have at least one available chat model
+        available_providers = []
         for provider_info in all_provider_infos:
-            # Skip if provider requires API key but doesn't have one
-            if provider_info.require_api_key and not provider_info.api_key:
-                continue
-            # Skip if provider has no models
-            # (check both models and extra_models)
-            all_models = list(provider_info.models) + list(
-                provider_info.extra_models,
+            excluded = set(provider_info.hidden_model_ids) | set(
+                provider_info.removed_model_ids,
             )
-            if not all_models:
+            extra_models = list(provider_info.extra_models)
+            available_models = [
+                model
+                for model in list(provider_info.models) + extra_models
+                if model.model_type == f"chat"
+                and model.id not in excluded
+                and provider_info.model_available(model)
+            ]
+            if not available_models:
                 continue
-            configured_providers.append(provider_info)
+            available_providers.append(
+                (
+                    provider_info,
+                    available_models,
+                    {m.id for m in extra_models},
+                ),
+            )
 
-        if not configured_providers:
+        if not available_providers:
             return (
                 "**No Providers Configured**\n\n"
                 "Please configure at least one provider with API key "
@@ -269,18 +261,13 @@ class ModelCommandHandler(BaseControlCommandHandler):
         lines = ["**Available Models**\n"]
 
         total_models = 0
-        for provider_info in configured_providers:
+        for (
+            provider_info,
+            all_models,
+            extra_model_ids,
+        ) in available_providers:
             provider_id = provider_info.id
             provider_name = provider_info.name
-
-            # Get all models for this provider (both built-in and user-added)
-            extra_models = list(provider_info.extra_models)
-            all_models = [
-                m
-                for m in list(provider_info.models) + extra_models
-                if m.model_type == "chat"
-            ]
-            extra_model_ids = {m.id for m in extra_models}
 
             lines.append(f"\n**Provider: {provider_name}** (`{provider_id}`)")
 
@@ -320,7 +307,7 @@ class ModelCommandHandler(BaseControlCommandHandler):
 
         lines.append(
             f"\n---\n"
-            f"Total: {len(configured_providers)} provider(s), "
+            f"Total: {len(available_providers)} provider(s), "
             f"{total_models} model(s)\n\n"
             f"Use `/model <provider_id>:<model_id>` to switch models.",
         )
@@ -424,7 +411,7 @@ class ModelCommandHandler(BaseControlCommandHandler):
             else f"This conversation already inherits the default model."
         )
         try:
-            model, source = await self._default_model(context)
+            model, source = await self._current_model(context)
         except ProviderError as exc:
             return f"{summary}\n\nCould not verify the default model: {exc}"
         if not (model and model.provider_id and model.model):
@@ -440,38 +427,31 @@ class ModelCommandHandler(BaseControlCommandHandler):
         model: ModelSlotConfig | None,
     ) -> bool:
         """Write to the request's chat, creating it only for a selection."""
-        manager = getattr(context.workspace, f"chat_manager", None)
-        payload = context.payload
-        if isinstance(payload, dict):
-            channel = payload.get(f"channel") or payload.get(f"channel_id")
-            user_id = (
-                payload.get(f"user_id")
-                or payload.get(f"sender_id")
-                or context.user_id
-            )
-        else:
-            channel = getattr(payload, f"channel", None) or getattr(
-                payload,
-                f"channel_id",
-                None,
-            )
-            user_id = getattr(payload, f"user_id", None) or context.user_id
-        if not channel:
-            channel = getattr(context.channel, f"channel", None) or f"console"
-        if manager is None or not (context.session_id and user_id):
+        manager = context.workspace.chat_manager
+        if manager is None or not (context.session_id and context.user_id):
             raise ValueError(f"Missing current conversation identity")
+
+        channel = context.channel.channel if context.channel else None
+        if not channel:
+            payload = context.payload
+            channel = (
+                payload.get(f"channel") or payload.get(f"channel_id")
+                if isinstance(payload, dict)
+                else getattr(payload, f"channel", None)
+            )
+        channel = channel or f"console"
 
         chat_id = await manager.get_chat_id_by_session(
             context.session_id,
             channel,
-            user_id,
+            context.user_id,
         )
         if chat_id is None:
             if model is None:
                 return False
             chat = await manager.get_or_create_chat(
                 context.session_id,
-                user_id,
+                context.user_id,
                 channel,
             )
             chat_id = chat.id
@@ -592,25 +572,17 @@ class ModelCommandHandler(BaseControlCommandHandler):
         """
         manager = await run_sync_io(ProviderManager.get_instance)
 
-        # Validate provider
         try:
             provider = await run_sync_io(manager.get_provider, provider_id)
         except ProviderError as exc:
             return False, str(exc)
         if not provider:
             return False, f"Provider `{provider_id}` not found."
-        if not getattr(provider, f"enabled", True):
+        if not provider.enabled:
             return False, f"Provider `{provider_id}` is disabled."
 
-        # Validate model
-        if not provider.has_model(model_id):
-            return (
-                False,
-                f"Model `{model_id}` not found in provider `{provider_id}`.",
-            )
-
         try:
-            provider.validate_chat_model(model_id)
-        except ProviderError as exc:
+            provider.validate_chat_model_override(model_id)
+        except (ModelNotFoundException, ProviderError) as exc:
             return False, str(exc)
         return True, f""
