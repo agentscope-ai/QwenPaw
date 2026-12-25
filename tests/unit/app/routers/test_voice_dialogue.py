@@ -418,6 +418,30 @@ async def test_a_run_answers_only_its_latest_delegation(console):
     assert len(console.requests) == 2 and console.model.tool_runs == 1
 
 
+async def test_a_turn_stopped_while_it_is_marked_finished_still_ends(console):
+    marking, marked = asyncio.Event(), asyncio.Event()
+
+    async def mark(*_):
+        marking.set()
+        await marked.wait()
+
+    console.chat_manager.mark_chat_finished.side_effect = mark
+    console.model.release.set()
+    dialogue = new_dialogue(console, CHAT, False)
+    await dialogue.submit(spoken("weather", "1", "a"))
+    await asyncio.wait_for(marking.wait(), 5)
+    stop = asyncio.create_task(console.task_tracker.request_stop(CHAT.chat_id))
+    await asyncio.sleep(0)  # the run is cancelled, and the stop waits for it
+    marked.set()
+    assert await asyncio.wait_for(stop, 5)
+    await settle(dialogue)  # the call was told that the turn ended
+    # So the next request is not left waiting for it.
+    await dialogue.submit(spoken("disk", "2", "b"))
+    await settle(dialogue)
+    assert len(console.requests) == 2
+    assert "<input>user: disk</input>" in console.model.inputs[1]
+
+
 # Speech that was not handed over
 
 

@@ -389,6 +389,46 @@ async def test_request_stop_cancels_live_run():
 
 
 @pytest.mark.asyncio
+async def test_request_stop_during_finalization_still_ends_subscribers():
+    tracker = TaskTracker()
+    callback_started = asyncio.Event()
+    callback_release = asyncio.Event()
+
+    async def on_finished(_run_key, _finished_at):
+        callback_started.set()
+        await callback_release.wait()
+
+    terminal = (
+        "data: "
+        + json.dumps({"object": "response", "status": "completed"})
+        + "\n\n"
+    )
+    queue, _ = await tracker.attach_or_start(
+        "run-stop-finishing",
+        payload=None,
+        stream_fn=_make_stream([terminal]),
+        on_finished=on_finished,
+    )
+    await asyncio.wait_for(callback_started.wait(), timeout=1)
+
+    stop = asyncio.create_task(tracker.request_stop("run-stop-finishing"))
+    await asyncio.sleep(0)  # the producer is cancelled in its callback
+    callback_release.set()
+
+    assert await asyncio.wait_for(stop, timeout=1) is True
+    assert await _drain(queue, 2) == [terminal, None]
+    assert await tracker.get_status("run-stop-finishing") == "idle"
+    # Retained like a run that finished undisturbed. The replay store folds
+    # the terminal event, so only what follows it is compared.
+    replay = await tracker.attach("run-stop-finishing")
+    assert replay is not None
+    assert (await _drain(replay, 3))[1:] == [
+        'data: {"type": "replay_end"}\n\n',
+        None,
+    ]
+
+
+@pytest.mark.asyncio
 async def test_user_run_preempts_preemptible_notification_run():
     tracker = TaskTracker()
     started = asyncio.Event()

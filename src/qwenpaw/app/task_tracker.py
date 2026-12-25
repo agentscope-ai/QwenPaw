@@ -28,6 +28,7 @@ from typing import (
 )
 
 from .._session_request import session_storage_identity
+from ..utils.io_utils import run_async_to_completion
 from .replay_store import (
     RECONNECT_REQUIRED_SSE,
     REPLAY_UNAVAILABLE_SSE,
@@ -953,14 +954,16 @@ class TaskTracker:
                                             run,
                                         )
 
-                            # Run finalization in the producer task itself.
-                            # A preemption cancels this producer task while
+                            # The producer waits here for finalization. A
+                            # preemption cancels this producer task while
                             # it is streaming; that cancellation is caught
                             # above, and finishing runs are no longer
-                            # preemptible. Terminal bookkeeping still
-                            # completes so subscribers get the sentinel and
-                            # the notification claim can be released.
-                            await _finalize()
+                            # preemptible. A stop that lands during
+                            # finalization does not cut it short either: the
+                            # cancellation goes on only once the subscribers
+                            # have the sentinel and the notification claim
+                            # can be released.
+                            await run_async_to_completion(_finalize())
 
                     # Register the run only once the producer task exists.
                     # Registering a placeholder first would leak a permanent
@@ -1051,7 +1054,6 @@ class TaskTracker:
                     break
         finally:
             if cancel_run and asyncio.current_task().cancelling():
-                from ..utils.io_utils import run_async_to_completion
 
                 async def stop_and_detach():
                     # Capture may itself have been cancelled waiting on the
