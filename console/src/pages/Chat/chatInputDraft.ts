@@ -32,6 +32,7 @@ import {
   useState,
 } from "react";
 import { useLoopStore } from "../../stores/loopStore";
+import { usePendingDrafts, type DraftScope } from "./pendingDrafts";
 import { setTextareaValue } from "./utils";
 
 export const DRAFT_STORAGE_KEY_PREFIX = "qwenpaw_chat_input_draft";
@@ -189,18 +190,21 @@ export function discardLegacyDraft(agentId?: string): void {
 export function handoverDraftToSession(
   agentId: string | undefined,
   sessionId: string,
-): void {
+) {
   if (!sessionId || sessionId === "new") return;
   const fromKey = getDraftStorageKey(agentId);
   const toKey = getDraftStorageKey(agentId, sessionId);
+  let moved: string | null = null;
   if (fromKey !== toKey) {
     const pending = localStorage.getItem(fromKey);
     if (pending && !localStorage.getItem(toKey)) {
       localStorage.setItem(toKey, pending);
+      moved = pending;
     }
     localStorage.removeItem(fromKey);
   }
   discardLegacyDraft(agentId);
+  return { fromKey, toKey, moved };
 }
 
 /**
@@ -235,12 +239,7 @@ export function useChatInputDraft(
   const blank = isBlankDraftSession(sessionId);
   const [, bumpPendingComposer] = useState(0);
   const storageKey = getDraftStorageKey(agentId, sessionId);
-  const submitScope = useRef<{
-    storageKey: string;
-    visit: number;
-    handoffKey?: string;
-    lastSaved?: string | null;
-  }>({ storageKey, visit: 0 });
+  const submitScope = useRef<DraftScope>({ storageKey, visit: 0 });
   const lastEffectStorageKey = useRef<string>();
   useLayoutEffect(() => {
     const previous = submitScope.current;
@@ -253,7 +252,7 @@ export function useChatInputDraft(
     };
   }, [storageKey]);
   const getSubmitScope = useCallback(() => submitScope.current.visit, []);
-  const onDraftChange = useCallback(
+  const save = useCallback(
     (
       value: string,
       selectionStart = value.length,
@@ -273,6 +272,21 @@ export function useChatInputDraft(
     },
     [active],
   );
+  const { invalidate, handover, pendingFor, ...submission } = usePendingDrafts(
+    storageKey,
+    blank ? agentId ?? "" : undefined,
+    submitScope,
+    save,
+  );
+  const onDraftChange = useCallback(
+    (value: string, start?: number, end?: number) => {
+      if (!active) return;
+      const scope = submitScope.current;
+      invalidate(scope.handoffKey ?? scope.storageKey);
+      save(value, start, end);
+    },
+    [active, invalidate, save],
+  );
   const onDraftConsumed = useCallback((originalContent: string) => {
     // Only remove this composer's last write. Another tab may have saved
     // a newer draft, and a first send may already have acquired a real id.
@@ -290,10 +304,18 @@ export function useChatInputDraft(
   }, []);
   const handoverComposerDraft = useCallback(
     (agentId: string, sessionId: string) => {
-      handoverDraftToSession(agentId, sessionId);
-      submitScope.current.handoffKey = getDraftStorageKey(agentId, sessionId);
+      const transfer = handoverDraftToSession(agentId, sessionId);
+      const scope = submitScope.current;
+      if (
+        !transfer ||
+        (scope.handoffKey ?? scope.storageKey) !== transfer.fromKey
+      )
+        return;
+      scope.handoffKey = transfer.toKey;
+      if (scope.lastSaved !== transfer.moved) scope.lastSaved = null;
+      handover(transfer.fromKey, transfer.toKey, transfer.moved);
     },
-    [],
+    [handover],
   );
 
   useEffect(() => {
@@ -314,6 +336,7 @@ export function useChatInputDraft(
     };
   }, [agentId, blank]);
 
+  const restore = submission.restore;
   useEffect(() => {
     if (!active) return;
     // Ignore a pre-#8351 per-agent entry instead of restoring it (#8351).
@@ -324,7 +347,9 @@ export function useChatInputDraft(
       return sender?.querySelector("textarea") as HTMLTextAreaElement | null;
     };
 
+    let restoring = false;
     const handleInput = (e: Event) => {
+      if (restoring) return;
       const target = e.target as HTMLElement;
       if (target?.tagName !== "TEXTAREA") return;
       if (!target?.closest('[class*="sender"]')) return;
@@ -362,13 +387,28 @@ export function useChatInputDraft(
       // Only the target session's own draft / edits may suppress prefill.
       // Within one session, a slow prefill must not replace user typing.
       const hasOwnText = !sessionChanged && !!existingTextarea?.value.trim();
-      if (!storedDraft && !hasOwnText) {
+      if (!storedDraft && !hasOwnText && !pendingFor(storageKey)) {
         onDraftChange(prefillText);
         draftToRestore = parseDraft(localStorage.getItem(storageKey));
       }
       localStorage.setItem(prefillKey, "1");
     }
     const applyStoredDraft = (textarea: HTMLTextAreaElement) => {
+      const pending = pendingFor(storageKey);
+      if (pending) {
+        // While sending, keep the persisted value for reload or rollback.
+        // Switching back must not copy a different session's input into it.
+        if (textarea.value && sessionChanged) {
+          restoring = true;
+          try {
+            setTextareaValue(textarea, "");
+          } finally {
+            restoring = false;
+          }
+        }
+        if (pending.failed) restore(pending, true);
+        return;
+      }
       if (draftToRestore) {
         setTextareaValue(textarea, draftToRestore.value);
         requestAnimationFrame(() => {
@@ -401,9 +441,10 @@ export function useChatInputDraft(
         if (
           textarea !== existingTextarea &&
           !textarea.value &&
-          draftToRestore &&
-          parseDraft(localStorage.getItem(storageKey))?.value ===
-            draftToRestore.value
+          (pendingFor(storageKey) ||
+            (draftToRestore &&
+              parseDraft(localStorage.getItem(storageKey))?.value ===
+                draftToRestore.value))
         ) {
           applyStoredDraft(textarea);
         }
@@ -419,9 +460,18 @@ export function useChatInputDraft(
       // Input events already saved the draft. Cleanup must not overwrite it
       // with a cleared/remounted composer (including another browser tab).
     };
-  }, [active, agentId, storageKey, onDraftChange, prefillText]);
+  }, [
+    active,
+    agentId,
+    storageKey,
+    onDraftChange,
+    prefillText,
+    pendingFor,
+    restore,
+  ]);
 
   return {
+    ...submission,
     getSubmitScope,
     handoverComposerDraft,
     onDraftChange,

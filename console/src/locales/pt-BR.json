@@ -3835,6 +3835,10 @@
     "prompt2": "Can you tell me what skills you have?",
     "inputPlaceholder": "\"↑↓\" for message navigation · \"/\" for quick commands",
     "composer": {
+      "preparing": "A mensagem anterior está sendo preparada. Tente enviar este rascunho novamente em instantes.",
+      "unconfirmed": "Envio não confirmado · {{preview}}",
+      "restore": "Restaurar rascunho",
+      "emptyFirst": "Envie ou limpe o rascunho atual e os anexos primeiro.",
       "attach": "Anexar arquivos",
       "send": "Enviar mensagem",
       "stop": "Parar geração"

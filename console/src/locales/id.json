@@ -1360,6 +1360,10 @@
     "prompt2": "Bisa jelaskan skill apa saja yang Anda miliki?",
     "inputPlaceholder": "\"↑↓\" untuk navigasi pesan · \"/\" untuk perintah cepat",
     "composer": {
+      "preparing": "Pesan sebelumnya sedang disiapkan. Coba kirim draf ini lagi sebentar lagi.",
+      "unconfirmed": "Pengiriman belum dikonfirmasi · {{preview}}",
+      "restore": "Pulihkan draf",
+      "emptyFirst": "Kirim atau hapus draf saat ini beserta lampirannya terlebih dahulu.",
       "attach": "Lampirkan file",
       "send": "Kirim pesan",
       "stop": "Hentikan pembuatan"

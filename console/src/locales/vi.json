@@ -1376,6 +1376,10 @@
     "prompt2": "Bạn có thể cho tôi biết những kỹ năng của mình không?",
     "inputPlaceholder": "\"↑↓\" điều hướng tin nhắn · \"/\" lệnh nhanh",
     "composer": {
+      "preparing": "Tin nhắn trước đang được chuẩn bị. Vui lòng gửi lại bản nháp này sau ít phút.",
+      "unconfirmed": "Chưa xác nhận gửi · {{preview}}",
+      "restore": "Khôi phục bản nháp",
+      "emptyFirst": "Hãy gửi hoặc xóa bản nháp hiện tại và tệp đính kèm trước.",
       "attach": "Đính kèm tệp",
       "send": "Gửi tin nhắn",
       "stop": "Dừng tạo"

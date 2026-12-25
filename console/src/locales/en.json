@@ -4534,6 +4534,10 @@
     "prompt2": "Can you tell me what skills you have?",
     "inputPlaceholder": "\"↑↓\" for message navigation · \"/\" for quick commands",
     "composer": {
+      "preparing": "The previous message is being prepared. Please send this draft again in a moment.",
+      "unconfirmed": "Delivery unconfirmed · {{preview}}",
+      "restore": "Restore draft",
+      "emptyFirst": "Finish or clear the current draft first, including attachments.",
       "tools": "Chat tools",
       "menu": {
         "speech": "Voice input",

@@ -16,13 +16,23 @@ function loadSdkSubmitGuard(id: string) {
   const onChange = "onChange: longTextUploadController.handleContentChange,";
   const snapshot = "          snapshot = {";
   const clear = "    if (cleanup.clearContent) {";
-  const admission =
-    "          if (normalizedResult.clear) clearSubmittedInput(snapshot);";
-  const direct =
-    "          return submitInputWithAcceptance(function (onAccepted) {";
+  const editor =
+    "  var attachmentsUploading = hasUploadingAttachments(fileList);";
+  const before = "          return beforeSubmit(data);";
+  const cleanup = "    var cleanup = getInputSubmissionCleanup(snapshot, {";
+  const enqueue = "  var handleEnqueue = useCallback(";
+  // The SDK compiles prepare, enqueue and submit as three async generators.
+  // Pass one attempt through them, even if an early return skips dispatch.
+  const generators = ["_callee", "_callee2", "_callee3"].map(
+    (name) => `mark(function ${name}() {`,
+  );
+  const prepare = "return prepareSubmissionData();";
   const anchors = [
-    admission,
-    direct,
+    ...generators,
+    editor,
+    before,
+    cleanup,
+    enqueue,
     submit,
     keyDown,
     revision,
@@ -31,7 +41,10 @@ function loadSdkSubmitGuard(id: string) {
     snapshot,
     clear,
   ];
-  if (anchors.some((anchor) => source.split(anchor).length !== 2)) {
+  if (
+    source.split(prepare).length !== 3 ||
+    anchors.some((anchor) => source.split(anchor).length !== 2)
+  ) {
     throw new Error(
       "Recheck the QwenPaw composer submit guard against the SDK.",
     );
@@ -40,22 +53,45 @@ function loadSdkSubmitGuard(id: string) {
   // Edits followed by undo change the SDK revision. Track the latest raw
   // value synchronously, and give a cleared composer a fresh identity so
   // retyping the same message starts a distinct draft.
-  // Direct submits bypass acceptance cleanup so later edits stay intact.
-  return source
+  const withAttempt = generators.reduce(
+    (code, anchor) => code.replace(anchor, anchor.replace("()", "(attempt)")),
+    `import { useLayoutEffect } from "react";\n${source}`,
+  );
+  return withAttempt
+    .replaceAll(prepare, "return prepareSubmissionData(attempt);")
     .replace(
-      admission,
-      `          snapshot.onDirectSubmit = normalizedResult.onDirectSubmit;
-${admission}`,
+      editor,
+      `${editor}
+  var syncFiles = senderOptions?.onDraftFilesChange;
+  useLayoutEffect(function () {
+    syncFiles?.(getFileList().filter(isSubmittableAttachment));
+  }, [fileList, getFileList, syncFiles]);
+  var editorRef = senderOptions?.draftEditorRef;
+  useLayoutEffect(function () {
+    if (!editorRef) return;
+    editorRef.current = {
+      getContent: () => draftRef.current.text, setContent, getFileList, setFileList,
+      revision: () => contentRevisionRef.current,
+      mentionsRevision: () => mentionControllerRef.current.getRevision(),
+      resetPrompt: longTextUploadController.resetPromptState
+    };
+    return function () { editorRef.current = null; };
+  }, [editorRef, getContent, setContent, getFileList, setFileList,
+      longTextUploadController.resetPromptState]);`,
     )
     .replace(
-      direct,
-      `          if (snapshot.onDirectSubmit) {
-            if (snapshot.submitScope !== senderOptions?.getSubmitScope?.()) return;
-            clearSubmittedInput(snapshot);
-            snapshot.onDirectSubmit();
-            return props.onSubmit(data);
-          }
-${direct}`,
+      before,
+      `          return beforeSubmit(data, function () {
+            snapshot.pending = attempt.pending = senderOptions?.beginPendingDraft?.(
+              snapshot, data.fileList
+            );
+            return attempt.pending?.accept;
+          });`,
+    )
+    .replace(
+      cleanup,
+      `    if (snapshot.pending) return snapshot.pending.accept();
+${cleanup}`,
     )
     .replace(
       revision,
@@ -91,11 +127,15 @@ ${direct}`,
     if (sameVisit && (cleanup.clearContent || restored)) {
       senderOptions?.onDraftConsumed?.(snapshot.originalContent);`,
     )
+    .replace(enqueue, "  var enqueuePreparedInput = useCallback(")
     .replace(submit, "  var submitPreparedInput = useCallback(")
     .replace(
       keyDown,
       `  var pendingSubmissions = useRef(new Set());
-  var handleSubmit = useCallback(async function () {
+  var runSubmission = useCallback(async function (dispatch) {
+    // ahooks getContent reflects the last render. Synchronous repeated clicks
+    // must not send the previous render after we have cleared the editor.
+    if (draftRef.current.text !== getContent()) return;
     var key = JSON.stringify([
       senderOptions?.getSubmitScope?.(),
       draftRef.current.epoch,
@@ -106,19 +146,27 @@ ${direct}`,
     var pending = pendingSubmissions.current;
     if (pending.has(key)) return;
     pending.add(key);
+    var attempt = {};
     try {
-      await submitPreparedInput();
+      await dispatch(attempt);
     } finally {
       pending.delete(key);
+      attempt.pending?.rollback();
     }
-  }, [getContent, getFileList, senderOptions, submitPreparedInput]);
+  }, [getContent, getFileList, senderOptions]);
+  var handleSubmit = useCallback(
+    () => runSubmission(submitPreparedInput), [runSubmission, submitPreparedInput]
+  );
+  var handleEnqueue = useCallback(
+    () => runSubmission(enqueuePreparedInput), [runSubmission, enqueuePreparedInput]
+  );
 ${keyDown}`,
     );
 }
 
 export const chatSubmitGuardPlugin: Plugin = {
   // Vite uses the plugin name in its dependency optimizer cache key.
-  name: "qwenpaw-chat-submit-guard-v5",
+  name: "qwenpaw-chat-submit-guard-v7",
   enforce: "pre",
   load: loadSdkSubmitGuard,
 };

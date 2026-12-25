@@ -10,6 +10,8 @@ import ComposedProvider from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/cor
 import SdkInput from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Chat/Input";
 import type { IAgentScopeRuntimeWebUIOptions } from "@agentscope-ai/chat";
 import { LongTextPasteInput, LongTextPasteProvider } from "./LongTextPaste";
+import { useChatInputDraft } from "./chatInputDraft";
+import type { StageDraft } from "./pendingDrafts";
 import defaultConfig from "./OptionsPanel/defaultConfig";
 import i18n from "../../i18n";
 import type { ComponentProps } from "react";
@@ -69,9 +71,11 @@ function Composer({
   attachments = true,
   scopeKey = "session-a",
   beforeSubmit,
+  direct = false,
   queue,
 }: {
   upload: UploadRequest;
+  direct?: boolean;
   queue?: ComponentProps<typeof SdkInput>["queue"];
   submit?: ComponentProps<typeof SdkInput>["onSubmit"];
   attachments?: boolean;
@@ -80,6 +84,13 @@ function Composer({
     IAgentScopeRuntimeWebUIOptions["sender"]
   >["beforeSubmit"];
 }) {
+  const {
+    beginPendingDraft,
+    draftEditorRef,
+    getSubmitScope,
+    onDraftChange,
+    scopeUpload,
+  } = useChatInputDraft(direct, "agent", scopeKey);
   return (
     <ConfigProvider theme={{ token: { motion: false } }}>
       <LongTextPasteProvider enabled={attachments} scopeKey={scopeKey}>
@@ -90,8 +101,23 @@ function Composer({
             session: {},
             sender: {
               ...defaultConfig.sender,
-              beforeSubmit,
-              attachments: attachments ? { customRequest: upload } : undefined,
+              ...(direct
+                ? {
+                    beginPendingDraft,
+                    draftEditorRef,
+                    getSubmitScope,
+                    onDraftChange,
+                  }
+                : {}),
+              beforeSubmit: direct
+                ? async (_data, stage?: StageDraft) => {
+                    stage?.();
+                    return true;
+                  }
+                : beforeSubmit,
+              attachments: attachments
+                ? { customRequest: direct ? scopeUpload(upload) : upload }
+                : undefined,
               components: {
                 input: LongTextPasteInput,
               },
@@ -161,6 +187,7 @@ function readFile(file: File) {
 
 describe("long-text paste with the installed SDK", () => {
   beforeEach(async () => {
+    localStorage.clear();
     vi.stubGlobal("DataTransfer", TestDataTransfer);
     vi.stubGlobal("ClipboardEvent", TestClipboardEvent);
     await i18n.changeLanguage("en");
@@ -326,6 +353,145 @@ describe("long-text paste with the installed SDK", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it.each([false, true])(
+    "keeps a failed attachment in its original session when the SDK input is reused (finish B while away: %s)",
+    async (away) => {
+      const upload = vi.fn<UploadRequest>();
+      const submit = vi
+        .fn<ComponentProps<typeof SdkInput>["onSubmit"]>()
+        .mockRejectedValueOnce(new Error("network failed"))
+        .mockResolvedValue(undefined);
+      const composer = (scopeKey: string) => (
+        <Composer upload={upload} submit={submit} direct scopeKey={scopeKey} />
+      );
+      const view = render(composer("A"));
+      const input = screen.getByRole("textbox");
+      fireEvent.input(input, { target: { value: "message A" } });
+      fireEvent.paste(input, {
+        clipboardData: {
+          files: [new File(["file A"], "only-A.txt")],
+          getData: () => "",
+        },
+      });
+      await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+      await act(
+        async () => upload.mock.calls[0][0].onSuccess?.({ url: "only-A.txt" }),
+      );
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+      await waitFor(() => expect(input).toHaveValue("message A"));
+      expect(screen.getByText("only-A.txt")).toBeInTheDocument();
+      view.rerender(composer("B"));
+      expect(screen.getByRole("textbox")).toBe(input);
+      fireEvent.input(input, { target: { value: "message B" } });
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
+      expect(submit.mock.calls[1][0].fileList).toEqual([]);
+      fireEvent.paste(input, {
+        clipboardData: {
+          files: [new File(["file B"], "only-B.txt")],
+          getData: () => "",
+        },
+      });
+      await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
+      if (away) view.rerender(composer("A"));
+      await act(
+        async () => upload.mock.calls[1][0].onSuccess?.({ url: "only-B.txt" }),
+      );
+      if (!away) {
+        expect(screen.getByText("only-B.txt")).toBeInTheDocument();
+        view.rerender(composer("A"));
+      }
+      await waitFor(() => expect(input).toHaveValue("message A"));
+      expect(screen.getByText("only-A.txt")).toBeInTheDocument();
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await waitFor(() => expect(submit).toHaveBeenCalledTimes(3));
+      expect(submit.mock.calls[2][0].fileList).toEqual(
+        submit.mock.calls[0][0].fileList,
+      );
+      view.rerender(composer("B"));
+      expect(screen.getByText("only-B.txt")).toBeInTheDocument();
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await waitFor(() => expect(submit).toHaveBeenCalledTimes(4));
+      expect(submit.mock.calls[3][0].fileList).toMatchObject([
+        { name: "only-B.txt", status: "done", response: { url: "only-B.txt" } },
+      ]);
+    },
+  );
+
+  it("settles a background picker failure only in its own session", async () => {
+    const upload = vi.fn<UploadRequest>();
+    const submit = vi
+      .fn<ComponentProps<typeof SdkInput>["onSubmit"]>()
+      .mockResolvedValue(undefined);
+    const composer = (scopeKey: string) => (
+      <Composer upload={upload} submit={submit} direct scopeKey={scopeKey} />
+    );
+    const view = render(composer("A"));
+    const picker = view.container.querySelector('input[type="file"]')!;
+    fireEvent.change(picker, {
+      target: { files: [new File(["bad"], "failed.txt")] },
+    });
+    await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+    view.rerender(composer("B"));
+    await act(
+      async () => upload.mock.calls[0][0].onError?.(new Error("Upload failed")),
+    );
+    expect(screen.queryByText("failed.txt")).not.toBeInTheDocument();
+    view.rerender(composer("A"));
+    expect(screen.getByText("failed.txt")).toBeInTheDocument();
+    const input = screen.getByRole("textbox");
+    fireEvent.input(input, { target: { value: "text only" } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    expect(submit.mock.calls[0][0].fileList).toEqual([]);
+  });
+
+  it.each(["", "with text"])(
+    "restores exactly the failed upload and text for a retry (%s)",
+    async (value) => {
+      const upload = vi.fn<UploadRequest>();
+      let reject!: (reason: Error) => void;
+      const submit = vi
+        .fn<ComponentProps<typeof SdkInput>["onSubmit"]>()
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((_, fail) => {
+              reject = fail;
+            }),
+        )
+        .mockResolvedValueOnce(undefined);
+      render(<Composer upload={upload} submit={submit} direct />);
+      const input = screen.getByRole("textbox");
+      if (value) fireEvent.input(input, { target: { value } });
+      fireEvent.paste(input, {
+        clipboardData: {
+          files: [new File(["file"], "notes.txt")],
+          getData: () => "",
+        },
+      });
+      await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+      await act(
+        async () => upload.mock.calls[0][0].onSuccess?.({ url: "notes.txt" }),
+      );
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+      expect(input).toHaveValue("");
+      expect(screen.queryByText("notes.txt")).not.toBeInTheDocument();
+      const first = submit.mock.calls[0][0];
+      await act(async () => reject(new Error("network failed")));
+      await waitFor(() =>
+        expect(screen.getByText("notes.txt")).toBeInTheDocument(),
+      );
+      expect(input).toHaveValue(value);
+      fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      await waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
+      expect(submit.mock.calls[1][0].fileList).toEqual(first.fileList);
+      expect(submit.mock.calls[1][0].query).toBe(value);
+      expect(upload).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each([
     { nextDraft: "hello", direct: true },
     { nextDraft: "next message", direct: true },
@@ -346,11 +512,8 @@ describe("long-text paste with the installed SDK", () => {
         <Composer
           upload={upload}
           submit={submit}
-          beforeSubmit={async () =>
-            direct
-              ? { proceed: true, onDirectSubmit: () => {} }
-              : { proceed: true, clear: true }
-          }
+          direct={direct}
+          beforeSubmit={async () => ({ proceed: true, clear: true })}
         />,
       );
       const textarea = screen.getByRole("textbox");
@@ -384,8 +547,7 @@ describe("long-text paste with the installed SDK", () => {
       await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
       await act(async () => {
         upload.mock.calls[1][0].onSuccess?.({ url: "next.txt" });
-        if (direct) expect(submit.mock.calls[0][1]?.onAccepted).toBeUndefined();
-        else submit.mock.calls[0][1]?.onAccepted?.();
+        submit.mock.calls[0][1]?.onAccepted?.();
         finish();
       });
       expect(textarea).toHaveValue(nextDraft);

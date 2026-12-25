@@ -169,9 +169,10 @@ it("keeps attachment drafts and cannot clear a new chat after a late acknowledgm
     { type: "audio", data: "/media/audio.mp3" },
     { type: "video", video_url: "/media/video.mp4" },
   ];
+  const accept = vi.fn();
   let pending!: Promise<boolean>;
   await act(async () => {
-    pending = hook.result.current.submit(content);
+    pending = hook.result.current.submit(content, accept);
     await Promise.resolve();
   });
   expect(useSteerStore.getState().receipts[status.scope][0]).toMatchObject({
@@ -198,6 +199,9 @@ it("keeps attachment drafts and cannot clear a new chat after a late acknowledgm
     });
     expect(await pending).toBe(false);
   });
+  expect(accept).toHaveBeenCalledOnce();
+  hook.rerender({ chat: "A" });
+  expect(hook.result.current.hasPending()).toBe(false);
 });
 
 it("stops idle polling, wakes for a run, and retains receipts after settlement", async () => {

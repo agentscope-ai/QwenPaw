@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,6 +14,7 @@ import {
   DRAFT_STORAGE_KEY_PREFIX,
   getDraftStorageKey,
   handoverDraftToSession,
+  rotatePendingComposer,
   useChatInputDraft,
 } from "./chatInputDraft";
 
@@ -316,5 +323,206 @@ describe("useChatInputDraft (#8351)", () => {
     expect(
       Object.keys(localStorage).some((key) => key.endsWith("__pending")),
     ).toBe(false);
+  });
+});
+
+describe("pending composer drafts", () => {
+  function setup() {
+    const { result } = renderHook(() =>
+      useChatInputDraft(true, "agent-a", "A"),
+    );
+    let value = "";
+    let revision = 0;
+    const edit = (text: string) => {
+      value = text;
+      revision++;
+      result.current.onDraftChange(text);
+    };
+    const editor = {
+      getContent: () => value,
+      setContent: (text: string) => {
+        value = text;
+        revision++;
+      },
+      getFileList: () => [],
+      setFileList: () => {},
+      revision: () => revision,
+      mentionsRevision: () => 0,
+      resetPrompt: () => {},
+    };
+    result.current.draftEditorRef.current = editor;
+    const submit = () =>
+      result.current.beginPendingDraft(
+        {
+          originalContent: value,
+          submitScope: result.current.getSubmitScope(),
+          mentionsRevision: 0,
+        },
+        [],
+      )!;
+    return {
+      result,
+      edit,
+      editor,
+      submit,
+      key: getDraftStorageKey("agent-a", "A"),
+    };
+  }
+
+  it("keeps blank attachments across visits and handover but releases rotated drafts", () => {
+    const agent = "agent-a";
+    const oldId = rotatePendingComposer(agent);
+    const { result, rerender } = renderHook(
+      (session: string) => useChatInputDraft(true, agent, session),
+      { initialProps: "new" },
+    );
+    const files = [{ uid: "1", name: "draft.png" }];
+    let visible = files;
+    result.current.draftEditorRef.current = {
+      getContent: () => "",
+      setContent: () => {},
+      getFileList: () => visible,
+      setFileList: (next) => {
+        visible = next;
+      },
+      revision: () => 0,
+      mentionsRevision: () => 0,
+      resetPrompt: () => {},
+    };
+    rerender("other");
+    expect(visible).toEqual([]);
+    rerender("new");
+    expect(visible).toEqual(files);
+    act(() => {
+      rotatePendingComposer(agent);
+    });
+    expect(visible).toEqual([]);
+    // Force the expired id back to prove its files were actually released.
+    sessionStorage.setItem(
+      "qwenpaw_chat_input_pending_composer_agent-a",
+      oldId,
+    );
+    rerender("new");
+    expect(visible).toEqual([]);
+    visible = files;
+    result.current.handoverComposerDraft(agent, "created");
+    rerender("created");
+    expect(visible).toEqual(files);
+    rerender("new");
+    expect(visible).toEqual([]);
+    rerender("created");
+    expect(visible).toEqual(files);
+  });
+
+  it.each([false, true])(
+    "offers failed first sends only to the same agent's blank composer (dismiss=%s)",
+    (discard) => {
+      const { result, rerender } = renderHook(
+        ({ agent, session }) => useChatInputDraft(true, agent, session),
+        { initialProps: { agent: "agent-a", session: "new" } },
+      );
+      const from = getDraftStorageKey("agent-a");
+      let text = "first";
+      const files = [
+        { uid: "1", name: "notes.txt", response: { url: "/notes.txt" } },
+      ];
+      let visible = files;
+      result.current.draftEditorRef.current = {
+        getContent: () => text,
+        setContent: (next) => {
+          text = next;
+        },
+        getFileList: () => visible,
+        setFileList: (next) => {
+          visible = next as typeof files;
+        },
+        revision: () => 0,
+        mentionsRevision: () => 0,
+        resetPrompt: () => {},
+      };
+      result.current.onDraftChange(text);
+      const pending = result.current.beginPendingDraft(
+        {
+          originalContent: text,
+          mentionsRevision: 0,
+          submitScope: result.current.getSubmitScope(),
+        },
+        files,
+      )!;
+      expect(text).toBe("");
+      expect(visible).toHaveLength(0);
+      rerender({ agent: "agent-a", session: "existing" });
+      act(() => pending.rollback());
+      expect(result.current.failures).toHaveLength(0);
+      rerender({ agent: "agent-b", session: "new" });
+      expect(result.current.failures).toHaveLength(0);
+      act(() => {
+        rotatePendingComposer("agent-a");
+      });
+      rerender({ agent: "agent-a", session: "new" });
+      const target = getDraftStorageKey("agent-a");
+      expect(target).not.toBe(from);
+      expect(result.current.failures).toHaveLength(1);
+      const failed = result.current.failures[0];
+      expect(text).toBe("");
+      expect(visible).toHaveLength(0);
+      text = "keep this";
+      result.current.onDraftChange(text);
+      expect(result.current.restore(failed)).toBe(false);
+      expect(localStorage.getItem(target)).toContain(text);
+      text = "";
+      result.current.onDraftChange(text);
+      if (discard) {
+        act(() => result.current.dismiss(failed));
+        expect(localStorage.getItem(target)).toBeNull();
+      } else {
+        act(() => {
+          expect(result.current.restore(failed)).toBe(true);
+        });
+        expect(text).toBe("first");
+        expect(visible).toEqual(files);
+        expect(localStorage.getItem(target)).toContain("first");
+      }
+      expect(localStorage.getItem(from)).toBeNull();
+      expect(result.current.failures).toHaveLength(0);
+    },
+  );
+
+  it("does not consume a failed draft while a later send awaits acceptance", () => {
+    const { result, edit, editor, submit, key } = setup();
+    edit("first");
+    const first = submit();
+    edit("second");
+    act(() => first.rollback());
+    const [draft] = result.current.failures;
+    expect(editor.getContent()).toBe("second");
+    expect(result.current.restore(draft)).toBe(false);
+    const second = submit();
+    expect(result.current.restore(draft)).toBe(false);
+    expect(localStorage.getItem(key)).toContain("second");
+    act(() => second.accept());
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(result.current.failures).toHaveLength(1);
+    act(() => {
+      expect(result.current.restore(draft)).toBe(true);
+    });
+    expect(editor.getContent()).toBe("first");
+    expect(localStorage.getItem(key)).toContain("first");
+    expect(result.current.failures).toHaveLength(0);
+  });
+
+  it("preserves same-text edits and a different tab's write across late settlement", () => {
+    const { result, edit, editor, submit, key } = setup();
+    edit("repeat");
+    const first = submit();
+    edit("repeat");
+    act(() => first.accept());
+    expect(localStorage.getItem(key)).toContain("repeat");
+    const second = submit();
+    localStorage.setItem(key, JSON.stringify({ value: "another tab" }));
+    act(() => second.rollback());
+    expect(editor.getContent()).toBe("");
+    act(() => result.current.dismiss(result.current.failures[0]));
+    expect(localStorage.getItem(key)).toContain("another tab");
   });
 });
