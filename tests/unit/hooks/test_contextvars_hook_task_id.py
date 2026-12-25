@@ -73,3 +73,41 @@ def test_current_is_subagent_contextvar_round_trip():
         assert agent_context.is_current_subagent() is False
     finally:
         agent_context.set_current_is_subagent(False)
+
+
+@pytest.mark.parametrize(
+    ("request_context", "expected"),
+    [
+        (None, False),
+        ([], False),
+        ({}, False),
+        ({"_background_task_id": "task-1"}, True),
+        ({"_background_task_id": "   "}, False),
+        ({"_caller_in_background_task": True}, True),
+        ({"_caller_in_background_task": "true"}, False),
+        ({"_caller_is_subagent": True}, False),
+    ],
+)
+def test_in_background_task_context_detects_own_and_inherited_background(
+    request_context,
+    expected,
+):
+    assert cvh._in_background_task_context(request_context) is expected
+
+
+def test_inherited_background_context_does_not_claim_task_ownership():
+    request_context = {"_caller_in_background_task": True}
+
+    assert cvh._in_background_task_context(request_context) is True
+    assert cvh._background_task_id(request_context) is None
+
+
+def test_current_in_background_task_contextvar_round_trip():
+    try:
+        agent_context.set_current_in_background_task(True)
+        assert agent_context.is_current_in_background_task() is True
+
+        agent_context.set_current_in_background_task(False)
+        assert agent_context.is_current_in_background_task() is False
+    finally:
+        agent_context.set_current_in_background_task(False)

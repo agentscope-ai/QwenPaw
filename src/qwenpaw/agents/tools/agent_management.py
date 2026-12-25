@@ -315,12 +315,19 @@ def build_agent_chat_request(
         },
     }
 
-    from ...app.agent_context import is_current_subagent
+    from ...app.agent_context import (
+        is_current_in_background_task,
+        is_current_subagent,
+    )
 
     if is_current_subagent():
         # Preserve the caller's subagent identity across inter-agent
         # requests without opting the child into spawn-specific routing.
         request_payload["request_context"]["_caller_is_subagent"] = True
+    if is_current_in_background_task():
+        # Keep the background-task context across agent calls so downstream
+        # submissions are not mistaken for top-level user submissions.
+        request_payload["request_context"]["_caller_in_background_task"] = True
 
     # Add root_session_id as top-level field for approval routing
     if root_session_id:

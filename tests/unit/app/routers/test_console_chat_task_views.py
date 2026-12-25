@@ -255,6 +255,41 @@ def test_derive_notify_policy_from_trusted_context():
     )
     assert (
         derive(
+            {
+                "meta": {
+                    "request_context": {"_caller_in_background_task": True},
+                },
+            },
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_NONE
+    )
+    assert (
+        derive(
+            {
+                "meta": {
+                    "request_context": {
+                        "_caller_in_background_task": "true",
+                    },
+                },
+            },
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_USER
+    )
+    assert (
+        derive(
+            {
+                "meta": {
+                    "request_context": {"_caller_in_background_task": False},
+                },
+            },
+            parent_task_id=None,
+        )
+        == task_store.NOTIFY_POLICY_USER
+    )
+    assert (
+        derive(
             {"meta": {"request_context": {"_background_task_id": "task-bg"}}},
             parent_task_id=None,
         )

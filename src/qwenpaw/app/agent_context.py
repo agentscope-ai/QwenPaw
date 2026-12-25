@@ -67,6 +67,14 @@ _current_is_subagent: ContextVar[bool] = ContextVar(
     default=False,
 )
 
+# Whether the current turn is running inside a background task chain.
+# Inter-agent requests inherit this marker for notification policy without
+# reusing the ancestor task id as task ownership across sessions.
+_current_in_background_task: ContextVar[bool] = ContextVar(
+    "current_in_background_task",
+    default=False,
+)
+
 
 async def get_agent_for_request(
     request: Request,
@@ -437,3 +445,13 @@ def set_current_is_subagent(value: bool) -> None:
 def is_current_subagent() -> bool:
     """Return whether the current turn is running for a subagent."""
     return _current_is_subagent.get()
+
+
+def set_current_in_background_task(value: bool) -> None:
+    """Set whether the current turn is running in a background task chain."""
+    _current_in_background_task.set(bool(value))
+
+
+def is_current_in_background_task() -> bool:
+    """Return whether the current turn is running in a background chain."""
+    return _current_in_background_task.get()

@@ -840,9 +840,10 @@ def _derive_notify_policy(
     Only a top-level user-initiated submission may wake a caller. Internal
     subagent workers (``_spawn_subagent``, or an inter-agent submission
     carrying ``_caller_is_subagent``) and nested submissions inside a
-    background task (``parent_task_id`` or inherited ``_background_task_id``)
-    report through the parent instead of auto-notifying. The request body's
-    own ``notify_policy`` field is never consulted.
+    background task (``parent_task_id``, ``_background_task_id``, or an
+    inter-agent submission carrying ``_caller_in_background_task``) report
+    through the parent instead of auto-notifying. The request body's own
+    ``notify_policy`` field is never consulted.
     """
     if parent_task_id:
         return task_store.NOTIFY_POLICY_NONE
@@ -854,6 +855,8 @@ def _derive_notify_policy(
         if request_context.get("_spawn_subagent") is True:
             return task_store.NOTIFY_POLICY_NONE
         if request_context.get("_caller_is_subagent") is True:
+            return task_store.NOTIFY_POLICY_NONE
+        if request_context.get("_caller_in_background_task") is True:
             return task_store.NOTIFY_POLICY_NONE
         background_task_id = request_context.get("_background_task_id")
         if isinstance(background_task_id, str) and background_task_id.strip():

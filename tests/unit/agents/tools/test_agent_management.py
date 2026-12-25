@@ -2424,6 +2424,7 @@ def _patch_caller(
     user_id: str | None = None,
     channel: str | None = None,
     is_subagent: bool = False,
+    in_background_task: bool = False,
 ):
     from qwenpaw.app import agent_context
 
@@ -2431,6 +2432,11 @@ def _patch_caller(
         agent_context,
         "is_current_subagent",
         lambda: is_subagent,
+    )
+    monkeypatch.setattr(
+        agent_context,
+        "is_current_in_background_task",
+        lambda: in_background_task,
     )
     monkeypatch.setattr(
         agent_context,
@@ -2781,6 +2787,55 @@ async def test_build_agent_chat_request_does_not_mark_user_caller_subagent(
     )
 
     assert "_caller_is_subagent" not in payload["request_context"]
+    assert "_caller_in_background_task" not in payload["request_context"]
+
+
+async def test_background_chat_context_submit_preserves_background_identity(
+    monkeypatch,
+):
+    """A call inside a background-task chain must not look user-initiated."""
+    _patch_caller(monkeypatch, in_background_task=True)
+    captured: dict = {}
+
+    def fake_submit(_base, payload, _agent, _timeout, task_timeout=None):
+        captured["payload"] = payload
+        return {"task_id": "task-child", "timeout": 3600}
+
+    monkeypatch.setattr(
+        agent_management,
+        "submit_agent_chat_task",
+        fake_submit,
+    )
+    monkeypatch.setattr(
+        agent_management,
+        "agent_exists",
+        lambda *_a, **_k: True,
+    )
+
+    await agent_management.submit_to_agent(to_agent="worker", text="go")
+
+    payload = captured["payload"]
+    assert "parent_task_id" not in payload
+    assert "_background_task_id" not in payload["request_context"]
+    assert payload["request_context"]["_caller_in_background_task"] is True
+    assert "_spawn_subagent" not in payload["request_context"]
+
+
+async def test_build_agent_chat_request_propagates_background_context(
+    monkeypatch,
+):
+    _patch_caller(monkeypatch, in_background_task=True)
+
+    _, payload, _ = agent_management.build_agent_chat_request(
+        "worker",
+        "go",
+        from_agent="bot-a",
+    )
+
+    request_context = payload["request_context"]
+    assert request_context["_caller_in_background_task"] is True
+    assert "_background_task_id" not in request_context
+    assert "_caller_is_subagent" not in request_context
 
 
 async def test_spawn_subagent_background_sends_ownership(monkeypatch):

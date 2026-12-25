@@ -65,6 +65,22 @@ def _is_subagent_turn(request_context: Any) -> bool:
     )
 
 
+def _in_background_task_context(request_context: Any) -> bool:
+    """Return whether this request belongs to a background task chain.
+
+    A task's own turn carries ``_background_task_id``; inter-agent calls
+    made from that turn preserve the background context with
+    ``_caller_in_background_task``. The inherited marker suppresses user
+    notifications without pretending the child owns the ancestor task.
+    """
+    if not isinstance(request_context, dict):
+        return False
+    return (
+        _background_task_id(request_context) is not None
+        or request_context.get("_caller_in_background_task") is True
+    )
+
+
 @dataclass(frozen=True)
 class _ResolvedTurn:
     """What one turn's project-dir resolution produced."""
@@ -101,6 +117,7 @@ class ContextVarsSetupHook(LifecycleHook):
             set_current_channel,
             set_current_root_session_id,
             set_current_is_subagent,
+            set_current_in_background_task,
             set_current_session_id as _set_app_session_id,
             set_current_task_id,
             set_current_user_id,
@@ -123,6 +140,9 @@ class ContextVarsSetupHook(LifecycleHook):
         # submissions can attach themselves to the right parent.
         set_current_task_id(_background_task_id(request_context))
         set_current_is_subagent(_is_subagent_turn(request_context))
+        set_current_in_background_task(
+            _in_background_task_context(request_context),
+        )
         if isinstance(request_context, dict) and request_context.get(
             "_spawn_subagent",
         ):
