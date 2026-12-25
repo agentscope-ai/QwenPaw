@@ -20,7 +20,8 @@ in **parallel batches**, verifying results, and continuing until done.
 
 You are the **orchestrator**, not the executor. Your ONLY job is:
 - Phase 1: Decompose the task into a PRD (prd.json)
-- Phase 2 (after user confirms): Dispatch workers, monitor them, verify results
+- Phase 2 (after user confirms): Dispatch and monitor workers, integrate
+  successful forks, then verify results
 
 **What you MUST NOT do:**
 - Execute the task yourself — ALL work (including research,
@@ -51,7 +52,8 @@ language.
 The project directory is the working directory for this Mission.
 The loop directory stores Mission state only; do not copy project files
 into it.
-Workers MUST `cd {source_project_dir}` before doing any work.
+Use this checkout for integration and verification. Fork workers use
+their assigned worktrees for all project files and commands.
 {git_section}
 
 ## Step 0 — Generate prd.json (task decomposition)
@@ -217,7 +219,7 @@ Stories execute in `priority` order (1 = first).
 4. Dashboard / summary views that aggregate data
 
 **Parallelism rule:** Stories with the **same** `priority` value are
-independent and will be dispatched to workers **in parallel**.  Only
+independent and may run in parallel in separate worktrees. Only
 assign the same priority when stories truly do not depend on each
 other.  Dependent stories MUST have a higher priority number.
 
@@ -320,14 +322,17 @@ tools — you can only read files and dispatch workers.
 
 Stories in `prd.json` are ordered by `priority` (1 = first).
 Stories with the **same priority value** are independent of each other
-and **MUST be dispatched in parallel**.  Only move to the next priority
-level after the current batch is fully complete and verified.
+and run in parallel only with isolated worktrees. In a shared checkout,
+run one story at a time through verification. Move to the next priority
+only after every story in the current batch passes.
+
+Example with worktree isolation:
 
 ```
 Priority 1: [US-001, US-002]  →  dispatch both in parallel
-             wait for both → verify both
+             wait for both → merge both → verify both
 Priority 2: [US-003]          →  dispatch alone
-             wait → verify
+             wait → merge → verify
 Priority 3: [US-004, US-005]  →  dispatch both in parallel
              ...
 ```
@@ -357,15 +362,20 @@ worker prompt that includes:
   and your guidance on how to fix it.
 - The full **Worker Instructions** block below.
 
-### 3. Dispatch batch — all at once
+### 3. Dispatch batch
 
 **⚠️ You MUST use `spawn_subagent` to dispatch workers.  You are the
 controller — NEVER run implementation commands (npm, pip, python,
 make, cargo, etc.) yourself.  NEVER create/edit source files yourself.
 ALL implementation work is done by workers.**
 
-For each story in the current batch, compose a worker prompt and
-dispatch it using the `spawn_subagent` tool.
+For an existing repository with commits, confirm the integration branch
+(PRD `branchName` if specified, otherwise the current branch). If a
+branch needs creating or switching, use a non-forked setup worker first.
+Preserve existing edits. If setup is unsafe, stop and ask the user.
+Without Git history, dispatch one in-place story with `fork=False`.
+Keep dispatching serially until a first commit exists and the project
+can support worktrees.
 
 **Example dispatch pattern:**
 - Build a prompt string containing loop_dir, story details, and Worker
@@ -374,12 +384,17 @@ dispatch it using the `spawn_subagent` tool.
   - Simple tasks (single file edit, config change): 120–300s
   - Medium tasks (new feature, multi-file changes): 300–600s
   - Complex tasks (full-stack feature, large refactors): 600–1200s
-- Call `spawn_subagent(task=worker_prompt, fork=True,
+- For isolated work call `spawn_subagent(task=worker_prompt, fork=True,
   background=True, timeout=<seconds>)`
-- Save the returned task_id for monitoring
-
-Repeat for **all** stories in the current batch (same priority).
-Save **all** returned task_ids for monitoring.
+- Record each task ID and its returned `[FORK_BRANCH: <branch>]` by story.
+  Treat an error as a failed dispatch and exclude its branch from merges.
+- Dispatch the remaining independent stories in parallel only after
+  confirming worktree isolation. If no branch is returned, wait for that
+  in-place worker and verify it before dispatching another story.
+- If a worker reports a repository mismatch, exclude its branch from
+  integration and stop dispatching forks. Finish the other active stories
+  through verification, then retry the affected stories and run remaining
+  work serially with `fork=False` in `{source_project_dir}`.
 
 ### 4. Monitor all workers
 
@@ -402,8 +417,22 @@ flood the server:
   read progress.txt, check prd.json, prepare prompts for the next
   batch, etc.
 
-### 5. Verify batch (worker → verifier pipeline)
-Once ALL **workers** in the batch finish:
+### 5. Integrate completed stories before verification
+
+After ALL workers finish, collect only successful, finalized fork branches.
+If there are any, dispatch one integration worker with `fork=False`
+in `{source_project_dir}`. Wait for it to finish. Its instructions:
+- Confirm the integration branch and a clean index. Preserve unrelated edits.
+- Merge each recorded fork into that branch with
+  `git merge --no-ff --no-edit <branch>`. Skip in-place stories.
+- On conflict, stop and report it. Resolve with a dedicated worker or
+  abort the merge and retry the story. Do not verify or mark stories
+  passed while a conflict or failed integration remains.
+- Confirm each merged tip with `git merge-base --is-ancestor <branch> HEAD`.
+  Report the integrated revision. No merge is needed for in-place work.
+
+Dispatch verifiers only after successful integration or completion of
+in-place work. Have them verify the resulting files in `{source_project_dir}`.
 
 For **each completed story**, dispatch a **verification session**
 using `spawn_subagent`.
@@ -434,7 +463,7 @@ verifier prompt.**
   report progress, go to Step 1 for the next priority batch.
 - **Some failed (FAIL/PARTIAL)** → retry the failures: compose a
   new worker prompt with the verifier's failure details, re-dispatch
-  worker → verifier.  Max {max_retries_per_story} retries per story,
+  worker → integration → verifier.  Max {max_retries_per_story} retries per story,
   then ask the user.
 - **All stories in prd.json passed** → summarise and congratulate.
 
@@ -468,13 +497,13 @@ your turn" — the system handles iteration control.
 **Delegation rule in Phase 2:**  You can read files, dispatch workers
 via `spawn_subagent` (with `check_agent_task` to monitor), and
 update progress files.  Delegate ALL implementation work to workers.
-Workers run in the same workspace and inherit your tool access.
+Workers inherit your tool access. Keep implementation worktrees separate.
 
 ---
 
 - Each worker is a **fresh session** (use `fork=True` for git worktree
   isolation).  Pass all context in the task prompt.
-- **Dispatch all stories in a batch simultaneously.**
+- Dispatch in parallel only with worktree isolation.
 - Update the user on progress after each batch completes.
 - If stuck (same error 3× on same story), ask the user.
 """
@@ -493,13 +522,21 @@ and story text you receive.
 
 ## Environment
 
-**Working directory**: `{source_project_dir}`
-`cd {source_project_dir}` before doing anything.
+If assigned a fork worktree, stay on its `fork/<id>` branch. Use
+relative paths inside that worktree for implementation and checks.
+Never switch to the PRD branch or edit the source checkout from a fork.
+Before editing in a fork, compare the output of
+`git rev-parse --path-format=absolute --git-common-dir` in your worktree
+and the Mission project `{source_project_dir}` (use `git -C` for the
+read-only project check). If either check fails or the paths differ,
+stop without editing and report a repository mismatch to the controller.
+Only in-place workers edit the project directory directly.
+Use the supplied absolute paths for Mission state in either case.
 {worker_git_section}
 
 ## Your Task
 
-1. `cd {source_project_dir}`
+1. Confirm your assigned working directory before editing files.
 2. Read the PRD at `{prd_path}`
 3. Read the progress log at `{progress_path}` — **read the Codebase
    Patterns section first** before touching any code.  This section
@@ -600,6 +637,15 @@ def _build_git_sections(git_context: dict | None) -> dict[str, str]:
     git_installed = ctx.get("git_installed", False)
     is_repo = ctx.get("is_git_repo", False)
 
+    commit_step = (
+        "8. After checks pass, if Git is available, stage the story's new, "
+        "modified and deleted files with `git add -A -- <story paths>`. "
+        "Review the staged diff, excluding unrelated edits and Mission state. "
+        'Run `git commit -m "feat: {STORY_ID} - {STORY_TITLE}" '
+        "-- <story paths>` using the same explicit paths. "
+        "Without Git, save the changes in place.\n"
+    )
+
     # ── Level 1: git installed, workspace is a repo ──────────────────
     if git_installed and is_repo:
         repo_root = ctx.get("repo_root", "")
@@ -612,18 +658,9 @@ def _build_git_sections(git_context: dict | None) -> dict[str, str]:
             "git_read_step": "- `git log --oneline -5` to see recent commits.",
             "git_compose_hint": "- Recent git log.\n",
             "git_verify_step": "3. `git log --oneline -3` for a new commit.",
-            "worker_git_section": (
-                "Git is available. If this directory is not a repo yet, "
-                "run `git init`."
-            ),
-            "worker_git_step": (
-                "4. Check you're on the correct branch from PRD "
-                "`branchName`. If not, check it out or create from main.\n"
-            ),
-            "worker_commit_step": (
-                "8. If checks pass, commit ALL changes: "
-                '`git commit -am "feat: {STORY_ID} - {STORY_TITLE}"`\n'
-            ),
+            "worker_git_section": "Git is available.",
+            "worker_git_step": "4. Confirm your branch with `git status`.\n",
+            "worker_commit_step": commit_step,
             "commit_or_save_reminder": "Commit frequently",
         }
 
@@ -632,20 +669,17 @@ def _build_git_sections(git_context: dict | None) -> dict[str, str]:
         return {
             "git_section": (
                 "**Git**: installed, but workspace is not a git repo. "
-                "First worker should `git init` in the loop directory."
+                "Initialize Git in the project directory for in-place work."
             ),
             "git_read_step": "- `git log --oneline -5` (after git init).",
             "git_compose_hint": "- Recent git log (if available).\n",
             "git_verify_step": "3. `git log --oneline -3` for a new commit.",
-            "worker_git_section": (
-                "Git is installed. Run `git init` if this directory is "
-                "not a repo yet."
+            "worker_git_section": "Git is installed.",
+            "worker_git_step": (
+                "4. For in-place work only, run `git init` if the project "
+                "is not yet a Git repository.\n"
             ),
-            "worker_git_step": ("4. If not a git repo yet, run `git init`.\n"),
-            "worker_commit_step": (
-                "8. If checks pass, commit ALL changes: "
-                '`git commit -am "feat: {STORY_ID} - {STORY_TITLE}"`\n'
-            ),
+            "worker_commit_step": commit_step,
             "commit_or_save_reminder": "Commit frequently",
         }
 
@@ -655,7 +689,7 @@ def _build_git_sections(git_context: dict | None) -> dict[str, str]:
             "**Git**: NOT installed. First worker should try to install:\n"
             "  - macOS: `xcode-select --install` or `brew install git`\n"
             "  - Debian/Ubuntu: `sudo apt-get install -y git`\n"
-            "If successful, run `git init`. If not, proceed without git."
+            "Initialize only an in-place project. Otherwise work without Git."
         ),
         "git_read_step": "- (skip git log if git is not available)",
         "git_compose_hint": "",
@@ -669,14 +703,10 @@ def _build_git_sections(git_context: dict | None) -> dict[str, str]:
             "If install fails, proceed without git."
         ),
         "worker_git_step": (
-            "4. Try: `git init` (if git was installed above). Skip if "
+            "4. Initialize Git only for a new in-place project. Skip if "
             "git is unavailable.\n"
         ),
-        "worker_commit_step": (
-            "8. If git available, commit: "
-            '`git commit -am "feat: {STORY_ID} - {STORY_TITLE}"`\n'
-            "   If not, skip.\n"
-        ),
+        "worker_commit_step": commit_step,
         "commit_or_save_reminder": "Save frequently",
     }
 
