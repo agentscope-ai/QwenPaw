@@ -169,6 +169,33 @@ class ChatManager:  # pylint: disable=too-many-public-methods
         async with self._lock:
             return await self._repo.get_chat(chat_id)
 
+    async def get_chat_by_identity(
+        self,
+        session_id: str,
+        user_id: str,
+        channel: str = DEFAULT_CHANNEL,
+    ) -> Optional[ChatSpec]:
+        """Return an existing chat by exact (session_id, user_id, channel).
+
+        Unlike ``get_or_create_chat`` this never creates a chat. Callers
+        that must not create new conversations (for example background
+        task notifications) use it to require an already-existing target.
+
+        Args:
+            session_id: Session identifier
+            user_id: Exact chat owner identifier
+            channel: Channel name
+
+        Returns:
+            Existing chat spec or None if not found
+        """
+        async with self._lock:
+            return await self._repo.get_chat_by_id(
+                session_id,
+                user_id,
+                channel,
+            )
+
     async def get_or_create_chat(
         self,
         session_id: str,

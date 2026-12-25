@@ -160,7 +160,11 @@ async def _resolve_task_lineage(
     parent_task_id: Optional[str],
     caller_session_id: str,
 ) -> tuple[Optional[str], int]:
-    """Return ``(root_task_id, depth)`` derived from an owned parent."""
+    """Return ``(root_task_id, depth)`` derived from an owned parent.
+
+    Nested submissions execute inside the parent task's target session, so
+    the caller must be that target session rather than the parent's caller.
+    """
     if not parent_task_id:
         return None, 0
     parent = await task_store.get_task(parent_task_id)
@@ -169,10 +173,10 @@ async def _resolve_task_lineage(
             status_code=404,
             detail=f"Parent task not found: {parent_task_id}",
         )
-    if parent.get("caller_session_id") != caller_session_id:
+    if parent.get("target_session_id") != caller_session_id:
         raise HTTPException(
             status_code=403,
-            detail="Parent task belongs to another session",
+            detail="Parent task does not target the calling session",
         )
     if parent.get("state") in task_store.TERMINAL_STATES:
         raise HTTPException(
@@ -824,6 +828,40 @@ def _chat_registration_fields(native_payload: dict[str, Any]) -> dict:
         )
         or None,
     }
+
+
+def _derive_notify_policy(
+    native_payload: dict[str, Any],
+    *,
+    parent_task_id: Optional[str],
+) -> str:
+    """Derive the completion-notification policy on the server.
+
+    Only a top-level user-initiated submission may wake a caller. Internal
+    subagent workers (``_spawn_subagent``, or an inter-agent submission
+    carrying ``_caller_is_subagent``) and nested submissions inside a
+    background task (``parent_task_id``, ``_background_task_id``, or an
+    inter-agent submission carrying ``_caller_in_background_task``) report
+    through the parent instead of auto-notifying. The request body's own
+    ``notify_policy`` field is never consulted.
+    """
+    if parent_task_id:
+        return task_store.NOTIFY_POLICY_NONE
+    meta = native_payload.get("meta")
+    request_context = (
+        meta.get("request_context") if isinstance(meta, dict) else None
+    )
+    if isinstance(request_context, dict):
+        if request_context.get("_spawn_subagent") is True:
+            return task_store.NOTIFY_POLICY_NONE
+        if request_context.get("_caller_is_subagent") is True:
+            return task_store.NOTIFY_POLICY_NONE
+        if request_context.get("_caller_in_background_task") is True:
+            return task_store.NOTIFY_POLICY_NONE
+        background_task_id = request_context.get("_background_task_id")
+        if isinstance(background_task_id, str) and background_task_id.strip():
+            return task_store.NOTIFY_POLICY_NONE
+    return task_store.NOTIFY_POLICY_USER
 
 
 _SSE_HEADERS = {
@@ -1589,8 +1627,8 @@ async def post_console_chat_task(
         request_data.get("parent_task_id"),
     )
     # Ownership defaults to the resolved target session. Internal agent
-    # tools send the session that owns their conversation tree instead,
-    # so nested submissions stay in one caller scope.
+    # tools send the current turn's session, so nested submissions are
+    # owned by the direct caller session.
     caller_session_id = (
         _validate_task_id_field(
             "caller_session_id",
@@ -1639,6 +1677,13 @@ async def post_console_chat_task(
                 "timeout": existing.get("timeout_s") or effective_timeout,
                 "deduplicated": True,
             }
+
+    # Derive before run_context receives this task's own
+    # ``_background_task_id``; otherwise every task would look nested.
+    notify_policy = _derive_notify_policy(
+        native_payload,
+        parent_task_id=parent_task_id,
+    )
 
     name, _ = _extract_placeholder_name(native_payload["content_parts"])
     chat = await workspace.chat_manager.get_or_create_chat(
@@ -1738,6 +1783,7 @@ async def post_console_chat_task(
                 title=_task_title(name),
                 metadata=metadata,
                 timeout_s=effective_timeout,
+                notify_policy=notify_policy,
             ),
         )
     except BaseException:

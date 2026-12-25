@@ -71,6 +71,40 @@ async def test_get_chat_returns_none_for_missing(manager: ChatManager):
 
 
 @pytest.mark.asyncio
+async def test_get_chat_by_identity_returns_exact_existing_only(
+    manager: ChatManager,
+):
+    spec = await manager.create_chat(
+        _make_spec(session_id="console:u1", user_id="u1"),
+    )
+
+    found = await manager.get_chat_by_identity(
+        session_id="console:u1",
+        user_id="u1",
+        channel=DEFAULT_CHANNEL,
+    )
+    assert found is not None
+    assert found.id == spec.id
+    assert (
+        await manager.get_chat_by_identity(
+            session_id="console:u1",
+            user_id="other-user",
+            channel=DEFAULT_CHANNEL,
+        )
+        is None
+    )
+    assert (
+        await manager.get_chat_by_identity(
+            session_id="console:missing",
+            user_id="u1",
+            channel=DEFAULT_CHANNEL,
+        )
+        is None
+    )
+    assert len(await manager.list_chats()) == 1
+
+
+@pytest.mark.asyncio
 async def test_create_and_get_chat_round_trip(manager: ChatManager):
     spec = _make_spec(name="Hello")
 
