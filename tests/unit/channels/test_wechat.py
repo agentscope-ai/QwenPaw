@@ -35,6 +35,7 @@ from qwenpaw.channel_protocol.models import (
     OutboundResult,
     SendParams,
 )
+from qwenpaw.channel_protocol.targets import encode_reply_target
 from qwenpaw.config.config import (
     AgentProfileConfig,
     AgentProfileRef,
@@ -49,7 +50,7 @@ from qwenpaw.plugins.channel_adapter import (
 )
 from qwenpaw.plugins.execution_backend import BackendBinding
 from qwenpaw.plugins.ownership import RuntimeKey, RuntimeStopReceipt
-from qwenpaw.schemas import ImageContent
+from qwenpaw.schemas import ImageContent, TextContent
 from tests.channel_support.driver import bind, module
 from tests.channel_support.host import Host
 
@@ -880,6 +881,314 @@ def route_proxy():
     )
 
 
+@pytest.fixture
+def tracked_proxy(route_proxy, tmp_path):
+    from qwenpaw.app.channels.command_registry import CommandRegistry
+    from qwenpaw.app.chats.manager import ChatManager
+    from qwenpaw.app.chats.repo import JsonChatRepository
+    from qwenpaw.app.sessions import SessionRegistry
+
+    channel = route_proxy
+    sessions = SessionRegistry()
+    workspace = SimpleNamespace(
+        agent_id="test",
+        workspace_dir=tmp_path,
+        chat_manager=ChatManager(
+            repo=JsonChatRepository(tmp_path / "chats.json"),
+        ),
+        channel_manager=SimpleNamespace(
+            get_channel=AsyncMock(return_value=channel),
+        ),
+        sessions=sessions,
+        config=SimpleNamespace(backend="test"),
+    )
+    channel.set_workspace(workspace, CommandRegistry())
+    return channel, workspace
+
+
+@pytest.mark.parametrize(
+    ("has_discard", "language", "failure"),
+    [
+        (True, "zh", "上个任务未能停止，这条消息尚未执行。"),
+        (
+            False,
+            "en",
+            "The previous task could not stop. This message was not started.",
+        ),
+    ],
+)
+async def test_failed_tool_cleanup_releases_each_send_now_route_once(
+    tracked_proxy,
+    monkeypatch,
+    has_discard,
+    language,
+    failure,
+):
+    channel, workspace = tracked_proxy
+    channel._language = language
+    entered, cancel_started, finish_cancel = (
+        asyncio.Event(),
+        asyncio.Event(),
+        asyncio.Event(),
+    )
+
+    async def cancel(*args, **kwargs):
+        cancel_started.set()
+        await finish_cancel.wait()
+        raise RuntimeError("Foreground resource still running")
+
+    workspace.app_services = SimpleNamespace(
+        tool_coordinator=SimpleNamespace(cancel_running_for_session=cancel),
+    )
+    executed = []
+
+    async def stream(request):
+        executed.append(request.channel_meta["response_handle"])
+        entered.set()
+        await finish_cancel.wait()
+        yield 'data: {"object":"response","status":"completed"}\n\n'
+
+    async def receive(body):
+        return await channel.consume_one(
+            {
+                "session_id": "room",
+                "user_id": "alice",
+                "sender_id": "alice",
+                "acl_sender_id": "alice",
+                "content_parts": [TextContent(text=body)],
+                "meta": {
+                    "debounce_key": "room",
+                    "response_handle": body,
+                    "message_id": body,
+                },
+            },
+        )
+
+    send = AsyncMock()
+    rpc = AsyncMock()
+    if not has_discard:
+        monkeypatch.setattr(channel, "discard_session_input", None)
+    monkeypatch.setattr(channel, "send_content_parts", send)
+    monkeypatch.setattr(channel.channel_process, "call", rpc)
+    monkeypatch.setattr(channel, "stream_one", stream)
+    try:
+        await receive("A")
+        await asyncio.wait_for(entered.wait(), 2)
+        b = await receive("/sendnow B")
+        await asyncio.wait_for(cancel_started.wait(), 2)
+        c = await receive("/sendnow C")
+    finally:
+        finish_cancel.set()
+        assert await workspace.sessions.wait_all_done(2)
+    assert executed == ["A"]
+    for receipt in (b, c):
+        assert (receipt.status, receipt.reason) == (
+            "failed",
+            "previous_stop_failed",
+        )
+    assert [
+        call.args[1]["response_handle"]
+        for call in rpc.await_args_list
+        if call.args[0] == "channel.response.finish"
+    ] == (["/sendnow B", "/sendnow C"] if has_discard else [])
+    expected_target = encode_reply_target(user_id="alice", session_id="room")
+    for call, handle in zip(
+        send.await_args_list,
+        ["/sendnow B", "/sendnow C"],
+        strict=True,
+    ):
+        target, parts, metadata = call.args
+        assert target == expected_target
+        assert metadata["response_handle"] == handle
+        assert parts[0].text == failure
+
+
+async def test_revoked_interrupt_is_denied_once_and_leaves_the_run_alive(
+    tracked_proxy,
+    monkeypatch,
+):
+    channel, workspace = tracked_proxy
+    channel._ingress_open = True
+    channel.access_control_dm = True
+    entered, finish = asyncio.Event(), asyncio.Event()
+    decision = "allow"
+    channel._acl_cached_store = (
+        workspace,
+        SimpleNamespace(check_or_add_pending=lambda *a, **kw: decision),
+    )
+
+    async def stream(_):
+        entered.set()
+        await finish.wait()
+        yield 'data: {"object":"response","status":"completed"}\n\n'
+
+    def message(text):
+        return {
+            "sender_id": "alice",
+            "acl_sender_id": "alice",
+            "session_id": "room",
+            "content_parts": [TextContent(text=text)],
+            "meta": {"debounce_key": "room", "response_handle": text},
+        }
+
+    async def revoke(_):
+        nonlocal decision
+        decision = "blocked"
+
+    send, rpc = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(channel, "stream_one", stream)
+    monkeypatch.setattr(channel, "send_content_parts", send)
+    monkeypatch.setattr(channel.channel_process, "call", rpc)
+    try:
+        first = await channel.consume_one(message("active"))
+        await asyncio.wait_for(entered.wait(), 2)
+        monkeypatch.setattr(workspace.chat_manager, "touch_chat", revoke)
+        refused = await channel.consume_one(message("/sendnow new"))
+        assert refused.reason == "access_denied"
+        active = workspace.sessions.active_run(first.session_id)
+        assert active.run_id == first.run_id and not active.stopping
+    finally:
+        finish.set()
+        assert await workspace.sessions.wait_all_done(2)
+    send.assert_awaited_once()
+    assert send.await_args.args[2]["response_handle"] == "/sendnow new"
+    assert [
+        call.args[1]["response_handle"]
+        for call in rpc.await_args_list
+        if call.args[0] == "channel.response.finish"
+    ] == ["/sendnow new"]
+
+
+async def test_native_batch_retries_preserve_fresh_content_and_reply_routes(
+    tracked_proxy,
+    monkeypatch,
+):
+    from qwenpaw.app.channels.manager import _process_batch
+
+    channel, workspace = tracked_proxy
+    sessions = workspace.sessions
+    release = asyncio.Event()
+    executed = []
+
+    async def stream(request):
+        executed.append(
+            (
+                request.input[0].content,
+                request.channel_meta["response_handle"],
+            ),
+        )
+        await release.wait()
+        yield 'data: {"object":"response","status":"completed"}\n\n'
+
+    monkeypatch.setattr(channel, "stream_one", stream)
+    errors = AsyncMock()
+    monkeypatch.setattr(channel, "_on_consume_error", errors)
+    rpc = AsyncMock()
+    monkeypatch.setattr(channel.channel_process, "call", rpc)
+
+    def native(message, handle, text, actor="alice", event_id=None):
+        from qwenpaw.channel_protocol.models import InboundEvent
+
+        content = (
+            ImageContent(image_url="photo")
+            if text is None
+            else TextContent(text=text)
+        )
+        return channel._normalize_event(
+            InboundEvent(
+                event_id=event_id or message,
+                channel_key=channel.channel,
+                instance_id="worker",
+                generation=1,
+                conversation={"type": "group", "id": "room", "thread_id": ""},
+                sender_id=actor,
+                acl_sender_id=actor,
+                sender_name=actor,
+                content_parts=(content.model_dump(),),
+                event_kind="message",
+                metadata={
+                    "debounce_key": "room",
+                    "session_id": "room",
+                    "user_id": "group",
+                    "message_id": message,
+                },
+                response_handle=handle,
+            ),
+        )
+
+    try:
+        await _process_batch(channel, [native("A", "active", "original")])
+        await _process_batch(
+            channel,
+            [
+                native("A", "active", "retry on active route"),
+                native("A", "orphan", "retry on new route"),
+                native("B", "fresh", "/queue new input"),
+                native("B", "fresh", "retry before admission"),
+            ],
+        )
+        release.set()
+        assert await sessions.wait_all_done(2)
+        # An edit has a new event ID but the same platform message ID.
+        edit = native("A", "edit", "updated", event_id="A-edit")
+        await _process_batch(channel, [edit])
+        assert await sessions.wait_all_done(2)
+        # A media-only event waits for a caption across queue drains.
+        await _process_batch(channel, [native("A", "orphan-image", None)])
+        await _process_batch(channel, [native("C", "photo", None)])
+        await _process_batch(channel, [native("C", "photo", None)])
+        await _process_batch(channel, [native("C", "peer", "same ID", "bob")])
+        await _process_batch(channel, [native("D", "caption", "describe it")])
+    finally:
+        release.set()
+        assert await sessions.wait_all_done(2)
+    errors.assert_not_awaited()
+    assert executed == [
+        ([TextContent(text="original")], "active"),
+        ([TextContent(text="new input")], "fresh"),
+        ([TextContent(text="updated")], "edit"),
+        ([TextContent(text="same ID")], "peer"),
+        (
+            [ImageContent(image_url="photo"), TextContent(text="describe it")],
+            "caption",
+        ),
+    ]
+    assert [
+        call.args[1]["response_handle"]
+        for call in rpc.await_args_list
+        if call.args[0] == "channel.response.finish"
+    ] == ["orphan", "orphan-image"]
+
+
+async def test_interrupt_joins_the_driver_even_without_run_notifications(
+    route_proxy,
+    monkeypatch,
+):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def finish(*args, **kwargs):
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(route_proxy.channel_process, "call", finish)
+
+    async def send():
+        async with route_proxy._response_scope({"response_handle": "old"}):
+            pass
+
+    async with asyncio.timeout(2):
+        sender = asyncio.create_task(send())
+        try:
+            await entered.wait()
+            sender.cancel()
+            await asyncio.sleep(0)
+            assert not sender.done()
+        finally:
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await sender
+
+
 async def test_no_text_backlog_logs_routes_across_sessions(
     route_proxy,
     caplog,
@@ -1364,3 +1673,131 @@ async def test_console_qr_checks_new_token_and_releases_before_reload(
             owners.release(claim, receipt)
         owners.release(owner, receipt)
         assert owners.leases() == baseline
+
+
+@pytest.mark.parametrize("finish", [False, True], ids=["timer", "stop"])
+async def test_delayed_markdown_rechecks_each_fragment_at_flush(
+    route_proxy,
+    monkeypatch,
+    finish,
+):
+    from qwenpaw.app.channels.base import ReplyText, native_reply_text
+    from qwenpaw.app.sessions.runtime import AgentRun, RunRequest, current_run
+    from qwenpaw.channel_protocol.response_policy import ResponsePolicy
+
+    run = AgentRun(RunRequest(None, None, owner=object()), None)
+    handle = "original"
+    meta = {
+        "response_handle": handle,
+        "_response_policy": (handle, ResponsePolicy(text_merge_delay_ms=1000)),
+    }
+    release = asyncio.Event()
+    timer = route_proxy._text_timer
+
+    async def delayed(handle, state, _delay):
+        await release.wait()
+        await timer(handle, state, 0)
+
+    async def send(method, params, **_kwargs):
+        if method == "channel.response.finish":
+            assert params["outcome"] == "cancelled"
+            return {}
+        assert method == "channel.send"
+        sent.append(params["content_parts"][0]["text"])
+        return {"state": "acknowledged", "delivery_id": params["delivery_id"]}
+
+    sent = []
+    monkeypatch.setattr(route_proxy, "_wait_connected", AsyncMock())
+    monkeypatch.setattr(route_proxy, "_text_timer", delayed)
+    monkeypatch.setattr(route_proxy.channel_process, "call", send)
+    try:
+        async with asyncio.timeout(3):
+            await route_proxy.send_content_parts(
+                handle,
+                [TextContent(text="quote tool completed")],
+                meta,
+            )
+            token = native_reply_text.set(ReplyText(run, None))
+            try:
+                await route_proxy.send_content_parts(
+                    handle,
+                    [TextContent(text="unsent stock answer")],
+                    meta,
+                )
+            finally:
+                native_reply_text.reset(token)
+            pending = route_proxy._text_merge[handle].timer
+            assert pending is not None and not sent
+            run.stopping = True
+            if finish:
+                token = current_run.set(run)
+                try:
+                    await route_proxy._finish_cycle(meta, "cancelled")
+                finally:
+                    current_run.reset(token)
+            else:
+                release.set()
+                await pending
+            assert sent == ["quote tool completed"]
+    finally:
+        release.set()
+        await route_proxy._cancel_response_text(handle)
+    assert not route_proxy._text_merge and not route_proxy._text_merge_bytes
+
+
+async def test_interrupt_while_pinning_media_sends_only_attachment(
+    route_proxy,
+    monkeypatch,
+):
+    from qwenpaw.app.channels import isolated_proxy
+    from qwenpaw.app.channels.base import ReplyText, native_reply_text
+    from qwenpaw.app.sessions.runtime import AgentRun, RunRequest
+
+    run = AgentRun(RunRequest(None, None, owner=object()), None)
+    pinned, release = asyncio.Event(), asyncio.Event()
+    pins = set()
+    sent = []
+
+    async def pin(_workspace, _parts, delivery_id, *, pending):
+        if pending:
+            pins.add(delivery_id)
+            pinned.set()
+            await release.wait()
+        else:
+            pins.remove(delivery_id)
+
+    async def send(method, params):
+        assert method == "channel.send"
+        sent.append(params)
+        return {"state": "unknown", "delivery_id": params["delivery_id"]}
+
+    monkeypatch.setattr(isolated_proxy, "update_outbound_media", pin)
+    monkeypatch.setattr(route_proxy.channel_process, "call", send)
+    photo = {"type": "image", "image_url": "file:///stock.png"}
+    parts = [{"type": "text", "text": "unsent stock answer"}, photo]
+    meta = {"response_handle": "original"}
+    token = native_reply_text.set(ReplyText(run, None))
+    try:
+        operation = asyncio.create_task(
+            route_proxy._send_operation_immediate(
+                "original",
+                meta,
+                "message.create",
+                content_parts=parts,
+            ),
+        )
+    finally:
+        native_reply_text.reset(token)
+    try:
+        async with asyncio.timeout(3):
+            await pinned.wait()
+            run.stopping = True
+            release.set()
+            with pytest.raises(ChannelDeliveryError) as error:
+                await operation
+    finally:
+        release.set()
+        await asyncio.gather(operation, return_exceptions=True)
+    assert error.value.side_effect_possible and meta["_reply_unknown"]
+    assert len(sent) == 1 and sent[0]["content_parts"] == [photo]
+    assert pins == {meta["_pending_delivery"]["delivery_id"]}

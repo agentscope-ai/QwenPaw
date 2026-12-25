@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Regression coverage for damaged history image repair."""
+"""Console history image repair and regeneration of authored input."""
 
 from unittest.mock import MagicMock
 import nturl2path
@@ -7,7 +7,9 @@ import nturl2path
 import pytest
 from PIL import Image
 
+from qwenpaw.constant import STEERING_HISTORY
 from qwenpaw.runtime import console_turn_state
+from qwenpaw.schemas import AgentRequest
 
 pytestmark = [pytest.mark.unit, pytest.mark.p1]
 
@@ -90,3 +92,42 @@ def test_windows_file_uri_reaches_image_validation(monkeypatch, url, expected):
         message["metadata"]["qwenpaw_invalid_images"][0]["source"]["url"]
         == url
     )
+
+
+def test_regenerate_last_correction_preserves_prior_tools_and_authors():
+    hints = {
+        id_: {"id": id_, "metadata": {console_turn_state.CLIENT_ID: id_}}
+        for id_ in ("B", "C")
+    }
+    blocks = [
+        {"type": "tool_call", "id": "tool"},
+        {"type": "tool_result", "id": "result"},
+        {"type": "hint", "id": "B"},
+        {"type": "hint", "id": "C"},
+        {"type": "text", "text": "answer"},
+    ]
+    state = {
+        "context": [
+            {"role": "user", "id": "A"},
+            {
+                "role": "assistant",
+                "content": blocks,
+                "metadata": {STEERING_HISTORY: hints},
+            },
+        ],
+    }
+    request = AgentRequest(
+        channel="console",
+        request_context={console_turn_state.REGENERATE_FROM: "B"},
+    )
+    with pytest.raises(ValueError, match="no longer"):
+        console_turn_state.prepare_console_regeneration(
+            {"state": state},
+            request,
+        )
+    request.request_context[console_turn_state.REGENERATE_FROM] = "C"
+    data = {"state": state, "scroll": {}}
+    console_turn_state.prepare_console_regeneration(data, request)
+    assert "scroll" not in data
+    assert state["context"][1]["content"] == blocks[:3]
+    assert list(state["context"][1]["metadata"][STEERING_HISTORY]) == ["B"]

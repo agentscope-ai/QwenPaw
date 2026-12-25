@@ -41,6 +41,8 @@ vi.mock("../utils/resolveBackendSessionId", () => ({
     mocks.resolveBackendSessionId(...a),
 }));
 
+import { backgroundTaskKey } from "../stores/backgroundTasksStore";
+
 interface StreamHandlers {
   onChunk: (payload: unknown) => void;
   onDone: () => void;
@@ -72,22 +74,24 @@ async function loadModule() {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers();
   vi.clearAllMocks();
   vi.resetModules();
   mocks.resolveBackendSessionId.mockImplementation(
     (s?: string) => s ?? "sess-1",
   );
+  mocks.cancel.mockResolvedValue(undefined);
   mocks.getOutput.mockResolvedValue({ final_state: "completed" });
   mocks.extractOutputText.mockReturnValue("");
 });
 
 afterEach(() => {
+  vi.clearAllTimers();
   vi.useRealTimers();
 });
 
 describe("registerBackgroundTask", () => {
   it("tracks status without eagerly opening the output stream", async () => {
-    vi.useFakeTimers();
     mocks.getInfo.mockResolvedValue({ status: "running" });
     const { registerBackgroundTask } = await loadModule();
     registerBackgroundTask({
@@ -98,7 +102,7 @@ describe("registerBackgroundTask", () => {
 
     expect(mocks.subscribe).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(3000);
-    expect(mocks.getInfo).toHaveBeenCalledWith("s", "tc-lazy");
+    expect(mocks.getInfo).toHaveBeenCalledWith("s", "tc-lazy", undefined);
   });
 
   it("ignores empty tool call ids", async () => {
@@ -132,7 +136,6 @@ describe("registerBackgroundTask", () => {
   });
 
   it("retries session resolution when it starts empty", async () => {
-    vi.useFakeTimers();
     mocks.resolveBackendSessionId
       .mockReturnValueOnce("")
       .mockReturnValue("late-sess");
@@ -147,7 +150,24 @@ describe("registerBackgroundTask", () => {
       .tasks.find((t) => t.toolCallId === "tc1");
     expect(task?.sessionId).toBe("late-sess");
     await vi.advanceTimersByTimeAsync(3000);
-    expect(mocks.getInfo).toHaveBeenCalledWith("late-sess", "tc1");
+    expect(mocks.getInfo).toHaveBeenCalledWith("late-sess", "tc1", undefined);
+  });
+
+  it("drops pending session resolution when the user leaves the chat", async () => {
+    const { registerBackgroundTask, stopBackgroundWatchersNotInSession } =
+      await loadModule();
+    mocks.resolveBackendSessionId
+      .mockReturnValueOnce("")
+      .mockReturnValue("other-chat");
+    registerBackgroundTask({
+      sessionId: "",
+      toolCallId: "call",
+      toolName: "shell",
+    });
+    stopBackgroundWatchersNotInSession("other-chat");
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(mocks.getInfo).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("hydrates already-completed tasks immediately", async () => {
@@ -182,7 +202,7 @@ describe("background task status and output tracking", () => {
       toolCallId: "tc1",
       toolName: "t",
     });
-    startBackgroundTaskStream("s", "tc1");
+    startBackgroundTaskStream({ sessionId: "s", toolCallId: "tc1" });
     sub.handlers!.onChunk({ data: "hello " });
     sub.handlers!.onChunk({ data: { text: "world" } });
     sub.handlers!.onChunk({ data: { content: [{ text: "!" }] } });
@@ -205,7 +225,7 @@ describe("background task status and output tracking", () => {
       toolCallId: "tc1",
       toolName: "shell",
     });
-    startBackgroundTaskStream("s", "tc1");
+    startBackgroundTaskStream({ sessionId: "s", toolCallId: "tc1" });
     sub.handlers!.onDone();
     await Promise.resolve();
     await Promise.resolve();
@@ -230,7 +250,7 @@ describe("background task status and output tracking", () => {
       toolCallId: "tc1",
       toolName: "t",
     });
-    startBackgroundTaskStream("s", "tc1");
+    startBackgroundTaskStream({ sessionId: "s", toolCallId: "tc1" });
     sub.handlers!.onDone();
     await Promise.resolve();
     await Promise.resolve();
@@ -251,7 +271,7 @@ describe("background task status and output tracking", () => {
       toolCallId: "tc1",
       toolName: "t",
     });
-    startBackgroundTaskStream("s", "tc1");
+    startBackgroundTaskStream({ sessionId: "s", toolCallId: "tc1" });
     sub.handlers!.onDone();
     sub.handlers!.onDone();
     await Promise.resolve();
@@ -269,13 +289,12 @@ describe("background task status and output tracking", () => {
       toolCallId: "tc1",
       toolName: "t",
     });
-    startBackgroundTaskStream("s", "tc1");
-    startBackgroundTaskStream("s", "tc1");
+    startBackgroundTaskStream({ sessionId: "s", toolCallId: "tc1" });
+    startBackgroundTaskStream({ sessionId: "s", toolCallId: "tc1" });
     expect(mocks.subscribe).toHaveBeenCalledTimes(1);
   });
 
   it("keeps status polling when the output stream errors", async () => {
-    vi.useFakeTimers();
     const {
       registerBackgroundTask,
       startBackgroundTaskStream,
@@ -288,7 +307,7 @@ describe("background task status and output tracking", () => {
       toolCallId: "tc1",
       toolName: "t",
     });
-    startBackgroundTaskStream("s", "tc1");
+    startBackgroundTaskStream({ sessionId: "s", toolCallId: "tc1" });
     sub.handlers!.onError();
     await vi.advanceTimersByTimeAsync(3000);
     expect(mocks.getInfo).toHaveBeenCalledTimes(1);
@@ -302,7 +321,6 @@ describe("background task status and output tracking", () => {
   });
 
   it("confirms task absence before treating a poll error as completion", async () => {
-    vi.useFakeTimers();
     const { registerBackgroundTask, useBackgroundTasksStore } =
       await loadModule();
     mocks.getInfo.mockRejectedValue(new Error("404"));
@@ -320,7 +338,6 @@ describe("background task status and output tracking", () => {
   });
 
   it("keeps polling after a transient status error", async () => {
-    vi.useFakeTimers();
     const { registerBackgroundTask, useBackgroundTasksStore } =
       await loadModule();
     mocks.getInfo
@@ -341,7 +358,6 @@ describe("background task status and output tracking", () => {
   });
 
   it("does not overlap slow status polls", async () => {
-    vi.useFakeTimers();
     let resolveInfo: ((value: { status: string }) => void) | undefined;
     mocks.getInfo.mockImplementation(
       () =>
@@ -365,7 +381,6 @@ describe("background task status and output tracking", () => {
   });
 
   it("marks the poll result cancelled for interrupted end state", async () => {
-    vi.useFakeTimers();
     const { registerBackgroundTask, useBackgroundTasksStore } =
       await loadModule();
     mocks.getInfo.mockResolvedValue({
@@ -399,14 +414,15 @@ describe("stopBackgroundTaskWatcher", () => {
       toolCallId: "tc1",
       toolName: "t",
     });
-    startBackgroundTaskStream("s", "tc1");
-    stopBackgroundTaskWatcher("tc1");
+    startBackgroundTaskStream({ sessionId: "s", toolCallId: "tc1" });
+    stopBackgroundTaskWatcher(
+      backgroundTaskKey({ sessionId: "s", toolCallId: "tc1" }),
+    );
     expect(sub.abort).toHaveBeenCalledTimes(1);
     expect(useBackgroundTasksStore.getState().tasks[0].status).toBe("running");
   });
 
   it("ignores late chunks after the visible output stream stops", async () => {
-    vi.useFakeTimers();
     mocks.getInfo.mockResolvedValue({ status: "running" });
     const {
       registerBackgroundTask,
@@ -420,27 +436,29 @@ describe("stopBackgroundTaskWatcher", () => {
       toolCallId: "tc1",
       toolName: "t",
     });
-    startBackgroundTaskStream("s", "tc1");
-    stopBackgroundTaskStream("tc1");
+    startBackgroundTaskStream({ sessionId: "s", toolCallId: "tc1" });
+    stopBackgroundTaskStream(
+      backgroundTaskKey({ sessionId: "s", toolCallId: "tc1" }),
+    );
     sub.handlers!.onChunk({ data: "late" });
 
     expect(sub.abort).toHaveBeenCalledTimes(1);
     expect(useBackgroundTasksStore.getState().tasks[0].liveOutput).toBe("");
     await vi.advanceTimersByTimeAsync(3000);
-    expect(mocks.getInfo).toHaveBeenCalledWith("s", "tc1");
+    expect(mocks.getInfo).toHaveBeenCalledWith("s", "tc1", undefined);
   });
 });
 
 describe("cancelBackgroundTask", () => {
   it("rejects a blank session id with an error toast", async () => {
     const { cancelBackgroundTask } = await loadModule();
-    await expect(cancelBackgroundTask("  ", "tc1")).rejects.toThrow(
-      "Missing backend session id",
-    );
+    await expect(
+      cancelBackgroundTask({ sessionId: "  ", toolCallId: "tc1" }),
+    ).rejects.toThrow("Missing backend session id");
     expect(mocks.message.error).toHaveBeenCalledTimes(1);
   });
 
-  it("cancels the task and records live output as the result", async () => {
+  it("preserves cancellation and partial output if the final result arrives late", async () => {
     const {
       registerBackgroundTask,
       cancelBackgroundTask,
@@ -453,10 +471,20 @@ describe("cancelBackgroundTask", () => {
       toolCallId: "tc1",
       toolName: "t",
     });
-    startBackgroundTaskStream("s", "tc1");
+    startBackgroundTaskStream({ sessionId: "s", toolCallId: "tc1" });
     sub.handlers!.onChunk({ data: "partial" });
-    await cancelBackgroundTask("s", "tc1");
-    expect(mocks.cancel).toHaveBeenCalledWith("s", "tc1");
+    let finish!: (output: unknown) => void;
+    mocks.getOutput.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    sub.handlers!.onDone();
+    await cancelBackgroundTask({ sessionId: "s", toolCallId: "tc1" });
+    finish({ final_state: "completed" });
+    await Promise.resolve();
+    expect(mocks.message.success).not.toHaveBeenCalled();
+    expect(mocks.cancel).toHaveBeenCalledWith("s", "tc1", undefined);
     const task = useBackgroundTasksStore
       .getState()
       .tasks.find((t) => t.toolCallId === "tc1");
@@ -477,10 +505,10 @@ describe("cancelBackgroundTask", () => {
       toolCallId: "tc1",
       toolName: "t",
     });
-    startBackgroundTaskStream("s", "tc1");
-    await expect(cancelBackgroundTask("s", "tc1")).rejects.toThrow(
-      "backend down",
-    );
+    startBackgroundTaskStream({ sessionId: "s", toolCallId: "tc1" });
+    await expect(
+      cancelBackgroundTask({ sessionId: "s", toolCallId: "tc1" }),
+    ).rejects.toThrow("backend down");
     expect(sub.abort).toHaveBeenCalledTimes(1); // first watcher stopped
     expect(mocks.subscribe).toHaveBeenCalledTimes(2); // resumed watcher
     expect(mocks.message.error).toHaveBeenCalledTimes(1);
@@ -506,7 +534,7 @@ describe("stopBackgroundWatchersNotInSession", () => {
       toolCallId: "tc2",
       toolName: "t",
     });
-    startBackgroundTaskStream("s2", "tc2");
+    startBackgroundTaskStream({ sessionId: "s2", toolCallId: "tc2" });
     stopBackgroundWatchersNotInSession("s1");
     const ids = useBackgroundTasksStore
       .getState()
@@ -554,11 +582,62 @@ describe("hydrateBackgroundTasksForSession", () => {
         { status: "done", tool_call_id: "tc2", tool_name: "x" },
       ],
     });
+    const leaving = new AbortController();
+    const stale = hydrateBackgroundTasksForSession("s1", leaving.signal);
+    leaving.abort();
+    await stale;
+    expect(useBackgroundTasksStore.getState().tasks).toEqual([]);
     await hydrateBackgroundTasksForSession("s1");
-    const ids = useBackgroundTasksStore
-      .getState()
-      .tasks.map((t) => t.toolCallId);
-    expect(ids).toEqual(["tc1"]);
+    expect(useBackgroundTasksStore.getState().tasks).toMatchObject([
+      { toolCallId: "tc1", startTime: Date.now() - 12500 },
+    ]);
+  });
+
+  it("streams and cancels the selected run when the session reuses a call ID", async () => {
+    const {
+      hydrateBackgroundTasksForSession,
+      startBackgroundTaskStream,
+      cancelBackgroundTask,
+      useBackgroundTasksStore,
+      stopBackgroundWatchersNotInSession,
+    } = await loadModule();
+    const sub = makeSubscribe();
+    mocks.list.mockResolvedValue({
+      items: ["first", "second"].map((run_id) => ({
+        run_id,
+        status: "offloaded",
+        tool_call_id: "same",
+        tool_name: "shell",
+      })),
+    });
+    try {
+      await hydrateBackgroundTasksForSession("s");
+      const { tasks } = useBackgroundTasksStore.getState();
+      expect(tasks.map((task) => task.runId)).toEqual(["first", "second"]);
+      startBackgroundTaskStream(tasks[0]);
+      expect(mocks.subscribe).toHaveBeenCalledWith(
+        "s",
+        "same",
+        expect.any(Object),
+        "first",
+      );
+      sub.handlers!.onChunk({ data: "first output" });
+      await cancelBackgroundTask(tasks[1]);
+      expect(mocks.cancel).toHaveBeenCalledWith("s", "same", "second");
+      expect(sub.abort).not.toHaveBeenCalled();
+      expect(
+        useBackgroundTasksStore
+          .getState()
+          .tasks.map((t) => [t.liveOutput, t.status]),
+      ).toEqual([
+        ["first output", "running"],
+        ["", "cancelled"],
+      ]);
+      sub.handlers!.onDone();
+      expect(mocks.getOutput).toHaveBeenCalledWith("s", "same", "first");
+    } finally {
+      stopBackgroundWatchersNotInSession("");
+    }
   });
 
   it("is a no-op for an empty session id", async () => {
@@ -575,28 +654,5 @@ describe("hydrateBackgroundTasksForSession", () => {
       hydrateBackgroundTasksForSession("s1"),
     ).resolves.toBeUndefined();
     errSpy.mockRestore();
-  });
-
-  it("backs off start time by the reported elapsed seconds", async () => {
-    const { hydrateBackgroundTasksForSession, useBackgroundTasksStore } =
-      await loadModule();
-    makeSubscribe();
-    mocks.list.mockResolvedValue({
-      items: [
-        {
-          status: "offloaded",
-          tool_call_id: "tc1",
-          tool_name: "shell",
-          session_id: "s1",
-          elapsed: 10,
-        },
-      ],
-    });
-    const before = Date.now();
-    await hydrateBackgroundTasksForSession("s1");
-    const task = useBackgroundTasksStore
-      .getState()
-      .tasks.find((t) => t.toolCallId === "tc1");
-    expect(task?.startTime).toBeLessThanOrEqual(before - 9_900);
   });
 });

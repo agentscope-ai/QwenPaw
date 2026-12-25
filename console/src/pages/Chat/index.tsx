@@ -8,8 +8,6 @@ import {
   sessionSwitch,
   useSessionSwitchStore,
 } from "../../stores/sessionSwitchStore";
-import { MESSAGE_QUEUE_ENABLED, STEER_SUBMIT_QUEUE } from "./chatFeatures";
-import { useSteerSender } from "./useSteerSender";
 import { useMessageHistoryNavigation } from "./useMessageHistoryNavigation";
 import { BOTTOM_THRESHOLD_PX, distanceFromBottom } from "./bottomFollow";
 import { ChatBottomFollow } from "./ChatBottomFollow";
@@ -66,13 +64,15 @@ import {
 } from "lucide-react";
 import { usePlugins } from "../../plugins/PluginContext";
 import { bindChatSubmit } from "../../plugins/hostSdk/chatSubmit";
-import { bindChatComposer } from "../../plugins/hostSdk/composer";
+import { bindChatComposer, composer } from "../../plugins/hostSdk/composer";
 import { enqueuePluginSubmission } from "./pluginSubmission";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence } from "motion/react";
-import i18n from "../../i18n";
 import { useLocation, useNavigate } from "react-router-dom";
-import sessionApi, { mergeHistoryMessages } from "./sessionApi";
+import sessionApi, {
+  buildPendingUserCard,
+  mergeHistoryMessages,
+} from "./sessionApi";
 import {
   captureLiveTurn,
   captureResumedTurn,
@@ -82,21 +82,20 @@ import {
   hasPendingLiveTurn,
   hasUncapturedLiveTurn,
   historyPagingId,
+  userReceipt,
   historyAnchorId,
   responseTurnId,
   reconcileHistorySnapshot,
 } from "./chatHistoryRefresh";
 import { rotatePendingComposer, useChatInputDraft } from "./chatInputDraft";
 import {
+  discardChatQueue,
   stopBackgroundQueue,
-  setBackgroundAbort,
-  clearBackgroundAbortIfCurrent,
   hasBackgroundQueue,
 } from "./backgroundQueueRegistry";
 import {
   attachClientMessageId,
   createClientMessageId,
-  QWENPAW_CLIENT_MESSAGE_ID_KEY,
 } from "../../utils/clientMessageId";
 import defaultConfig, { getDefaultConfig } from "./OptionsPanel/defaultConfig";
 import { chatApi } from "../../api/modules/chat";
@@ -127,6 +126,13 @@ import {
   prepareLoopModeMessage,
   useLoopStore,
 } from "../../stores/loopStore";
+import type { SessionCommand } from "../../api/modules/chat";
+import {
+  sessionCommands,
+  listWaitingItems,
+  localWaitingIds,
+  waitingItems,
+} from "./sessionCommands";
 import { buildLoopSlashSuggestions } from "./loopSlashSuggestions";
 import { InlineMarkdown } from "../../components/Markdown/InlineMarkdown";
 import { LoopModeSelector } from "../../components/LoopInput";
@@ -167,6 +173,7 @@ import {
   useChatScalarSnapshot,
   useChatListSnapshot,
 } from "../../plugins/registry/useChatExtensions";
+import { chatExtensions } from "../../plugins/registry/chatExtensions";
 import { PluginSlotBoundary } from "../../plugins/registry/PluginSlotBoundary";
 import {
   resolveLocalized,
@@ -191,15 +198,34 @@ import {
   type HistoryNavigationMode,
 } from "./historyMessageWindowStore";
 import { QuoteSelection } from "./QuoteSelection";
-import { cancelSdkChatRequest } from "./sdkCancellation";
+import { cancelSdkChatRequest, ChatRunCancellation } from "./sdkCancellation";
 import {
-  awaitInChatScope,
+  applyHostInputReceipt,
   awaitQueueAcceptance,
   recoverSendingQueueHead,
+  refreshHostInputs,
+  restoreHostQueue,
+  pauseChatQueue,
+  resumeChatQueue,
+  submittingHostInputs,
+  reconcileChatHistory,
   waitForChatIdle,
   waitForChatStatusIdle,
 } from "./chatRunLifecycle";
-import { applyChatPayloadTransforms } from "./chatPayload";
+import {
+  applyChatPayloadTransforms,
+  bindChatSubmission,
+  queuedContent,
+  queuedBizParams,
+  queuedQuery,
+  chatRequestOptions,
+  DEFAULT_USER_ID,
+  DEFAULT_CHANNEL,
+} from "./chatPayload";
+import {
+  startAllBackgroundQueues,
+  startBackgroundQueue,
+} from "./backgroundQueue";
 import { createSdkSessionAdapter } from "./sdkSessionAdapter";
 import { migrateChatSessionPreferences } from "./chatSessionPreferences";
 import {
@@ -208,13 +234,6 @@ import {
 } from "./sdkRequestSnapshot";
 import { DownloadableAudios } from "../../components/Chat/MediaDownload";
 import { withGenericFallback } from "../../components/Chat/ToolCards/adapters/v1Adapter";
-import {
-  createHeadlineFilterState,
-  filterHeadlineDelta,
-  flushHeadlineFilter,
-  type HeadlineStreamFilterState,
-  stripScrollHeadlineTextBlocks,
-} from "./headlineFilter";
 import FilesDrawer from "../../features/files-workspace/FilesDrawer";
 import SessionProjectDirectory from "../../features/project-directory/SessionProjectDirectory";
 import TerminalDock from "../../features/terminal/TerminalDock";
@@ -265,7 +284,10 @@ import {
 } from "./messageScroll";
 import { LONG_CHAT_USER_MESSAGE_ANCHORS } from "./longChatPerformance";
 import { isApprovalInCurrentScope } from "./approvalScope";
-import { buildSubmissionBizParams } from "./submissionBizParams";
+import {
+  buildSubmissionBizParams,
+  getSubmissionSessionId,
+} from "./submissionBizParams";
 
 interface ApprovalMessageData {
   requestId: string;
@@ -312,7 +334,6 @@ import WhisperSpeechButton, {
 
 import {
   toDisplayUrl,
-  toStoredName,
   copyText,
   extractCopyableText,
   extractTranscriptTurnId,
@@ -353,13 +374,20 @@ import {
   useMessageQueueStore,
   getQueueKey,
   isDraftQueueKey,
+  hasQueueItemContent,
+  isComposerTextDraft,
+  queueAttachments,
+  isQueuePaused,
   recoverLegacyDraftQueue,
   type QueueItem,
+  type QueueItemInput,
+  type QueueAttachment,
   MAX_QUEUE_SIZE,
-  STORAGE_PREFIX,
   findQueueItemSessionId,
   withSendLock,
-  withBackgroundSendLock,
+  withQueueControlLock,
+  trackQueueHandoff,
+  syncQueueHandoff,
   holdOwnershipLock,
 } from "../../stores/messageQueueStore";
 import {
@@ -408,33 +436,25 @@ function ComposerResponsiveItem({
   );
 }
 
-// ---------------------------------------------------------------------------
-// Background queue sender — keeps sending after ChatPage unmounts.
-// Supports multiple concurrent sessions: each session has its own controller.
-// The controller registry lives in backgroundQueueRegistry (unit-tested).
-// ---------------------------------------------------------------------------
-
-/**
- * Convert a queue item's attachments array into the content-item format
- * expected by the backend POST body.
- */
-function buildAttachmentContentItems(
-  attachments: Array<{ url: string; name?: string; type?: string }> | undefined,
-): Array<{ type: string; [key: string]: unknown }> {
-  if (!attachments || attachments.length === 0) return [];
-  return attachments.map((a) => {
-    const storedUrl = toStoredName(a.url);
-    if (a.type?.startsWith("image/")) {
-      return { type: "image", image_url: storedUrl };
-    }
-    if (a.type?.startsWith("video/")) {
-      return { type: "video", video_url: storedUrl };
-    }
-    if (a.type?.startsWith("audio/")) {
-      return { type: "audio", data: storedUrl };
-    }
-    return { type: "file", file_url: storedUrl, file_name: a.name || "file" };
-  });
+/** Show the selected user input while the previous reply is stopping. */
+function previewQueuedInput(
+  messages: IAgentScopeRuntimeWebUIRef["messages"] | undefined,
+  sessionId: string,
+  item: QueueItem,
+) {
+  const inputId = item.clientMessageId ?? item.id;
+  const card = buildPendingUserCard(queuedContent(item), inputId);
+  messages?.setSessionMessages(sessionId, (current) =>
+    current.some((bubble) => userReceipt(bubble) === inputId)
+      ? current
+      : [...current, card],
+  );
+  return {
+    clear: () =>
+      messages?.setSessionMessages(sessionId, (current) =>
+        current.filter((bubble) => bubble !== card),
+      ),
+  };
 }
 
 /**
@@ -445,10 +465,7 @@ function buildAttachmentContentItems(
 function getSubmissionAttachments(
   data: IAgentScopeRuntimeWebUIInputData,
 ): Array<{ url: string; name?: string; type?: string; size?: number }> {
-  const files =
-    data.attachments && data.attachments.length > 0
-      ? data.attachments
-      : data.fileList ?? [];
+  const files = data.attachments ?? data.fileList ?? [];
   return files.flatMap((file) => {
     const response =
       file.response && typeof file.response === "object"
@@ -470,330 +487,6 @@ function getSubmissionAttachments(
       },
     ];
   });
-}
-
-/**
- * Clear the SDK Sender's attachment preview by clicking all remove buttons.
- * Deferred to next tick so React commits pending state updates first.
- */
-function clearSenderAttachments(): void {
-  setTimeout(() => {
-    const senderRoot = document
-      .querySelector('[class*="sender-header"] [class*="attachment-list-card"]')
-      ?.closest('[class*="sender"]');
-    if (senderRoot) {
-      const removeBtns = senderRoot.querySelectorAll<HTMLButtonElement>(
-        'button[class*="attachment-list-card-remove"]',
-      );
-      removeBtns.forEach((btn) => {
-        btn.dispatchEvent(
-          new MouseEvent("click", { bubbles: true, cancelable: true }),
-        );
-      });
-    }
-  }, 0);
-}
-
-async function startBackgroundQueue(
-  queueKey: string,
-  backendSessionId: string,
-  chatIdForStatus: string,
-) {
-  if (!MESSAGE_QUEUE_ENABLED) return;
-  // Stop only THIS session's previous background sender (if any)
-  stopBackgroundQueue(queueKey);
-  if (useMessageQueueStore.getState().getQueue(queueKey).length === 0) return;
-
-  const ctrl = new AbortController();
-  setBackgroundAbort(queueKey, ctrl);
-
-  // Let React finish releasing the foreground ownership lock when this sender
-  // was started by an unmount/session-switch cleanup. A different mounted tab
-  // that still owns this conversation keeps the lock and must render the
-  // queued response itself; background consumers must not silently drain its
-  // SSE stream.
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  while (!ctrl.signal.aborted) {
-    const shouldContinue = await withBackgroundSendLock(
-      queueKey,
-      async () => {
-        // Always read the latest queue from the store: items may have been
-        // added / removed / reordered by the user, by other tabs, or by the
-        // foreground page mounting again.
-        const current = useMessageQueueStore.getState().getQueue(queueKey);
-        if (current.length === 0) return false;
-
-        // Respect pause/error state.
-        const rs = useMessageQueueStore.getState().getRunState(queueKey);
-        if (rs === "paused" || rs === "error") return false;
-
-        const waitingItem = current[0];
-        if (!["pending", "sending"].includes(waitingItem.status)) return false;
-
-        // Wait until the backend finishes the currently running task before
-        // sending the next one. This preserves order task1 → task2 → task3
-        // and prevents firing while task1 is still generating.
-        try {
-          if (waitingItem.status === "sending") {
-            await recoverSendingQueueHead(
-              chatIdForStatus,
-              ctrl.signal,
-              waitingItem.agentId || "default",
-              queueKey,
-              i18n.t("chat.queue.sendFailed"),
-            );
-            return true;
-          }
-          const idle = await waitForChatIdle(
-            chatIdForStatus,
-            ctrl.signal,
-            waitingItem.agentId || "default",
-            queueKey,
-          );
-          if (!idle) return false;
-        } catch (error) {
-          if (ctrl.signal.aborted) return false;
-          const store = useMessageQueueStore.getState();
-          if (!["paused", "error"].includes(store.getRunState(queueKey))) {
-            store.setItemStatus(
-              queueKey,
-              waitingItem.id,
-              "failed",
-              error instanceof Error
-                ? error.message
-                : i18n.t("chat.queue.sendFailed"),
-            );
-          }
-          return false;
-        }
-
-        // The user may pause, clear, edit or reorder while status is in flight.
-        // Never submit the snapshot taken before that await.
-        const store = useMessageQueueStore.getState();
-        if (
-          ctrl.signal.aborted ||
-          ["paused", "error"].includes(store.getRunState(queueKey))
-        )
-          return false;
-        const item = store.getQueue(queueKey)[0];
-        if (!item || item.status !== "pending") return false;
-        if (item.id !== waitingItem.id) return true;
-        const clientMessageId = item.clientMessageId ?? item.id;
-
-        // Mark as sending — visible to other tabs and to the foreground page
-        // if the user navigates back. Crucially we do NOT remove the item
-        // before the request completes, so a navigate-back during sending
-        // still shows the item in the queue.
-        useMessageQueueStore
-          .getState()
-          .setItemStatus(queueKey, item.id, "sending");
-
-        let fetchSucceeded = false;
-        // True once fetch() has resolved with an HTTP response. For a streaming
-        // chat endpoint, this means the backend has already accepted the
-        // request and started generating — the backend keeps producing the turn
-        // and the foreground SDK's reconnect will pick it up.
-        let fetchStarted = false;
-        try {
-          const authHeaders = buildAuthHeaders();
-          const queueAgentId = item.agentId || "default";
-          // Use the agent ID captured at enqueue time to prevent cross-agent
-          // delivery when the user switches agents after queueing.
-          authHeaders["X-Agent-Id"] = queueAgentId;
-          const pendingRequest = withPendingSessionSettings(
-            applyChatPayloadTransforms(
-              {
-                ...item.bizParams,
-                ...(item.requestContext
-                  ? { request_context: item.requestContext }
-                  : {}),
-                input: [
-                  {
-                    role: "user",
-                    metadata: {
-                      [QWENPAW_CLIENT_MESSAGE_ID_KEY]: clientMessageId,
-                    },
-                    content: [
-                      { type: "text", text: item.text },
-                      ...buildAttachmentContentItems(item.attachments),
-                    ],
-                  },
-                ],
-                session_id: item.backendSessionId || backendSessionId,
-                user_id: item.userId || DEFAULT_USER_ID,
-                channel: item.channel || DEFAULT_CHANNEL,
-                stream: true,
-              },
-              queueAgentId,
-              clientMessageId,
-              undefined,
-              item.requestContext,
-            ),
-            queueAgentId,
-            queueKey,
-          );
-          // Do not abort the POST: receipt may still be unknown when the
-          // foreground takes over. Only the local wait belongs to this scope.
-          const response = fetch(getApiUrl("/console/chat"), {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              ...authHeaders,
-            },
-            body: JSON.stringify(pendingRequest.requestBody),
-          });
-          // Headers can arrive after this worker has released its locks.
-          // Close that abandoned subscription without cancelling the backend run.
-          void response.then(
-            (res) => {
-              if (ctrl.signal.aborted) void res.body?.cancel().catch(() => {});
-            },
-            () => {},
-          );
-          const res = await awaitInChatScope(response, ctrl.signal);
-          // Abort may race with the continuation after headers were resolved.
-          if (ctrl.signal.aborted) {
-            void res.body?.cancel().catch(() => {});
-            return false;
-          }
-
-          if (!res.ok) {
-            throw new Error(`HTTP ${res.status}`);
-          }
-          setPendingThinking(queueAgentId, queueKey, null);
-          if (pendingRequest.projectDir) {
-            setPendingProjectDirectory(queueAgentId, queueKey, null);
-            notifyProjectDirectoryChanged(
-              { kind: "session", agentId: queueAgentId, sessionId: queueKey },
-              { preserveTabs: true },
-            );
-          }
-          fetchStarted = true;
-
-          // Drain while this worker owns the connection. EOF is not proof of
-          // backend completion; the next iteration checks authoritative status.
-          const reader = res.body?.getReader();
-          if (reader) {
-            const cancelReader = () => {
-              // Do not await cancellation: even the stream's cancel hook may
-              // remain pending. Releasing local locks must not depend on it.
-              void reader.cancel().catch(() => {});
-            };
-            ctrl.signal.addEventListener("abort", cancelReader, { once: true });
-            try {
-              if (ctrl.signal.aborted) cancelReader();
-              while (!ctrl.signal.aborted) {
-                const r = await awaitInChatScope(reader.read(), ctrl.signal);
-                if (r.done) break;
-              }
-            } finally {
-              ctrl.signal.removeEventListener("abort", cancelReader);
-              reader.releaseLock();
-            }
-          }
-          fetchSucceeded = true;
-        } catch {
-          // Once accepted, a broken stream must not turn this into an unsent
-          // item. The server owns the run and persists it for reconnection.
-          fetchSucceeded = fetchStarted;
-        }
-
-        if (ctrl.signal.aborted) {
-          if (fetchStarted) {
-            // The accepted run continues server-side after its SSE subscriber
-            // disconnects; foreground history/reconnect owns the result.
-            useMessageQueueStore.getState().remove(queueKey, item.id);
-          }
-          // Without headers receipt is unknown. Keep `sending` for history
-          // reconciliation; scope cancellation is neither failure nor a retry.
-          return false;
-        }
-
-        if (fetchSucceeded) {
-          // Accepted requests leave the unsent queue, just as in the SDK path.
-          useMessageQueueStore.getState().remove(queueKey, item.id);
-        } else {
-          // Network/HTTP failure: keep the item visible with `failed` status
-          // so the user can retry from the queue panel on next visit.
-          useMessageQueueStore
-            .getState()
-            .setItemStatus(
-              queueKey,
-              item.id,
-              "failed",
-              i18n.t("chat.queue.sendFailed"),
-            );
-          return false;
-        }
-        return true;
-      },
-      ctrl.signal,
-    );
-    if (!shouldContinue) break;
-  }
-
-  clearBackgroundAbortIfCurrent(queueKey, ctrl);
-}
-
-/**
- * Scan localStorage for all sessions with pending queue items and start
- * background senders for each one (except the excluded foreground session
- * and any that already have an active background sender).
- */
-function startAllBackgroundQueues(excludeSessionId?: string) {
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (!key || !key.startsWith(STORAGE_PREFIX)) continue;
-    const sessionId = key.slice(STORAGE_PREFIX.length);
-    if (sessionId === excludeSessionId || isDraftQueueKey(sessionId)) continue;
-    // Skip sessions already running a background sender
-    if (hasBackgroundQueue(sessionId)) continue;
-    try {
-      const raw = localStorage.getItem(key);
-      if (!raw) continue;
-      const parsed = JSON.parse(raw);
-      const items: Array<{ status: string }> = Array.isArray(parsed)
-        ? parsed
-        : parsed.items;
-      if (!items || items.length === 0) continue;
-      // Only start if there are actionable items
-      const hasPending = items.some(
-        (it) => it.status === "pending" || it.status === "sending",
-      );
-      if (!hasPending) continue;
-      // Check runState: respect paused queues
-      const runState = Array.isArray(parsed) ? "idle" : parsed.runState;
-      if (runState === "paused") continue;
-    } catch {
-      continue;
-    }
-    // For background sending, resolve the actual session_id the backend
-    // expects (chat.session_id), which may differ from the localStorage key
-    // (chat.id). Prefer the snapshot stored in the queue item (captured at
-    // enqueue time) because the session list may have been cleared after an
-    // agent switch. Fall back to sessionApi lookup, then to the key itself.
-    let backendSessionId: string | undefined;
-    try {
-      const raw2 = localStorage.getItem(key);
-      if (raw2) {
-        const parsed2 = JSON.parse(raw2);
-        const itemsArr: Array<{ backendSessionId?: string }> = Array.isArray(
-          parsed2,
-        )
-          ? parsed2
-          : parsed2.items;
-        backendSessionId = itemsArr?.[0]?.backendSessionId || undefined;
-      }
-    } catch {
-      // ignore
-    }
-    if (!backendSessionId) {
-      backendSessionId = sessionApi.getBackendSessionId(sessionId);
-    }
-    const chatIdForStatus =
-      sessionApi.getRealIdForSession(sessionId) || sessionId;
-    startBackgroundQueue(sessionId, backendSessionId, chatIdForStatus);
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -868,8 +561,6 @@ function renderSuggestionLabel(command: string, description?: string) {
 // Constants
 // ---------------------------------------------------------------------------
 
-const DEFAULT_USER_ID = "default";
-const DEFAULT_CHANNEL = "console";
 const ACTIVE_RUN_POLL_INTERVAL_MS = 5000;
 const ACTIVE_RUN_SETTLE_MS = 1000;
 const MAX_AUTO_RESUME_ATTEMPTS = 3;
@@ -878,6 +569,8 @@ function createActiveRunSync(key: string, visit: object | null) {
   return {
     key,
     visit,
+    handoffRunId: null as string | null,
+    runId: null as string | null,
     sawRunning: false,
     resumeAttempted: false,
     awaitingHeaders: 0,
@@ -892,8 +585,9 @@ function createActiveRunSync(key: string, visit: object | null) {
 // Carried by the SDK's in-memory submission snapshot, never sent on the wire.
 const DIRECT_SUBMISSION = Symbol("directSubmission");
 type DirectSubmission = {
+  privateReplyId?: string;
+  question?: string;
   switchVersion: number;
-  onAccepted?: () => void;
 };
 type DirectSubmissionContext = Record<string, unknown> & {
   [DIRECT_SUBMISSION]?: () => DirectSubmission | undefined;
@@ -913,24 +607,33 @@ function takeDirectSubmissionOnce(submission: DirectSubmission) {
 // reference on every render (which would invalidate the options memo).
 const EMPTY_QUEUE: QueueItem[] = [];
 
+// The running inbox accepts authored content. Commands, rich drafts and
+// request transforms need the full request pipeline for their next turn.
+function canSubmitHostInput(
+  input: QueueItemInput | QueueItem,
+  supportsConsoleInput: boolean,
+) {
+  return (
+    supportsConsoleInput &&
+    (!input.channel || input.channel === DEFAULT_CHANNEL) &&
+    !input.text.startsWith("/") &&
+    !input.images?.length &&
+    !input.mentions?.length &&
+    !input.quote &&
+    Object.keys(input.requestContext ?? {}).every(
+      (key) => key === "approval_level",
+    ) &&
+    Object.keys(input.bizParams ?? {}).every((key) =>
+      ["session_id", "user_id", "channel"].includes(key),
+    ) &&
+    !chatExtensions.getListSnapshot()[ChatList.requestPayloadTransforms].length
+  );
+}
+
 function isSkillAvailableInConsole(skill: SkillSpec): boolean {
   if (!skill.enabled) return false;
   const channels = skill.channels?.length ? skill.channels : ["all"];
   return channels.includes("all") || channels.includes(DEFAULT_CHANNEL);
-}
-
-function sanitizeHeadlinePayload(
-  node: unknown,
-  streamState: HeadlineStreamFilterState,
-): void {
-  if (!node || typeof node !== "object") return;
-  if (!Array.isArray(node)) {
-    const record = node as Record<string, unknown>;
-    if (typeof record.delta === "string") {
-      record.delta = filterHeadlineDelta(record.delta, streamState);
-    }
-  }
-  stripScrollHeadlineTextBlocks(node);
 }
 
 // ---------------------------------------------------------------------------
@@ -1263,6 +966,7 @@ export default function ChatPage() {
   // The explicit /chat route is a fresh draft, even if history remembers an
   // older active Chat. Storage identity must follow the same route as the SDK.
   const queueSessionId = chatId ?? "new";
+  const runCancellation = useRef(new ChatRunCancellation());
   const queueKey = getQueueKey(selectedAgent, queueSessionId);
   const transformHistorySessionRef =
     useRef<
@@ -1273,6 +977,16 @@ export default function ChatPage() {
         directory?: boolean,
       ) => IAgentScopeRuntimeWebUISession
     >();
+  const activeRunSyncRef = useRef(createActiveRunSync("", null));
+  const syncForVisit = useCallback((key: string) => {
+    const state = activeRunSyncRef.current;
+    if (state.key !== key || state.visit !== queueVisitRef.current)
+      activeRunSyncRef.current = createActiveRunSync(
+        key,
+        queueVisitRef.current,
+      );
+    return activeRunSyncRef.current;
+  }, []);
   const sdkSessionAdapter = useMemo(
     () =>
       createSdkSessionAdapter(
@@ -1281,7 +995,11 @@ export default function ChatPage() {
           // SDK 1.2 only clears hydrated idle state when its own queue is enabled.
           // CoPaw owns the queue: clear the loaded Chat's cached connection state
           // before readiness wakes its sender. Never clear another Chat's stream.
-          if (session && !session.generating) {
+          if (session.runId && id === queueSessionIdRef.current) {
+            const state = syncForVisit(`${selectedAgent}:${id}`);
+            state.runId = session.runId;
+          }
+          if (!session.generating) {
             runtimeLoadingBridgeRef.current?.setSessionLoading?.(id, false);
           }
         },
@@ -1290,7 +1008,7 @@ export default function ChatPage() {
             ? transformHistorySessionRef.current?.(id, session) ?? session
             : session,
       ),
-    [selectedAgent],
+    [selectedAgent, syncForVisit],
   );
   const sdkSessionApi = sdkSessionAdapter.api;
   const {
@@ -1299,6 +1017,7 @@ export default function ChatPage() {
     confirmed: terminalCapabilityConfirmed,
   } = useTerminalEnabled();
   const backendChatId = resolveBackendChatId(chatId);
+
   const decisionScope = `${selectedAgent}:${queueSessionId}:${
     backendChatId ?? ""
   }`;
@@ -1454,6 +1173,9 @@ export default function ChatPage() {
   const selectedAgentBackend = selectedAgentInfo?.backend ?? "qwenpaw";
   const backendCapabilities = useBackendCapabilities(selectedAgentInfo);
   const usesQwenPawBackend = requiresQwenPawModel(selectedAgentBackend);
+  const sessionIdentity = sessionApi.getSessionIdentity(chatId);
+  const supportsConsoleInput =
+    usesQwenPawBackend && sessionIdentity.channel === DEFAULT_CHANNEL;
   // An Advisor conversation runs two models, so its pill shows the pair.
   const advisorConversation = useIsAdvisorConversation();
   useAdvisorDecisionAvailability({
@@ -1463,13 +1185,11 @@ export default function ChatPage() {
     chatId: backendChatId,
     onChange: handleDecisionConfiguredChange,
   });
-  const backendCommands = backendCapabilities?.commands ?? [];
-  const approvalPresets = backendCapabilities?.approval_presets ?? [];
   const supportsAttachments = supportsAgentAttachments(
     selectedAgentBackend,
     backendCapabilities,
   );
-  const { toolRenderConfig } = usePlugins();
+  const { toolRenderConfig, loading: pluginsLoading } = usePlugins();
   const extScalar = useChatScalarSnapshot();
   const extLists = useChatListSnapshot();
   const [refreshKey, setRefreshKey] = useState(0);
@@ -1478,7 +1198,6 @@ export default function ChatPage() {
     setRefreshKey((version) => version + 1);
   }, [retryRouteResolution]);
   const chatRef = useRef<IAgentScopeRuntimeWebUIRef>(null);
-  const activeRunSyncRef = useRef(createActiveRunSync("", null));
   const applyRefreshedHistory = useCallback(
     (
       sessionId: string,
@@ -1522,9 +1241,6 @@ export default function ChatPage() {
     [],
   );
   const runtimeLoadingBridgeRef = useRef<RuntimeLoadingBridgeApi | null>(null);
-  const headlineStreamFilterRef = useRef<HeadlineStreamFilterState>(
-    createHeadlineFilterState(),
-  );
   const pendingFallbackEventsRef = useRef<ModelFallbackEvent[]>([]);
   const pendingFallbackEventKeysRef = useRef<Set<string>>(new Set());
   const pendingMediaOmittedRef = useRef<MediaOmittedNotice | null>(null);
@@ -1536,9 +1252,22 @@ export default function ChatPage() {
   // A -> new -> A is a new visit even when its queue key is identical. Late
   // async completions from the first visit must not replace the new timer.
   const queueVisit = useMemo(
-    () => ({ expansion: createExpansionState() }),
+    () => ({
+      expansion: createExpansionState(),
+      submissions: new Set<string>(),
+      withdrawals: new Map<string, "waiting" | "withdrawn" | "unavailable">(),
+    }),
     [queueKey, selectedAgent],
   );
+  const privateReplyRef = useRef<{
+    visit: typeof queueVisit;
+    channel: string;
+    id: string;
+  } | null>(null);
+  const replyChannel =
+    sessionIdentity.channel !== DEFAULT_CHANNEL
+      ? sessionIdentity.channel
+      : undefined;
   const queueVisitRef = useRef(queueVisit);
   queueVisitRef.current = queueVisit;
   const queueExecutionScopeRef = useRef(new AbortController());
@@ -1553,6 +1282,7 @@ export default function ChatPage() {
   messageQueueRef.current = messageQueue;
   const autoSendTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const queueRunState = useMessageQueueStore((s) => s.runStates[queueKey]);
+  const handoffPending = useMessageQueueStore((s) => s.handoffs.has(queueKey));
 
   const sessionApprovalLevelRef = useRef<ToolExecutionLevel | null>(null);
   const backendControlsRef = useRef<Record<string, unknown>>({});
@@ -1572,43 +1302,21 @@ export default function ChatPage() {
     [usesQwenPawBackend, runningConfigApprovalLevel],
   );
 
-  // Track pending attachments for queue support
-  const pendingFileListRef = useRef<
-    {
-      uid: string;
-      name: string;
-      url: string;
-      thumbUrl?: string;
-      type?: string;
-      size?: number;
-    }[]
-  >([]);
-
   // Build SDK fileList from QueueItem.attachments
   // SDK reads file.response.url for image_url / file_url (see AgentScopeRuntimeRequestBuilder)
-  const buildFileList = useCallback(
-    (item: {
-      attachments?: {
-        url: string;
-        name?: string;
-        type?: string;
-        size?: number;
-      }[];
-    }) => {
-      if (!item.attachments || item.attachments.length === 0) return undefined;
-      return item.attachments.map((a) => ({
-        uid: a.url,
-        name: a.name ?? "file",
-        url: a.url,
-        thumbUrl: a.type?.startsWith("image/") ? a.url : undefined,
-        status: "done" as const,
-        response: { url: a.url },
-        size: a.size,
-        type: a.type,
-      }));
-    },
-    [],
-  );
+  const buildFileList = useCallback((attachments?: QueueAttachment[]) => {
+    if (!attachments?.length) return undefined;
+    return attachments.map((a) => ({
+      uid: a.url,
+      name: a.name ?? "file",
+      url: a.url,
+      thumbUrl: a.type?.startsWith("image/") ? a.url : undefined,
+      status: "done" as const,
+      response: { url: a.url },
+      size: a.size,
+      type: a.type,
+    }));
+  }, []);
 
   const [historyViewActive, setHistoryViewActive] = useState(false);
   const latestViewRef = useRef(false);
@@ -1672,13 +1380,20 @@ export default function ChatPage() {
    * request acceptance, SSE parsing and the mounted component lifecycle.
    */
   const executeQueuedItem = useCallback(
-    async (item: QueueItem, allowPaused = false): Promise<boolean> => {
-      if (!MESSAGE_QUEUE_ENABLED) return false;
+    async (
+      item: QueueItem,
+      explicitSend = false,
+      beforeDispatch?: () => void,
+    ): Promise<boolean> => {
       const signal = queueExecutionScopeRef.current.signal;
       const canSend = () =>
         !signal.aborted &&
         isChatActiveRef.current &&
-        isOwnerRef.current &&
+        (explicitSend ||
+          (ownsQueueRef.current &&
+            !runCancellation.current.isStopping(
+              `${selectedAgent}:${queueSessionId}`,
+            ))) &&
         queueKeyRef.current === queueKey &&
         sdkSessionAdapter.isReady(chatIdRef.current) &&
         (item.agentId || selectedAgent) === selectedAgent;
@@ -1732,32 +1447,36 @@ export default function ChatPage() {
         const store = useMessageQueueStore.getState();
         const freshQueueId = locateQueue();
         if (!canSend() || !freshQueueId) return false;
-        const freshItem = store
-          .getQueue(freshQueueId)
-          .find((entry) => entry.id === item.id);
-        const runState = store.getRunState(freshQueueId);
-        if (
-          !freshItem ||
-          freshItem.status !== "pending" ||
-          runState === "error" ||
-          (!allowPaused && runState === "paused")
-        )
-          return false;
-        item = freshItem;
-        store.setCurrentSendingId(item.id);
-        store.setItemStatus(freshQueueId, item.id, "sending");
+        const sending = store.claimLocalInput(
+          freshQueueId,
+          item.id,
+          explicitSend,
+        );
+        if (!sending) return false;
+        item = sending;
+        restoreLatestHistory();
+        beforeDispatch?.();
         const accepted = await awaitQueueAcceptance(
           execution.execute(
             {
-              query: beginLoopModeSubmission(item.text),
-              fileList: buildFileList(item),
+              query: beginLoopModeSubmission(queuedQuery(item)),
+              fileList: buildFileList(queueAttachments(item)),
+              mentions: item.mentions,
+              quote: item.quote,
               session_id: runtimeSessionId,
               user_id: userId,
               channel,
               agent_id: agentId,
-              biz_params: item.bizParams,
+              biz_params: queuedBizParams(item),
               context: buildChatSubmissionContext(
-                item.requestContext,
+                {
+                  ...item.requestContext,
+                  [DIRECT_SUBMISSION]: takeDirectSubmissionOnce({
+                    switchVersion: useSessionSwitchStore.getState().version,
+                    privateReplyId: item.privateReplyId,
+                    question: item.text,
+                  }),
+                },
                 { sessionId: runtimeSessionId, userId, channel },
                 agentId,
               ),
@@ -1809,9 +1528,6 @@ export default function ChatPage() {
                 : i18n.t("chat.queue.sendFailed"),
             );
         }
-      } finally {
-        const store = useMessageQueueStore.getState();
-        if (store.currentSendingId === item.id) store.setCurrentSendingId(null);
       }
       return false;
     },
@@ -1820,26 +1536,23 @@ export default function ChatPage() {
       buildFileList,
       i18n,
       queueSessionId,
+      restoreLatestHistory,
       selectedAgent,
       queueKey,
       sdkSessionAdapter,
     ],
   );
 
-  // Single-tab ownership: only one tab per conversation may send. Other tabs
-  // are queue-only (input is enqueued instead of submitted). The owner is
-  // determined by an exclusive Web Lock keyed by sessionId; when the owner
-  // tab closes, another tab acquires the lock and becomes the owner.
-  const [isOwner, setIsOwner] = useState(false);
-  const [ownershipResolved, setOwnershipResolved] = useState(false);
-  const isOwnerRef = useRef(false);
-  isOwnerRef.current = isOwner;
+  // One tab drains the shared queue. Each tab handles its own explicit sends.
+  const [ownsQueue, setOwnsQueue] = useState(false);
+  const pendingHandoffRefreshRef = useRef<string | null>(null);
+  const ownsQueueRef = useRef(false);
+  ownsQueueRef.current = ownsQueue;
   useEffect(() => {
-    setIsOwner(false);
-    setOwnershipResolved(false);
+    setOwnsQueue(false);
+    void syncQueueHandoff(queueKey);
     const ctrl = new AbortController();
     let requested = false;
-    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
     const acquireWhenReady = () => {
       // A URL may still refer to a different Agent's Chat, especially after
       // a switch/reload. An unloaded or rejected session cannot own its queue.
@@ -1860,9 +1573,9 @@ export default function ChatPage() {
           if (ctrl.signal.aborted) return;
           return holdOwnershipLock(
             queueKey,
-            () => {
-              setIsOwner(true);
-              setOwnershipResolved(true);
+            (tookOver) => {
+              if (tookOver) pendingHandoffRefreshRef.current = queueKey;
+              setOwnsQueue(true);
             },
             ctrl.signal,
           );
@@ -1871,15 +1584,12 @@ export default function ChatPage() {
           if (!ctrl.signal.aborted)
             console.error("Unable to acquire chat queue ownership", error);
         });
-      // Only a valid loaded session can be classified as a queue-only tab.
-      fallbackTimer = setTimeout(() => setOwnershipResolved(true), 300);
     };
     const unsubscribe = sdkSessionAdapter.subscribe(acquireWhenReady);
     acquireWhenReady();
     return () => {
       ctrl.abort();
       unsubscribe();
-      clearTimeout(fallbackTimer);
     };
   }, [chatId, queueKey, sdkSessionAdapter, isSessionTransition]);
 
@@ -1912,11 +1622,7 @@ export default function ChatPage() {
     return () => controller.abort();
   }, [chatId, isSessionTransition, selectedAgent]);
 
-  // Whether this tab is confirmed to be a non-owner (queue-only) tab.
-  // Stays false until ownership check completes, preventing a flash of
-  // the "other tab is owner" banner on every session switch.
-  const isQueueOnlyTab = MESSAGE_QUEUE_ENABLED && ownershipResolved && !isOwner;
-  const hasQueueItems = MESSAGE_QUEUE_ENABLED && messageQueue.length > 0;
+  const hasQueueItems = messageQueue.length > 0;
 
   // Backend session id for the background-task panel (list API + store filter).
   const [bgBackendSessionId, setBgBackendSessionId] = useState("");
@@ -1925,7 +1631,7 @@ export default function ChatPage() {
   const bgTaskCount = useBackgroundTasksStore(
     (s) => selectTasksForSession(s.tasks, bgBackendSessionId).length,
   );
-  const showSenderBeforeUI = isQueueOnlyTab || hasQueueItems || bgTaskCount > 0;
+  const showSenderBeforeUI = hasQueueItems || bgTaskCount > 0;
 
   // On session load / switch: prune other sessions' watchers, then rehydrate
   // still-offloaded tools from GET /tool-calls/{session_id}.
@@ -1938,12 +1644,12 @@ export default function ChatPage() {
       return;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
 
     const resolveBackendSessionId = async (): Promise<string> => {
       // Prefer sessionApi mapping; do not trust window.currentSessionId here —
       // it can briefly still hold the previous session after a switch.
-      for (let i = 0; i < 20 && !cancelled; i++) {
+      for (let i = 0; i < 20 && !controller.signal.aborted; i++) {
         const mapped = sessionApi.getBackendSessionId(queueSessionId);
         const knownInList =
           mapped !== queueSessionId ||
@@ -1956,22 +1662,22 @@ export default function ChatPage() {
 
     void (async () => {
       const backendSid = await resolveBackendSessionId();
-      if (cancelled || !backendSid) return;
+      if (controller.signal.aborted || !backendSid) return;
       setBgBackendSessionId(backendSid);
       stopBackgroundWatchersNotInSession(backendSid);
-      await hydrateBackgroundTasksForSession(backendSid);
+      await hydrateBackgroundTasksForSession(backendSid, controller.signal);
     })();
 
     return () => {
-      cancelled = true;
+      controller.abort();
       // Drop stale binding as soon as queueSessionId changes / unmounts.
       setBgBackendSessionId("");
     };
   }, [backendChatId, queueSessionId, queueKey]);
 
   const scheduleNextSend = useCallback(() => {
-    if (!MESSAGE_QUEUE_ENABLED) return;
     if (
+      pluginsLoading ||
       queueVisitRef.current !== queueVisit ||
       queueExecutionScopeRef.current.signal.aborted
     )
@@ -1986,15 +1692,21 @@ export default function ChatPage() {
       autoSendTimerRef.current = null;
       if (!isChatActiveRef.current) return;
       if (chatLoadingRef.current) return;
-      // Only the owner tab is allowed to actually send.
-      if (!isOwnerRef.current) return;
+      // Only the queue owner dispatches automatically.
+      if (!ownsQueueRef.current) return;
       // Respect pause/error state — read fresh from store
       const state = useMessageQueueStore.getState().getRunState(queueKey);
       if (state === "paused" || state === "error") return;
-      const q = messageQueueRef.current;
-      if (q.length === 0) return;
-      const next = q[0];
-      if (!["pending", "sending"].includes(next.status)) return;
+      const next = useMessageQueueStore
+        .getState()
+        .getDispatchQueue(queueKey)[0];
+      if (
+        !next ||
+        (next.hostInput &&
+          !(next.hostInput === "paused" && next.resumeRequested)) ||
+        !["pending", "sending"].includes(next.status)
+      )
+        return;
       // Acquire the per-session send lock so concurrent tabs don't both fire
       // the same item. If another tab holds the lock, drop this attempt; the
       // cross-tab broadcast will refresh our queue and the next loading→idle
@@ -2007,15 +1719,17 @@ export default function ChatPage() {
           signal,
           next.agentId || selectedAgent,
           queueKey,
-          i18n.t("chat.queue.sendFailed"),
+          t("chat.queue.sendFailed"),
         );
         // Re-check: another tab may have already removed this item via
         // broadcast, or a session switch may have happened.
-        const fresh = useMessageQueueStore.getState().getQueue(queueKey);
+        const fresh = useMessageQueueStore
+          .getState()
+          .getDispatchQueue(queueKey);
         if (
           signal.aborted ||
           queueKeyRef.current !== queueKey ||
-          !isOwnerRef.current ||
+          !ownsQueueRef.current ||
           fresh.length === 0 ||
           fresh[0].status !== "pending" ||
           ["paused", "error"].includes(
@@ -2023,15 +1737,26 @@ export default function ChatPage() {
           )
         )
           return;
-        await executeQueuedItem(fresh[0]);
+        const sent = await executeQueuedItem(fresh[0]);
+        const head = useMessageQueueStore
+          .getState()
+          .getDispatchQueue(queueKey)[0];
+        if (!sent && head && head.id !== fresh[0].id) scheduleNextSend();
       });
     }, 500);
-  }, [executeQueuedItem, queueSessionId, queueKey, queueVisit]);
+  }, [
+    executeQueuedItem,
+    pluginsLoading,
+    queueSessionId,
+    queueKey,
+    queueVisit,
+    selectedAgent,
+    t,
+  ]);
 
   // Reload queue when switching sessions or on first mount
   const prevQueueSessionIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!MESSAGE_QUEUE_ENABLED) return;
     const isFirstMount = prevQueueSessionIdRef.current === null;
     const isSameSession = prevQueueSessionIdRef.current === queueKey;
 
@@ -2066,19 +1791,10 @@ export default function ChatPage() {
   const chatLoadingRef = useRef<boolean | string>(false);
   chatLoadingRef.current = chatLoading;
   const { message } = useAppMessage();
-  const { submit: submitSteer, hasPending: hasPendingSteer } = useSteerSender(
-    backendChatId || undefined,
-    selectedAgent,
-    usesQwenPawBackend && !MESSAGE_QUEUE_ENABLED,
-    Boolean(chatLoading),
-  );
-
   const prevChatLoadingRef = useRef<boolean | string>(false);
-  const pendingHandoffRefreshRef = useRef<string | null>(null);
   useEffect(() => {
-    if (isQueueOnlyTab) pendingHandoffRefreshRef.current = queueKey;
     if (
-      !isOwner ||
+      !ownsQueue ||
       chatLoading ||
       pendingHandoffRefreshRef.current !== queueKey ||
       queueSessionId === "new"
@@ -2101,7 +1817,7 @@ export default function ChatPage() {
         !session ||
         session.generating ||
         controller.signal.aborted ||
-        !isOwnerRef.current ||
+        !ownsQueueRef.current ||
         chatLoadingRef.current ||
         queueSessionIdRef.current !== queueSessionId ||
         !isChatActiveRef.current
@@ -2117,8 +1833,7 @@ export default function ChatPage() {
     return () => controller.abort();
   }, [
     applyRefreshedHistory,
-    isOwner,
-    isQueueOnlyTab,
+    ownsQueue,
     chatLoading,
     queueSessionId,
     selectedAgent,
@@ -2129,14 +1844,14 @@ export default function ChatPage() {
     const scheduleReadyQueue = () => {
       if (
         sdkSessionAdapter.isReady(chatIdRef.current) &&
-        isOwnerRef.current &&
+        ownsQueueRef.current &&
         messageQueueRef.current.length > 0
       )
         scheduleNextSend();
     };
-    scheduleReadyQueue();
+    if (!handoffPending) scheduleReadyQueue();
     return sdkSessionAdapter.subscribe(scheduleReadyQueue);
-  }, [sdkSessionAdapter, scheduleNextSend]);
+  }, [sdkSessionAdapter, scheduleNextSend, handoffPending]);
   const { approvals, setApprovals } = useApprovalContext();
   const [approvalRequests, setApprovalRequests] = useState<
     Map<string, ApprovalMessageData>
@@ -2185,46 +1900,111 @@ export default function ChatPage() {
   const showDetachedRunStop =
     runningVisit === queueVisit && !isSessionTransition;
   const stoppingDetachedRun = stoppingVisit === queueVisit;
-  const recheckRunAfterStopFailureRef = useRef<(() => void) | null>(null);
-  const stopBackendRun = useCallback(async () => {
-    if (
-      !backendChatId ||
-      queueVisitRef.current !== queueVisit ||
-      !isChatActiveRef.current
-    ) {
-      return;
+  const recheckActiveRunRef = useRef<(() => void) | null>(null);
+  const pauseConsoleQueue = useCallback((key: string) => {
+    const store = useMessageQueueStore.getState();
+    store.loadFromStorage(key);
+    if (store.getDispatchQueue(key).length) {
+      store.setRunState(key, "paused");
     }
-    setStoppingVisit(queueVisit);
-    try {
-      // A disconnected run can outlive the SDK's sender loading state.
-      const canceled = await chatRef.current?.execution.cancel({
-        sessionId: queueSessionId,
-      });
-      if (canceled?.status === "failed") throw canceled.error;
-      if (!canceled || canceled.status === "not-found") {
-        const result = await chatApi.stopChat(backendChatId, selectedAgent);
-        if (result.stopped) markTurnStopped(queueSessionId);
-      }
-      setRunningVisit((visit) => (visit === queueVisit ? null : visit));
-    } catch (error) {
-      if (queueVisitRef.current === queueVisit) {
-        message.error(
-          error instanceof Error
-            ? error.message
-            : t("chat.composer.stopFailed"),
-        );
-        recheckRunAfterStopFailureRef.current?.();
-      }
-    } finally {
-      setStoppingVisit((visit) => (visit === queueVisit ? null : visit));
-    }
-  }, [backendChatId, message, queueSessionId, queueVisit, selectedAgent, t]);
+  }, []);
 
   const notifyRecoveryExhaustedRef = useRef(() => {});
   notifyRecoveryExhaustedRef.current = () => {
     message.error(t("chat.recoveryExhausted"));
   };
 
+  const getObservedRunId = useCallback(() => {
+    const state = activeRunSyncRef.current;
+    return state.key === `${selectedAgent}:${queueSessionId}`
+      ? state.runId ?? undefined
+      : undefined;
+  }, [queueSessionId, selectedAgent]);
+
+  const settleStoppedRun = useCallback((key: string, target: string) => {
+    const state = activeRunSyncRef.current;
+    if (state.key !== key) return true;
+    if (
+      (state.runId && state.runId !== target) ||
+      (state.handoffRunId && state.handoffRunId !== target)
+    )
+      return false;
+    state.runId = null;
+    state.handoffRunId = null;
+    setRunningVisit(null);
+    setChatLoading(false);
+    // Invalidate polls started before the acknowledgement, then refresh history.
+    recheckActiveRunRef.current?.();
+    return true;
+  }, []);
+
+  const stopBackendRun = useCallback(
+    async (attached: boolean) => {
+      if (
+        !backendChatId ||
+        queueVisitRef.current !== queueVisit ||
+        !isChatActiveRef.current
+      ) {
+        return;
+      }
+      const target = getObservedRunId();
+      setStoppingVisit(queueVisit);
+      try {
+        // A disconnected run can outlive the SDK's sender loading state.
+        const canceled = attached
+          ? await chatRef.current?.execution.cancel({
+              sessionId: queueSessionId,
+            })
+          : undefined;
+        if (canceled?.status === "failed") throw canceled.error;
+        if (!canceled || canceled.status === "not-found") {
+          if (!target) return;
+          const stopped = await runCancellation.current.confirmStop(
+            `${selectedAgent}:${queueSessionId}`,
+            async () =>
+              (await chatApi.stopChat(backendChatId, selectedAgent, target))
+                .stopped,
+          );
+          if (
+            stopped &&
+            settleStoppedRun(`${selectedAgent}:${queueSessionId}`, target)
+          ) {
+            pauseConsoleQueue(queueKey);
+            markTurnStopped(queueSessionId);
+          } else {
+            recheckActiveRunRef.current?.();
+          }
+          return stopped;
+        }
+        return true;
+      } catch (error) {
+        if (queueVisitRef.current === queueVisit) {
+          message.error(
+            error instanceof Error
+              ? error.message
+              : t("chat.composer.stopFailed"),
+          );
+          recheckActiveRunRef.current?.();
+        }
+      } finally {
+        scheduleNextSend();
+        setStoppingVisit((visit) => (visit === queueVisit ? null : visit));
+      }
+    },
+    [
+      backendChatId,
+      getObservedRunId,
+      settleStoppedRun,
+      message,
+      pauseConsoleQueue,
+      queueKey,
+      queueSessionId,
+      queueVisit,
+      selectedAgent,
+      scheduleNextSend,
+      t,
+    ],
+  );
   useEffect(() => {
     if (
       !usesQwenPawBackend ||
@@ -2239,13 +2019,7 @@ export default function ChatPage() {
     let inFlight = false;
     let recheckPending = false;
     const syncKey = `${selectedAgent}:${queueSessionId}`;
-    if (
-      activeRunSyncRef.current.key !== syncKey ||
-      activeRunSyncRef.current.visit !== queueVisit
-    ) {
-      activeRunSyncRef.current = createActiveRunSync(syncKey, queueVisit);
-    }
-    const syncState = activeRunSyncRef.current;
+    const syncState = syncForVisit(syncKey);
     let settleUntil = 0;
     const isCurrent = (revision: number) =>
       !controller.signal.aborted &&
@@ -2269,34 +2043,36 @@ export default function ChatPage() {
       ) {
         return false;
       }
+      // A confirmed handoff retires the old writer even while the next
+      // reply is live. Reconciliation still requires its exact terminal record.
+      const candidate = getPendingHistoryWriter(
+        chatRef.current?.messages.getSessionMessages(queueSessionId) ?? [],
+        queueVisit,
+      );
       let disconnectedWriter: PendingHistoryWriter | undefined;
-      if (requireIdle) {
-        const candidate = getPendingHistoryWriter(
+      if (!requireIdle && syncState.handoffRunId) {
+        disconnectedWriter = candidate;
+      } else if (requireIdle && candidate) {
+        const activeRun = await chatRef.current?.execution.getActiveRun(
+          queueSessionId,
+        );
+        const current = getPendingHistoryWriter(
           chatRef.current?.messages.getSessionMessages(queueSessionId) ?? [],
           queueVisit,
         );
-        if (candidate) {
-          const activeRun = await chatRef.current?.execution.getActiveRun(
-            queueSessionId,
-          );
-          const current = getPendingHistoryWriter(
-            chatRef.current?.messages.getSessionMessages(queueSessionId) ?? [],
-            queueVisit,
-          );
-          if (
-            !isCurrent(revision) ||
-            queueSessionIdRef.current !== queueSessionId ||
-            !isChatActiveRef.current ||
-            chatLoadingRef.current ||
-            runtimeLoadingBridgeRef.current?.getLoading?.() ||
-            current?.owner !== candidate.owner ||
-            current.turnId !== candidate.turnId ||
-            current.receipt !== candidate.receipt
-          )
-            return false;
-          if (activeRun?.getState() === "disconnected")
-            disconnectedWriter = current;
-        }
+        if (
+          !isCurrent(revision) ||
+          queueSessionIdRef.current !== queueSessionId ||
+          !isChatActiveRef.current ||
+          chatLoadingRef.current ||
+          runtimeLoadingBridgeRef.current?.getLoading?.() ||
+          current?.owner !== candidate.owner ||
+          current.turnId !== candidate.turnId ||
+          current.receipt !== candidate.receipt
+        )
+          return false;
+        if (activeRun?.getState() === "disconnected")
+          disconnectedWriter = current;
       }
       // Decide from the visible outlet after the await, before replacing
       // messages. A hidden SDK anchor does not represent the reader's intent.
@@ -2309,6 +2085,7 @@ export default function ChatPage() {
       );
       return Boolean(applied && (!requireIdle || !hasPendingLiveTurn(applied)));
     };
+    let refreshIdle = false;
     const syncRun = async () => {
       if (
         inFlight ||
@@ -2321,22 +2098,49 @@ export default function ChatPage() {
       try {
         const requestRevision = syncState.executionRevision;
         const runStatus = await chatApi.getChatStatus(backendChatId, {
+          replyChannel,
           agentId: selectedAgent,
           signal: controller.signal,
         });
         if (!isCurrent(requestRevision)) return;
 
+        const id = runStatus.private_reply_id;
+        privateReplyRef.current =
+          replyChannel && id
+            ? { visit: queueVisit, channel: replyChannel, id }
+            : null;
         if (runStatus.status === "running") {
+          // The host can advance the queue while the SDK still owns the
+          // previous reader. Its recovery attempts belong to that run.
+          if (
+            runStatus.run_id &&
+            syncState.runId &&
+            runStatus.run_id !== syncState.runId
+          ) {
+            syncState.handoffRunId = runStatus.run_id;
+            syncState.resumeAttempted = false;
+            syncState.recovery = { attempts: 0, notified: false };
+          }
+          const handoff = Boolean(
+            runStatus.run_id && runStatus.run_id === syncState.handoffRunId,
+          );
+          // Stop and Send Now must still target the displayed turn until
+          // the successor's history has replaced it.
+          if (!handoff) syncState.runId = runStatus.run_id ?? null;
           const firstRunningObservation = !syncState.sawRunning;
           const execution = chatRef.current?.execution;
           const activeRun = await execution?.getActiveRun(queueSessionId);
           if (!isCurrent(requestRevision)) return;
           // A terminal SDK event can precede backend cleanup. Without a
           // backend run ID, only defer briefly before trusting a fresh poll.
-          if (!activeRun && performance.now() < settleUntil) return;
+          if (!handoff && !activeRun && performance.now() < settleUntil) return;
           settleUntil = 0;
           setRunningVisit(queueVisit);
-          if (activeRun && activeRun.getState() !== "disconnected") {
+          if (
+            !handoff &&
+            activeRun &&
+            activeRun.getState() !== "disconnected"
+          ) {
             if (activeRun.getState() === "streaming") {
               syncState.recovery = { attempts: 0, notified: false };
               syncState.resumeAttempted = false;
@@ -2352,10 +2156,11 @@ export default function ChatPage() {
           }
           if (syncState.resumeAttempted) return;
           if (!execution) return;
-          if (firstRunningObservation || !activeRun) {
+          if (handoff || firstRunningObservation || !activeRun) {
             if (!(await refreshMessages(requestRevision))) return;
           }
           if (!isCurrent(requestRevision)) return;
+          if (handoff) syncState.runId = runStatus.run_id!;
           syncState.sawRunning = true;
           syncState.resumeAttempted = true;
           const recovery = syncState.recovery;
@@ -2363,8 +2168,11 @@ export default function ChatPage() {
           try {
             await execution.resume({
               sessionId: queueSessionId,
+              ...(handoff ? { runId: runStatus.run_id! } : {}),
               source: "direct",
             });
+            if (syncState.handoffRunId === runStatus.run_id)
+              syncState.handoffRunId = null;
           } catch (error) {
             if (isCurrent(requestRevision) && syncState.recovery === recovery) {
               syncState.resumeAttempted = false;
@@ -2375,12 +2183,15 @@ export default function ChatPage() {
         }
 
         settleUntil = 0;
+        syncState.handoffRunId = null;
+        syncState.runId = null;
         setRunningVisit(null);
-        if (!syncState.sawRunning) return;
+        if (!syncState.sawRunning && !refreshIdle) return;
         if (
           (await refreshMessages(requestRevision, { requireIdle: true })) &&
           isCurrent(requestRevision)
         ) {
+          refreshIdle = false;
           syncState.sawRunning = false;
           syncState.resumeAttempted = false;
           syncState.recovery = { attempts: 0, notified: false };
@@ -2398,7 +2209,7 @@ export default function ChatPage() {
       }
     };
 
-    recheckRunAfterStopFailureRef.current = () => {
+    recheckActiveRunRef.current = () => {
       syncState.executionRevision += 1;
       settleUntil = 0;
       syncState.resumeAttempted = false;
@@ -2433,9 +2244,13 @@ export default function ChatPage() {
       },
     );
 
-    const retryWhenVisible = () => {
-      if (!document.hidden) void syncRun();
+    const retryWhenVisible = (event?: Event) => {
+      // A channel turn can finish entirely while this page is away.
+      if (document.hidden) return;
+      if (event && replyChannel) refreshIdle = true;
+      void syncRun();
     };
+    if (replyChannel) retryWhenVisible();
     const retryTimer = window.setInterval(
       retryWhenVisible,
       ACTIVE_RUN_POLL_INTERVAL_MS,
@@ -2443,20 +2258,20 @@ export default function ChatPage() {
     const observeOffline = () => {
       syncState.sawOffline = true;
     };
-    const retryWhenOnline = () => {
+    const retryWhenOnline = (event: Event) => {
       if (syncState.sawOffline) {
         syncState.sawOffline = false;
         syncState.recovery = { attempts: 0, notified: false };
         syncState.resumeAttempted = false;
       }
-      retryWhenVisible();
+      retryWhenVisible(event);
     };
     window.addEventListener("offline", observeOffline);
     window.addEventListener("online", retryWhenOnline);
     document.addEventListener("visibilitychange", retryWhenVisible);
     return () => {
       controller.abort();
-      recheckRunAfterStopFailureRef.current = null;
+      recheckActiveRunRef.current = null;
       unsubscribeExecution?.();
       window.clearInterval(retryTimer);
       window.removeEventListener("offline", observeOffline);
@@ -2465,6 +2280,8 @@ export default function ChatPage() {
     };
   }, [
     applyRefreshedHistory,
+    syncForVisit,
+    replyChannel,
     restoreLatestHistory,
     backendChatId,
     isSessionTransition,
@@ -2737,10 +2554,7 @@ export default function ChatPage() {
   }, []);
 
   const handleWhisperTranscription = useCallback((text: string) => {
-    const senderContainer = document.querySelector('[class*="sender"]');
-    const textarea = senderContainer?.querySelector(
-      "textarea",
-    ) as HTMLTextAreaElement | null;
+    const textarea = getActiveSenderTextarea();
     if (textarea) {
       const currentValue = textarea.value || "";
       const newValue = currentValue ? `${currentValue} ${text}` : text;
@@ -2840,11 +2654,10 @@ export default function ChatPage() {
   // takes over); start background senders for all OTHER sessions with pending
   // items. On unmount (or session switch), start bg sender for THIS session.
   useEffect(() => {
-    if (!MESSAGE_QUEUE_ENABLED) return;
-    const currentQueueSessionId = queueKey;
-    stopBackgroundQueue(currentQueueSessionId);
-    // Kick off background senders for other sessions that have pending items
-    startAllBackgroundQueues(currentQueueSessionId);
+    stopBackgroundQueue(queueKey);
+    // Restored work must wait for request transforms to register.
+    if (pluginsLoading) return;
+    startAllBackgroundQueues(queueKey);
     return () => {
       if (autoSendTimerRef.current) {
         clearTimeout(autoSendTimerRef.current);
@@ -2852,12 +2665,9 @@ export default function ChatPage() {
       }
       // Only the owner tab may continue sending in the background; non-owner
       // tabs leave the queue alone for the owner (or next owner) to handle.
-      if (!isOwnerRef.current) return;
+      if (!ownsQueueRef.current) return;
       const remaining = messageQueueRef.current;
       if (remaining.length > 0) {
-        // Use captured queueSessionId from this effect instance, not the
-        // ref (which may already point to the next session after re-render).
-        const queueKey = currentQueueSessionId;
         const backendSessionId =
           sessionApi.getBackendSessionId(queueKey) || queueKey;
         // Skip if no real backend session yet (e.g. "new" chat that never
@@ -2877,7 +2687,7 @@ export default function ChatPage() {
         }
       }
     };
-  }, [queueSessionId, queueKey]);
+  }, [queueSessionId, queueKey, pluginsLoading]);
 
   // Auto-send next queue item when:
   // 1. Response just completed (loading→idle), OR
@@ -2892,8 +2702,6 @@ export default function ChatPage() {
     const itemsJustQueued = messageQueue.length > 0 && !chatLoading;
 
     if (responseJustCompleted) {
-      // Refresh loop mode before scheduling the next item. The execution
-      // that owns the sending marker clears it in its own finally block.
       void syncLoopModeStatus().finally(scheduleNextSend);
     } else if (itemsJustQueued) {
       scheduleNextSend();
@@ -2909,74 +2717,20 @@ export default function ChatPage() {
   // When this tab acquires ownership (e.g., previous owner closed), kick the
   // queue: any pending items left behind should now be sent by us.
   useEffect(() => {
-    if (!isOwner) return;
+    if (!ownsQueue) return;
     if (chatLoadingRef.current) return;
     const q = useMessageQueueStore.getState().getQueue(queueKey);
     if (q.length > 0) {
       scheduleNextSend();
     }
-  }, [isOwner, queueSessionId, scheduleNextSend, queueKey]);
+  }, [ownsQueue, queueSessionId, scheduleNextSend, queueKey]);
 
   // Plugin actions use the same durable queue without consuming composer drafts.
   useEffect(() => {
     if (!isChatActivePage) return;
     const binding = bindChatSubmit(async (input) => {
-      const switchVersion = useSessionSwitchStore.getState().version;
-      if (!sessionSwitch.canSubmit(switchVersion))
+      if (!sessionSwitch.canSubmit())
         throw new Error(t("chat.pluginSubmission.staleConversation"));
-      if (!MESSAGE_QUEUE_ENABLED) {
-        const identity = sessionApi.getSessionIdentity(chatIdRef.current || "");
-        const requested = sessionApi.getSessionIdentity(input.sessionId);
-        if (
-          !isChatActiveRef.current ||
-          isSessionTransitionRef.current ||
-          !sdkSessionAdapter.isReady(chatIdRef.current) ||
-          input.agentId !== selectedAgent ||
-          (identity.chatId || identity.sdkSessionId) !==
-            (requested.chatId || requested.sdkSessionId)
-        ) {
-          throw new Error(t("chat.pluginSubmission.staleConversation"));
-        }
-        if (chatLoadingRef.current) throw new Error(t("chat.steer.pluginBusy"));
-        const originalChat = chatIdRef.current;
-        if (usesQwenPawBackend && identity.chatId) {
-          const status = await chatApi.getChatStatus(identity.chatId, {
-            agentId: selectedAgent,
-          });
-          if (status.status === "running")
-            throw new Error(t("chat.steer.pluginBusy"));
-        }
-        if (
-          originalChat !== chatIdRef.current ||
-          !sessionSwitch.canSubmit(switchVersion) ||
-          selectedAgent !== selectedAgentRef.current
-        ) {
-          throw new Error(t("chat.pluginSubmission.staleConversation"));
-        }
-        const execution = chatRef.current?.execution;
-        if (!execution) throw new Error(t("chat.pluginSubmission.notReady"));
-        await execution.execute(
-          {
-            query: input.query,
-            session_id: identity.sessionId,
-            user_id: identity.userId,
-            channel: identity.channel,
-            agent_id: selectedAgent,
-            context: buildChatSubmissionContext(
-              {
-                ...captureRequestContext(),
-                [DIRECT_SUBMISSION]: takeDirectSubmissionOnce({
-                  switchVersion,
-                }),
-              },
-              identity,
-              selectedAgent,
-            ),
-          },
-          { source: "direct", sessionId: chatIdRef.current },
-        );
-        return;
-      }
       enqueuePluginSubmission(input, {
         active: isChatActiveRef.current && !isSessionTransitionRef.current,
         ready: sdkSessionAdapter.isReady(chatIdRef.current),
@@ -3002,213 +2756,228 @@ export default function ChatPage() {
     t,
   ]);
 
-  // Intercept Enter to enqueue:
-  //  - Ctrl/Meta+Enter: always enqueue (even when idle)
-  //  - Plain Enter while loading: enqueue (SDK blocks triggerSend when loading)
-  //  - Plain Enter while the queue subsystem is otherwise busy (queue not
-  //    empty / auto-send timer pending / an item is currently being sent):
-  //    enqueue, so we don't slip into a direct SDK send during the brief
-  //    idle window between two queued items.
-  useEffect(() => {
-    if (!MESSAGE_QUEUE_ENABLED) return;
-    const handleEnterEnqueue = (e: KeyboardEvent) => {
-      if (!isChatActive() || e.key !== "Enter" || e.shiftKey) return;
-      if (!sdkSessionAdapter.isReady(chatIdRef.current) || isSessionTransition)
-        return;
-      const hasCtrl = e.ctrlKey || e.metaKey;
-      const queueBusy =
-        messageQueueRef.current.length > 0 || autoSendTimerRef.current !== null;
-      if (!hasCtrl && !chatLoadingRef.current && !queueBusy) return;
-      if (!hasCtrl && e.altKey) return;
-      if (isComposingRef.current || e.isComposing) return;
-      const textarea = hasCtrl
-        ? getActiveSenderTextarea()
-        : getSenderTextareaFromTarget(e.target);
-      if (!textarea) return;
-      const val = textarea.value.trim();
-      if (!val && pendingFileListRef.current.length === 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const currentQ = useMessageQueueStore.getState().getQueue(queueKey);
-      if (currentQ.length >= MAX_QUEUE_SIZE) {
-        message.warning(t("chat.queue.queueFull", { max: MAX_QUEUE_SIZE }));
-        return;
-      }
-      const queueText = prepareLoopModeMessage(val);
-      const enqueueIdentity = sessionApi.getSessionIdentity(
-        queueSessionId === "new" ? "" : queueSessionId,
-      );
-      useMessageQueueStore.getState().enqueue(queueKey, {
-        text: queueText,
-        attachments:
-          pendingFileListRef.current.length > 0
-            ? pendingFileListRef.current.map((f) => ({
-                url: f.url,
-                name: f.name,
-                type: f.type,
-                size: f.size,
-              }))
-            : undefined,
-        agentId: selectedAgent,
-        backendSessionId: enqueueIdentity.sessionId,
-        userId: enqueueIdentity.userId,
-        channel: enqueueIdentity.channel,
-        requestContext: captureRequestContext(),
-        bizParams: buildSubmissionBizParams(enqueueIdentity),
-      });
-      // Clear tracked attachments after enqueuing
-      pendingFileListRef.current = [];
-      setTextareaValue(textarea, "");
-      // Clear sender attachment preview. Defer to next tick so React commits
-      // any pending state updates (e.g. from setTextareaValue) before we
-      // interact with the Attachments component's remove buttons.
-      clearSenderAttachments();
-    };
-    document.addEventListener("keydown", handleEnterEnqueue, true);
-    return () =>
-      document.removeEventListener("keydown", handleEnterEnqueue, true);
-  }, [
-    isChatActive,
-    queueSessionId,
-    selectedAgent,
-    captureRequestContext,
-    queueKey,
-    sdkSessionAdapter,
-    isSessionTransition,
-  ]);
-
-  const handleQueueRemove = useCallback(
-    (id: string) => {
-      useMessageQueueStore.getState().remove(queueKey, id);
-    },
-    [queueSessionId, queueKey],
-  );
-
-  const handleQueueEdit = useCallback(
-    (id: string, text: string) => {
-      useMessageQueueStore.getState().edit(queueKey, id, text);
-    },
-    [queueSessionId, queueKey],
-  );
-
-  const handleQueueReorder = useCallback(
-    (reordered: QueueItem[]) => {
-      useMessageQueueStore.getState().reorder(queueKey, reordered);
-    },
-    [queueSessionId, queueKey],
-  );
-
-  const handleQueueInterruptAndSend = useCallback(
-    (item: QueueItem) => {
-      const switchVersion = useSessionSwitchStore.getState().version;
-      if (!sessionSwitch.canSubmit(switchVersion) || !isOwnerRef.current)
-        return;
-      const signal = queueExecutionScopeRef.current.signal;
+  const submitHostChatInput = useCallback(
+    async (
+      chatId: string,
+      item: QueueItem,
+      duringRunId?: string,
+      intent: "auto" | "follow_up" | "steer" | "interrupt" = "auto",
+    ) => {
+      const store = useMessageQueueStore.getState();
+      const inputId = item.clientMessageId ?? item.id;
       const agentId = item.agentId || selectedAgent;
-      const sessionId = chatIdRef.current;
-      void withSendLock(queueKey, async () => {
-        if (
-          !sessionSwitch.canSubmit(switchVersion) ||
-          signal.aborted ||
-          queueSessionIdRef.current !== queueSessionId
-        )
-          return;
-        try {
-          if (sessionId) {
-            const resolvedId =
-              sessionApi.getRealIdForSession(sessionId) ?? sessionId;
-            const canceled = await chatRef.current?.execution.cancel({
-              sessionId: queueSessionId,
-            });
-            if (canceled?.status === "failed") throw canceled.error;
-            // A reconnect may have no SDK Run handle; the backend still owns
-            // that task and must receive the explicitly scoped Stop.
-            if (!canceled || canceled.status === "not-found") {
-              await chatApi.stopChat(resolvedId, agentId);
+      const approvalLevel = item.requestContext?.approval_level;
+      submittingHostInputs.add(item.id);
+      // Another tab can read this shared row before the POST reaches the host.
+      await withSendLock(
+        inputId,
+        async () => {
+          try {
+            const receipt = await chatApi.submitChatInput(
+              chatId,
+              inputId,
+              queuedContent(item),
+              agentId,
+              {
+                intent,
+                approvalLevel:
+                  typeof approvalLevel === "string" ? approvalLevel : undefined,
+                duringRunId,
+              },
+            );
+            if (
+              receipt.disposition !== "rejected" &&
+              activeRunSyncRef.current.key === `${agentId}:${queueSessionId}`
+            ) {
+              activeRunSyncRef.current.sawRunning = true;
             }
-          }
-          if (signal.aborted || !sessionSwitch.canSubmit(switchVersion)) return;
-          const store = useMessageQueueStore.getState();
-          const current = store
-            .getQueue(queueKey)
-            .find((entry) => entry.id === item.id);
-          if (!current) return;
-          // Explicit send on a failed item is a user-requested retry. Keep
-          // automatic scheduling blocked until Stop has actually succeeded.
-          if (current.status === "failed") {
-            store.setItemStatus(queueKey, current.id, "pending");
-            if (store.getRunState(queueKey) === "error") {
-              store.setRunState(queueKey, "running");
-            }
-          }
-          // executeQueuedItem confirms backend idle and re-reads the item.
-          // Explicit send remains available while the rest of the queue is paused.
-          await executeQueuedItem(item, true);
-        } catch (error) {
-          if (signal.aborted) return;
-          useMessageQueueStore
-            .getState()
-            .setItemStatus(
+            applyHostInputReceipt(
               queueKey,
               item.id,
-              "failed",
-              error instanceof Error
-                ? error.message
-                : i18n.t("chat.queue.sendFailed"),
+              receipt,
+              t("chat.queue.sendFailed"),
             );
-        }
-      });
+          } catch (error) {
+            // If the response was lost, look up this same input before allowing a retry.
+            if (error instanceof ApiError && error.status < 500) {
+              store.setItemStatus(queueKey, item.id, "failed", error.message);
+            }
+          }
+        },
+        { ifAvailable: false },
+      );
+      submittingHostInputs.delete(item.id);
     },
-    [executeQueuedItem, queueSessionId, selectedAgent, queueKey],
+    [queueKey, queueSessionId, selectedAgent, t],
   );
 
-  const handleQueueClear = useCallback(() => {
-    useMessageQueueStore.getState().clear(queueKey);
-  }, [queueSessionId, queueKey]);
-
-  const handleQueuePauseResume = useCallback(() => {
-    if (!sessionSwitch.canSubmit()) return;
-    const current = useMessageQueueStore.getState().getRunState(queueKey);
-    if (current === "paused" || current === "error") {
+  const enqueueComposerInput = useCallback(
+    (
+      input: QueueItemInput,
+      runningChatId?: string,
+      duringRunId?: string,
+      intent: "auto" | "follow_up" | "steer" | "interrupt" = "auto",
+    ) => {
       const store = useMessageQueueStore.getState();
-      const head = store.getQueue(queueKey)[0];
-      if (head?.status === "failed") {
-        store.setItemStatus(queueKey, head.id, "pending");
+      const queue = store.getDispatchQueue(queueKey);
+      // An explicit follow-up must wait behind earlier local or unconfirmed work.
+      const canAppend =
+        intent !== "follow_up" ||
+        (!isQueuePaused(queue, store.getRunState(queueKey)) &&
+          queue.every(
+            (item) =>
+              item.hostInput === "pending" || item.hostInput === "claimed",
+          ));
+      // When the running reply has not identified itself yet, keep the input
+      // in the browser's queue so Stop can still pause it.
+      const hostChat =
+        canAppend &&
+        duringRunId &&
+        canSubmitHostInput(input, supportsConsoleInput)
+          ? runningChatId
+          : undefined;
+      if (!hostChat && intent === "steer") {
+        message.warning(t("chat.queue.cannotSteer"));
+        return false;
       }
-      useMessageQueueStore.getState().setRunState(queueKey, "running");
-      // Try to resume sending immediately
-      if (!chatLoadingRef.current && isOwnerRef.current) {
-        void withSendLock(queueKey, async () => {
-          const q = useMessageQueueStore.getState().getQueue(queueKey);
-          if (q.length === 0) return;
-          const head = q[0];
-          await executeQueuedItem(head);
-        });
+      const item = store.enqueue(queueKey, {
+        ...input,
+        text:
+          usesQwenPawBackend && !hostChat
+            ? prepareLoopModeMessage(input.text)
+            : input.text,
+        hostInput: hostChat ? "submitting" : undefined,
+      });
+      if (!item) {
+        message.warning(t("chat.queue.queueFull", { max: MAX_QUEUE_SIZE }));
+        return false;
       }
-    } else {
-      useMessageQueueStore.getState().setRunState(queueKey, "paused");
-    }
-  }, [executeQueuedItem, queueSessionId, queueKey]);
-
-  const handleQueueRetry = useCallback(
-    (id: string) => {
-      if (!sessionSwitch.canSubmit()) return;
-      useMessageQueueStore.getState().setItemStatus(queueKey, id, "pending");
-      useMessageQueueStore.getState().setRunState(queueKey, "running");
-      // Trigger send if idle
-      if (!chatLoadingRef.current && isOwnerRef.current) {
-        void withSendLock(queueKey, async () => {
-          const q = useMessageQueueStore.getState().getQueue(queueKey);
-          const target = q.find((it) => it.id === id);
-          if (!target) return;
-          await executeQueuedItem(target);
-        });
-      }
+      if (hostChat)
+        void submitHostChatInput(hostChat, item, duringRunId, intent);
+      return item;
     },
-    [executeQueuedItem, queueSessionId, queueKey],
+    [
+      message,
+      queueKey,
+      submitHostChatInput,
+      supportsConsoleInput,
+      t,
+      usesQwenPawBackend,
+    ],
   );
 
-  const handleQueueSkip = useCallback(
+  useEffect(() => {
+    if (
+      !backendChatId ||
+      !supportsConsoleInput ||
+      !isChatActivePage ||
+      isSessionTransition
+    )
+      return;
+    const controller = new AbortController();
+    const restore = () => {
+      void restoreHostQueue(
+        backendChatId,
+        selectedAgent,
+        queueKey,
+        controller.signal,
+      ).catch((error) => {
+        if (!controller.signal.aborted)
+          console.warn("Failed to load chat queue", error);
+      });
+    };
+    restore();
+    window.addEventListener("online", restore);
+    return () => {
+      controller.abort();
+      window.removeEventListener("online", restore);
+    };
+  }, [
+    backendChatId,
+    supportsConsoleInput,
+    isChatActivePage,
+    isSessionTransition,
+    selectedAgent,
+    queueKey,
+  ]);
+
+  const hasHostInputs = messageQueue.some((item) => item.hostInput);
+  useEffect(() => {
+    if (!backendChatId || !hasHostInputs || !ownsQueue) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      const items = useMessageQueueStore.getState().getQueue(queueKey);
+      await refreshHostInputs(
+        backendChatId,
+        controller.signal,
+        selectedAgent,
+        queueKey,
+        items,
+        t("chat.queue.sendFailed"),
+      );
+      if (!controller.signal.aborted) timer = setTimeout(poll, 1000);
+    };
+    void poll();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [backendChatId, hasHostInputs, ownsQueue, queueKey, selectedAgent, t]);
+
+  const queueShortcutRef = useRef<KeyboardEvent | null>(null);
+  useEffect(() => {
+    const markQueueShortcut = (event: KeyboardEvent) => {
+      queueShortcutRef.current = null;
+      if (
+        !isChatActive() ||
+        event.key !== "Enter" ||
+        event.shiftKey ||
+        event.isComposing ||
+        isComposingRef.current
+      )
+        return;
+      const target = event.target;
+      // The SDK captures Enter on the entire sender, including its beforeUI.
+      // Let panel buttons activate normally and commit edits through onBlur.
+      if (
+        target instanceof HTMLElement &&
+        target.closest("[data-sender-panel]")
+      ) {
+        event.stopPropagation();
+        if (target.matches("[data-queue-editor]")) {
+          event.preventDefault();
+          target.blur();
+        }
+        return;
+      }
+      if (!event.ctrlKey && !event.metaKey) return;
+      const input = getSenderTextareaFromTarget(target);
+      if (!input) return;
+      if (event.target !== input) {
+        event.preventDefault();
+        event.stopPropagation();
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            code: "Enter",
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+        return;
+      }
+      queueShortcutRef.current = event;
+    };
+    document.addEventListener("keydown", markQueueShortcut, true);
+    return () => {
+      document.removeEventListener("keydown", markQueueShortcut, true);
+      queueShortcutRef.current = null;
+    };
+  }, [isChatActive, isComposingRef]);
+
+  const discardFailedQueueItem = useCallback(
     (id: string) => {
       if (!sessionSwitch.canSubmit()) return;
       const store = useMessageQueueStore.getState();
@@ -3217,7 +2986,7 @@ export default function ChatPage() {
       const paused = store.getRunState(queueKey) === "paused";
       if (!paused) store.setRunState(queueKey, "running");
       // After skip, try to continue sending
-      if (!chatLoadingRef.current && isOwnerRef.current) {
+      if (!chatLoadingRef.current && ownsQueueRef.current) {
         void withSendLock(queueKey, async () => {
           if (skipped?.retryCount) {
             const signal = queueExecutionScopeRef.current.signal;
@@ -3242,7 +3011,7 @@ export default function ChatPage() {
             useMessageQueueStore.getState().getRunState(queueKey) === "paused"
           )
             return;
-          const q = useMessageQueueStore.getState().getQueue(queueKey);
+          const q = useMessageQueueStore.getState().getDispatchQueue(queueKey);
           if (q.length === 0) return;
           const next = q[0];
           await executeQueuedItem(next);
@@ -3257,6 +3026,488 @@ export default function ChatPage() {
       queueKey,
     ],
   );
+
+  const updateWaitingInput = useCallback(
+    async (id: string, action: "withdraw" | "delete") => {
+      const discard = action === "delete";
+      const store = useMessageQueueStore.getState();
+      store.loadFromStorage(queueKey);
+      const item = store.getQueue(queueKey).find((entry) => entry.id === id);
+      if (!item) return;
+      try {
+        if (!item.hostInput) {
+          if (discard) {
+            if (item.status === "failed") discardFailedQueueItem(id);
+            else store.remove(queueKey, id);
+            return true;
+          }
+          if (item.status === "sending") return;
+          if (!store.setItemStatus(queueKey, id, "draft")) return;
+        } else {
+          if (!backendChatId || !["pending", "paused"].includes(item.hostInput))
+            return;
+          const remove = discard
+            ? chatApi.deleteChatInput
+            : chatApi.withdrawChatInput;
+          const receipt = await remove(
+            backendChatId,
+            item.clientMessageId ?? id,
+            item.agentId || selectedAgent,
+          );
+          applyHostInputReceipt(
+            queueKey,
+            id,
+            receipt,
+            t("chat.queue.sendFailed"),
+          );
+        }
+        return true;
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 409) {
+          applyHostInputReceipt(
+            queueKey,
+            id,
+            { status: "claimed", disposition: "steer_accepted" },
+            t("chat.queue.sendFailed"),
+          );
+        } else if (queueVisitRef.current === queueVisit) {
+          message.error(t("chat.queue.withdrawFailed"));
+        }
+      }
+    },
+    [
+      backendChatId,
+      discardFailedQueueItem,
+      message,
+      queueKey,
+      queueVisit,
+      selectedAgent,
+      t,
+    ],
+  );
+
+  const restoreWaitingInput = useCallback(
+    async (id: string) => {
+      const signal = queueExecutionScopeRef.current.signal;
+      const batch = queueVisit.withdrawals;
+      if (batch.has(id)) return;
+      batch.set(id, "waiting");
+      const withdrawn = await updateWaitingInput(id, "withdraw");
+      batch.set(id, withdrawn ? "withdrawn" : "unavailable");
+      // Overlapping selections share one composer update, in selection order.
+      if ([...batch.values()].includes("waiting")) return;
+      const accepted = [...batch].filter(
+        ([, status]) => status === "withdrawn",
+      );
+      batch.clear();
+      if (
+        signal.aborted ||
+        queueVisitRef.current !== queueVisit ||
+        !isChatActiveRef.current
+      )
+        return;
+      const store = useMessageQueueStore.getState();
+      store.loadFromStorage(queueKey);
+      const queue = store.getQueue(queueKey);
+      const drafts = accepted.flatMap(([id]) => {
+        const draft = queue.find(
+          (item) => item.id === id && item.status === "draft",
+        );
+        return draft ? [draft] : [];
+      });
+      if (!drafts.length) return;
+      const textDrafts = drafts.filter(isComposerTextDraft);
+      const textarea = textDrafts.length ? getActiveSenderTextarea() : null;
+      if (textarea) {
+        setTextareaValue(
+          textarea,
+          [textarea.value, ...textDrafts.map((draft) => draft.text)]
+            .filter(Boolean)
+            .join("\n"),
+        );
+        textarea.focus();
+        for (const draft of textDrafts) store.remove(queueKey, draft.id);
+      }
+      return drafts.find((draft) => !textarea || !isComposerTextDraft(draft));
+    },
+    [queueKey, queueVisit, updateWaitingInput],
+  );
+
+  const handleQueueEdit = useCallback(
+    (draft: QueueItem, text: string) => {
+      useMessageQueueStore
+        .getState()
+        .editDraft(queueKey, draft.id, (current) =>
+          current.text === draft.text ? { text } : undefined,
+        );
+    },
+    [queueKey],
+  );
+
+  const handleQueueReorder = useCallback(
+    (reordered: QueueItem[]) => {
+      useMessageQueueStore.getState().reorder(queueKey, reordered);
+    },
+    [queueKey],
+  );
+
+  const sendLocalQueueItem = useCallback(
+    (item: QueueItem, target?: string) => {
+      if (item.hostInput) return;
+      if (pluginsLoading) {
+        message.info(t("common.loading"));
+        return;
+      }
+      const switchVersion = useSessionSwitchStore.getState().version;
+      const signal = queueExecutionScopeRef.current.signal;
+      const isCurrent = () =>
+        sessionSwitch.canSubmit(switchVersion) &&
+        !signal.aborted &&
+        queueSessionIdRef.current === queueSessionId;
+      const agentId = item.agentId || selectedAgent;
+      const sessionId = chatIdRef.current;
+      return withSendLock(item.clientMessageId ?? item.id, async () => {
+        if (!isCurrent()) return;
+        const store = useMessageQueueStore.getState();
+        if (item.status === "draft") {
+          const duringReply = chatLoadingRef.current || showDetachedRunStop;
+          const duringRunId = duringReply ? getObservedRunId() : undefined;
+          const hostChat =
+            (!duringReply || duringRunId) &&
+            canSubmitHostInput(item, supportsConsoleInput)
+              ? backendChatId
+              : undefined;
+          const fresh = store.enqueue(
+            queueKey,
+            {
+              ...item,
+              channel:
+                item.channel ||
+                sessionApi.getSessionIdentity(sessionId).channel,
+              hostInput: hostChat ? "submitting" : undefined,
+            },
+            item,
+          );
+          if (!fresh) {
+            store.loadFromStorage(queueKey);
+            if (store.getDispatchQueue(queueKey).length >= MAX_QUEUE_SIZE)
+              message.warning(
+                t("chat.queue.queueFull", { max: MAX_QUEUE_SIZE }),
+              );
+            return;
+          }
+          if (hostChat) {
+            await submitHostChatInput(hostChat, fresh, duringRunId);
+          } else if (!duringReply)
+            await withSendLock(queueKey, () => executeQueuedItem(fresh, true), {
+              ifAvailable: false,
+            });
+          return;
+        }
+        const waitingItem = () => {
+          if (!isCurrent()) return;
+          store.loadFromStorage(queueKey);
+          return store
+            .getQueue(queueKey)
+            .find(
+              (entry) =>
+                entry.id === item.id &&
+                !entry.hostInput &&
+                entry.status !== "sending" &&
+                entry.status !== "draft",
+            );
+        };
+        const waiting = waitingItem();
+        if (!waiting) return;
+        const preview = previewQueuedInput(
+          chatRef.current?.messages,
+          queueSessionId,
+          waiting,
+        );
+        try {
+          if (sessionId) {
+            const resolvedId =
+              sessionApi.getRealIdForSession(sessionId) ?? sessionId;
+            const status = waiting.retryCount
+              ? await reconcileChatHistory(
+                  resolvedId,
+                  signal,
+                  agentId,
+                  queueKey,
+                )
+              : await chatApi.getChatStatus(resolvedId, { agentId, signal });
+            if (!waitingItem()) return;
+            if (waiting.retryCount && status.status !== "idle") {
+              // This run may itself be the retry target. Never interrupt it on a guess.
+              message.info(t("common.loading"));
+              return;
+            }
+            if (status.status === "running") {
+              if (status.run_id !== target) {
+                recheckActiveRunRef.current?.();
+                return;
+              }
+              // The selected item goes first when interrupting a local queue.
+              if (
+                store
+                  .getDispatchQueue(queueKey)
+                  .some((entry) => entry.id !== item.id)
+              )
+                store.setRunState(queueKey, "paused");
+              await chatApi.stopChat(
+                resolvedId,
+                agentId,
+                status.run_id ?? undefined,
+              );
+            }
+          }
+          // The queue worker can hold the dispatch lock while waiting for idle.
+          // Interrupt the observed run before joining that worker.
+          await withSendLock(
+            queueKey,
+            async () => {
+              const current = waitingItem();
+              if (!current) return;
+              if (current.status === "failed") {
+                store.setItemStatus(queueKey, current.id, "pending");
+                if (store.getRunState(queueKey) === "error")
+                  store.setRunState(queueKey, "running");
+              }
+              await executeQueuedItem(current, true, preview.clear);
+            },
+            { ifAvailable: false },
+          );
+        } catch (error) {
+          if (!signal.aborted)
+            store.setItemStatus(
+              queueKey,
+              item.id,
+              "failed",
+              error instanceof Error
+                ? error.message
+                : t("chat.queue.sendFailed"),
+            );
+        } finally {
+          preview.clear();
+        }
+      });
+    },
+    [
+      backendChatId,
+      pluginsLoading,
+      executeQueuedItem,
+      message,
+      queueSessionId,
+      selectedAgent,
+      queueKey,
+      submitHostChatInput,
+      getObservedRunId,
+      showDetachedRunStop,
+      t,
+      supportsConsoleInput,
+    ],
+  );
+
+  const handleQueueClear = useCallback(() => {
+    useMessageQueueStore.getState().clear(queueKey, true);
+  }, [queueKey]);
+
+  const sendHostInputNow = useCallback(
+    async (item: QueueItem, target: string) => {
+      if (!backendChatId || submittingHostInputs.has(item.id)) return;
+      const inputId = item.clientMessageId ?? item.id;
+      const store = useMessageQueueStore.getState();
+      submittingHostInputs.add(item.id);
+      const preview = previewQueuedInput(
+        chatRef.current?.messages,
+        queueSessionId,
+        item,
+      );
+      try {
+        const receipt = await chatApi.resumeChatQueue(
+          backendChatId,
+          inputId,
+          item.agentId || selectedAgent,
+          "input",
+          undefined,
+          target,
+        );
+        const started =
+          receipt.disposition === "started" &&
+          (receipt.status === "claimed" || receipt.status === "completed");
+        if (started) {
+          if (
+            store
+              .getDispatchQueue(queueKey)
+              .some((entry) => entry.id !== item.id)
+          )
+            store.setRunState(queueKey, "paused");
+          store.remove(queueKey, item.id);
+        } else {
+          preview.clear();
+          applyHostInputReceipt(
+            queueKey,
+            item.id,
+            receipt,
+            t("chat.queue.sendFailed"),
+          );
+        }
+        if (
+          activeRunSyncRef.current.key === `${selectedAgent}:${queueSessionId}`
+        ) {
+          if (started && receipt.run_id) {
+            activeRunSyncRef.current.handoffRunId = receipt.run_id;
+          }
+          activeRunSyncRef.current.sawRunning = true;
+          recheckActiveRunRef.current?.();
+        }
+      } catch (error) {
+        preview.clear();
+        if (error instanceof ApiError && error.status === 412) {
+          recheckActiveRunRef.current?.();
+          return;
+        }
+        message.error(
+          error instanceof Error ? error.message : t("chat.queue.sendFailed"),
+        );
+      } finally {
+        submittingHostInputs.delete(item.id);
+      }
+    },
+    [backendChatId, message, queueKey, queueSessionId, selectedAgent, t],
+  );
+
+  const sendQueueInput = useCallback(
+    (item: QueueItem) => {
+      const switchVersion = useSessionSwitchStore.getState().version;
+      if (!sessionSwitch.canSubmit(switchVersion)) return;
+      if (item.status === "draft") {
+        void sendLocalQueueItem(item);
+        return;
+      }
+      // An empty target means the user saw no run. A peer starting one
+      // while this click is in flight must not turn Send now into its Stop.
+      const target = getObservedRunId() ?? "";
+      void trackQueueHandoff(
+        queueKey,
+        async () => {
+          if (
+            queueVisitRef.current !== queueVisit ||
+            !sessionSwitch.canSubmit(switchVersion)
+          )
+            return;
+          if (item.hostInput) {
+            await sendHostInputNow(item, target);
+          } else {
+            await sendLocalQueueItem(item, target);
+          }
+        },
+        item.hostInput ? item.id : undefined,
+      );
+    },
+    [
+      queueKey,
+      queueVisit,
+      sendHostInputNow,
+      sendLocalQueueItem,
+      getObservedRunId,
+    ],
+  );
+
+  const clearConsoleQueue = useCallback(
+    async (stop: boolean, local = localWaitingIds(queueKey)) => {
+      const target = getObservedRunId();
+      const store = useMessageQueueStore.getState();
+      let cleared = false;
+      // Keep automatic dispatch from racing the server's cancellation.
+      await trackQueueHandoff(queueKey, async () => {
+        if (queueVisitRef.current !== queueVisit) return;
+        try {
+          const result = backendChatId
+            ? await chatApi.clearChatQueue(
+                backendChatId,
+                selectedAgent,
+                target,
+                stop,
+              )
+            : { stopped: false, cleared_input_ids: [] };
+          store.clearWaiting(
+            queueKey,
+            local,
+            new Set(result.cleared_input_ids),
+          );
+          if (queueVisitRef.current === queueVisit) {
+            if (
+              result.stopped &&
+              target &&
+              settleStoppedRun(`${selectedAgent}:${queueSessionId}`, target)
+            )
+              markTurnStopped(queueSessionId);
+            message.success(t("chat.queue.cleared"));
+          }
+          cleared = true;
+        } catch (error) {
+          if (queueVisitRef.current === queueVisit) {
+            message.error(
+              t(
+                error instanceof ApiError && error.status === 409
+                  ? "chat.steer.statusUnknown"
+                  : "chat.queue.withdrawFailed",
+              ),
+            );
+            recheckActiveRunRef.current?.();
+          }
+        }
+      });
+      return cleared;
+    },
+    [
+      backendChatId,
+      getObservedRunId,
+      message,
+      queueKey,
+      queueSessionId,
+      queueVisit,
+      selectedAgent,
+      settleStoppedRun,
+      t,
+    ],
+  );
+
+  const handleQueuePauseResume = useCallback(
+    async (action: "pause" | "resume") => {
+      const switchVersion = useSessionSwitchStore.getState().version;
+      if (!sessionSwitch.canSubmit(switchVersion)) return;
+      const errorMessage = t("chat.queue.sendFailed");
+      const visible = useMessageQueueStore
+        .getState()
+        .getDispatchQueue(queueKey);
+      try {
+        const receipt = await withQueueControlLock(queueKey, async () => {
+          if (!sessionSwitch.canSubmit(switchVersion)) return;
+          if (action === "pause") {
+            await pauseChatQueue(queueKey, backendChatId, selectedAgent);
+            return;
+          }
+          return resumeChatQueue(
+            queueKey,
+            backendChatId,
+            selectedAgent,
+            errorMessage,
+            visible,
+          );
+        });
+        if (receipt && queueVisitRef.current === queueVisit) {
+          activeRunSyncRef.current.sawRunning = true;
+          recheckActiveRunRef.current?.();
+        }
+      } catch (error) {
+        message.error(error instanceof Error ? error.message : errorMessage);
+      }
+    },
+    [backendChatId, message, queueKey, queueVisit, selectedAgent, t],
+  );
+
   // ── End Message Queue ───────────────────────────────────────────────────
 
   const onFileCardClick = useCallback(
@@ -3421,10 +3672,9 @@ export default function ChatPage() {
         .getState()
         .migrateSession(fromScopeKey, toScopeKey);
       try {
-        if (MESSAGE_QUEUE_ENABLED)
-          useMessageQueueStore
-            .getState()
-            .migrateQueue(getQueueKey(agentId, fromId), toId, agentId);
+        useMessageQueueStore
+          .getState()
+          .migrateQueue(getQueueKey(agentId, fromId), toId, agentId);
       } catch {
         // ignore migration errors
       }
@@ -3471,12 +3721,7 @@ export default function ChatPage() {
       // owned by the delete handlers (via the "qwenpaw:sidebar-new-chat"
       // event), so this callback stays focused on resource cleanup and can
       // run regardless of which session is currently active.
-      try {
-        useMessageQueueStore.getState().clear(removedId);
-      } catch {
-        // ignore
-      }
-      stopBackgroundQueue(removedId);
+      discardChatQueue(removedId);
       const removedScopeKey = sessionFilesScopeKey(
         selectedAgentRef.current,
         removedId,
@@ -3601,10 +3846,9 @@ export default function ChatPage() {
         .getState()
         .migrateSession(fromScopeKey, toScopeKey);
       try {
-        if (MESSAGE_QUEUE_ENABLED)
-          useMessageQueueStore
-            .getState()
-            .migrateQueue(getQueueKey(agentId), sessionId, agentId);
+        useMessageQueueStore
+          .getState()
+          .migrateQueue(getQueueKey(agentId), sessionId, agentId);
       } catch {
         // ignore
       }
@@ -3875,7 +4119,7 @@ export default function ChatPage() {
             controller.signal.aborted ||
             chatIdRef.current !== displayChatId ||
             selectedAgentRef.current !== agentId ||
-            !isOwnerRef.current
+            !ownsQueueRef.current
           ) {
             return;
           }
@@ -3889,7 +4133,7 @@ export default function ChatPage() {
             controller.signal.aborted ||
             chatIdRef.current !== displayChatId ||
             selectedAgentRef.current !== agentId ||
-            !isOwnerRef.current
+            !ownsQueueRef.current
           ) {
             return;
           }
@@ -3967,6 +4211,9 @@ export default function ChatPage() {
       const fallbackIdentity = sessionApi.getSessionIdentity(
         fallbackLocalChatId || undefined,
       );
+      const expectedChatId = resolveBackendChatId(
+        fallbackLocalChatId || undefined,
+      );
       const entrySnapshot = resolveChatRequestSnapshot(
         transportData,
         fallbackIdentity,
@@ -4020,7 +4267,7 @@ export default function ChatPage() {
       if (usesQwenPawBackend) {
         const activeModels = await loadSessionModel(entrySnapshot.agentId, {
           sessionId: fallbackLocalChatId || "new",
-          chatId: resolveBackendChatId(fallbackLocalChatId || undefined),
+          chatId: expectedChatId,
         }).catch(() => null);
         assertCurrentSubmission();
         if (
@@ -4111,14 +4358,14 @@ export default function ChatPage() {
         .beginTurn(requestSnapshot.agentId, requestSnapshot.sessionId);
       let requestBody: Record<string, unknown> = {
         input: rewrittenInput,
-        session_id: requestSnapshot.sessionId,
         user_id: requestSnapshot.userId || DEFAULT_USER_ID,
         channel: requestSnapshot.channel || DEFAULT_CHANNEL,
         stream: true,
-        ...(Object.keys(requestSnapshot.context).length > 0
-          ? { request_context: requestSnapshot.context }
-          : {}),
-        ...biz_params,
+        ...chatRequestOptions(requestSnapshot.context, biz_params),
+        session_id: getSubmissionSessionId(
+          biz_params,
+          requestSnapshot.sessionId,
+        ),
       };
 
       requestBody = applyChatPayloadTransforms(
@@ -4145,13 +4392,12 @@ export default function ChatPage() {
         appliedProjectDir = pendingRequest.projectDir ?? null;
       }
 
-      headlineStreamFilterRef.current = createHeadlineFilterState();
-
       assertCurrentSubmission();
       // The SDK's ordinary sender may have no Run handle. A running status
       // during this POST belongs to us. Resuming it would abort the original
       // request before the SDK can acknowledge and consume its draft.
       const currentSync = activeRunSyncRef.current;
+      const priorRunId = currentSync.runId;
       const tracksSubmission =
         currentSync.key === `${entrySnapshot.agentId}:${fallbackLocalChatId}` &&
         currentSync.visit === queueVisitRef.current;
@@ -4164,15 +4410,31 @@ export default function ChatPage() {
         response = await fetch(getApiUrl("/console/chat"), {
           method: "POST",
           headers,
-          body: JSON.stringify(requestBody),
+          body: JSON.stringify(
+            bindChatSubmission(
+              requestBody,
+              fallbackIdentity.sessionId,
+              expectedChatId,
+              submission?.privateReplyId,
+              submission?.question,
+            ),
+          ),
           signal: data.signal,
         });
       } finally {
         if (tracksSubmission) currentSync.awaitingHeaders -= 1;
       }
 
+      const runId = response.headers?.get("X-QwenPaw-Run-Id");
+      const runState = activeRunSyncRef.current;
+      if (
+        runId &&
+        runState.runId === priorRunId &&
+        runState.key === `${requestSnapshot.agentId}:${fallbackLocalChatId}`
+      ) {
+        runState.runId = runId;
+      }
       const localIdToResolve = fallbackLocalChatId;
-      if (response.ok) submission?.onAccepted?.();
       if (response.ok && projectSessionId) {
         setPendingThinking(requestSnapshot.agentId, projectSessionId, null);
       }
@@ -4229,14 +4491,8 @@ export default function ChatPage() {
     ],
   );
 
-  const handleFileUpload = useCallback(
-    async (options: {
-      file: File;
-      onSuccess: (body: { url?: string; thumbUrl?: string }) => void;
-      onError?: (e: Error) => void;
-      onProgress?: (e: { percent?: number }) => void;
-    }) => {
-      const { file, onSuccess, onError, onProgress } = options;
+  const uploadAttachment = useCallback(
+    async (file: File, agentId?: string) => {
       try {
         // Warn when model has no multimodal support
         if (usesQwenPawBackend && !multimodalCaps.supportsMultimodal) {
@@ -4252,36 +4508,103 @@ export default function ChatPage() {
         const sizeMb = file.size / 1024 / 1024;
         const uploadLimit = useUploadLimitStore.getState().uploadMaxSizeMb;
         if (uploadLimit !== null && sizeMb > uploadLimit) {
-          message.error(
+          throw new Error(
             t("chat.attachments.fileSizeExceeded", {
               limit: uploadLimit,
               size: sizeMb.toFixed(2),
             }),
           );
-          onError?.(new Error(`File size exceeds ${uploadLimit}MB`));
-          return;
         }
 
-        const res = await chatApi.uploadFile(file);
-        onProgress?.({ percent: 100 });
-        const previewUrl = chatApi.filePreviewUrl(res.url);
-        onSuccess({ url: previewUrl });
-        // Track uploaded file for queue attachment support
-        pendingFileListRef.current = [
-          ...pendingFileListRef.current,
-          {
-            uid: res.url,
-            name: file.name,
-            url: previewUrl,
-            type: file.type,
-            size: file.size,
-          },
-        ];
-      } catch (e) {
-        onError?.(e instanceof Error ? e : new Error(String(e)));
+        const { url } = await chatApi.uploadFile(file, agentId);
+        return {
+          uid: url,
+          name: file.name,
+          url: chatApi.filePreviewUrl(url),
+          type: file.type,
+          size: file.size,
+        };
+      } catch (error) {
+        message.error(
+          error instanceof Error ? error.message : t("workspace.uploadFailed"),
+        );
+        throw error;
       }
     },
-    [multimodalCaps, t, usesQwenPawBackend],
+    [message, multimodalCaps, t, usesQwenPawBackend],
+  );
+
+  const handleFileUpload = useCallback(
+    async (options: {
+      file: File;
+      onSuccess: (body: { url?: string; thumbUrl?: string }) => void;
+      onError?: (e: Error) => void;
+      onProgress?: (e: { percent?: number }) => void;
+    }) => {
+      const { file, onSuccess, onError, onProgress } = options;
+      try {
+        const uploaded = await uploadAttachment(file);
+        onProgress?.({ percent: 100 });
+        onSuccess({ url: uploaded.url });
+      } catch (error) {
+        onError?.(error instanceof Error ? error : new Error(String(error)));
+      }
+    },
+    [uploadAttachment],
+  );
+
+  const uploadDraftFiles = useCallback(
+    async (id: string, files: File[]) => {
+      const store = useMessageQueueStore.getState();
+      const draft = store
+        .getQueue(queueKey)
+        .find((item) => item.id === id && item.status === "draft");
+      if (!draft) return;
+      // A concurrent Send sees the draft before or after this selection, never half of it.
+      await withSendLock(
+        draft.clientMessageId ?? id,
+        async () => {
+          const uploaded: QueueAttachment[] = [];
+          for (const file of files) {
+            store.loadFromStorage(queueKey);
+            if (
+              !store
+                .getQueue(queueKey)
+                .some((entry) => entry.id === id && entry.status === "draft")
+            )
+              return;
+            try {
+              uploaded.push(
+                await uploadAttachment(file, draft.agentId || selectedAgent),
+              );
+            } catch {
+              // uploadAttachment reports this file's error. The remaining files still belong to the draft.
+            }
+          }
+          if (uploaded.length)
+            store.editDraft(queueKey, id, (current) => ({
+              attachments: [...(current.attachments ?? []), ...uploaded],
+            }));
+        },
+        { ifAvailable: false },
+      );
+    },
+    [queueKey, selectedAgent, uploadAttachment],
+  );
+
+  const removeDraftFile = useCallback(
+    (id: string, file: QueueAttachment) => {
+      useMessageQueueStore
+        .getState()
+        .editDraft(queueKey, id, ({ attachments = [] }) => {
+          const index = attachments.findIndex(
+            (entry) => entry.url === file.url && entry.name === file.name,
+          );
+          if (index < 0) return;
+          return { attachments: attachments.filter((_, i) => i !== index) };
+        });
+    },
+    [queueKey],
   );
 
   const chatMessagesAreaRef = useRef<HTMLDivElement>(null);
@@ -5112,6 +5435,8 @@ export default function ChatPage() {
   }, [loadOlderHistory]);
 
   const options = useMemo(() => {
+    const backendCommands = backendCapabilities?.commands ?? [];
+    const approvalPresets = backendCapabilities?.approval_presets ?? [];
     const i18nConfig = getDefaultConfig(t);
     const hostCommands: CommandSuggestion[] = [
       {
@@ -5150,6 +5475,8 @@ export default function ChatPage() {
     const reservedCommands = new Set(
       commandSuggestions.map((item) => item.command.slice(1).trim()),
     );
+    if (usesQwenPawBackend)
+      sessionCommands.forEach((name) => reservedCommands.add(name));
     const loopCommandNames = new Set(
       loopAvailableModes.map((mode) => mode.slash_command).filter(Boolean),
     );
@@ -5176,131 +5503,242 @@ export default function ChatPage() {
         value: skill.name,
         description: "",
       }));
-    const handleBeforeSubmit = async (
+    const handleSessionControl = async (
+      command: Exclude<SessionCommand, { text: string }>,
+      running: boolean,
+      local: Set<string>,
+    ) => {
+      switch (command.action) {
+        case "stop":
+          if (running) return stopBackendRun(Boolean(chatLoadingRef.current));
+          message.info(t("chat.queue.noRunning"));
+          return false;
+        case "stop_all":
+        case "cancel_all":
+          return clearConsoleQueue(command.action === "stop_all", local);
+        case "list": {
+          const signal = queueExecutionScopeRef.current.signal;
+          const items: QueueItem[] = backendChatId
+            ? await listWaitingItems(
+                queueKey,
+                backendChatId,
+                selectedAgent,
+                supportsConsoleInput,
+                signal,
+              )
+            : [];
+          if (signal.aborted) return false;
+          if (!items.length) message.info(t("chat.queue.emptyWaiting"));
+          else
+            Modal.info({
+              title: t("chat.queue.waitingList"),
+              content: (
+                <div style={{ maxHeight: "50vh", overflow: "auto" }}>
+                  {items.map((item) => (
+                    <p key={item.id}>
+                      <strong>#{item.queueLabel}</strong>{" "}
+                      {item.text || item.attachments?.[0]?.name || "📎"}
+                    </p>
+                  ))}
+                </div>
+              ),
+            });
+          return true;
+        }
+        case "cancel":
+        case "promote": {
+          useMessageQueueStore.getState().loadFromStorage(queueKey);
+          const item = waitingItems(queueKey).find(
+            (entry) => entry.queueLabel === command.label,
+          );
+          if (!item) {
+            message.warning(t("chat.queue.unknownNumber"));
+            return false;
+          }
+          if (command.action === "cancel")
+            return updateWaitingInput(item.id, "delete");
+          sendQueueInput(item);
+          return true;
+        }
+        default:
+          message.warning(t("chat.queue.commandHelp"));
+          return false;
+      }
+    };
+    const prepareComposerSubmission = async (
       data: IAgentScopeRuntimeWebUIInputData,
+      forceQueue: boolean,
+      sessionCommand: boolean,
+      submittedWhileRunning: boolean,
+      submittedDuringRunId: string | undefined,
+      switchVersion: number,
     ): Promise<boolean | IAgentScopeRuntimeWebUISenderBeforeSubmitResult> => {
       if (
         isComposingRef.current ||
         isSessionTransitionRef.current ||
-        !sessionSwitch.canSubmit() ||
+        !sessionSwitch.canSubmit(switchVersion) ||
         !sdkSessionAdapter.isReady(chatIdRef.current)
       )
         return false;
+      // A new chat can wait locally. Existing chats need the loaded
+      // transforms to decide whether the input can steer the current run.
+      if (
+        pluginsLoading &&
+        (queueSessionId !== "new" || submittedWhileRunning)
+      ) {
+        message.info(t("common.loading"));
+        return false;
+      }
       // Capture the original route and input before checking backend status.
       // SDK 1.2 owns submission cancellation; the host owns queued snapshots.
       const admissionVisit = queueVisitRef.current;
-      const switchVersion = useSessionSwitchStore.getState().version;
       const enqueueIdentity = sessionApi.getSessionIdentity(
         data.session_id ||
           chatIdRef.current ||
           (queueSessionId === "new" ? "" : queueSessionId),
       );
       const backendChatId = resolveBackendChatId(chatIdRef.current);
-      const textarea = getActiveSenderTextarea();
-      const val = data.query.trim() || textarea?.value.trim() || "";
-      const submittedFiles = new Set(pendingFileListRef.current);
-      const submittedAttachments = getSubmissionAttachments(data);
-      const queueAttachments =
-        submittedAttachments.length > 0
-          ? submittedAttachments
-          : pendingFileListRef.current.map((f) => ({
-              url: f.url,
-              name: f.name,
-              type: f.type,
-              size: f.size,
-            }));
-      const requestContext = captureRequestContext(data.context);
-      let backendRunning = false;
-      const queueBusy = () =>
-        MESSAGE_QUEUE_ENABLED &&
-        (!isOwnerRef.current ||
-          Boolean(chatLoadingRef.current) ||
-          useMessageQueueStore.getState().getQueue(queueKey).length > 0 ||
-          autoSendTimerRef.current !== null);
-      if (!queueBusy() && usesQwenPawBackend && backendChatId) {
+      const route = privateReplyRef.current;
+      const privateReplyId =
+        route?.visit === admissionVisit &&
+        route.channel === enqueueIdentity.channel
+          ? route.id
+          : undefined;
+      let input: Extract<SessionCommand, { text: string }> | undefined;
+      if (sessionCommand) {
+        const local = localWaitingIds(queueKey);
+        const rich = Boolean(
+          data.attachments?.length ||
+            data.fileList?.length ||
+            data.images?.length ||
+            data.mentions?.length ||
+            data.quote,
+        );
+        let command: SessionCommand | null;
         try {
-          // Completed SSE can precede TaskTracker cleanup. Retain upstream's
-          // admission check so a send in that gap joins the durable queue.
+          command = await chatApi.parseSessionCommand(data.query, rich);
+        } catch {
+          message.error(t("chat.queue.sendFailed"));
+          return false;
+        }
+        if (
+          !command ||
+          queueVisitRef.current !== admissionVisit ||
+          !sessionSwitch.canSubmit(switchVersion)
+        )
+          return false;
+        if (
+          command.action !== "follow_up" &&
+          command.action !== "list" &&
+          command.action !== "cancel" &&
+          submittedDuringRunId !== getObservedRunId()
+        ) {
+          message.warning(t("chat.steer.statusUnknown"));
+          return false;
+        }
+        if (!("text" in command)) {
+          try {
+            const accepted = await handleSessionControl(
+              command,
+              submittedWhileRunning,
+              local,
+            );
+            return {
+              proceed: false,
+              clear: Boolean(
+                accepted && queueVisitRef.current === admissionVisit,
+              ),
+            };
+          } catch {
+            message.error(t("chat.queue.sendFailed"));
+            return false;
+          }
+        }
+        input = command;
+      }
+      const val = input?.text ?? data.query.trim();
+      if (input?.action === "steer" && !submittedDuringRunId) {
+        message.warning(t("chat.queue.cannotSteer"));
+        return false;
+      }
+      const files = getSubmissionAttachments(data);
+      const content = {
+        text: val,
+        attachments: files.length ? files : undefined,
+        ...structuredClone({
+          images: data.images,
+          mentions: data.mentions,
+          quote: data.quote,
+        }),
+      };
+      const requestContext = captureRequestContext(data.context);
+      let observedRunId = submittedDuringRunId;
+      let backendRunning = submittedWhileRunning;
+      const queueBusy = () => {
+        const store = useMessageQueueStore.getState();
+        return (
+          Boolean(chatLoadingRef.current) ||
+          (store.getRunState(queueKey) !== "paused" &&
+            store
+              .getDispatchQueue(queueKey)
+              .some(
+                (item) => item.hostInput !== "paused" || item.resumeRequested,
+              ))
+        );
+      };
+      if (!forceQueue && !input && !submittedWhileRunning && backendChatId) {
+        try {
+          // A different tab may already have started the reply.
           const chat = await chatApi.getChatStatus(backendChatId, {
             agentId: selectedAgent,
           });
           backendRunning = chat.status === "running";
+          observedRunId ??= chat.run_id ?? undefined;
         } catch {
-          if (!MESSAGE_QUEUE_ENABLED) {
-            message.warning(t("chat.steer.statusUnknown"));
-            return false;
-          }
+          message.warning(t("chat.steer.statusUnknown"));
+          return false;
         }
       }
-      // 预加载不改变路由；意图版本也能识别切换后又取消回原会话。
+      // A canceled switch also invalidates the original submission.
       if (!sessionSwitch.canSubmit(switchVersion)) return false;
       const sameVisit = queueVisitRef.current === admissionVisit;
-      // Keep the render-time busy state: an in-flight submission must not
-      // fall through to SDK enqueue if the run ends during the status check.
+      // A peer can update the shared queue before this tab receives its broadcast.
+      if (forceQueue || !backendRunning)
+        useMessageQueueStore.getState().loadFromStorage(queueKey);
       if (
-        !MESSAGE_QUEUE_ENABLED &&
-        (backendRunning ||
-          chatLoading ||
-          chatLoadingRef.current ||
-          hasPendingSteer())
+        pluginsLoading ||
+        forceQueue ||
+        (input && backendChatId) ||
+        backendRunning ||
+        !sameVisit ||
+        queueBusy()
       ) {
-        try {
-          const content = [
-            ...(val ? [{ type: "text", text: val }] : []),
-            ...buildAttachmentContentItems(submittedAttachments),
-          ];
-          const sent = await submitSteer(content);
-          if (sent && queueVisitRef.current === admissionVisit) {
-            pendingFileListRef.current = pendingFileListRef.current.filter(
-              (file) => !submittedFiles.has(file),
-            );
-          }
-          return {
-            proceed: false,
-            clear: sent && queueVisitRef.current === admissionVisit,
-          };
-        } catch (error) {
-          message.warning(
-            error instanceof Error ? error.message : String(error),
-          );
-          return false;
-        }
-      }
-      if (!MESSAGE_QUEUE_ENABLED && !sameVisit) return false;
-      // Retain this enqueue path for restoring queues with manual steer.
-      // It is currently disabled by MESSAGE_QUEUE_ENABLED.
-      // Recheck after the await: another submission or navigation may have
-      // changed the queue while the status response was in flight.
-      if (
-        MESSAGE_QUEUE_ENABLED &&
-        (backendRunning || !sameVisit || queueBusy())
-      ) {
-        if (!val && queueAttachments.length === 0) return false;
-        const currentQ = useMessageQueueStore.getState().getQueue(queueKey);
-        if (currentQ.length >= MAX_QUEUE_SIZE) {
-          message.warning(t("chat.queue.queueFull", { max: MAX_QUEUE_SIZE }));
-          return false;
-        }
-        const queueText = usesQwenPawBackend
-          ? prepareLoopModeMessage(val)
-          : val;
-        useMessageQueueStore.getState().enqueue(queueKey, {
-          text: queueText,
-          attachments:
-            queueAttachments.length > 0 ? queueAttachments : undefined,
-          agentId: selectedAgent,
-          backendSessionId: enqueueIdentity.sessionId,
-          userId: enqueueIdentity.userId,
-          channel: enqueueIdentity.channel,
-          requestContext,
-          bizParams: {
-            ...data.biz_params,
-            ...buildSubmissionBizParams(enqueueIdentity),
+        if (!hasQueueItemContent(content)) return false;
+        const enqueued = enqueueComposerInput(
+          {
+            ...content,
+            agentId: selectedAgent,
+            backendSessionId: enqueueIdentity.sessionId,
+            userId: enqueueIdentity.userId,
+            channel: enqueueIdentity.channel,
+            privateReplyId,
+            requestContext,
+            bizParams: {
+              ...data.biz_params,
+              ...buildSubmissionBizParams(enqueueIdentity),
+            },
           },
-        });
-        if (sameVisit) {
-          pendingFileListRef.current = [];
-        } else if (
+          sameVisit && (backendRunning || chatLoadingRef.current)
+            ? backendChatId
+            : undefined,
+          observedRunId,
+          input?.action ?? (forceQueue ? "follow_up" : "auto"),
+        );
+        if (!enqueued) return false;
+        if (input?.action === "interrupt" && !enqueued.hostInput && sameVisit)
+          sendQueueInput(enqueued);
+        if (
+          !sameVisit &&
           enqueueIdentity.sessionId &&
           backendChatId &&
           !hasBackgroundQueue(queueKey)
@@ -5318,7 +5756,7 @@ export default function ChatPage() {
       }
 
       const prepared = usesQwenPawBackend
-        ? beginLoopModeSubmission(data.query)
+        ? beginLoopModeSubmission(input ? val : data.query)
         : data.query;
       // beforeSubmit runs before the SDK allocates a new session. An empty
       // route therefore has no runtime identity yet; let the SDK supply the
@@ -5335,13 +5773,9 @@ export default function ChatPage() {
           {
             ...captureRequestContext(data.context),
             [DIRECT_SUBMISSION]: takeDirectSubmissionOnce({
+              privateReplyId,
+              question: val,
               switchVersion,
-              // The SDK consumes the text draft separately via onDraftConsumed.
-              onAccepted: () => {
-                pendingFileListRef.current = pendingFileListRef.current.filter(
-                  (file) => !submittedFiles.has(file),
-                );
-              },
             }),
           },
           identity,
@@ -5349,6 +5783,99 @@ export default function ChatPage() {
         ),
         biz_params: data.biz_params,
       };
+    };
+
+    const admitSubmission = (
+      data: IAgentScopeRuntimeWebUIInputData,
+    ): ReturnType<typeof prepareComposerSubmission> => {
+      // The SDK snapshots input during dispatch. Browsers can run microtasks
+      // between the document capture listener and the SDK's key handler.
+      const token = data.query.trimStart().split(/\s/, 1)[0].toLowerCase();
+      const command =
+        usesQwenPawBackend &&
+        sessionCommands.some((name) => token === "/" + name);
+      const forceQueue =
+        !command && Boolean(queueShortcutRef.current?.eventPhase);
+      queueShortcutRef.current = null;
+      const running = Boolean(chatLoadingRef.current || showDetachedRunStop);
+      const runId = running ? getObservedRunId() : undefined;
+      const switchVersion = useSessionSwitchStore.getState().version;
+      const prepare = () =>
+        prepareComposerSubmission(
+          data,
+          forceQueue,
+          command,
+          running,
+          runId,
+          switchVersion,
+        );
+      const execution = chatRef.current?.execution;
+      if (
+        command ||
+        forceQueue ||
+        running ||
+        !navigator.locks ||
+        !backendChatId ||
+        !execution
+      )
+        return prepare();
+
+      // Hold admission only until the SDK receives the host's response headers.
+      // The next tab can then see the active run and submit directly to its inbox.
+      const signal = queueExecutionScopeRef.current.signal;
+      return new Promise((resolve, reject) => {
+        void navigator.locks
+          .request(`qwenpaw:composer:${queueKey}`, { signal }, async () => {
+            if (signal.aborted) return resolve(false);
+            const decision = await prepare();
+            if (
+              typeof decision === "boolean" ||
+              !decision.proceed ||
+              signal.aborted
+            ) {
+              resolve(signal.aborted ? false : decision);
+              return;
+            }
+            const run = execution.execute(
+              {
+                ...data,
+                query: decision.query ?? data.query,
+                text: decision.query ?? data.text,
+                session_id: decision.session_id ?? data.session_id,
+                context: decision.context ?? data.context,
+                biz_params: decision.biz_params ?? data.biz_params,
+              },
+              { source: "direct", sessionId: queueSessionId },
+            );
+            const result = await awaitQueueAcceptance(run, signal);
+            resolve({ proceed: false, clear: result.accepted });
+          })
+          .catch((error) => {
+            if (signal.aborted) resolve(false);
+            else reject(error);
+          });
+      });
+    };
+
+    const handleBeforeSubmit = async (
+      data: IAgentScopeRuntimeWebUIInputData,
+    ) => {
+      // A second Enter can arrive before the SDK clears this submitted revision.
+      const revision = JSON.stringify([
+        composer.read()?.revision,
+        data.query,
+        (data.attachments ?? data.fileList)?.map((file) => file.uid),
+        data.mentions,
+        data.images,
+        data.quote,
+      ]);
+      if (queueVisit.submissions.has(revision)) return false;
+      queueVisit.submissions.add(revision);
+      try {
+        return await admitSubmission(data);
+      } finally {
+        queueVisit.submissions.delete(revision);
+      }
     };
 
     // ── Resolve plugin extension snapshots ────────────────────────────────
@@ -5684,38 +6211,32 @@ export default function ChatPage() {
         getSubmitScope,
         onDraftChange,
         onDraftConsumed,
-        queue:
-          usesQwenPawBackend && !MESSAGE_QUEUE_ENABLED && Boolean(chatLoading)
-            ? {
-                ...STEER_SUBMIT_QUEUE,
-                onSessionNotReady: () =>
-                  message.warning(t("chat.steer.statusUnknown")),
-              }
-            : false,
+        // Enable the SDK's busy Submit action, while host admission owns all storage.
+        queue: chatLoading
+          ? { enable: true, getQueueKey: () => "", maxSize: 0 }
+          : false,
         allowSpeech: whisperChecked && !whisperEnabled,
         beforeUI: showSenderBeforeUI ? (
-          <>
-            {isQueueOnlyTab && (
-              <Alert
-                type="info"
-                showIcon
-                banner
-                message={t("chat.queue.otherTabOwner")}
-              />
-            )}
-            <ChatSenderTabsPanel
-              bgSessionId={bgBackendSessionId}
-              queueSessionId={queueKey}
-              onRemove={handleQueueRemove}
-              onEdit={handleQueueEdit}
-              onReorder={handleQueueReorder}
-              onInterruptAndSend={handleQueueInterruptAndSend}
-              onClear={handleQueueClear}
-              onPauseResume={handleQueuePauseResume}
-              onRetry={handleQueueRetry}
-              onSkip={handleQueueSkip}
-            />
-          </>
+          <ChatSenderTabsPanel
+            bgSessionId={bgBackendSessionId}
+            queueSessionId={queueKey}
+            onWithdraw={restoreWaitingInput}
+            onDelete={(id) => void updateWaitingInput(id, "delete")}
+            onEdit={handleQueueEdit}
+            onUploadDraftFiles={
+              supportsAttachments ? uploadDraftFiles : undefined
+            }
+            onRemoveDraftFile={removeDraftFile}
+            onReorder={handleQueueReorder}
+            onSendInput={sendQueueInput}
+            onClear={handleQueueClear}
+            onStopAll={
+              usesQwenPawBackend
+                ? () => void clearConsoleQueue(true)
+                : undefined
+            }
+            onPauseResume={handleQueuePauseResume}
+          />
         ) : undefined,
         prefix: (
           <>
@@ -5760,17 +6281,27 @@ export default function ChatPage() {
             {pluginSenderPrefix}
           </>
         ),
-        actionAffix: ({ loading }: IAgentScopeRuntimeWebUISenderActionInfo) => (
+        actionAffix: ({
+          loading,
+          sendDisabled,
+        }: IAgentScopeRuntimeWebUISenderActionInfo) => (
           <>
             <ComposerToolsMenu className={styles.composerToolsToggle} />
-            {showDetachedRunStop && !loading && (
+            {((showDetachedRunStop && !loading) ||
+              (loading && !sendDisabled)) && (
               <Tooltip title={t("chat.composer.stop")}>
                 <Button
                   className={styles.detachedRunStop}
                   aria-label={t("chat.composer.stop")}
                   icon={<Square size="1em" />}
                   loading={stoppingDetachedRun}
-                  onClick={() => void stopBackendRun()}
+                  onClick={() =>
+                    backendChatId
+                      ? void stopBackendRun(Boolean(loading))
+                      : void chatRef.current?.execution.cancel({
+                          sessionId: queueSessionId,
+                        })
+                  }
                 />
               </Tooltip>
             )}
@@ -5881,7 +6412,14 @@ export default function ChatPage() {
       },
       api: {
         ...defaultConfig.api,
-        fetch: customFetch,
+        fetch: (data: Parameters<typeof customFetch>[0]) =>
+          runCancellation.current.bind(
+            `${data.agent_id || selectedAgent}:${
+              data.chatSessionId || data.session_id
+            }`,
+            data.signal,
+            customFetch(data),
+          ),
         responseParser: (chunk: string) => {
           const payload = JSON.parse(chunk) as Record<string, unknown>;
           // CoPaw's wire enum uses "cancelled"; the SDK uses "canceled".
@@ -5909,7 +6447,6 @@ export default function ChatPage() {
             }
           }
           markLoopModeRunning();
-          sanitizeHeadlinePayload(payload, headlineStreamFilterRef.current);
 
           if (payloadResetsContext(payload)) {
             resetCurrentContextUsage();
@@ -5935,15 +6472,7 @@ export default function ChatPage() {
           }
 
           if (payloadCompletesResponse(payload)) {
-            const trailing = flushHeadlineFilter(
-              headlineStreamFilterRef.current,
-            );
-            headlineStreamFilterRef.current = createHeadlineFilterState();
             const output = payload.output;
-            // A completed response normally carries canonical full output,
-            // which already contains any ordinary trailing prefix. Use the
-            // flushed delta only when that canonical output is absent, so it
-            // is neither lost nor duplicated.
             if (!output || (Array.isArray(output) && output.length === 0)) {
               const errorMsg =
                 (payload.error as { message?: string } | undefined)?.message ||
@@ -5952,7 +6481,7 @@ export default function ChatPage() {
                 {
                   type: "message",
                   role: "assistant",
-                  content: [{ type: "text", text: trailing || errorMsg }],
+                  content: [{ type: "text", text: errorMsg }],
                 },
               ];
             }
@@ -5999,6 +6528,14 @@ export default function ChatPage() {
             return null;
           }
 
+          if (payload.object === "message" && payload.role === "user") {
+            useMessageQueueStore
+              .getState()
+              .reconcileHistory(queueKey, selectedAgent, [
+                { role: "user", metadata: payload.metadata },
+              ]);
+          }
+
           if (payload.type === "reconnect_required") {
             console.warn(
               "Chat stream buffer overflow; history resync required",
@@ -6017,7 +6554,22 @@ export default function ChatPage() {
           // still slips through, map it to the SDK's heartbeat no-op —
           // returning null here would crash the response builder
           // mid-stream and drop every subsequent live token.
-          if (payload.type === "replay_end") {
+          if (
+            payload.type === "private_reply" &&
+            (payload.status === "failed" || payload.status === "unknown")
+          ) {
+            message.warning(
+              t(
+                payload.status === "unknown"
+                  ? "chat.privateReplyUnknown"
+                  : "chat.privateReplyFailed",
+              ),
+            );
+          }
+          if (
+            payload.type === "replay_end" ||
+            payload.type === "private_reply"
+          ) {
             return { object: "message", type: "heartbeat" } as ReturnType<
               NonNullable<
                 NonNullable<
@@ -6049,6 +6601,7 @@ export default function ChatPage() {
         onFileCardClick,
         async cancel(
           data: IAgentScopeRuntimeWebUITransportContext & {
+            signal?: AbortSignal;
             abort?: () => void;
           },
         ) {
@@ -6058,21 +6611,43 @@ export default function ChatPage() {
             {},
             selectedAgent,
           );
-          const stopped = await cancelSdkChatRequest(data, {
-            resolveBackendSessionId: (sessionId) =>
-              sessionApi.getRealIdForSession(sessionId),
-            stopChat: (sessionId) =>
-              chatApi.stopChat(sessionId, snapshot.agentId),
-            onError: (error) => {
-              console.error("Failed to stop chat:", error);
-              message.error(
-                error instanceof Error
-                  ? error.message
-                  : t("chat.queue.sendFailed"),
-              );
-            },
-          });
-          if (stopped) {
+          const chatId = data.chatSessionId || data.session_id;
+          if (!chatId)
+            throw new Error("Missing chat identity for cancellation");
+          const syncKey = `${snapshot.agentId}:${chatId}`;
+          const state = activeRunSyncRef.current;
+          const observed = state.key === syncKey ? state.runId : null;
+          const bound = runCancellation.current.get(data.signal);
+          let target: string | null | undefined;
+          const stopped = await runCancellation.current
+            .confirmStop(syncKey, async () => {
+              target = data.signal ? await bound : observed;
+              if (!target) {
+                data.abort?.();
+                return false;
+              }
+              const runId = target;
+              return cancelSdkChatRequest(data, {
+                resolveBackendSessionId: (sessionId) =>
+                  sessionApi.getRealIdForSession(sessionId),
+                stopChat: (sessionId) =>
+                  chatApi.stopChat(sessionId, snapshot.agentId, runId),
+                onError: (error) => {
+                  console.error("Failed to stop chat:", error);
+                  message.error(
+                    error instanceof Error
+                      ? error.message
+                      : t("chat.queue.sendFailed"),
+                  );
+                },
+              });
+            })
+            .finally(scheduleNextSend);
+          if (stopped && target && settleStoppedRun(syncKey, target)) {
+            const backendId = sessionApi.getRealIdForSession(chatId) || chatId;
+            pauseConsoleQueue(getQueueKey(snapshot.agentId, backendId));
+            if (chatId !== backendId)
+              pauseConsoleQueue(getQueueKey(snapshot.agentId, chatId));
             markTurnStopped(data.session_id || data.chatSessionId);
           }
         },
@@ -6105,17 +6680,9 @@ export default function ChatPage() {
           );
           const syncKey = `${snapshot.agentId}:${reconnectSessionId}`;
           if (queueSessionIdRef.current === reconnectSessionId) {
-            if (
-              activeRunSyncRef.current.key !== syncKey ||
-              activeRunSyncRef.current.visit !== queueVisitRef.current
-            ) {
-              activeRunSyncRef.current = createActiveRunSync(
-                syncKey,
-                queueVisitRef.current,
-              );
-            }
-            activeRunSyncRef.current.sawRunning = true;
-            activeRunSyncRef.current.resumeAttempted = true;
+            const state = syncForVisit(syncKey);
+            state.sawRunning = true;
+            state.resumeAttempted = true;
           }
           const syncState = activeRunSyncRef.current;
           const recovery = syncState.recovery;
@@ -6134,12 +6701,16 @@ export default function ChatPage() {
           const usageTurn = useTurnUsageStore
             .getState()
             .beginTurn(snapshot.agentId, snapshot.sessionId);
-          headlineStreamFilterRef.current = createHeadlineFilterState();
+          const priorRunId = syncState.key === syncKey ? syncState.runId : null;
+          // A queued successor may start between refreshing history and attaching.
+          const query = new URLSearchParams({ materialized_replay: "1" });
+          if (priorRunId) query.set("expected_run_id", priorRunId);
           let response: Response;
           try {
-            response = await fetch(
-              getApiUrl("/console/chat?materialized_replay=1"),
-              {
+            response = await runCancellation.current.bind(
+              syncKey,
+              data.signal,
+              fetch(getApiUrl(`/console/chat?${query}`), {
                 method: "POST",
                 headers,
                 body: JSON.stringify({
@@ -6149,7 +6720,7 @@ export default function ChatPage() {
                   channel: snapshot.channel,
                 }),
                 signal: data.signal,
-              },
+              }),
             );
           } catch (error) {
             releaseAttempt();
@@ -6162,6 +6733,15 @@ export default function ChatPage() {
             ? sessionApi.getRealIdForSession(displayChatId) || displayChatId
             : null;
 
+          const attachedRunId = response.headers?.get("X-QwenPaw-Run-Id");
+          if (
+            activeRunSyncRef.current === syncState &&
+            syncState.key === syncKey &&
+            syncState.runId === priorRunId
+          ) {
+            if (attachedRunId) syncState.runId = attachedRunId;
+            else if (response.ok && priorRunId) recheckActiveRunRef.current?.();
+          }
           // Fast-forward the replayed section: render the already
           // generated part instantly instead of re-animating it.
           return wrapChatResponseUsageStream(
@@ -6281,17 +6861,18 @@ export default function ChatPage() {
     } as unknown as IAgentScopeRuntimeWebUIOptions;
   }, [
     customFetch,
+    pluginsLoading,
     cancelPendingHistoryInteraction,
     navigateToHistoryUserMessage,
     copyResponse,
     forkResponse,
-    submitSteer,
-    hasPendingSteer,
     getSubmitScope,
     onDraftChange,
     onDraftConsumed,
     chatLoading,
     handleFileUpload,
+    uploadDraftFiles,
+    removeDraftFile,
     t,
     i18n.language,
     isDark,
@@ -6309,9 +6890,8 @@ export default function ChatPage() {
     selectedAgent,
     selectedAgentBackend,
     backendCapabilities,
-    backendCommands,
-    approvalPresets,
     usesQwenPawBackend,
+    supportsConsoleInput,
     supportsAttachments,
     runningConfigApprovalLevel,
     captureRequestContext,
@@ -6320,24 +6900,28 @@ export default function ChatPage() {
     whisperChecked,
     whisperEnabled,
     handleWhisperTranscription,
-    isWideMode,
-    hasQueueItems,
-    isQueueOnlyTab,
+    isComposingRef,
+    message,
     showSenderBeforeUI,
     showDetachedRunStop,
     stoppingDetachedRun,
+    scheduleNextSend,
     stopBackendRun,
-    handleQueueRemove,
+    syncForVisit,
+    settleStoppedRun,
+    pauseConsoleQueue,
+    updateWaitingInput,
+    restoreWaitingInput,
     handleQueueEdit,
     handleQueueReorder,
-    handleQueueInterruptAndSend,
+    sendQueueInput,
+    enqueueComposerInput,
+    getObservedRunId,
     handleQueueClear,
+    clearConsoleQueue,
     handleQueuePauseResume,
-    handleQueueRetry,
-    handleQueueSkip,
     handleCompactCommand,
     handleNewCommand,
-    isMobile,
     sessionScope,
     filesWorkspaceOpen,
     toggleFilesWorkspace,
@@ -6345,17 +6929,14 @@ export default function ChatPage() {
     terminalEnabled,
     terminalDisabledReason,
     toggleTerminal,
-    isOwner,
-    bgTaskCount,
     bgBackendSessionId,
-    queueSessionId,
     chatId,
     sdkSessionApi,
     sdkSessionAdapter,
     isSessionTransition,
     queueKey,
+    queueVisit,
     recoverReplayOverflow,
-    restoreLatestHistory,
   ]);
 
   const filesDrawerClass =

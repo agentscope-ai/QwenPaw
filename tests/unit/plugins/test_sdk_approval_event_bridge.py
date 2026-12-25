@@ -138,19 +138,13 @@ async def test_approval_resolve_supersede_cancel_and_gc_results(
             summary=summary,
             extra={"tool_call": {"id": "call-stale"}},
         )
-        assert (
-            await service.cancel_stale_pending_for_tool_call(
-                "chat",
-                "call-stale",
-            )
-            == 1
-        )
-        assert await stale.future == ApprovalDecision.TIMEOUT
         cancelled = await service.create_pending_summary(
             **identity,
             summary=summary,
+            extra={"tool_call": {"id": "call-stale"}},
         )
-        assert await service.cancel_all_pending_by_root_session("root") == 1
+        assert stale.future.result() == ApprovalDecision.TIMEOUT
+        assert await service.cancel_pending_for_owner("root", "one") == 1
         assert await cancelled.future == ApprovalDecision.DENIED
         expired = await service.create_pending_summary(
             **identity,

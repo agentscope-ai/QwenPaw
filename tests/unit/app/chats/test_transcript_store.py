@@ -702,7 +702,7 @@ def test_page_budget_continues_oversized_content(tmp_path, case):
             message=Message(
                 id="large-text",
                 role="assistant",
-                content=[TextContent(text=expected)],
+                content=[TextContent(text=expected + "\n⟦ checkpoint ⟧")],
             ).completed(),
             ordinal=0,
         )

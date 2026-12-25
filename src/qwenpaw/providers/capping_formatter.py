@@ -40,7 +40,7 @@ from urllib.parse import unquote_to_bytes
 # methods, which are ``@staticmethod`` on the base classes, with instance
 # methods (they need ``self`` for the cap state).  Runtime dispatch goes
 # through ``self._format_*_source(...)``, so the instance override is picked
-# up and ``super()._format_*_source(source)`` calls the base static method
+# up and ``super()._format_*_source(...)`` calls the base static method
 # correctly — but pylint flags the signature change as ``arguments-differ``.
 # It is intentional, so silence it for the whole module.
 # pylint: disable=arguments-differ
@@ -200,13 +200,14 @@ def _collect_tile_groups(msgs: list | None) -> dict[int, str]:
                 # The marker carries the tile index so the blocks stay
                 # distinguishable; the group is the part before it.
                 groups[id(source)] = name.rsplit(":", 1)[0]
-            output = (
-                block.get("output")
-                if isinstance(block, dict)
-                else getattr(block, "output", None)
-            )
-            if isinstance(output, list):
-                visit(output)
+            for block_key in ("output", "hint"):
+                nested = (
+                    block.get(block_key)
+                    if isinstance(block, dict)
+                    else getattr(block, block_key, None)
+                )
+                if isinstance(nested, list):
+                    visit(nested)
 
     for msg in msgs:
         content = getattr(msg, "content", None)

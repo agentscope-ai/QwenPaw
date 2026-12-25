@@ -12,7 +12,6 @@ proactive send arrives, it is pretty-printed to the terminal.
 from __future__ import annotations
 
 import asyncio
-import copy
 import errno
 import json as _json
 import logging
@@ -24,8 +23,6 @@ from typing import Any, AsyncGenerator, Dict, List, Optional, Union
 
 from qwenpaw.schemas import (
     AgentResponse,
-    MessageType,
-    Message,
     RunStatus,
 )
 
@@ -39,20 +36,15 @@ from ....token_usage.model_wrapper import TokenRecordingModelWrapper
 from ....exceptions import ModelQuotaExceededException
 from ....plugins.activity import PluginBusyError
 from ....plugins.errors import SDKError
+from ..private_reply import PrivateReply
 from ..renderer import ChannelDisplayConfig
 from ..base import (
     BaseChannel,
-    AudioContent,
     ContentType,
-    FileContent,
-    ImageContent,
     OnReplySent,
     OutgoingContentPart,
     ProcessHandler,
-    VideoContent,
-    TextContent,
 )
-from ..utils import file_url_to_local_path
 
 logger = logging.getLogger(__name__)
 
@@ -237,57 +229,6 @@ class ConsoleChannel(BaseChannel):
             return channel_meta["session_id"]
         return f"{self.channel}:{sender_id}"
 
-    def _resolve_console_upload_refs(
-        self,
-        content_parts: List[Any],
-    ) -> List[Any]:
-        """Resolve Image/File/Audio/VideoContent."""
-        if not self._media_dir:
-            return content_parts
-
-        def resolve_one(part: Any) -> Optional[OutgoingContentPart]:
-            content_type = getattr(part, "type", None)
-            if content_type == ContentType.IMAGE:
-                url = getattr(part, "image_url", None)
-                if url:
-                    return ImageContent(
-                        type=ContentType.IMAGE,
-                        image_url=url,
-                    )
-            elif content_type == ContentType.VIDEO:
-                url = getattr(part, "video_url", None)
-                if url:
-                    return VideoContent(
-                        type=ContentType.VIDEO,
-                        video_url=url,
-                    )
-            elif content_type == ContentType.AUDIO:
-                url = getattr(part, "data", None)
-                if url:
-                    return AudioContent(
-                        type=ContentType.AUDIO,
-                        data=url,
-                    )
-            elif content_type == ContentType.FILE:
-                url = getattr(part, "file_url", None)
-                if url:
-                    return FileContent(
-                        type=ContentType.FILE,
-                        filename=getattr(part, "filename", None)
-                        or Path(url).name,
-                        file_url=url,
-                    )
-            elif content_type == ContentType.TEXT:
-                return TextContent(type=ContentType.TEXT, text=part.text)
-            return part
-
-        input_content_parts = []
-        for content in content_parts:
-            part = resolve_one(content)
-            if part is not None:
-                input_content_parts.append(part)
-        return input_content_parts
-
     def build_agent_request_from_native(self, native_payload: Any) -> Any:
         """
         Build AgentRequest from console native payload (dict with
@@ -321,49 +262,6 @@ class ConsoleChannel(BaseChannel):
         if mso is not None:
             request.model_slot_override = mso
         return request
-
-    async def _extract_media_message(self, message: Message) -> Message | None:
-        """Extract media message from message."""
-        parts = self._message_to_content_parts(message)
-        media_message = None
-        if message.type in (
-            MessageType.FUNCTION_CALL_OUTPUT,
-            MessageType.PLUGIN_CALL_OUTPUT,
-            MessageType.MCP_TOOL_CALL_OUTPUT,
-        ):
-            new_parts = []
-            for part in parts:
-                if part.type == ContentType.IMAGE:
-                    new_part = copy.deepcopy(part)
-                    new_part.image_url = file_url_to_local_path(
-                        new_part.image_url,
-                    )
-                    new_parts.append(new_part)
-                elif part.type == ContentType.VIDEO:
-                    new_part = copy.deepcopy(part)
-                    new_part.video_url = file_url_to_local_path(
-                        new_part.video_url,
-                    )
-                    new_parts.append(new_part)
-                elif part.type == ContentType.AUDIO:
-                    new_part = copy.deepcopy(part)
-                    new_part.data = file_url_to_local_path(new_part.data)
-                    new_parts.append(new_part)
-                elif part.type == ContentType.FILE:
-                    new_part = copy.deepcopy(part)
-                    new_part.file_url = file_url_to_local_path(
-                        new_part.file_url,
-                    )
-                    new_parts.append(new_part)
-            if new_parts:
-                media_message = Message(
-                    type=MessageType.MESSAGE,
-                    role="assistant",
-                    content=new_parts,
-                    status=RunStatus.Completed,
-                )
-                media_message.object = "message"
-        return media_message
 
     def _on_turn_usage_ready(
         self,
@@ -402,7 +300,11 @@ class ConsoleChannel(BaseChannel):
         )
         self._safe_print(f"📝 {turn_line}{ctx_line}")
 
-    async def stream_one(self, payload: Any) -> AsyncGenerator[str, None]:
+    async def stream_one(
+        self,
+        payload: Any,
+        private_reply: PrivateReply | None = None,
+    ) -> AsyncGenerator[str, None]:
         """Process one payload and yield SSE-formatted events"""
         if isinstance(payload, dict) and "content_parts" in payload:
             session_id = self.resolve_session_id(
@@ -462,16 +364,17 @@ class ConsoleChannel(BaseChannel):
                     f"({type(exc).__name__})",
                 )
 
+        process_iterator = None
         try:
             send_meta = getattr(request, "channel_meta", None) or {}
             send_meta.setdefault("bot_prefix", self.bot_prefix)
             last_response = None
             event_count = 0
             last_usage = None
-            headline_stream_states: dict[str, Any] = {}
             completed_response: Any | None = None
 
-            async for event in self._process(request):
+            process_iterator = self._process(request)
+            async for event in process_iterator:
                 usage = TokenRecordingModelWrapper.peek_usage_for_session(
                     session_id,
                 )
@@ -511,53 +414,22 @@ class ConsoleChannel(BaseChannel):
                     ev_type,
                 )
 
-                if (
-                    event.object == "response"
-                    and event.status == RunStatus.Completed
-                ):
-                    event_output = event.output
-                    event.output = []
-                    if event_output is not None:
-                        for message in event_output:
-                            event.output.append(message)
-
-                if obj == "message" and status == RunStatus.Completed:
-                    msg_id = str(
-                        getattr(event, "msg_id", "")
-                        or getattr(event, "id", "")
-                        or "",
-                    )
-                    for pending_data in self._flush_headline_stream_states(
-                        headline_stream_states,
-                        msg_id=msg_id,
-                    ):
-                        yield f"data: {pending_data}\n\n"
-                elif obj == "response" and status == RunStatus.Completed:
-                    for pending_data in self._flush_headline_stream_states(
-                        headline_stream_states,
-                    ):
-                        yield f"data: {pending_data}\n\n"
-
                 if obj == "response" and status == RunStatus.Completed:
                     completed_response = event
                 else:
-                    data = self._serialize_event_for_sse(
-                        event,
-                        headline_stream_states,
-                    )
+                    data = self._serialize_event_for_sse(event)
                     yield _replay_event(event, data, request)
 
                 if obj == "message" and status == RunStatus.Completed:
                     parts = self._message_to_content_parts(event)
-                    self._print_parts(parts, ev_type)
+                    self._print_parts(
+                        parts,
+                        ev_type,
+                        role=getattr(event, "role", None),
+                    )
 
                 elif obj == "response":
                     last_response = event
-
-            for pending_data in self._flush_headline_stream_states(
-                headline_stream_states,
-            ):
-                yield f"data: {pending_data}\n\n"
 
             err_msg = self._get_response_error_message(last_response)
             usage_sse: list[str] = []
@@ -577,10 +449,25 @@ class ConsoleChannel(BaseChannel):
                 yield sse
 
             if completed_response is not None:
-                data = self._serialize_event_for_sse(
-                    completed_response,
-                    headline_stream_states,
-                )
+                if (
+                    private_reply
+                    and not err_msg
+                    and not _started_by_agent(request)
+                ):
+                    try:
+                        result = await private_reply.send(
+                            self._workspace,
+                            completed_response,
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Private reply unavailable (%s)",
+                            type(exc).__name__,
+                        )
+                        result = "failed"
+                    delivery = {"type": "private_reply", "status": result}
+                    yield f"data: {_json.dumps(delivery)}\n\n"
+                data = self._serialize_event_for_sse(completed_response)
                 yield _replay_event(completed_response, data, request)
 
             logger.info(
@@ -656,12 +543,17 @@ class ConsoleChannel(BaseChannel):
                 yield f"data: {self._serialize_event_for_sse(response)}\n\n"
         finally:
             try:
-                await self._on_response_cycle_end(session_id)
-            except Exception as exc:  # pylint: disable=broad-except
-                logger.warning(
-                    f"Console response-cycle cleanup failed "
-                    f"({type(exc).__name__})",
-                )
+                close_process = getattr(process_iterator, "aclose", None)
+                if close_process is not None:
+                    await close_process()
+            finally:
+                try:
+                    await self._on_response_cycle_end(session_id)
+                except Exception as exc:  # pylint: disable=broad-except
+                    logger.warning(
+                        f"Console response-cycle cleanup failed "
+                        f"({type(exc).__name__})",
+                    )
 
     async def _on_response_cycle_end(self, session_id: str) -> None:
         """Delegate console streaming cleanup to the shared channel path."""
@@ -728,17 +620,21 @@ class ConsoleChannel(BaseChannel):
         self,
         parts: List[OutgoingContentPart],
         ev_type: Optional[str] = None,
+        role: Optional[str] = None,
     ) -> None:
-        """Print outgoing content parts to stdout."""
+        """Print a completed message with its author and content."""
         ts = _ts()
         label = f" ({ev_type})" if ev_type else ""
+        is_user = role == "user"
+        icon, author = ("👤", "User") if is_user else ("🤖", "Bot")
+        prefix = "" if is_user else self.bot_prefix
         self._safe_print(
-            f"\n{_GREEN}{_BOLD}🤖 [{ts}] Bot{label}{_RESET}",
+            f"\n{_GREEN}{_BOLD}{icon} [{ts}] {author}{label}{_RESET}",
         )
         for p in parts:
             t = getattr(p, "type", None)
             if t == ContentType.TEXT and getattr(p, "text", None):
-                self._safe_print(f"{self.bot_prefix}{p.text}")
+                self._safe_print(f"{prefix}{p.text}")
             elif t == ContentType.REFUSAL and getattr(p, "refusal", None):
                 self._safe_print(f"{_RED}⚠ Refusal: {p.refusal}{_RESET}")
             elif t == ContentType.IMAGE and getattr(p, "image_url", None):

@@ -14,10 +14,6 @@ import {
   type PendingHistoryWriter,
 } from "../chatHistoryRefresh";
 import { assembleHistory, stored } from "./historyAssembly";
-import { useSteerStore } from "../../../stores/steerStore";
-import type { HistorySteer } from "../../../api/types/chat";
-import type { SteerReceipt } from "../steerTimeline";
-import { MESSAGE_QUEUE_ENABLED } from "../chatFeatures";
 import type {
   IAgentScopeRuntimeWebUICreateSessionResult,
   IAgentScopeRuntimeWebUISession,
@@ -77,9 +73,7 @@ function readHistoryPage(page: ChatMessagePage, signal?: AbortSignal) {
     messages: convertMessages(
       page.messages || [],
       true,
-      page.steer_scope,
       page.turn_fork_capabilities,
-      page.steer,
     ),
   };
 }
@@ -164,6 +158,7 @@ interface ExtendedSession extends IAgentScopeRuntimeWebUISession {
   lastFinishedAt?: string | null;
   /** Whether the backend is still generating a response for this session. */
   generating?: boolean;
+  runId?: string | null;
   /** Whether the chat is pinned to the top. */
   pinned?: boolean;
   /** Whether the chat is archived. */
@@ -189,6 +184,7 @@ export interface SessionIdentity {
   sessionId: string;
   userId: string;
   channel: string;
+  source?: ChatSpec["source"];
 }
 
 // ---------------------------------------------------------------------------
@@ -284,7 +280,7 @@ function historyMessageId(msg: Message): string | undefined {
 }
 
 /** Build a user card (AgentScopeRuntimeRequestCard) from a user message. */
-function buildUserCard(
+export function buildUserCard(
   msg: Message,
   id = historyMessageId(msg) ?? generateId(),
 ): IAgentScopeRuntimeWebUIMessage {
@@ -318,19 +314,32 @@ function buildUserCard(
   };
 }
 
+/** Use one identity while a user submission waits for persisted history. */
+export function buildPendingUserCard(
+  content: unknown,
+  clientMessageId: string,
+) {
+  return buildUserCard(
+    {
+      role: ROLE_USER,
+      content,
+      metadata: { qwenpaw_client_message_id: clientMessageId },
+    },
+    `pending-${clientMessageId}`,
+  );
+}
+
 /**
  * Build an assistant response card (AgentScopeRuntimeResponseCard)
  * wrapping a group of consecutive non-user output messages.
  */
 const buildResponseCard = (
   outputMessages: OutputMessage[],
-  terminal?: { status?: string; error?: unknown; finished_at?: string },
+  terminal?: TurnState,
   turnId?: string,
   userTimestamp = 0,
   history = false,
-  steerScope?: string | null,
   canFork = false,
-  steerReceipts?: SteerReceipt[],
   stableId = generateId(),
 ): IAgentScopeRuntimeWebUIMessage => {
   const fallbackNow = Math.floor(Date.now() / 1000);
@@ -370,11 +379,9 @@ const buildResponseCard = (
           output: normalizedMessages,
           metadata: {
             turn_id: turnId,
-            steer_scope: steerScope,
             qwenpaw_history: history,
+            cancel_reason: terminal?.cancel_reason,
             can_fork: canFork,
-            steer_receipts: steerReceipts,
-            steer_receipts_loaded: steerReceipts !== undefined,
             fork_capability_status:
               terminal?.status === "running"
                 ? "in_progress"
@@ -408,6 +415,13 @@ const buildResponseCard = (
   };
 };
 
+interface TurnState {
+  status?: string;
+  cancel_reason?: string;
+  error?: unknown;
+  finished_at?: string;
+}
+
 function getTurnState(message: Message) {
   const meta = message.metadata as Record<string, unknown> | undefined;
   const nested = meta?.metadata;
@@ -415,9 +429,7 @@ function getTurnState(message: Message) {
     nested && typeof nested === "object"
       ? (nested as Record<string, unknown>)
       : meta;
-  return stateMetadata?.qwenpaw_turn_state as
-    | { status?: string; error?: unknown; finished_at?: string }
-    | undefined;
+  return stateMetadata?.qwenpaw_turn_state as TurnState | undefined;
 }
 
 /**
@@ -431,9 +443,7 @@ function getTurnState(message: Message) {
 const convertMessages = (
   messages: Message[],
   history = false,
-  steerScope?: string | null,
   forkCapabilities: Record<string, boolean> = {},
-  steer?: HistorySteer | null,
 ): IAgentScopeRuntimeWebUIMessage[] => {
   const sourceMessages = history
     ? messages.map((message) => {
@@ -458,9 +468,7 @@ const convertMessages = (
   let i = 0;
 
   while (i < len) {
-    let terminal:
-      | { status?: string; error?: unknown; finished_at?: string }
-      | undefined;
+    let terminal: TurnState | undefined;
     let userTimestamp = 0;
     let turnId: string | undefined;
     let userId: string | undefined;
@@ -516,9 +524,7 @@ const convertMessages = (
           turnId,
           userTimestamp,
           history,
-          steerScope,
           turnId ? forkCapabilities[turnId] === true : false,
-          turnId ? steer?.receipts_by_turn[turnId] : undefined,
           replyId,
         ),
       );
@@ -610,7 +616,6 @@ const outputIdentity = (message: OutputMessage): string => {
 };
 
 const mergeResponseMessages = (
-  retain: boolean,
   older: IAgentScopeRuntimeWebUIMessage,
   newer: IAgentScopeRuntimeWebUIMessage,
 ): IAgentScopeRuntimeWebUIMessage => {
@@ -640,26 +645,6 @@ const mergeResponseMessages = (
   });
   const olderMetadata = (olderData.metadata ?? {}) as Record<string, unknown>;
   const newerMetadata = (newerData.metadata ?? {}) as Record<string, unknown>;
-  const restoring =
-    retain &&
-    !olderMetadata.qwenpaw_history &&
-    newerMetadata.qwenpaw_history === true &&
-    newerMetadata.turn_id &&
-    (!olderMetadata.turn_id ||
-      olderMetadata.turn_id === newerMetadata.turn_id) &&
-    (!olderMetadata.steer_scope ||
-      olderMetadata.steer_scope === newerMetadata.steer_scope);
-  const receipts = new Map<string, SteerReceipt>();
-  for (const receipt of [
-    ...((restoring
-      ? []
-      : olderMetadata.steer_receipts ?? []) as SteerReceipt[]),
-    ...((newerMetadata.steer_receipts ?? []) as SteerReceipt[]),
-  ]) {
-    const previous = receipts.get(receipt.client_message_id);
-    if (!previous || receipt.revision >= previous.revision)
-      receipts.set(receipt.client_message_id, receipt);
-  }
   const olderStatus = String(olderData.status ?? "");
   const preserveOlderTerminal = ["failed", "canceled"].includes(olderStatus);
   const status = preserveOlderTerminal ? olderData.status : newerData.status;
@@ -681,11 +666,6 @@ const mergeResponseMessages = (
             metadata: {
               ...olderMetadata,
               ...newerMetadata,
-              steer_receipts: [...receipts.values()],
-              steer_receipts_loaded: Boolean(
-                (restoring || olderMetadata.steer_receipts_loaded) &&
-                  newerMetadata.steer_receipts_loaded,
-              ),
             },
             output: sortedOutput,
             created_at: Math.min(
@@ -727,7 +707,7 @@ export const mergeHistoryMessages = (
       ? last.msgStatus === "generating"
         ? last
         : first
-      : mergeResponseMessages(source === "retain", first, last),
+      : mergeResponseMessages(first, last),
   );
 
 const chatSpecToSession = (chat: ChatSpec): ExtendedSession =>
@@ -1141,14 +1121,6 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
           window ?? new HistoryRanges([], page, mergeHistoryMessages);
         const visible = ranges.prepend(messages, next, accumulate);
         this.historyWindows.set(backendId, ranges);
-        if (result.steer && result.steer_scope)
-          useSteerStore
-            .getState()
-            .hydrateHistory(
-              `${owner.agentId}:${backendId}`,
-              result.steer_scope,
-              result.steer,
-            );
         return {
           messages: beforeMessageId ? messages : visible,
           pageMessages: messages,
@@ -1874,6 +1846,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         (isLocalTimestamp(sdkSessionId) ? sdkSessionId : ""),
       userId: session?.userId || DEFAULT_USER_ID,
       channel: session?.channel || DEFAULT_CHANNEL,
+      ...(session?.source ? { source: session.source } : {}),
     };
   }
 
@@ -2251,19 +2224,16 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         this.prepareForkTurns(backendId, chatHistory.messages || [], owner);
       }
       for (const id of new Set([displayId, backendId])) {
-        if (MESSAGE_QUEUE_ENABLED)
-          useMessageQueueStore
-            .getState()
-            .reconcileHistory(id, owner.agentId, chatHistory.messages || []);
+        useMessageQueueStore
+          .getState()
+          .reconcileHistory(id, owner.agentId, chatHistory.messages || []);
       }
     }
     const generating = isGenerating(chatHistory);
     let messages = convertMessages(
       chatHistory.messages || [],
       true,
-      chatHistory.steer_scope,
       chatHistory.turn_fork_capabilities,
-      chatHistory.steer,
     );
     const previous =
       preserveHistoryWindow && this.historyWindows.get(backendId);
@@ -2284,14 +2254,6 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       ));
     }
     if (this.isActiveOwner(owner)) {
-      if (chatHistory.steer && chatHistory.steer_scope)
-        useSteerStore
-          .getState()
-          .hydrateHistory(
-            `${owner.agentId}:${backendId}`,
-            chatHistory.steer_scope,
-            chatHistory.steer,
-          );
       const ranges = this.historyWindows.get(backendId);
       if (preserveHistoryWindow && ranges) {
         const latest = ranges.refresh(
@@ -2316,9 +2278,11 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       channel: listEntry?.channel || DEFAULT_CHANNEL,
       messages,
       meta: listEntry?.meta || {},
+      source: listEntry?.source,
       realId:
         listEntry?.realId ?? (backendId !== displayId ? backendId : undefined),
       generating,
+      runId: chatHistory.run_id,
       historyPage,
       contextState: chatHistory.context_state,
       parentChatId: listEntry?.parentChatId,

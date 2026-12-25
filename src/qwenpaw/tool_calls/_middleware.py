@@ -149,6 +149,7 @@ class ToolCoordinatorMiddleware(MiddlewareBase):
         # Fallback refresh (e.g. flows that bypass on_reasoning).
         _capture_f1_reasoning(agent)
 
+        run_id = request_context.get("run_id")
         try:
             async for item in self._coordinator.execute(
                 tool_call=tool_call,
@@ -157,6 +158,10 @@ class ToolCoordinatorMiddleware(MiddlewareBase):
                 agent_id=agent_id,
                 root_session_id=root_session_id,
                 root_agent_id=root_agent_id,
+                run_id=run_id,
+                background_results=request_context.get(
+                    "background_tool_results",
+                ),
                 background_result_processor=self._background_result_processor,
                 allow_offload=not current_script_tool_call.get(),
             ):
@@ -165,7 +170,11 @@ class ToolCoordinatorMiddleware(MiddlewareBase):
             # AgentScope consumes concurrent-worker cancellation and relies
             # on an INTERRUPTED result to end the reply. Without this result,
             # the unfinished call is scheduled again after its tool is reaped.
-            entry = self._coordinator.get(tool_call.id)
+            entry = self._coordinator.get(
+                tool_call.id,
+                run_id,
+                session_id=session_id,
+            )
             if entry is None or entry.status != ToolCallStatus.COMPLETED:
                 raise
             # A cancelled parent must stop even when the tool's own timeout

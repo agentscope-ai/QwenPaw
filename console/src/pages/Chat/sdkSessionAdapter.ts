@@ -9,7 +9,10 @@ type LoadedSession = Awaited<
  * Sender/queue guards read this synchronously, including before React commits. */
 export function createSdkSessionAdapter(
   source: IAgentScopeRuntimeWebUISessionAPI,
-  onSessionLoaded?: (id: string, session: LoadedSession) => void,
+  onSessionLoaded?: (
+    id: string,
+    session: LoadedSession & { runId?: string | null },
+  ) => void,
   transformSession?: (id: string, session: LoadedSession) => LoadedSession,
 ) {
   const ready = new Set<string>();

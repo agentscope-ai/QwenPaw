@@ -755,13 +755,6 @@ class _FakeApprovalService:
         self.pending_kwargs: list[dict[str, Any]] = []
         self._decision = decision
 
-    async def cancel_stale_pending_for_tool_call(
-        self,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> None:
-        return None
-
     async def create_pending(self, **kwargs: Any) -> Any:
         self.pending_kwargs.append(kwargs)
         return SimpleNamespace(request_id="req-00000001")
@@ -770,10 +763,9 @@ class _FakeApprovalService:
         self.pending_kwargs.append(kwargs)
         return SimpleNamespace(request_id="req-00000001")
 
-    async def wait_for_approval(
+    async def wait_for_owned_approval(
         self,
-        _request_id: Any,
-        _timeout: Any,
+        _pending: Any,
     ) -> Any:
         return self._decision
 
@@ -872,7 +864,7 @@ def _run_driver_gate(monkeypatch) -> _FakeApprovalService:
         protocol="mcp",
         request_context={"session_id": _SESSION},
     )
-    # APPROVED → returns without raising (wait_for_approval is awaited).
+    # APPROVED → returns without raising (wait_for_owned_approval is awaited).
     asyncio.run(gate.request_approval(context))
 
     assert len(svc.pending_kwargs) == 1

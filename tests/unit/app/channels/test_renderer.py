@@ -6,16 +6,16 @@ Covers:
 - parts_to_text merging (text + media fallback)
 - Streaming chunk splitting behavior (historical issue:
   multi-segment streaming merged → fixed via content_index split in
-  BaseChannel._on_stream_content_delta). The streaming logic lives in
-  BaseChannel, exercised here through ConsoleChannel which inherits it.
+  BaseChannel._on_stream_content_delta).
 """
 
 from __future__ import annotations
 
 # pylint: disable=protected-access,redefined-outer-name,unused-argument,use-implicit-booleaness-not-comparison,unused-import  # noqa: E501
 
+import asyncio
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -27,8 +27,11 @@ from qwenpaw.app.channels.renderer import (
     _fmt_tool_call,
     _fmt_tool_output_label,
 )
+from qwenpaw.app.visible_output import VisibleOutput, visible_message
 from qwenpaw.schemas import (
+    AgentRequest,
     AudioContent,
+    Event,
     ContentType,
     DataContent,
     FileContent,
@@ -188,6 +191,18 @@ class TestMessageToParts:
         ]
         assert len(refusals) == 1
         assert refusals[0].refusal == "no"
+
+    def test_headline_only_does_not_send_a_placeholder(self):
+        renderer = MessageRenderer()
+        for text in ("⟦ internal ⟧", ""):
+            message = _mk_message([TextContent(text=text)])
+            assert renderer.message_to_parts(visible_message(message)) == []
+            if text:
+                message.role = "user"
+                assert (
+                    renderer.message_to_parts(visible_message(message))[0].text
+                    == text
+                )
 
     def test_empty_content_with_msg_type_returns_placeholder(self):
         r = MessageRenderer()
@@ -455,18 +470,16 @@ class TestPartsToText:
 # Streaming chunk splitting (historical: multi-segment streaming merged)
 # ---------------------------------------------------------------------------
 
-# We spawn ConsoleChannel with a tmp work dir; streaming logic is on
-# BaseChannel and inherited. Override async hooks to capture segment
-# boundaries.
-
 
 @pytest.fixture
-def streaming_channel(tmp_path):
-    from qwenpaw.app.channels.console.channel import ConsoleChannel
+def streaming_channel():
+    from qwenpaw.app.channels.base import BaseChannel
 
-    class SpyChannel(ConsoleChannel):
-        def __init__(self, *a, **kw):
-            super().__init__(*a, **kw)
+    class SpyChannel(BaseChannel):
+        channel = "test"
+
+        def __init__(self):
+            super().__init__(process=MagicMock())
             self.start_calls: list[tuple[str, str]] = []
             self.end_calls: list[tuple[str, str]] = []
             self.delta_calls: list[tuple[str, str]] = []
@@ -504,20 +517,22 @@ def streaming_channel(tmp_path):
         ):
             self.delta_calls.append((stream_type, accumulated_text))
 
-    ch = SpyChannel(
-        process=MagicMock(),
-        enabled=True,
-        bot_prefix="",
-        media_dir=str(tmp_path),
-    )
-    # Disable flush throttle so logic-path runs instantly in tests
-    ch._STREAM_DELTA_MIN_INTERVAL_S = 999.0
-    return ch
+    return SpyChannel()
 
 
 class TestStreamingChunkSplitting:
     @pytest.mark.asyncio
-    async def test_single_segment_accumulates(self, streaming_channel):
+    async def test_single_segment_accumulates(
+        self,
+        streaming_channel,
+        monkeypatch,
+    ):
+        # Only subsequent previews depend on elapsed time.
+        monkeypatch.setattr(
+            "qwenpaw.app.channels.base.time",
+            SimpleNamespace(monotonic=lambda: 0.0),
+        )
+        streaming_channel._STREAM_DELTA_MIN_INTERVAL_S = 1.0
         req = SimpleNamespace(
             user_id="u",
             session_id="console:u",
@@ -527,22 +542,18 @@ class TestStreamingChunkSplitting:
         msg_id_to_stream_type = {"m1": "message"}
         buffers = {"message": ""}
 
-        await streaming_channel._on_stream_content_delta(
-            req,
-            "u",
-            SimpleNamespace(delta=True, msg_id="m1", index=0, text="hello"),
-            send_meta,
-            msg_id_to_stream_type,
-            buffers,
-        )
-        await streaming_channel._on_stream_content_delta(
-            req,
-            "u",
-            SimpleNamespace(delta=True, msg_id="m1", index=0, text=" world"),
-            send_meta,
-            msg_id_to_stream_type,
-            buffers,
-        )
+        for text in ("hello", " world"):
+            await streaming_channel._on_stream_content_delta(
+                req,
+                "u",
+                SimpleNamespace(delta=True, msg_id="m1", index=0, text=text),
+                send_meta,
+                msg_id_to_stream_type,
+                buffers,
+            )
+            await asyncio.gather(*streaming_channel._stream_flush_tasks)
+
+        assert streaming_channel.delta_calls == [("message", "hello")]
         # No split yet — single segment
         assert streaming_channel.end_calls == []
         assert buffers["message"] == "hello world"
@@ -567,35 +578,30 @@ class TestStreamingChunkSplitting:
         msg_id_to_stream_type = {"m1": "message"}
         buffers = {"message": ""}
 
-        # Segment 1 (index=0): "hello world"
-        await streaming_channel._on_stream_content_delta(
-            req,
-            "u",
-            SimpleNamespace(delta=True, msg_id="m1", index=0, text="hello"),
-            send_meta,
-            msg_id_to_stream_type,
-            buffers,
-        )
-        await streaming_channel._on_stream_content_delta(
-            req,
-            "u",
-            SimpleNamespace(delta=True, msg_id="m1", index=0, text=" world"),
-            send_meta,
-            msg_id_to_stream_type,
-            buffers,
-        )
-        # Segment 2 (index=1): "second"
-        await streaming_channel._on_stream_content_delta(
-            req,
-            "u",
-            SimpleNamespace(delta=True, msg_id="m1", index=1, text="second"),
-            send_meta,
-            msg_id_to_stream_type,
-            buffers,
-        )
+        output = VisibleOutput()
+        for index, text in [
+            (0, "hello"),
+            (0, " world\n⟦ checkpoint ⟧"),
+            (1, "second"),
+        ]:
+            delta = TextContent(
+                delta=True,
+                msg_id="m1",
+                index=index,
+                text=text,
+            )
+            for event in output.events(delta):
+                await streaming_channel._on_stream_content_delta(
+                    req,
+                    "u",
+                    event,
+                    send_meta,
+                    msg_id_to_stream_type,
+                    buffers,
+                )
 
         # First segment finalized with its accumulated text
-        assert ("message", "hello world") in streaming_channel.end_calls
+        assert ("message", "hello world\n") in streaming_channel.end_calls
         # New segment started with empty accumulated text
         assert ("message", "") in streaming_channel.start_calls
         # Buffer reset and now holds only the second segment's text
@@ -760,3 +766,291 @@ class TestCjkEmphasisNormalization:
         source = "```\n**代码。**后\n```"
         msg = _mk_message([TextContent(text=source)])
         assert r.message_to_parts(msg)[0].text == source
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("card", [False, True], ids=["markdown", "card"])
+async def test_steered_reply_can_finish_generating_while_native_send_waits(
+    streaming_channel,
+    monkeypatch,
+    card,
+):
+    from agentscope.event import EventType
+    from qwenpaw.runtime.envelope import Envelope
+
+    channel = streaming_channel
+    monkeypatch.setattr(channel, "streaming_enabled", card)
+    entered, released = asyncio.Event(), asyncio.Event()
+    generated = asyncio.Event()
+    sent = []
+    envelope = Envelope(session_id="one")
+
+    async def execute(_):
+        yield Message(
+            id="quote-tool",
+            role="assistant",
+            type=MessageType.PLUGIN_CALL_OUTPUT,
+            object="message",
+            status=RunStatus.Completed,
+            content=[TextContent(text="quote fetched")],
+        )
+        await entered.wait()
+        # This distinct answer finished naturally before steering.
+        for status in (RunStatus.InProgress, RunStatus.Completed):
+            yield Message(
+                id="complete",
+                role="assistant",
+                object="message",
+                status=status,
+                content=[
+                    TextContent(text="prior answer"),
+                    ImageContent(image_url="https://example.test/prior.png"),
+                ],
+            )
+        yield Message(
+            id="standalone",
+            role="assistant",
+            object="message",
+            status=RunStatus.Completed,
+            content=[TextContent(text="completed without a preview")],
+        )
+        for block, text in (
+            ("stock", "old stock answer"),
+            ("lunch", "revised candidate"),
+            ("meal", "dinner"),
+        ):
+            for kind in (EventType.TEXT_BLOCK_DELTA, EventType.TEXT_BLOCK_END):
+                async for event in envelope.translate_event(
+                    SimpleNamespace(type=kind, block_id=block, delta=text),
+                ):
+                    yield event
+            if block == "stock":
+                for kind in (
+                    EventType.DATA_BLOCK_START,
+                    EventType.DATA_BLOCK_DELTA,
+                    EventType.DATA_BLOCK_END,
+                ):
+                    async for event in envelope.translate_event(
+                        SimpleNamespace(
+                            type=kind,
+                            block_id="image",
+                            media_type="image/png",
+                            data="YQ==",
+                        ),
+                    ):
+                        yield event
+            if block != "meal":
+                boundary = [
+                    event async for event in envelope.close_input_segment()
+                ]
+                correction = Message(
+                    id=f"change-{block}",
+                    role="user",
+                    object="message",
+                    content=[TextContent(text="change")],
+                ).completed()
+                envelope.publish_input_boundary(block, boundary)
+                envelope.publish_steer(block, correction)
+                async for event in envelope.translate_event(
+                    SimpleNamespace(type=EventType.HINT_BLOCK, block_id=block),
+                ):
+                    yield event
+        async for event in envelope.finalize():
+            yield event
+        generated.set()
+
+    async def send(_req, _target, event, _meta):
+        for part in event.content:
+            value = (
+                part.image_url if isinstance(part, ImageContent) else part.text
+            )
+            sent.append(("send", event.id, value))
+        if event.id == "quote-tool":
+            entered.set()
+            await released.wait()
+
+    def stream_hook(phase):
+        async def record(_req, _target, event, _meta, _kind, accumulated_text):
+            sent.append(
+                (
+                    phase,
+                    getattr(event, "msg_id", None) or event.id,
+                    accumulated_text,
+                ),
+            )
+
+        return record
+
+    channel._process = execute
+    monkeypatch.setattr(channel, "on_event_message_completed", send)
+    for phase in ("start", "delta", "end"):
+        monkeypatch.setattr(
+            channel,
+            f"on_streaming_{phase}",
+            stream_hook(phase),
+        )
+    monkeypatch.setattr(
+        channel,
+        "_commit_turn_usage",
+        AsyncMock(return_value=[]),
+    )
+    request = AgentRequest(session_id="one", user_id="alice")
+
+    async def read():
+        return [frame async for frame in channel.stream_one(request)]
+
+    reader = asyncio.create_task(read())
+    try:
+        async with asyncio.timeout(3):
+            await generated.wait()
+            assert sent == [("send", "quote-tool", "quote fetched")]
+            released.set()
+            frames = await reader
+    finally:
+        released.set()
+        reader.cancel()
+        await asyncio.gather(reader, return_exceptions=True)
+
+    assert any(
+        "old stock answer" in frame and "steering" in frame for frame in frames
+    )
+    old, _, _, _, fresh = envelope._response.output
+    media = ("send", old.id, "data:image/png;base64,YQ==")
+    expected = [("send", "quote-tool", "quote fetched")]
+    if card:
+        expected.extend(
+            [
+                ("start", "complete", ""),
+                ("end", "complete", "prior answer"),
+                ("send", "complete", "https://example.test/prior.png"),
+                ("send", "standalone", "completed without a preview"),
+                media,
+                ("start", fresh.id, ""),
+                ("delta", fresh.id, "dinner"),
+                ("end", fresh.id, "dinner"),
+            ],
+        )
+    else:
+        expected.extend(
+            [
+                ("send", "complete", "prior answer"),
+                ("send", "complete", "https://example.test/prior.png"),
+                ("send", "standalone", "completed without a preview"),
+                media,
+                ("send", fresh.id, "dinner"),
+            ],
+        )
+    assert sent == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "hook",
+    ["on_event_response", "_on_process_completed"],
+)
+async def test_native_reply_failure_preserves_completed_run(
+    streaming_channel,
+    monkeypatch,
+    hook,
+):
+    from qwenpaw.app.sessions.registry import SessionRegistry
+    from qwenpaw.app.sessions.runtime import RunRequest, current_run
+    from qwenpaw.exceptions import ReplyDeliveryError
+    from qwenpaw.plugins.execution.errors import RpcError
+
+    async def execute(_):
+        terminal = Event(object="response", status=RunStatus.Completed)
+        current_run.get().observe_response(terminal)
+        yield terminal
+
+    channel = streaming_channel
+    failure = RpcError(-32000, "Platform unavailable")
+    monkeypatch.setattr(channel, "_process", execute)
+    monkeypatch.setattr(channel, hook, AsyncMock(side_effect=failure))
+    notify = AsyncMock()
+    monkeypatch.setattr(channel, "_on_consume_error", notify)
+    request = AgentRequest(session_id="one", user_id="alice")
+    run = SessionRegistry().start_if_idle(
+        "one",
+        RunRequest(request, channel.stream_one, owner=object()),
+    )
+    await asyncio.wait_for(run.wait(), 3)
+    assert run.outcome == "completed"
+    assert isinstance(run.error, ReplyDeliveryError)
+    assert run.error.__cause__ is failure
+    notify.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "queue_full",
+    [False, True],
+    ids=["completed", "full"],
+)
+async def test_stop_during_delivery_keeps_completed_facts_and_attachment(
+    streaming_channel,
+    monkeypatch,
+    queue_full,
+):
+    from qwenpaw.app.channels import base
+    from qwenpaw.app.sessions.registry import SessionRegistry
+    from qwenpaw.app.sessions.runtime import RunRequest, current_run
+
+    channel = streaming_channel
+    monkeypatch.setattr(channel, "streaming_enabled", False)
+    if queue_full:
+        monkeypatch.setattr(base, "DEFAULT_SUBSCRIBER_QUEUE_MAX", 1)
+    entered, generated, release = (asyncio.Event() for _ in range(3))
+    sent = []
+
+    async def process(_):
+        yield _mk_message([TextContent(text="already sending")])
+        await entered.wait()
+        yield _mk_message(
+            [TextContent(text="quote fetched")],
+            MessageType.PLUGIN_CALL_OUTPUT,
+        )
+        if queue_full:
+            generated.set()
+        yield _mk_message(
+            [
+                TextContent(text="unsent stock tip"),
+                FileContent(file_url="file:///quote.csv"),
+            ],
+        )
+        completed = Event(object="response", status=RunStatus.Completed)
+        current_run.get().observe_response(completed)
+        yield completed
+        generated.set()
+
+    async def send(_request, _target, event, _meta):
+        for part in event.content:
+            sent.append(
+                part.file_url if isinstance(part, FileContent) else part.text,
+            )
+        if sent == ["already sending"]:
+            entered.set()
+            await release.wait()
+
+    channel._process = process
+    monkeypatch.setattr(channel, "on_event_message_completed", send)
+    request = AgentRequest(session_id="one", user_id="alice")
+    registry = SessionRegistry()
+    run = registry.start_if_idle(
+        "one",
+        RunRequest(request, channel.stream_one, owner=object()),
+    )
+    try:
+        async with asyncio.timeout(3):
+            await generated.wait()
+            assert registry.begin_stop("one", run.run_id) is run
+            run.cancel("user")
+            assert registry.active_run("one") is run
+            release.set()
+            await run.wait()
+    finally:
+        release.set()
+        run.cancel("test cleanup")
+        await asyncio.wait_for(run.wait(), 3)
+    assert run.outcome == ("cancelled" if queue_full else "completed")
+    assert sent == ["already sending", "quote fetched", "file:///quote.csv"]

@@ -16,6 +16,7 @@ from ..._session_signals import (
     TURN_COMMIT_KEY,
 )
 from ...runtime.console_turn_state import REGENERATE_FROM
+from ...runtime.steer import RunInbox
 from ...schemas import (
     AgentResponse,
     Message,
@@ -79,7 +80,7 @@ class TranscriptRecorder:
 
     @property
     def ready(self) -> bool:
-        return self._started and not self._degraded and self._store is not None
+        return self._started and not self._degraded
 
     @property
     def finished(self) -> bool:
@@ -99,21 +100,10 @@ class TranscriptRecorder:
         await run_sync_io(self._store.fail_turn, **identity, error=error)
         self._finished = True
 
-    async def steer_io(self, method: str, **kwargs: Any) -> Any:
-        """Use strict writes and wait out database cancellation."""
-        if not self.ready:
+    async def apply_steers(self, messages: list[Message]) -> None:
+        """Assign transcript positions and commit the batch before publication."""
+        if self._store is None or not self.ready:
             raise RuntimeError("transcript_unavailable")
-        return await run_sync_io(
-            getattr(self._store, method),
-            session_id=self._session_id,
-            user_id=self._user_id,
-            channel=self._channel,
-            turn_id=self._turn_id,
-            **kwargs,
-        )
-
-    async def apply_steers(self, messages: list, step_index: int) -> None:
-        """Commit input text and its receipt atomically before publication."""
         batch = []
         for message in messages:
             ordinal = self._next_ordinal
@@ -126,11 +116,20 @@ class TranscriptRecorder:
                     "ordinal": ordinal,
                 },
             }
-            batch.append((message, ordinal))
-        await self.steer_io(
-            "apply_steers",
+            # One Console retry key per submission, on its first message.
+            input_id = (
+                message.metadata.get("client_message_id")
+                if self._channel == "console"
+                else None
+            )
+            batch.append((message, ordinal, input_id))
+        await run_sync_io(
+            self._store.apply_steers,
+            session_id=self._session_id,
+            user_id=self._user_id,
+            channel=self._channel,
+            turn_id=self._turn_id,
             messages=batch,
-            step_index=step_index,
         )
 
     async def start(self) -> None:
@@ -150,7 +149,7 @@ class TranscriptRecorder:
             )
             if self._degraded:
                 return
-        replaces_turn_id = await self._replacement_turn_id()
+        replacement = await self._replacement_position()
         if self._degraded:
             return
         await self._write(
@@ -159,7 +158,8 @@ class TranscriptRecorder:
             user_id=self._user_id,
             channel=self._channel,
             turn_id=self._turn_id,
-            replaces_turn_id=replaces_turn_id,
+            replaces_turn_id=replacement[0] if replacement else None,
+            replaces_from_ordinal=replacement[1] if replacement else 0,
         )
         if self._degraded:
             return
@@ -169,6 +169,11 @@ class TranscriptRecorder:
         self._request.request_context[
             TRANSCRIPT_RECORDING_READY_KEY
         ] = not self._degraded
+
+    @property
+    def superseded(self) -> bool:
+        inbox = RunInbox.for_request(self._request)
+        return inbox is not None and inbox.superseded
 
     async def observe(self, value: Any) -> None:
         """Record normalized message snapshots and terminal responses."""
@@ -206,6 +211,11 @@ class TranscriptRecorder:
             return
         terminal = _TERMINAL_STATUS.get(value.status)
         if terminal is not None:
+            if terminal == "cancelled" and self.superseded:
+                value.metadata = {
+                    **(value.metadata or {}),
+                    "cancel_reason": "send_now",
+                }
             messages = []
             for message in value.output:
                 if not message.content:
@@ -250,6 +260,9 @@ class TranscriptRecorder:
             or self._degraded
         ):
             return
+        if status == "cancelled" and self.superseded and not error:
+            # Keep the cancellation code in the existing terminal detail.
+            error = {"code": "send_now"}
         pending = self._request.request_context.get(TURN_COMMIT_KEY, {})
         await self._write(
             self._store.commit_turn,
@@ -310,7 +323,7 @@ class TranscriptRecorder:
                 ),
             )
 
-    async def _replacement_turn_id(self) -> str | None:
+    async def _replacement_position(self) -> tuple[str, int] | None:
         if self._store is None:
             return None
         request_context = getattr(self._request, "request_context", None) or {}
@@ -327,7 +340,7 @@ class TranscriptRecorder:
         else:
             client_message_id = str(target)
         return await self._write(
-            self._store.find_turn_for_message,
+            self._store.find_message_position,
             session_id=self._session_id,
             user_id=self._user_id,
             channel=self._channel,

@@ -11,6 +11,9 @@ from fastapi import BackgroundTasks, HTTPException
 from qwenpaw.app.chats import api as chats_api
 from qwenpaw.app.chats.api import get_chat, get_chat_status, list_chats
 from qwenpaw.app.chats.models import ChatSpec
+from qwenpaw.app.sessions.runtime import RunRequest
+from qwenpaw.runtime.session_input import SessionInput
+from qwenpaw.schemas import AgentRequest, Message
 
 
 def _chat(chat_id: str, *, app_id: str | None = None) -> ChatSpec:
@@ -48,7 +51,7 @@ async def test_list_chats_can_exclude_app_owned_dialogues():
         archived=False,
         include_app_owned=False,
         mgr=manager,
-        workspace=SimpleNamespace(task_tracker=tracker),
+        workspace=SimpleNamespace(sessions=tracker),
     )
 
     assert [chat.id for chat in result] == ["normal"]
@@ -74,31 +77,37 @@ async def test_get_chat_hides_app_owned_dialogue_when_caller_opts_out():
     assert raised.value.status_code == 404
 
 
-@pytest.mark.asyncio
-async def test_get_chat_status_uses_tracker_without_loading_chat_persistence():
-    tracker = SimpleNamespace(get_status=AsyncMock(return_value="running"))
-    workspace = SimpleNamespace(task_tracker=tracker)
-
-    result = await get_chat_status(
-        chat_id="chat-1",
-        workspace=workspace,
+def test_running_console_input_without_client_id_uses_original_id():
+    old = Message(
+        role="user",
+        metadata={"original_id": "old", "metadata": None},
     )
-
-    assert result.status == "running"
-    tracker.get_status.assert_awaited_once_with("chat-1")
+    new = Message(id="new", role="user")
+    run = SimpleNamespace(
+        used_route=True,
+        request=SimpleNamespace(
+            envelope=SessionInput.from_request(
+                "chat",
+                AgentRequest(channel="console", input=[new]),
+            ),
+        ),
+    )
+    messages = [old]
+    chats_api._append_running_console_input(messages, run)
+    chats_api._append_running_console_input(messages, run)
+    assert [row.metadata["original_id"] for row in messages] == ["old", "new"]
 
 
 @pytest.mark.asyncio
-async def test_get_chat_status_treats_unknown_run_key_as_idle():
-    tracker = SimpleNamespace(get_status=AsyncMock(return_value="idle"))
+async def test_chat_status_returns_the_run_for_the_requested_chat():
+    runs = {"chat-1": SimpleNamespace(run_id="run-1")}
+    workspace = SimpleNamespace(sessions=SimpleNamespace(active_run=runs.get))
 
-    result = await get_chat_status(
-        chat_id="missing",
-        workspace=SimpleNamespace(task_tracker=tracker),
-    )
+    running = await get_chat_status("chat-1", workspace)
+    idle = await get_chat_status("missing", workspace)
 
-    assert result.status == "idle"
-    tracker.get_status.assert_awaited_once_with("missing")
+    assert (running.status, running.run_id) == ("running", "run-1")
+    assert (idle.status, idle.run_id) == ("idle", None)
 
 
 @pytest.mark.asyncio
@@ -109,16 +118,19 @@ async def test_delete_chat_stops_a_live_run():
     for good, so ``get_global_status()['running_task_count']`` stays
     inflated while the chat list can no longer show that chat (#7991).
     """
-    from qwenpaw.app.task_tracker import TaskTracker
+    from qwenpaw.app.sessions import SessionRegistry
 
-    tracker = TaskTracker()
+    tracker = SessionRegistry()
     release = asyncio.Event()
 
     async def stream(_payload):
         await release.wait()
         yield "data: done\n\n"
 
-    await tracker.attach_or_start("chat-live", None, stream)
+    assert tracker.start_if_idle(
+        "chat-live",
+        RunRequest(None, stream, owner=object()),
+    )
     assert (await tracker.get_global_status())["running_task_count"] == 1
 
     manager = SimpleNamespace(
@@ -128,7 +140,7 @@ async def test_delete_chat_stops_a_live_run():
         mark_deleting=AsyncMock(),
     )
     workspace = SimpleNamespace(
-        task_tracker=tracker,
+        sessions=tracker,
         transcript_store=None,
         session=None,
     )
@@ -145,5 +157,5 @@ async def test_delete_chat_stops_a_live_run():
         )
 
     assert result == {"deleted": True}
-    assert await tracker.list_active_tasks() == []
+    assert await tracker.snapshot_active_tasks() == {}
     assert (await tracker.get_global_status())["running_task_count"] == 0

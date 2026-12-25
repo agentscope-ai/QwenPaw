@@ -2124,7 +2124,12 @@ async def test_openai_hint_prepares_supported_local_media(
         content=[
             HintBlock(
                 hint=[
-                    _data_block("image/png", f"file://{image_path}"),
+                    DataBlock(
+                        source=URLSource(
+                            url=image_path.as_uri(),
+                            media_type="image/png",
+                        ),
+                    ),
                 ],
             ),
         ],
@@ -2138,6 +2143,39 @@ async def test_openai_hint_prepares_supported_local_media(
         "data:image/png;base64,",
     )
     assert len(reads) == 1
+
+
+async def test_steered_image_obeys_the_same_limits_as_the_initial_image():
+    raw = _png_bytes((600, 4000))
+    block = _base64_data_block("image/png", raw)
+    initial = Msg(name="user", role="user", content=[block])
+    correction = Msg(
+        name="assistant",
+        role="assistant",
+        content=[HintBlock(hint=[block])],
+    )
+    formatter_class = model_factory._create_file_block_support_formatter(
+        _CappingOpenAIFormatter,
+    )
+    formatter = formatter_class(max_image_side=1568)
+    first = await formatter.format([initial])
+    steered = await formatter.format([correction])
+
+    images = [
+        part["image_url"]["url"]
+        for part in steered[0]["content"]
+        if part["type"] == "image_url"
+    ]
+    assert images == [
+        part["image_url"]["url"]
+        for part in first[0]["content"]
+        if part["type"] == "image_url"
+    ]
+    assert formatter._qwenpaw_last_wire_resizable_images == len(images) > 0
+    for image in images:
+        with Image.open(BytesIO(base64.b64decode(image.split(",")[1]))) as img:
+            assert max(img.size) <= 1568
+    assert base64.b64decode(correction.content[0].hint[0].source.data) == raw
 
 
 @pytest.mark.asyncio

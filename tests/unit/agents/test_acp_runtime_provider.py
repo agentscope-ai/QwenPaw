@@ -446,13 +446,16 @@ async def test_failed_workspace_start_cleans_up(
         Mock(return_value=workspace),
     )
     agent = QwenPawACPAgent(agent_id=f"default", workspace_dir=tmp_path)
-    monkeypatch.setattr(agent, f"_ensure_app_services", AsyncMock())
-    monkeypatch.setattr(agent, f"_build_bootstrap_kwargs", lambda _: {})
     with pytest.raises(failure):
         await agent._ensure_workspace()
+    bootstrap = workspace.bootstrap_plugins.call_args.kwargs
+    names = [spec.name for spec in bootstrap["builtin_command_specs"]]
+    assert {"tools", "tool-bg", "tool-cancel"} <= set(names)
+    assert bootstrap["builtin_hook_clses"]
     workspace.stop.assert_awaited_once_with(final=True)
     assert agent._workspace is None
     assert not agent._workspace_ready
+    await agent._shutdown_workspace()
 
 
 async def test_ephemeral_provider_probe_never_persists_and_reinstalls(

@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from contextlib import aclosing
 
 import pytest
 
@@ -74,6 +76,27 @@ class TestConsoleChannelContract(ChannelContractTest):
         assert channel._no_text_debounce is False
         assert channel._display_config.show_tool_calls is True
         assert channel._display_config.show_tool_results is True
+
+    async def test_close_stream_finalizes_its_process_in_the_same_task(
+        self,
+        instance,
+        monkeypatch,
+    ):
+        tasks = []
+
+        async def process(request):
+            try:
+                yield Event(object="response", status=RunStatus.InProgress)
+            finally:
+                tasks.append(asyncio.current_task())
+
+        monkeypatch.setattr(instance, "_process", process)
+        request = instance.build_agent_request_from_native(
+            {"sender_id": "u1", "content_parts": [TextContent(text="hi")]},
+        )
+        async with aclosing(instance.stream_one(request)) as stream:
+            await anext(stream)
+        assert tasks == [asyncio.current_task()]
 
     async def test_start_send_and_stop(self, instance, capsys):
         await instance.stop()
@@ -188,6 +211,11 @@ class TestConsoleChannelContract(ChannelContractTest):
                 "message.created",
             )
         )
+        instance.bot_prefix = "Assistant: "
+        instance._print_parts([TextContent(text="correction")], role="user")
+        user_output = capsys.readouterr().out
+        assert "User" in user_output and "correction" in user_output
+        assert "Bot" not in user_output and "Assistant:" not in user_output
         await instance.send_content_parts(
             "alice",
             [TextContent(text="first"), TextContent(text="second")],
@@ -219,6 +247,59 @@ class TestConsoleChannelContract(ChannelContractTest):
         assert ok is True
         assert len(merged) == 1
         assert merged[0].type == ContentType.TEXT
+
+    async def test_manager_input_waits_behind_busy_nonsteering_backend(
+        self,
+        instance,
+        tmp_path,
+        monkeypatch,
+    ):
+        from types import SimpleNamespace
+
+        from qwenpaw.app.channels.manager import ChannelManager, _process_batch
+        from qwenpaw.app.chats.manager import ChatManager
+        from qwenpaw.app.chats.repo import JsonChatRepository
+        from qwenpaw.app.sessions.registry import SessionRegistry
+
+        release = asyncio.Event()
+
+        async def process(_request):
+            await release.wait()
+            yield Event(object="response", status=RunStatus.Completed)
+
+        monkeypatch.setattr(instance, "_process", process)
+        manager = ChannelManager([instance])
+        sessions = SessionRegistry()
+        manager.set_workspace(
+            SimpleNamespace(
+                channel_manager=manager,
+                sessions=sessions,
+                chat_manager=ChatManager(
+                    repo=JsonChatRepository(tmp_path / "chats.json"),
+                ),
+                config=SimpleNamespace(backend="test"),
+            ),
+        )
+
+        async def submit(text):
+            return await _process_batch(
+                instance,
+                [
+                    {
+                        "sender_id": "alice",
+                        "content_parts": [TextContent(text=text)],
+                    },
+                ],
+            )
+
+        try:
+            first = await submit("stocks")
+            second = await submit("dinner")
+            assert first.disposition == "started"
+            assert second.disposition == "followup_queued"
+        finally:
+            release.set()
+            assert await sessions.wait_all_done(2)
 
     async def test_inbound_message_streams_final_reply(self, instance):
         events = [

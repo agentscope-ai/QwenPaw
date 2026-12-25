@@ -25,6 +25,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from qwenpaw.exceptions import ConfigurationException
 
 from ...config import get_heartbeat_config
+from ...utils.io_utils import run_async_to_completion
 from ..inbox_store import append_event as append_inbox_event
 
 from ..console_push_store import append as push_store_append
@@ -329,6 +330,22 @@ class CronManager(ManagerBase):
         if job_id not in self._history:
             self._history[job_id] = await self._repo.get_history(job_id)
         return self._history[job_id]
+
+    async def _append_history(
+        self,
+        job_id: str,
+        record: CronExecutionRecord,
+    ) -> None:
+        """Finish the history write and shared cache update before shutdown."""
+
+        async def save() -> None:
+            self._history[job_id] = await self._repo.append_history(
+                job_id,
+                record,
+                limit=CRON_HISTORY_LIMIT,
+            )
+
+        await run_async_to_completion(save())
 
     def validate_job_spec(self, spec: CronJobSpec) -> None:
         """Fully validate scheduler registration without changing state."""
@@ -987,12 +1004,7 @@ class CronManager(ManagerBase):
             error=error_msg,
             trigger="scheduled",
         )
-        records = await self._repo.append_history(
-            job.id,
-            record,
-            limit=CRON_HISTORY_LIMIT,
-        )
-        self._history[job.id] = records
+        await self._append_history(job.id, record)
 
     async def _register_or_update(self, spec: CronJobSpec) -> None:
         # Validate and build trigger first. If schedule is invalid, fail fast
@@ -1314,12 +1326,7 @@ class CronManager(ManagerBase):
                     error=st.last_error,
                     trigger=trigger,
                 )
-                records = await self._repo.append_history(
-                    job.id,
-                    record,
-                    limit=CRON_HISTORY_LIMIT,
-                )
-                self._history[job.id] = records
+                await self._append_history(job.id, record)
                 if execution_succeeded:
                     if delivery_failed:
                         try:

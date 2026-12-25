@@ -13,6 +13,7 @@ from qwenpaw.app.crons.heartbeat import (
     parse_heartbeat_every,
     run_heartbeat_once,
 )
+from qwenpaw.schemas import Event, RunStatus
 
 # ---------------------------------------------------------------------------
 # is_cron_expression
@@ -171,7 +172,7 @@ async def test_heartbeat_cancellation_clears_only_its_own_usage(monkeypatch):
     buffers = []
 
     async def stream(req):
-        assert req["session_id"] == "main"
+        assert req.session_id == "main"
         assert wrapper.peek_usage_for_session("main") is None
         buffer = wrapper._usage_buffer()
         buffers.append(buffer)
@@ -194,3 +195,165 @@ async def test_heartbeat_cancellation_clears_only_its_own_usage(monkeypatch):
         await run
     assert buffers == [{}]
     assert wrapper.peek_usage_for_session("main") == chat_usage
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("incomplete", [False, True])
+async def test_heartbeat_inbox_reports_terminal_failure(
+    monkeypatch,
+    incomplete,
+):
+    async def stream(request):
+        assert request.request_context["source"] == "heartbeat"
+        if incomplete:
+            yield Event(object="message", status=RunStatus.InProgress)
+            return
+        yield Event(
+            object="response",
+            status=RunStatus.Failed,
+            error={"message": "heartbeat model failed"},
+        )
+
+    workspace = _patch_heartbeat_env(monkeypatch, stream=stream)
+    monkeypatch.setattr(
+        "qwenpaw.app.crons.heartbeat.get_heartbeat_config",
+        lambda _agent_id: SimpleNamespace(
+            active_hours=None,
+            timeout_seconds=1,
+            target="inbox",
+        ),
+    )
+    finalize = AsyncMock()
+    inbox = AsyncMock()
+    for name, mock in (
+        ("create_trace", AsyncMock()),
+        ("finalize_trace", finalize),
+        ("append_inbox_event", inbox),
+    ):
+        monkeypatch.setattr(f"qwenpaw.app.crons.heartbeat.{name}", mock)
+
+    expected = (
+        "without a response terminal"
+        if incomplete
+        else "heartbeat model failed"
+    )
+    with pytest.raises(RuntimeError, match=expected):
+        await run_heartbeat_once(
+            workspace=workspace,
+            channel_manager=AsyncMock(),
+        )
+    assert finalize.await_args.kwargs["status"] == "error"
+    assert inbox.await_args.kwargs["event_type"] == "heartbeat_error"
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_trace_excludes_the_user_run_it_waits_for(
+    monkeypatch,
+    tmp_path,
+):
+    from qwenpaw.app import inbox_trace_store
+    from qwenpaw.app.sessions import SessionRegistry
+    from qwenpaw.app.sessions.runtime import RunRequest
+    from qwenpaw.app.workspace.workspace import Workspace
+    from qwenpaw.schemas import AgentResponse, Message
+
+    ready = asyncio.Event()
+    release = asyncio.Event()
+    heartbeat_runs = []
+    persisted_context = []
+    user_message = {
+        "role": "assistant",
+        "content": [{"type": "text", "text": "stock answer"}],
+    }
+    task_message = Message(
+        role="assistant",
+        status=RunStatus.Completed,
+        content=[{"type": "text", "text": "scheduled check"}],
+    )
+    done = AgentResponse(
+        object="response",
+        status=RunStatus.Completed,
+        output=[task_message],
+    )
+
+    async def user_reply(_):
+        await release.wait()
+        persisted_context.append(user_message)
+        yield Message.model_validate(user_message).completed()
+        yield Event(object="response", status=RunStatus.Completed)
+
+    async def chat_id(*_identity):
+        ready.set()
+        return "chat"
+
+    class HeartbeatWorkspace(SimpleNamespace):
+        stream_query = Workspace.stream_query
+        _stream_as_writer = Workspace._stream_as_writer
+        wait_execution_ready = Workspace.wait_execution_ready
+
+        async def _stream_query(self, request):
+            heartbeat_runs.append(request._run_id)
+            persisted_context.append(task_message.model_dump(mode="json"))
+            yield task_message
+            yield done
+
+    async def read_state(*_args, **_kwargs):
+        return {"agent": {"state": {"context": list(persisted_context)}}}
+
+    workspace = HeartbeatWorkspace(
+        session=SimpleNamespace(get_session_state_dict=read_state),
+        config=SimpleNamespace(backend="qwenpaw"),
+        sessions=SessionRegistry(),
+        chat_manager=SimpleNamespace(
+            get_chat_id_by_session=chat_id,
+        ),
+        transcript_store=None,
+    )
+    _patch_heartbeat_env(monkeypatch, stream=workspace.stream_query)
+    monkeypatch.setattr(inbox_trace_store, "_TRACE_DIR", tmp_path / "traces")
+    monkeypatch.setattr(
+        "qwenpaw.app.crons.heartbeat.get_heartbeat_config",
+        lambda _: SimpleNamespace(
+            active_hours=None,
+            timeout_seconds=2,
+            target="inbox",
+        ),
+    )
+    inbox = AsyncMock()
+    monkeypatch.setattr(
+        "qwenpaw.app.crons.heartbeat.append_inbox_event",
+        inbox,
+    )
+    user_run = workspace.sessions.start_if_idle(
+        "chat",
+        RunRequest(None, user_reply, workspace),
+    )
+    assert user_run is not None
+    channels = AsyncMock()
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(
+            run_heartbeat_once(workspace=workspace, channel_manager=channels),
+        )
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=1)
+            assert workspace.sessions.active_run("chat") is user_run
+            assert not user_run.stopping
+            assert heartbeat_runs == []
+        finally:
+            release.set()
+    [heartbeat_run_id] = heartbeat_runs
+    assert heartbeat_run_id and heartbeat_run_id != user_run.run_id
+    channels.send_event.assert_not_awaited()
+    notification = inbox.await_args.kwargs
+    assert notification["status"] == "success"
+    assert notification["body"] == "scheduled check"
+    trace = await inbox_trace_store.get_trace(
+        notification["payload"]["run_id"],
+    )
+    assert [entry["event"]["role"] for entry in trace["events"]] == [
+        "user",
+        "assistant",
+    ]
+    assert (
+        trace["events"][-1]["event"]["content"][0]["text"] == "scheduled check"
+    )

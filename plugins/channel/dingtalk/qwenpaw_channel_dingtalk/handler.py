@@ -482,6 +482,10 @@ class DingTalkChannelHandler(dingtalk_stream.ChatbotHandler):
             is_bot_mentioned = bool(raw_data.get("isInAtList"))
 
             meta: Dict[str, Any] = {
+                "supports_private_reply": (
+                    str(raw_data.get("conversationType")) == "1"
+                    and bool(conversation_id)
+                ),
                 "conversation_type": conversation_type,
                 "is_group": is_group,
                 "sender_staff_id": getattr(

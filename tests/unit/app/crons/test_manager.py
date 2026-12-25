@@ -553,6 +553,41 @@ async def test_get_history_delegates_to_repo(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["success", "cancelled"])
+async def test_shutdown_during_history_save_preserves_outcome(
+    manager,
+    repo,
+    monkeypatch,
+    status,
+):
+    job = make_cron_job_spec(job_id="running")
+    manager._executor.execute = AsyncMock(
+        return_value={},
+        side_effect=asyncio.CancelledError if status == "cancelled" else None,
+    )
+    assert await manager.get_history(job.id) == []
+    saving, release = asyncio.Event(), asyncio.Event()
+    append = repo.append_history
+
+    async def save(*args, **kwargs):
+        saving.set()
+        await release.wait()
+        return await append(*args, **kwargs)
+
+    monkeypatch.setattr(repo, "append_history", save)
+    async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
+        run = tasks.create_task(manager._execute_once(job))
+        await saving.wait()
+        run.cancel()
+        release.set()
+
+    assert run.cancelled()
+    history = await repo.get_history(job.id)
+    assert [record.status for record in history] == [status]
+    assert await manager.get_history(job.id) == history
+
+
+@pytest.mark.asyncio
 async def test_get_state_returns_default_for_unknown_job(manager: CronManager):
     state = manager.get_state("ghost")
     assert isinstance(state, CronJobState)

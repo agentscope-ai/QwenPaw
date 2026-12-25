@@ -438,6 +438,14 @@ def _register_non_descriptor_tools(registry: ToolRegistry) -> None:
         policy_name=f"RunCode",
         owner=f"builtin",
     )
+    register_tool_governance(
+        registry,
+        python_name="read_background_result",
+        tool_type="internal",
+        target_param="tool_call_id",
+        policy_name="ReadBackgroundResult",
+        owner="builtin",
+    )
     # Scroll strategy tools — hand-built descriptors, not global builtins.
     register_tool_governance(
         registry,

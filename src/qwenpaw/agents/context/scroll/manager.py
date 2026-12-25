@@ -23,6 +23,7 @@ import logging
 import math
 import sqlite3
 import time
+import uuid
 import weakref
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -47,7 +48,7 @@ from .continuation_summary import (
 )
 from .eviction_index import EvictionIndex, Leaf, render_live_turn_banner
 from .history import HistoryStore
-from .serialize import msg_to_entries
+from .serialize import authored_segments, msg_to_entries
 from ..types import DECISION_COMPACTED, ContextWindowUnfitError
 from ...utils.tool_message_utils import _remove_unpaired_tool_messages
 
@@ -57,6 +58,7 @@ logger = logging.getLogger(__name__)
 # Doubles as the idempotence marker: an output starting with it is already a
 # stub and is never folded (or counted as reclaimable) again.
 _FOLD_MARK = "[scroll folded]"
+_REPLY_SEGMENT_ID = "qwenpaw_reply_segment_id"
 _RECALL_FOLD_MARK = "[scroll recall folded]"
 _PRE_TRIM_MIN_CHARS = 200
 _PROTECTED_RECENT_TOOL_RESULTS = 5
@@ -68,6 +70,19 @@ _SummaryRecords = tuple[
     list[tuple[int, str]],
     list[tuple[int, str]],
 ]
+
+
+def _message_key(msg: Msg) -> str:
+    """Keep continuations distinct when AgentScope reuses the reply ID.
+
+    The segment key survives both SDK block splitting and checkpoint restore.
+    Ordinary messages keep their original history keys.
+    """
+    if msg.role == "assistant":
+        segment = (msg.metadata or {}).get(_REPLY_SEGMENT_ID)
+        if segment:
+            return segment
+    return msg.id or str(id(msg))
 
 
 class _SummaryCandidateError(ValueError):
@@ -149,16 +164,16 @@ class ScrollContextManager:
         self._seq_by_id: dict[
             str,
             tuple[int, int],
-        ] = {}  # msg.id -> (first, last) seq
+        ] = {}  # message key -> (first, last) seq
         self._model_turn_seq: dict[
             str,
             int,
-        ] = {}  # msg.id -> seq of its model_turn row
+        ] = {}  # message key -> seq of its model_turn row
         self._model_turn_nblk: dict[
             str,
             int,
-        ] = {}  # msg.id -> #non-result blocks persisted
-        self._leaf_by_id: dict[str, Leaf] = {}  # msg.id -> its index leaf
+        ] = {}  # message key -> #non-result blocks persisted
+        self._leaf_by_id: dict[str, Leaf] = {}  # message key -> its index leaf
         self._index = EvictionIndex(session_id=session_id, agent_id=agent_id)
         self._continuation_summary: ContinuationSummary | None = None
         self._summary_update_failed = False
@@ -684,17 +699,18 @@ class ScrollContextManager:
             tail = self._restore_full_tail_messages(agent, tail)
             # A split boundary Msg appears in both halves under the same id.
             # Never index it while its complete live copy remains in the tail.
-            tail_ids = {m.id for m in tail}
+            tail_ids = {_message_key(m) for m in tail}
             active_tail = self._active_turn_tail(agent)
-            active_ids = {m.id for m in active_tail}
+            active_ids = {_message_key(m) for m in active_tail}
+            retained_ids = tail_ids | active_ids
             middle = [
                 m
                 for m in real(to_compress)
-                if m.id not in tail_ids and m.id not in active_ids
+                if _message_key(m) not in retained_ids
             ]
             if active_tail:
                 # Keep the whole active turn at the end in original order.
-                tail = [m for m in tail if m.id not in active_ids]
+                tail = [m for m in tail if _message_key(m) not in active_ids]
                 tail.extend(active_tail)
             middle, tail = self._repair_dangling_user_boundary(
                 middle,
@@ -849,10 +865,7 @@ class ScrollContextManager:
         return f"{text[:head]}{marker}{text[-tail:]}"
 
     def _evicted_span(self, messages: list[Msg]) -> tuple[int, int] | None:
-        ranges = [
-            self._seq_by_id.get(getattr(msg, "id", None) or str(id(msg)))
-            for msg in messages
-        ]
+        ranges = [self._seq_by_id.get(_message_key(msg)) for msg in messages]
         known = [span for span in ranges if span is not None]
         if not known:
             return None
@@ -912,7 +925,7 @@ class ScrollContextManager:
         """Recover pre-folded tool output by its exact persisted seq."""
         result_seqs: dict[tuple[str, int], int] = {}
         for msg in messages:
-            mid = getattr(msg, "id", None) or str(id(msg))
+            mid = _message_key(msg)
             anonymous_position = 0
             result_position = 0
             for entry in msg_to_entries(msg):
@@ -978,6 +991,19 @@ class ScrollContextManager:
         )
         return self._render_summary_records(records, max_chars)
 
+    def _summary_entries(self, msg: Msg, pointer: str):
+        """Label summary evidence with the speaker who contributed it."""
+        for segment in authored_segments(msg):
+            role = segment.role
+            prefix = f"{pointer} role={role}"
+            if segment is not msg and role == "user":
+                prefix += f" sender={segment.name!r}"
+            timestamp = self._summary_timestamp(segment.created_at)
+            if timestamp:
+                prefix += f" created_at={timestamp}"
+            for entry in msg_to_entries(segment):
+                yield role, prefix, entry
+
     def _summary_archived_records(
         self,
         middle: list[Msg],
@@ -989,18 +1015,11 @@ class ScrollContextManager:
         tool_results: list[tuple[int, str]] = []
         order = 0
         for msg in middle:
-            mid = getattr(msg, "id", None) or str(id(msg))
+            mid = _message_key(msg)
             span = self._seq_by_id.get(mid)
             pointer = f"[seq:{span[0]}-{span[1]}]" if span else "[seq:unknown]"
-            role = getattr(msg, "role", "unknown")
-            prefix = f"{pointer} role={role}"
-            timestamp = self._summary_timestamp(
-                getattr(msg, "created_at", None),
-            )
-            if timestamp:
-                prefix += f" created_at={timestamp}"
             result_position = 0
-            for entry in msg_to_entries(msg):
+            for role, prefix, entry in self._summary_entries(msg, pointer):
                 if entry.kind == "tool_result":
                     result_content = self._summary_result_content(
                         durable_contents,
@@ -1894,8 +1913,7 @@ class ScrollContextManager:
     ) -> None:
         """Write through live-context blocks not yet persisted.
 
-        AgentScope 2.0 extends the last assistant Msg in place (one Msg per
-        reply accumulates ``[text, tool_call, tool_result, ...]``). So each
+        AgentScope extends each assistant segment in place. Each
         tool_result is written once per ``tool_call_id``; the msg's single
         non-result row is written once, then refreshed in place as the Msg
         grows — so every cell's tool-call blocks and any later ``⟦…⟧`` headline
@@ -1904,13 +1922,26 @@ class ScrollContextManager:
         # pylint: disable=import-outside-toplevel
         from ...memory.base_memory_manager import BaseMemoryManager
 
+        replies: set[str] = set()
         for raw_msg in agent.state.context:
+            # Both the agent and SDK middleware can resume a reply after
+            # another message. Preserve the SDK ID for future appends.
+            if raw_msg.role == "assistant" and raw_msg.id:
+                if (
+                    raw_msg.id in replies
+                    and _message_key(raw_msg) == raw_msg.id
+                ):
+                    raw_msg.metadata = {
+                        **(raw_msg.metadata or {}),
+                        _REPLY_SEGMENT_ID: uuid.uuid4().hex,
+                    }
+                replies.add(raw_msg.id)
             msg = BaseMemoryManager.message_without_auto_memory_search(
                 raw_msg,
             )
             if msg is None:
                 continue
-            mid = getattr(msg, "id", None) or str(id(msg))
+            mid = _message_key(msg)
             if mid in self._synthetic_ids:
                 continue
             anon_pos = 0  # stable index for results lacking a tool_call_id
@@ -2051,11 +2082,11 @@ class ScrollContextManager:
         AgentScope splitters.
         """
         live_by_id = {
-            getattr(msg, "id", None): msg
+            _message_key(msg): msg
             for msg in getattr(agent.state, "context", []) or []
             if getattr(msg, "id", None) not in self._synthetic_ids
         }
-        return [live_by_id.get(getattr(msg, "id", None), msg) for msg in tail]
+        return [live_by_id.get(_message_key(msg), msg) for msg in tail]
 
     def _repair_dangling_user_boundary(
         self,
@@ -2082,7 +2113,7 @@ class ScrollContextManager:
 
         move_count = 0
         for msg in tail:
-            mid = getattr(msg, "id", None)
+            mid = _message_key(msg)
             if mid in active_ids or getattr(msg, "role", None) == "user":
                 break
             move_count += 1
@@ -2170,7 +2201,7 @@ class ScrollContextManager:
         live_tool_ids: set[str] = set()
         live_thinking_ids: set[str] = set()
         for msg in getattr(agent.state, "context", []) or []:
-            mid = getattr(msg, "id", None) or str(id(msg))
+            mid = _message_key(msg)
             live_msg_ids.add(str(mid))
             for block in getattr(msg, "content", None) or []:
                 btype = (
@@ -2241,7 +2272,7 @@ class ScrollContextManager:
         lo: int | None = None
         hi: int | None = None
         for m in middle:
-            mid = getattr(m, "id", None) or str(id(m))
+            mid = _message_key(m)
             rng = self._seq_by_id.get(mid)
             if rng:
                 lo = rng[0] if lo is None else min(lo, rng[0])
@@ -2274,7 +2305,7 @@ class ScrollContextManager:
         """Snapshot the dedup bookkeeping + eviction index for the agent
         checkpoint.
 
-        All maps are keyed by ``msg.id``, which round-trips identically through
+        Message keys round-trip identically through
         ``AgentState`` (de)serialization — so on reload these seed the dedup
         sets and ``_persist_new`` recognizes the restored window as already
         durable instead of re-appending it.

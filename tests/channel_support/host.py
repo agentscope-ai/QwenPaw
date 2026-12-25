@@ -169,7 +169,7 @@ class Host:
         from qwenpaw.app.channels.manager import ChannelManager
         from qwenpaw.app.chats.manager import ChatManager
         from qwenpaw.app.chats.repo.json_repo import JsonChatRepository
-        from qwenpaw.app.task_tracker import TaskTracker
+        from qwenpaw.app.sessions import SessionRegistry
         from qwenpaw.config.config import (
             Config,
             AgentProfileConfig,
@@ -230,7 +230,8 @@ class Host:
         ws.chat_manager = ChatManager(
             repo=JsonChatRepository(directory / "chats.json"),
         )
-        ws.task_tracker = TaskTracker()
+        ws.config = AgentProfileConfig(id=name, name=name)
+        ws.sessions = SessionRegistry()
         ws.channel_manager = ChannelManager.from_config(
             process,
             ws._config,

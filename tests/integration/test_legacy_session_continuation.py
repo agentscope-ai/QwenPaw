@@ -338,7 +338,6 @@ async def run_path(root, snapshot, scenario, migrated):
             envelope.bind_turn(
                 recorder.turn_id,
                 f"new-user-{round_id}",
-                "scope",
             )
             executor = AgentExecutor(agent, envelope)
             async for event in executor.run(

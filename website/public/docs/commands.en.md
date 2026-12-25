@@ -936,7 +936,30 @@ Send `/daemon <subcommand>` or short names (e.g., `/status`) in chat, or run `qw
 
 ### /stop - Stop Task
 
-Immediately terminate the task currently executing in the session. Highest priority command that processes concurrently even when tasks are running.
+In native messaging channels, messages sent while the agent is busy wait in order. Each newly queued message gets a number and a short list of commands. Only confirmed private chats include a short preview. Use `/queue` to see your full queue. Each conversation can hold up to 20 waiting messages. Large messages may fill the queue sooner. The bot tells you if it cannot accept a message. Pending work is held in memory and does not survive a restart.
+
+Each chat has its own numbering sequence. In a new workspace, numbers start at `#1`. After `#999`, they run from `#A1` to `#A99`, then continue at `#B1`. After `#Z99` comes `#AA1`. Letters are case-insensitive. Existing items keep their numbers. Clearing the queue or restarting the service does not reset the sequence.
+
+For example, `#999` and `#A1` can both be waiting. Use `/cancel #999` to remove the first message and `/sendnow #A1` to start the second one now. Use the full number from the confirmation or `/queue`.
+
+In Console, pressing Enter or clicking Send while a task is running tries to update that task. If it cannot accept the message, the message waits in the queue. Press Ctrl + Enter (⌘ + Enter on Mac) to queue a separate task.
+
+You can also type the commands below in Console. Console and IM share a numbering sequence per chat. When you run `/queue` in Console, it assigns numbers to any unnumbered web messages, including those stored only in this browser. Each side lists and manages its own queue.
+
+Example confirmation in a private chat
+
+```text
+Message #12 “Dinner ideas?” is in your queue.
+
+/queue View queue | /sendnow #12 Send now | /cancel #12 Cancel message | /stop Stop current task | /stop all Stop current task and clear your queue
+```
+
+- Use `/queue` to list the waiting messages you control in this conversation. Use `/queue write a summary` for a separate task.
+- Use `/steer focus on tech stocks` to update the current task. The bot confirms receipt and reads the update at the next opportunity. If the task ends before it can use the update, the bot lets you know.
+- Use `/sendnow #12` to bring waiting message #12 forward or `/sendnow what's for dinner?` to switch to a new question. Successful requests proceed without a separate confirmation. When two selections target the same run, both inputs are kept and may share one answer. `/sendnow 2026` sends the text “2026”.
+- Use `/cancel #12` to remove one waiting message or `/cancel all` to clear your waiting messages. Current work continues.
+- Use `/stop` to stop the current task. In Console this works like the Stop button. Web messages pause until you resume them, and IM messages continue. Sending `/stop` from IM lets both queues continue.
+- Use `/stop all` to also clear the queue on the side that sends the command. For example, stopping an active IM task this way from Console clears the web queue and lets the next IM message run. Only IM supports targeting another session with `/stop session=...`.
 
 **Usage:**
 

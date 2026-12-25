@@ -32,7 +32,7 @@ export function hasHistoryQuestion(messages: Bubble[], target: string) {
   );
 }
 
-function userReceipt(bubble: Bubble): string | undefined {
+export function userReceipt(bubble: Bubble): string | undefined {
   if (bubble.role !== "user") return;
   const card = bubble.cards?.find(
     ({ code }) => code === "AgentScopeRuntimeRequestCard",

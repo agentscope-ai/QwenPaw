@@ -36,10 +36,14 @@ def normalize_inbound_event(event: InboundEvent) -> dict:
             raise ProtocolValidationError(
                 "Standard inbound identity missing: " + key,
             )
+    # Only an explicit DM permits private text previews.
     meta.update(
-        is_group=event.conversation["type"] == "group",
+        is_group={"dm": False, "group": True}.get(event.conversation["type"]),
         response_handle=event.response_handle,
     )
+    meta.setdefault("conversation_id", event.conversation["id"])
+    if event.conversation.get("thread_id"):
+        meta["thread_id"] = event.conversation["thread_id"]
     meta.pop("actor_unknown", None)
     if unknown:
         meta["actor_unknown"] = True

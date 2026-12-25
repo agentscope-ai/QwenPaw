@@ -20,7 +20,8 @@ from qwenpaw.app.channels.config_apply import (
 )
 from qwenpaw.app.channels.manager import ChannelManager, _ChannelStartContext
 from qwenpaw.app.multi_agent_manager import MultiAgentManager
-from qwenpaw.app.task_tracker import TaskTracker
+from qwenpaw.app.sessions import SessionRegistry
+from qwenpaw.app.sessions.runtime import RunRequest
 from qwenpaw.config.config import load_agent_config, save_agent_config
 from qwenpaw.exceptions import ConfigurationException
 from qwenpaw.plugins.lifecycle import QuiescenceError
@@ -105,7 +106,7 @@ def _make_fake_manager(
     ws = SimpleNamespace(
         agent_id="default",
         workspace_dir=None,
-        task_tracker=TaskTracker(),
+        sessions=SessionRegistry(),
         _config=SimpleNamespace(language=language),
     )
     manager._process = _dummy_process
@@ -487,12 +488,9 @@ async def test_stop_one_cancels_pending_waiting_drain_on_plugin_disable(
         yield "data: done\n\n"
 
     try:
-        await ws.task_tracker.attach_or_start(
+        assert ws.sessions.start_if_idle(
             "busy-disable",
-            None,
-            busy_stream,
-            owner=ws,
-            channel_id="qq",
+            RunRequest(None, busy_stream, owner=ws, channel_id="qq"),
         )
         await started.wait()
 
@@ -559,12 +557,9 @@ async def test_residual_host_state_io_blocks_dual_start_and_preserves_status(
         yield "data: never\n\n"
 
     for run_id in ("busy-1", "busy-2"):
-        await ws.task_tracker.attach_or_start(
+        assert ws.sessions.start_if_idle(
             run_id,
-            None,
-            busy_stream,
-            owner=ws,
-            channel_id=KEY,
+            RunRequest(None, busy_stream, owner=ws, channel_id=KEY),
         )
     await started.wait()
 
@@ -641,12 +636,9 @@ async def test_forced_replace_unblocks_shielded_response_scope(
             await asyncio.sleep(60.0)
             yield "data: never\n\n"
 
-    await ws.task_tracker.attach_or_start(
+    assert ws.sessions.start_if_idle(
         "hung-run",
-        None,
-        blocked_stream,
-        owner=ws,
-        channel_id=KEY,
+        RunRequest(None, blocked_stream, owner=ws, channel_id=KEY),
     )
     await started_run.wait()
 
@@ -1064,12 +1056,9 @@ async def test_hot_apply_during_manual_restart_lands_on_new_instance(
         await release.wait()
         yield "data: done\n\n"
 
-    await ws.task_tracker.attach_or_start(
+    assert ws.sessions.start_if_idle(
         "restart-drain",
-        None,
-        busy_stream,
-        owner=ws,
-        channel_id=KEY,
+        RunRequest(None, busy_stream, owner=ws, channel_id=KEY),
     )
     await started.wait()
 
@@ -1149,12 +1138,9 @@ async def test_save_back_to_a_while_manual_restart_connecting_b(
         await turn_release.wait()
         yield "data: done\n\n"
 
-    await ws.task_tracker.attach_or_start(
+    assert ws.sessions.start_if_idle(
         "active-reply",
-        None,
-        busy_stream,
-        owner=ws,
-        channel_id=KEY,
+        RunRequest(None, busy_stream, owner=ws, channel_id=KEY),
     )
     await turn_started.wait()
 
@@ -1248,12 +1234,9 @@ async def test_manual_restart_drain_timeout_preserves_waiting_config_switch(
         await turn_release.wait()
         yield "data: done\n\n"
 
-    await ws.task_tracker.attach_or_start(
+    assert ws.sessions.start_if_idle(
         "long-reply",
-        None,
-        busy_stream,
-        owner=ws,
-        channel_id=KEY,
+        RunRequest(None, busy_stream, owner=ws, channel_id=KEY),
     )
     await turn_started.wait()
     try:
@@ -1350,12 +1333,9 @@ async def test_waiting_drain_restart_failed_login_attempts_once_and_rolls_back(
         await turn_release.wait()
         yield "data: done\n\n"
 
-    await ws.task_tracker.attach_or_start(
+    assert ws.sessions.start_if_idle(
         "active-reply",
-        None,
-        busy_stream,
-        owner=ws,
-        channel_id=KEY,
+        RunRequest(None, busy_stream, owner=ws, channel_id=KEY),
     )
     await turn_started.wait()
 

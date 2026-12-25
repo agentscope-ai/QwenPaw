@@ -49,7 +49,7 @@ describe("chat composer SDK submit guard", () => {
     expect(source).toContain("originalContent: getContent(),");
     expect(source).toContain("draftRef.current.epoch += 1");
     expect(source).toContain(
-      "senderOptions?.onDraftConsumed?.(snapshot.originalContent)",
+      "senderOptions?.onDraftConsumed?.(snapshot.originalContent, snapshot.submitScope)",
     );
     expect(source).toContain("if (pending.has(key)) return;");
     expect(source).toContain("pending.delete(key);");

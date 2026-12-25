@@ -10,7 +10,7 @@ import pytest
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.app.workspace import workspace as workspace_module
-from qwenpaw.runtime.steer import current_steer
+from qwenpaw.runtime.steer import RunInbox
 from qwenpaw.schemas import AgentRequest, AgentResponse, Message, RunStatus
 
 
@@ -90,13 +90,13 @@ async def test_workspace_failure_keeps_terminal_and_releases_ownership(
         workspace_dir=tmp_path,
         transcript_store=store,
         session=None,
-        _app_services=None,
-        steer_runs={},
+        app_services=None,
         finalize_turn_usage=AsyncMock(),
     )
+    control = request._run_inbox = RunInbox()
     stream = workspace_module.Workspace._stream_query(workspace, request)
     try:
-        if failure in ("close", "steer_close"):
+        if failure == "close":
             # Cancellation before a terminal response is observed.
             async def first_item(self):
                 return AgentResponse(status=RunStatus.InProgress)
@@ -123,8 +123,8 @@ async def test_workspace_failure_keeps_terminal_and_releases_ownership(
             ).fetchone()[0]
         assert status == "failed"
         assert closed == 1
-        assert workspace.steer_runs == {}
-        assert current_steer.get() is None
+        assert control.closed
+        assert control.agent is None and control.envelope is None
         assert not store._handles
     finally:
         await stream.aclose()
@@ -139,17 +139,7 @@ def test_failure_settlement_rolls_back_and_preserves_applied_attachment(
     identity = dict(session_id="s", user_id="u", channel="console")
     store.start_turn(**identity, turn_id="t")
     content = [{"type": "file", "file_url": "/uploads/input.txt"}]
-    receipts = [
-        store.accept_steer(
-            session_id="s",
-            turn_id="t",
-            client_message_id=key,
-            content=content,
-        )
-        for key in ("applied", "pending")
-    ]
     message = Message(
-        id=receipts[0]["user_message_id"],
         role="user",
         content=content,
         metadata={"input_kind": "steer", "client_message_id": "applied"},
@@ -157,8 +147,7 @@ def test_failure_settlement_rolls_back_and_preserves_applied_attachment(
     store.apply_steers(
         session_id="s",
         turn_id="t",
-        messages=[(message, 0)],
-        step_index=1,
+        messages=[(message, 0, "applied")],
     )
     original = store.finish_turn
 
@@ -169,23 +158,16 @@ def test_failure_settlement_rolls_back_and_preserves_applied_attachment(
     try:
         with pytest.raises(sqlite3.OperationalError):
             store.fail_turn(session_id="s", turn_id="t", error={})
-        assert [
-            r["status"]
-            for r in store.list_steers(
-                session_id="s",
-                turn_id="t",
-            )
-        ] == ["applied", "accepted"]
+        assert store.has_applied_input("applied")
+        page = store.get_page(**identity)
+        assert (
+            page.messages[0].metadata["qwenpaw_turn_state"]["status"]
+            == "running"
+        )
         monkeypatch.setattr(store, "finish_turn", original)
         assert store.fail_turn(session_id="s", turn_id="t", error={})
         store.rebuild_projections()
-        assert [
-            r["status"]
-            for r in store.list_steers(
-                session_id="s",
-                turn_id="t",
-            )
-        ] == ["applied", "failed"]
+        assert store.has_applied_input("applied")
         page = store.get_page(**identity)
         assert page.messages[0].content == message.content
         assert (

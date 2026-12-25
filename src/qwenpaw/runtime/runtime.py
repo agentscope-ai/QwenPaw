@@ -33,7 +33,7 @@ from ..utils.io_utils import run_async_to_completion
 from .builder import AgentBuilder
 from .envelope import Envelope
 from .executor import AgentExecutor
-from .steer import current_steer
+from .steer import RunInbox
 from .hooks import HookAction, HookContext
 from .message_convert import _get_last_user_text, _request_input_to_msgs
 from .phases import Phase
@@ -98,16 +98,18 @@ class Runtime:
         ctx = self._build_context(request)
         hooks = self.workspace.plugins.hook_registry
 
-        envelope = Envelope(session_id=ctx.session_id)
-        control = current_steer.get()
-        if control is not None and control.owns_request(request):
-            control.envelope = envelope
+        envelope = Envelope(
+            session_id=ctx.session_id,
+            run_id=getattr(request, "_run_id", None),
+        )
+        inbox = RunInbox.for_request(request)
+        if inbox is not None:
+            inbox.envelope = envelope
             inputs = getattr(request, "input", None) or []
             if inputs:
                 envelope.bind_turn(
-                    control.turn_id,
+                    inbox.turn_id,
                     inputs[-1].id,
-                    control.scope,
                 )
         ctx._envelope = envelope  # pylint: disable=protected-access
         skip_agent = False
@@ -135,7 +137,9 @@ class Runtime:
             # --- [fixed 1] slash command dispatch ---
             text = _get_last_user_text(ctx.input_msgs)
             cmd_registry = self.workspace.plugins.slash_command_registry
-            cmd_msg = await cmd_registry.dispatch(text or "", ctx)
+            cmd_msg = None
+            if not getattr(request, "_channel_command_parsed", False):
+                cmd_msg = await cmd_registry.dispatch(text or "", ctx)
             if cmd_msg is not None:
                 async for ev in envelope.from_msg(cmd_msg):
                     yield observe_completion(ev)
@@ -185,6 +189,8 @@ class Runtime:
                 # --- [fixed 3] execute agent ---
                 async for ev in envelope.emit_response_created():
                     yield ev
+                if inbox is not None:
+                    inbox.agent = ctx.agent
                 executor = AgentExecutor(ctx.agent, envelope)
                 logger.debug(
                     "Agent input: %s",
@@ -215,6 +221,9 @@ class Runtime:
                         if ev is exhausted:
                             break
                         yield ev
+
+                if inbox is not None and not inbox.closed:
+                    await inbox.close()
 
             # --- [phase 6] POST_RESPONSE ---
             await hooks.run(Phase.POST_RESPONSE, ctx)

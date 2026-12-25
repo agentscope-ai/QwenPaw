@@ -12,7 +12,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from agentscope.message import Msg
 from agentscope.state import AgentState
 from pydantic import ValidationError
-from qwenpaw.agents.context.scroll.serialize import strip_headline
 from qwenpaw.schemas import (
     Message,
     TextContent,
@@ -30,15 +29,21 @@ from qwenpaw.exceptions import (
     AgentRuntimeErrorException,
 )
 
+from ..visible_output import visible_text
+from ...utils.media_paths import normalize_windows_verbatim_file_url
 from ...config import load_config
 from ...config.timezone import detect_system_timezone
 from ...constant import (
     QWENPAW_MESSAGE_TAG_KEY,
     QWENPAW_USER_CONTENT_KEY,
     SCROLL_MEMORY_MESSAGE_TAG,
+    STEERING_HISTORY,
     SYNTHETIC_USER_MESSAGE_TAGS,
 )
-from ...utils.media_paths import normalize_windows_verbatim_file_url
+from ...runtime.steering_history import (
+    authored_corrections,
+    restore_authored_correction,
+)
 
 # Maximum characters of a single ``tool_result`` output included in served
 # chat history when ``truncate_oversized_outputs=True``. Tool outputs such as
@@ -594,7 +599,7 @@ def _build_media_message_from_block(
 # slash-command skill expansion
 # (runtime.builtin_commands._skill_fallback_handler).
 _INJECTED_SKILL_BLOCK_RE = re.compile(
-    r"\s*<skill\b[^>]*>.*</skill>\s*$",
+    r"\s*<skill\b[^>]*>.*</skill>\s*(?:<!--\s*[⟦〚][^\n]*[⟧〛]\s*-->)?\s*$",
     re.DOTALL,
 )
 
@@ -613,14 +618,8 @@ def strip_injected_skill_block(text: str, role: str) -> str:
 
 
 def clean_display_text(text: str, role: str) -> str:
-    """Hide model-facing artifacts from the transcript: the ``⟦ … ⟧``
-    headline fence and the injected ``<skill>`` block. The SSE stream already
-    strips the headline; the HTTP history path didn't, so it reappeared on
-    reload — do both here so every display path matches. Headline first: the
-    ``<skill>`` regex is ``$``-anchored, so a trailing headline would leave it
-    un-anchored.
-    """
-    return strip_injected_skill_block(strip_headline(text) or "", role)
+    """Only assistant output carries Scroll protocol. Keep authored text intact."""
+    return strip_injected_skill_block(visible_text(text, role), role)
 
 
 def _original_user_message(msg: Msg, metadata: dict) -> Message | None:
@@ -721,7 +720,7 @@ def agentscope_msg_to_message(
             "metadata": {
                 key: value
                 for key, value in (msg.metadata or {}).items()
-                if key != QWENPAW_USER_CONTENT_KEY
+                if key not in (QWENPAW_USER_CONTENT_KEY, STEERING_HISTORY)
             },
             "timestamp": ts_value,
             "finished_at": finished_value or None,
@@ -795,10 +794,31 @@ def agentscope_msg_to_message(
                 current_message.add_content(new_content=text_content)
 
             elif btype == "hint":
-                # Hint blocks are runtime/model-facing state (for example,
-                # current-time reminders). They belong in the agent context,
-                # but never in a user-visible transcript restored by either
-                # the console chat UI or a PawApp.
+                # Only host-recorded authorship projects a hint into history.
+                originals = authored_corrections(msg.metadata)
+                if role == "assistant" and block.get("id") in originals:
+                    if current_message:
+                        results.append(current_message.completed())
+                    current_message = current_type = None
+                    original = restore_authored_correction(
+                        originals[block["id"]],
+                        block.get("hint"),
+                    )
+                    author = original.metadata or {}
+                    received = author.get("received_at") or ts_value
+                    original.metadata = {
+                        "original_id": original.id,
+                        "original_name": author.get("sender_id"),
+                        "metadata": author,
+                        "timestamp": _normalize_msg_timestamp(
+                            received,
+                            user_tz,
+                        )
+                        if received
+                        else None,
+                        "finished_at": None,
+                    }
+                    results.append(original.completed())
                 continue
 
             elif btype == "thinking":

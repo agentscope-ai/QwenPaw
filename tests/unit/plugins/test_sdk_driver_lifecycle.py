@@ -20,7 +20,6 @@ from qwenpaw.plugins.drivers import (
 from qwenpaw.plugins.testing import PluginTestHost
 from qwenpaw.app.driver_runtime_service import LazyDriverService
 from qwenpaw.app.multi_agent_manager import MultiAgentManager
-from qwenpaw.app.task_tracker import _RunState
 from qwenpaw.drivers.capabilities import DriverInvocation
 from qwenpaw.drivers.contracts import DriverCard
 
@@ -642,7 +641,7 @@ async def test_driver_calls_block_plugin_reload(tmp_path, monkeypatch):
         async def prepare(workspace, *_args):
             # Skip LLM/memory startup, keeping Driver startup/stop real.
             workspace.set_app_services(host._app_services)
-            workspace.set_task_tracker(old.task_tracker)
+            workspace.set_sessions(old.sessions)
             workspace.bootstrap_plugins(builtin_hook_clses=[])
             workspace._start_attempted = True
             workspace._service_manager.services[
@@ -671,7 +670,11 @@ async def test_driver_calls_block_plugin_reload(tmp_path, monkeypatch):
             return instances
 
         pending = asyncio.create_task(invoke_twice())
-        old.task_tracker._runs["original"] = _RunState(task=pending, owner=old)
+        old.sessions.start_background_task(
+            "original",
+            lambda: pending,
+            owner=old,
+        )
         try:
             await wait_until(lambda: events(context, "invoke"))
             with pytest.raises(PluginBusyError):

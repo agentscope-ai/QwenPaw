@@ -15,8 +15,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from qwenpaw.app.task_tracker import TaskTracker
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
+from qwenpaw.app.sessions import SessionRegistry
+from qwenpaw.app.sessions.runtime import RunRequest
 from qwenpaw.checkpoints import policy as checkpoint_policy
 from qwenpaw.runtime.commands.control.checkpoint_handler import (
     CheckpointCommandHandler,
@@ -419,8 +420,8 @@ async def test_control_restore_waits_for_active_agent(
     )
     target = engine.repository.run_git("rev-parse", ref)
     _write_session(workspace.workspace_dir, "after")
-    tracker = TaskTracker()
-    workspace.task_tracker = tracker
+    tracker = SessionRegistry()
+    workspace.sessions = tracker
     agent_started = asyncio.Event()
     release_agent = asyncio.Event()
     restore_started = asyncio.Event()
@@ -443,17 +444,15 @@ async def test_control_restore_waits_for_active_agent(
         restore_finished.set()
         yield "restore finished"
 
-    agent_queue, _ = await tracker.attach_or_start(
+    agent_queue = tracker.start_if_idle(
         "running-agent",
-        None,
-        running_agent,
-    )
+        RunRequest(None, running_agent, owner=object()),
+    ).events.subscribe()
     await asyncio.wait_for(agent_started.wait(), timeout=1)
-    restore_queue, _ = await tracker.attach_or_start(
+    restore_queue = tracker.start_if_idle(
         "restore-command",
-        None,
-        restore_command,
-    )
+        RunRequest(None, restore_command, owner=object()),
+    ).events.subscribe()
     await asyncio.wait_for(restore_started.wait(), timeout=1)
     for _ in range(100):
         if not engine.query_gate.is_set():
@@ -466,9 +465,9 @@ async def test_control_restore_waits_for_active_agent(
 
     release_agent.set()
     await asyncio.wait_for(restore_finished.wait(), timeout=30)
-    async for _ in tracker.stream_from_queue(agent_queue, "running-agent"):
+    async for _ in agent_queue.events():
         pass
-    async for _ in tracker.stream_from_queue(restore_queue, "restore-command"):
+    async for _ in restore_queue.events():
         pass
 
     assert "**Restore complete**" in restore_result[0]
@@ -476,7 +475,7 @@ async def test_control_restore_waits_for_active_agent(
     assert engine.query_gate.is_set()
     assert not engine.maintenance_lock.locked()
     assert not engine.lock.locked()
-    assert await tracker.list_active_tasks() == []
+    assert await tracker.snapshot_active_tasks() == {}
 
 
 @pytest.mark.asyncio

@@ -12,6 +12,7 @@ the delivery-failure / exception branches of ``_execute_once``.
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -738,7 +739,8 @@ class TestExecuteOnceBranches:
             inbox,
         )
 
-        await manager._execute_once(job, trigger="manual")
+        with caplog.at_level(logging.INFO, logger="qwenpaw.app.crons.manager"):
+            await manager._execute_once(job, trigger="manual")
 
         state = manager._states["job-1"]
         assert state.last_status == "error"

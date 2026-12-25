@@ -23,9 +23,8 @@ queryable through ``check_agent_task`` and the task-list endpoint, and the
 caller's model is expected to check on demand, so a lost wake costs a
 delayed answer, not the result.
 
-A running turn cannot be interrupted: context injection is applied once
-per request, before the agent executes. If the caller is busy the sweep
-leaves the record unclaimed and retries on its next pass.
+A notification starts only in an idle session. A user turn can preempt
+an unfinished notification, releasing its claims for a later sweep.
 
 The wake turn is a normal console turn, so the reply is persisted in the
 caller's chat and pushed to the frontend like any other answer.
@@ -40,6 +39,9 @@ from typing import Any
 
 from ..constant import TASK_NOTIFICATION_MESSAGE_TAG
 from ..security.tool_guard.execution_level import ToolExecutionLevel
+from ..runtime.session_input import SessionInput
+from ..tool_calls._context import CancelReason
+from .sessions.runtime import RunRequest, foreground_tool_cancellation
 from .console_push_store import append as push_store_append
 from .task_store import list_notifiable, mark_notified, release_notification
 
@@ -183,38 +185,6 @@ def _build_request(
     return request
 
 
-async def _last_assistant_text(
-    workspace: Any,
-    *,
-    session_id: str,
-    user_id: str,
-    channel: str,
-) -> str:
-    try:
-        state = await workspace.session.get_session_state_dict(
-            session_id,
-            user_id,
-            channel,
-        )
-    except Exception:
-        logger.debug("task_notification: read-back failed", exc_info=True)
-        return ""
-    context = ((state.get("agent") or {}).get("state") or {}).get("context")
-    if not isinstance(context, list):
-        return ""
-    for raw in reversed(context):
-        if not isinstance(raw, dict) or raw.get("role") != "assistant":
-            continue
-        parts = []
-        for block in raw.get("content") or []:
-            if isinstance(block, dict) and block.get("type") == "text":
-                parts.append(str(block.get("text") or ""))
-        text = "".join(parts).strip()
-        if text:
-            return text[:_PUSH_TEXT_LIMIT]
-    return ""
-
-
 def _record_channel(record: dict[str, Any]) -> str:
     return str(record.get("caller_channel") or "console")
 
@@ -326,8 +296,8 @@ async def _deliver_caller(
         )
         return 0
 
-    tracker = workspace.task_tracker
-    if await tracker.get_status(chat.id) != "idle":
+    sessions = workspace.sessions
+    if await sessions.get_status(chat.id) != "idle":
         return 0
 
     # Claim before starting the run, so a concurrent sweep pass cannot
@@ -358,88 +328,60 @@ async def _deliver_caller(
             user_id=chat.user_id,
             channel=chat.channel,
         )
-        queue, is_new_run = await tracker.attach_or_start(
-            chat.id,
+        work = RunRequest(
             request,
             wake_channel.stream_one,
-            owner=workspace,
-            on_finished=workspace.chat_manager.mark_chat_finished,
-            channel_id=channel_name,
+            workspace,
+            channel_name,
+            workspace.chat_manager.mark_chat_finished,
+            envelope=SessionInput.from_request(chat.id, request),
             preemptible=True,
+            cancel_tools=foreground_tool_cancellation(
+                getattr(workspace, "app_services", None),
+                workspace,
+                caller_session_id,
+            ),
         )
+        receipt, _ = await sessions.admit(work, start_only=True)
     except BaseException:
-        # The turn never started; let a later sweep retry these records.
         await _release_claims(claimed)
         raise
-    if not is_new_run:
-        # Lost the race against another turn; unclaim and retry later.
-        try:
-            await tracker.detach_subscriber(chat.id, queue)
-        finally:
-            await _release_claims(claimed)
+    if receipt.disposition != "started":
+        await _release_claims(claimed)
         return 0
 
+    run = sessions.active_run(chat.id)
     try:
-
-        async def _consume() -> None:
-            async for _ in tracker.stream_from_queue(
-                queue,
-                chat.id,
-                cancel_run=True,
-            ):
-                pass
-
-        await asyncio.wait_for(_consume(), timeout=WAKE_TIMEOUT_SECONDS)
+        await asyncio.wait_for(run.wait(), timeout=WAKE_TIMEOUT_SECONDS)
     except asyncio.TimeoutError:
-        if not getattr(queue, "preempted", False):
-            logger.warning(
-                "task_notification: wake turn timed out for session %s",
-                caller_session_id,
-            )
-            await tracker.request_stop(
+        if not run.preempted:
+            await sessions.request_stop(
                 chat.id,
-                reason="task_notification_timeout",
+                reason=CancelReason.TIMEOUT,
+                expected_run_id=receipt.run_id,
             )
     except asyncio.CancelledError:
-        if getattr(queue, "preempted", False):
-            # The old wake run was already stopped by preemption. Avoid
-            # stopping whichever new user run now owns this chat key.
+        if run.preempted:
             await _release_claims(claimed)
-            raise
-        try:
-            await tracker.request_stop(
+        else:
+            await sessions.request_stop(
                 chat.id,
-                reason="task_notification_cancelled",
-            )
-        except Exception:
-            logger.warning(
-                "task_notification: failed to stop cancelled wake for %s",
-                caller_session_id,
-                exc_info=True,
+                reason=CancelReason.SHUTDOWN,
+                expected_run_id=receipt.run_id,
             )
         raise
-    except Exception:
-        logger.warning(
-            "task_notification: wake turn failed for session %s",
-            caller_session_id,
-            exc_info=True,
-        )
 
-    if getattr(queue, "preempted", False):
-        # A user request superseded this server-initiated wake turn. Do not
-        # push a possibly stale or partial reply; release the claim so a
-        # later sweep can deliver the notification after the user's turn.
+    if run.preempted:
         await _release_claims(claimed)
         return 0
+    if run.outcome != "completed":
+        return len(claimed)
 
-    text = await _last_assistant_text(
-        workspace,
-        session_id=caller_session_id,
-        user_id=chat.user_id,
-        channel=chat.channel,
-    )
-    if text:
-        await push_store_append(caller_session_id, text)
+    # A subsequent user turn may already have changed the session history.
+    if run.final_answer is not None:
+        text = run.final_answer.text_content.strip()
+        if text:
+            await push_store_append(caller_session_id, text[:_PUSH_TEXT_LIMIT])
     return len(claimed)
 
 

@@ -2,9 +2,8 @@
 # pylint: disable=redefined-outer-name,protected-access
 """Unit tests for qwenpaw.app.task_notification_delivery.
 
-The wake turn is started through a fake workspace/tracker pair: these
-tests assert the claim/rollback protocol between the sweep and the
-persisted store, not the agent runtime.
+Cover notification claims and rollback with controlled workspaces,
+including preemption by user input through the session registry.
 """
 
 from __future__ import annotations
@@ -17,6 +16,16 @@ import pytest
 
 from qwenpaw.app import task_notification_delivery as delivery
 from qwenpaw.constant import TASK_NOTIFICATION_MESSAGE_TAG
+from qwenpaw.app.sessions import SessionRegistry
+from qwenpaw.app.sessions.delivery import receive_channel
+from qwenpaw.runtime.session_input import SessionInput
+from qwenpaw.schemas import (
+    AgentRequest,
+    AgentResponse,
+    Message,
+    TextContent,
+    TextSegment,
+)
 
 pytestmark = [
     pytest.mark.unit,
@@ -64,53 +73,43 @@ class _FakeTracker:
         self.stream_block = stream_block
         self.queue_preempted = queue_preempted
         self.attach_started = asyncio.Event()
-        self.attached: tuple | None = None
-        self.attach_kwargs: dict[str, Any] = {}
-        self.detached = False
+        self.attached = None
         self.stopped = False
 
     async def get_status(self, _run_key: str) -> str:
         return self.status
 
-    async def attach_or_start(self, *args, **kwargs):
-        self.attached = args
-        self.attach_kwargs = kwargs
+    async def admit(self, work, start_only):
+        assert start_only
+        self.attached = work
         self.attach_started.set()
         if self.attach_error is not None:
             raise self.attach_error
-        queue = SimpleNamespace(preempted=self.queue_preempted)
-        return queue, self.is_new_run
+        return (
+            SimpleNamespace(
+                disposition="started" if self.is_new_run else "rejected",
+                run_id="wake-run",
+            ),
+            None,
+        )
 
-    async def detach_subscriber(self, _run_key: str, _queue) -> None:
-        self.detached = True
+    def active_run(self, _key):
+        return self
 
-    async def stream_from_queue(self, _queue, _run_key, **_kwargs):
+    @property
+    def preempted(self):
+        return self.queue_preempted
+
+    outcome = "completed"
+    final_answer = Message(content=[TextContent(text="doc_003 完成，12 条发现")])
+
+    async def wait(self):
         if self.stream_block is not None:
             await self.stream_block.wait()
-        if False:  # pragma: no cover - async generator with no events
-            yield ""
 
-    async def request_stop(self, _run_key: str, **_kwargs) -> None:
+    async def request_stop(self, _run_key, *, reason, expected_run_id):
+        assert expected_run_id == "wake-run"
         self.stopped = True
-
-
-class _FakeSession:
-    def __init__(self, text: str = "doc_003 完成，12 条发现"):
-        self.text = text
-
-    async def get_session_state_dict(self, *_args) -> dict:
-        return {
-            "agent": {
-                "state": {
-                    "context": [
-                        {
-                            "role": "assistant",
-                            "content": [{"type": "text", "text": self.text}],
-                        },
-                    ],
-                },
-            },
-        }
 
 
 class _FakeChatManager:
@@ -150,10 +149,10 @@ class _FakeChannelManager:
 
 class _FakeWorkspace:
     def __init__(self, *, tracker, channel, chat_manager=None):
-        self.task_tracker = tracker
+        self.sessions = tracker
         self.chat_manager = chat_manager or _FakeChatManager()
         self.channel_manager = _FakeChannelManager(channel)
-        self.session = _FakeSession()
+        self.config = SimpleNamespace(backend="qwenpaw")
 
 
 class _FakeManager:
@@ -312,7 +311,7 @@ async def test_delivery_wakes_idle_caller_once(pushed, claimed):
     assert delivered == 1
     assert claimed["task-a"]["notified_at"] is not None
     assert tracker.attached is not None
-    assert tracker.attach_kwargs["preemptible"] is True
+    assert tracker.attached.preemptible is True
     assert pushed == [("session-1", "doc_003 完成，12 条发现")]
     _assert_no_in_flight()
 
@@ -344,7 +343,7 @@ async def test_delivery_uses_exact_caller_chat_identity(claimed):
             "channel": "console",
         },
     ]
-    assert tracker.attached[0] == "chat:session-1:user-1"
+    assert tracker.attached.envelope.session_id == "chat:session-1:user-1"
     _assert_no_in_flight()
 
 
@@ -417,71 +416,111 @@ async def test_workspace_without_channel_manager_is_skipped(claimed):
 
 
 @pytest.mark.asyncio
-async def test_preempted_wake_releases_claim_without_pushing(
+@pytest.mark.parametrize("answered", [False, True])
+@pytest.mark.parametrize("subscribe", [True, False], ids=["chat", "task"])
+async def test_console_input_waits_for_notification_cleanup(
     claimed,
     pushed,
-    monkeypatch,
+    answered,
+    subscribe,
 ):
+    """Foreground and background submissions take priority over notifications."""
     claimed["task-a"] = _record("task-a")
-    tracker = _FakeTracker(queue_preempted=True)
-    manager = _FakeManager(
-        _FakeWorkspace(tracker=tracker, channel=_FakeChannel()),
+    entered, release, cleaned = (
+        asyncio.Event(),
+        asyncio.Event(),
+        asyncio.Event(),
+    )
+    sessions = SessionRegistry()
+    channel = _FakeChannel()
+    channel.channel = "console"
+    workspace = _FakeWorkspace(tracker=sessions, channel=channel)
+    chat = await workspace.chat_manager.get_or_create_chat(
+        session_id="session-1",
+        user_id="user-1",
+        channel="console",
     )
 
-    async def _unexpected_read(*_args, **_kwargs):
-        raise AssertionError("preempted wake must not read assistant text")
+    async def get_chat(chat_id):
+        assert chat_id == chat.id
+        return chat
 
-    monkeypatch.setattr(delivery, "_last_assistant_text", _unexpected_read)
+    workspace.chat_manager.get_chat = get_chat
 
-    delivered = await delivery.deliver_for_caller(
-        manager,
-        caller_agent_id="agent-1",
-        caller_session_id="session-1",
-        caller_user_id="user-1",
-        caller_channel="console",
-    )
+    async def stream(request):
+        if request._trusted_tag:
+            if answered or entered.is_set():
+                msg = Message(
+                    role="assistant",
+                    status="completed",
+                    content=[TextContent(text="task-a finished")],
+                )
+                msg._segment = TextSegment()
+                yield AgentResponse(object="response", output=[msg])
+            if not entered.is_set():
+                entered.set()
+                try:
+                    await release.wait()
+                finally:
+                    cleaned.set()
+        else:
+            assert cleaned.is_set()
+            await release.wait()
 
-    assert delivered == 0
-    assert claimed["task-a"]["notified_at"] is None
-    assert pushed == []
-    assert tracker.attach_kwargs["preemptible"] is True
-    _assert_no_in_flight()
+    channel.stream_one = stream
 
+    async def notify():
+        return await delivery.deliver_for_caller(
+            _FakeManager(workspace),
+            caller_agent_id="agent-1",
+            caller_session_id="session-1",
+            caller_user_id="user-1",
+            caller_channel="console",
+        )
 
-@pytest.mark.asyncio
-async def test_preempted_claim_is_delivered_on_a_later_sweep(
-    claimed,
-    pushed,
-):
-    claimed["task-a"] = _record("task-a")
-    tracker = _FakeTracker(queue_preempted=True)
-    manager = _FakeManager(
-        _FakeWorkspace(tracker=tracker, channel=_FakeChannel()),
-    )
+    async def user_input():
+        request = AgentRequest(
+            session_id=chat.session_id,
+            user_id=chat.user_id,
+            channel="console",
+            input=[Message(role="user", content=[TextContent(text="hello")])],
+        )
+        receipt, _ = await receive_channel(
+            workspace,
+            channel,
+            SessionInput.from_request(chat.id, request),
+            request,
+            start_only=True,
+            subscribe=subscribe,
+        )
+        return receipt.disposition
 
-    first = await delivery.deliver_for_caller(
-        manager,
-        caller_agent_id="agent-1",
-        caller_session_id="session-1",
-        caller_user_id="user-1",
-        caller_channel="console",
-    )
-    assert first == 0
-    assert claimed["task-a"]["notified_at"] is None
-
-    tracker.queue_preempted = False
-    second = await delivery.deliver_for_caller(
-        manager,
-        caller_agent_id="agent-1",
-        caller_session_id="session-1",
-        caller_user_id="user-1",
-        caller_channel="console",
-    )
-
-    assert second == 1
-    assert claimed["task-a"]["notified_at"] is not None
-    assert pushed == [("session-1", "doc_003 完成，12 条发现")]
-    _assert_no_in_flight()
+    async with asyncio.timeout(4):
+        wake = asyncio.create_task(notify())
+        try:
+            await entered.wait()
+            run = sessions.active_run(chat.id)
+            first = asyncio.create_task(user_input())
+            second = asyncio.create_task(user_input())
+            if answered:
+                await asyncio.sleep(0)
+                assert not first.done() and not second.done()
+                release.set()
+            assert sorted(await asyncio.gather(first, second)) == [
+                "rejected",
+                "started",
+            ]
+            assert run.preempted is not answered
+            assert await wake == int(answered)
+            assert (claimed["task-a"]["notified_at"] is not None) == answered
+        finally:
+            release.set()
+            await sessions.wait_all_done(2)
+        if not answered:
+            assert pushed == []
+            assert await notify() == 1
+        assert pushed == [("session-1", "task-a finished")]
+        _assert_no_in_flight()
 
 
 @pytest.mark.asyncio
@@ -571,7 +610,7 @@ async def test_lost_start_race_releases_the_claim(claimed):
 
     assert delivered == 0
     assert claimed["task-a"]["notified_at"] is None
-    assert tracker.detached is True
+    assert not tracker.stopped
 
 
 @pytest.mark.asyncio

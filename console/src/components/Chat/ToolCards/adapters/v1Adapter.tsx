@@ -156,9 +156,11 @@ function parseV1Props(
     (data.id as string) ||
     `v1-${toolName}-${Date.now()}`;
 
+  const runId = callData.run_id ?? resultData.run_id;
   const toolCallContent: ToolCallContent = {
     type: "tool_call",
     id: toolId,
+    runId: typeof runId === "string" ? runId : undefined,
     name: toolName,
     serverLabel: (callData.server_label as string) || undefined,
     rawInput: rawArgs,

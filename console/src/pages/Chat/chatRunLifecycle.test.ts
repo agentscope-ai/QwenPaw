@@ -1,28 +1,40 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import ts from "typescript";
+import { setImmediate } from "node:timers/promises";
 import { ChatRunLifecycle } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Execution/runLifecycle";
 import { request } from "../../api/request";
 import {
+  startAllBackgroundQueues,
+  startBackgroundQueue,
+} from "./backgroundQueue";
+import {
   useMessageQueueStore,
   withBackgroundSendLock,
+  withQueueControlLock,
   withSendLock,
 } from "../../stores/messageQueueStore";
 import {
   awaitInChatScope,
   awaitQueueAcceptance,
+  pauseChatQueue,
   recoverSendingQueueHead,
-  waitForChatIdle,
   waitForChatStatusIdle,
+  refreshHostInputs,
+  restoreHostQueue,
+  resumeChatQueue,
 } from "./chatRunLifecycle";
 import {
-  clearBackgroundAbortIfCurrent,
-  getBackgroundAbort,
-  setBackgroundAbort,
+  hasBackgroundQueue,
   stopBackgroundQueue,
 } from "./backgroundQueueRegistry";
-vi.mock("../../api/request", () => ({ request: vi.fn() }));
+vi.mock("../../api/request", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/request")>()),
+  request: vi.fn(),
+}));
+vi.mock("./sessionApi", () => ({
+  default: {
+    getRealIdForSession: vi.fn(),
+  },
+}));
 const key = "chat-a";
 function run() {
   return new ChatRunLifecycle({
@@ -45,7 +57,6 @@ beforeEach(() => {
   useMessageQueueStore.setState({
     queues: {},
     runStates: {},
-    currentSendingId: null,
   });
   vi.mocked(request).mockReset();
 });
@@ -129,89 +140,6 @@ describe("lightweight chat status polling", () => {
   });
 });
 
-/**
- * Execute the actual private startBackgroundQueue body, without mounting the
- * whole ChatPage or exporting test-only production APIs. TypeScript AST
- * extraction avoids a copied worker implementation or fragile line offsets.
- * Only transport/payload/UI glue is injected. Scope cancellation, queue store,
- * both lock wrappers, idle polling and abort registry are production code.
- * This is a worker protocol test, not browser/Web Locks/backend E2E.
- */
-const chatSource = ts.createSourceFile(
-  "index.tsx",
-  readFileSync(join(process.cwd(), "src/pages/Chat/index.tsx"), "utf8"),
-  ts.ScriptTarget.ES2020,
-  true,
-  ts.ScriptKind.TSX,
-);
-const backgroundWorkerNode = chatSource.statements.find(
-  (node): node is ts.FunctionDeclaration =>
-    ts.isFunctionDeclaration(node) &&
-    node.name?.text === "startBackgroundQueue",
-);
-if (!backgroundWorkerNode)
-  throw new Error("Missing production startBackgroundQueue");
-const backgroundWorkerJS = ts.transpileModule(
-  backgroundWorkerNode.getText(chatSource),
-  {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2020,
-      module: ts.ModuleKind.None,
-    },
-  },
-).outputText;
-
-function backgroundWorkerFixture(queueEnabled = true) {
-  const sessionApi = {};
-  const dependencies = {
-    MESSAGE_QUEUE_ENABLED: queueEnabled,
-    useMessageQueueStore,
-    withBackgroundSendLock,
-    awaitInChatScope,
-    waitForChatIdle,
-    recoverSendingQueueHead,
-    stopBackgroundQueue,
-    setBackgroundAbort,
-    clearBackgroundAbortIfCurrent,
-    sessionApi,
-    i18n: { t: (value: string) => value },
-    buildAuthHeaders: () => ({}),
-    getApiUrl: (path: string) => `/api${path}`,
-    buildAttachmentContentItems: () => [],
-    applyChatPayloadTransforms: (payload: unknown) => payload,
-    withPendingSessionSettings: (requestBody: unknown) => ({ requestBody }),
-    setPendingProjectDirectory: vi.fn(),
-    notifyProjectDirectoryChanged: vi.fn(),
-    setPendingThinking: vi.fn(),
-    QWENPAW_CLIENT_MESSAGE_ID_KEY: "qwenpaw_client_message_id",
-    DEFAULT_USER_ID: "default",
-    DEFAULT_CHANNEL: "console",
-  };
-  const start = new Function(
-    ...Object.keys(dependencies),
-    `${backgroundWorkerJS}\nreturn startBackgroundQueue;`,
-  )(...Object.values(dependencies)) as (
-    queueKey: string,
-    backendSessionId: string,
-    chatId: string,
-  ) => Promise<void>;
-  return { start, sessionApi };
-}
-
-it("does not start transport or alter persisted entries when queues are frozen", async () => {
-  useMessageQueueStore.getState().enqueue("frozen", { text: "old queued" });
-  const before = JSON.stringify(
-    useMessageQueueStore.getState().getQueue("frozen"),
-  );
-  const fetchSpy = vi.spyOn(globalThis, "fetch");
-  await backgroundWorkerFixture(false).start("frozen", "runtime", "chat");
-  expect(fetchSpy).not.toHaveBeenCalled();
-  expect(
-    JSON.stringify(useMessageQueueStore.getState().getQueue("frozen")),
-  ).toBe(before);
-  fetchSpy.mockRestore();
-});
-
 describe("background queue transport handoff", () => {
   let held: Set<string>;
   let workers: Promise<void>[];
@@ -259,11 +187,33 @@ describe("background queue transport handoff", () => {
 
   async function expectReleased() {
     await vi.waitFor(() => expect(held.size).toBe(0), { timeout: 1000 });
-    expect(getBackgroundAbort(key)).toBeUndefined();
+    expect(hasBackgroundQueue(key)).toBe(false);
     expect(
       await withBackgroundSendLock(key, () => "foreground acquired both"),
     ).toBe("foreground acquired both");
   }
+
+  it("waits on status only before sending a pending input in another chat", async () => {
+    const status = deferred<{ status: "idle" }>();
+    vi.mocked(request).mockImplementationOnce(() => status.promise);
+    const sent = vi.fn<typeof fetch>(async () => new Response(null));
+    vi.stubGlobal("fetch", sent);
+    finishFixtures.push(() => status.resolve({ status: "idle" }));
+    const worker = startBackgroundQueue(key, "runtime-a", key);
+    workers.push(worker);
+    await vi.waitFor(() => expect(request).toHaveBeenCalled());
+    expect(vi.mocked(request).mock.calls.map(([url]) => url)).toEqual([
+      `/chats/${key}/status`,
+    ]);
+    expect(sent).not.toHaveBeenCalled();
+    status.resolve({ status: "idle" });
+    await worker;
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(request).mock.calls.map(([url]) => url)).toEqual([
+      `/chats/${key}/status`,
+      `/chats/${key}/status`,
+    ]);
+  });
 
   it.each([200, 503])(
     "releases pending headers, keeps unknown receipt sending and cancels a late HTTP %s body",
@@ -279,8 +229,7 @@ describe("background queue transport handoff", () => {
         cancelFinished.resolve();
         headers.resolve(response);
       });
-      const fixture = backgroundWorkerFixture();
-      workers.push(fixture.start(key, "runtime-a", key));
+      workers.push(startBackgroundQueue(key, "runtime-a", key));
       await vi.waitFor(() => expect(fetchFixture).toHaveBeenCalledTimes(1));
       expect(held).toEqual(
         new Set([`qwenpaw:queue-owner:${key}`, `qwenpaw:queue-send:${key}`]),
@@ -324,8 +273,7 @@ describe("background queue transport handoff", () => {
     });
     const fetchFixture = vi.fn(async () => new Response(body));
     vi.stubGlobal("fetch", fetchFixture);
-    const fixture = backgroundWorkerFixture();
-    workers.push(fixture.start(key, "runtime-a", key));
+    workers.push(startBackgroundQueue(key, "runtime-a", key));
     await vi.waitFor(() => expect(body.locked).toBe(true));
     expect(held.size).toBe(2);
     stopBackgroundQueue(key);
@@ -342,13 +290,47 @@ describe("background queue transport handoff", () => {
     expect(fetchFixture).toHaveBeenCalledTimes(1);
   });
 
+  it.each([true, false])(
+    "reconciles a lost response on background retry (received=%s)",
+    async (received) => {
+      const store = useMessageQueueStore.getState();
+      const [first] = store.getQueue(key);
+      const send = vi
+        .fn<typeof fetch>()
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValue(new Response(null));
+      vi.stubGlobal("fetch", send);
+      await startBackgroundQueue(key, "runtime-a", key);
+      expect(store.getRunState(key)).toBe("error");
+
+      await resumeChatQueue(key, key, "agent-a", "retry failed");
+      vi.mocked(request).mockResolvedValue({
+        status: "idle",
+        messages: received
+          ? [
+              {
+                role: "user",
+                metadata: { qwenpaw_client_message_id: first.clientMessageId },
+              },
+            ]
+          : [],
+      });
+      await startBackgroundQueue(key, "runtime-a", key);
+      expect(
+        send.mock.calls.map(
+          ([, init]) => JSON.parse(String(init?.body)).input[0].content[0].text,
+        ),
+      ).toEqual(received ? ["first", "second"] : ["first", "first", "second"]);
+      expect(store.getQueue(key)).toEqual([]);
+    },
+  );
+
   it("retains an actual pre-acceptance HTTP failure as failed", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response(null, { status: 503 })),
     );
-    const fixture = backgroundWorkerFixture();
-    const worker = fixture.start(key, "runtime-a", key);
+    const worker = startBackgroundQueue(key, "runtime-a", key);
     workers.push(worker);
     await worker;
     expect(
@@ -359,6 +341,51 @@ describe("background queue transport handoff", () => {
     ).toEqual(["failed", "pending"]);
     expect(useMessageQueueStore.getState().getRunState(key)).toBe("error");
     await expectReleased();
+  });
+
+  it("sends a saved queue when the browser opens on a different chat", async () => {
+    const store = useMessageQueueStore.getState();
+    store.enqueue(key, {
+      text: "private follow-up",
+      agentId: "agent-a",
+      channel: "telegram",
+      backendSessionId: "runtime-a",
+      privateReplyId: "captured-route",
+    });
+    store.enqueue("another-chat", { text: "foreground" });
+    store.enqueue("paused-chat", { text: "paused" });
+    store.pauseQueue("paused-chat");
+    useMessageQueueStore.setState({ queues: {}, runStates: {} });
+    const fetchFixture = vi.fn<typeof fetch>(async () => new Response(null));
+    vi.stubGlobal("fetch", fetchFixture);
+
+    startAllBackgroundQueues("another-chat");
+
+    await vi.waitFor(() => expect(fetchFixture).toHaveBeenCalledTimes(3));
+    const requests = fetchFixture.mock.calls.map(([, init]) =>
+      JSON.parse(String(init?.body)),
+    );
+    expect(
+      requests.map((body) => [
+        body.expected_chat_id,
+        body.session_id,
+        body.input[0].content[0].text,
+        body.private_reply_id,
+        body.private_reply_question,
+      ]),
+    ).toEqual([
+      [key, "runtime-a", "first", undefined, undefined],
+      [key, "runtime-a", "second", undefined, undefined],
+      [
+        key,
+        "runtime-a",
+        "private follow-up",
+        "captured-route",
+        "private follow-up",
+      ],
+    ]);
+    await expectReleased();
+    expect(useMessageQueueStore.getState().getQueue(key)).toEqual([]);
   });
 });
 describe("queue Run handoff", () => {
@@ -428,6 +455,221 @@ describe("queue Run handoff", () => {
     ).resolves.toMatchObject({ accepted: false });
   });
 });
+describe("pausing queued chat inputs", () => {
+  it("waits for in-flight admission so Pause includes the submitted input", async () => {
+    const store = useMessageQueueStore.getState();
+    const item = store.enqueue(key, {
+      text: "pending message",
+      hostInput: "submitting",
+    })!;
+    const inputId = item.clientMessageId!;
+    const submitted = deferred<void>();
+    let admitted = false;
+    const admission = withSendLock(inputId, async () => {
+      await submitted.promise;
+      admitted = true;
+      store.setItemStatus(key, item.id, "sending", undefined, "pending");
+    });
+    vi.mocked(request).mockImplementation(async () =>
+      admitted ? [inputId] : [],
+    );
+
+    const pause = withQueueControlLock(key, () =>
+      pauseChatQueue(key, key, "agent-a"),
+    );
+    // Keep admission blocked for the current event-loop turn.
+    await setImmediate();
+    submitted.resolve();
+    await Promise.all([admission, pause]);
+
+    expect(request).toHaveBeenCalledOnce();
+    expect(store.getRunState(key)).toBe("paused");
+    expect(store.getQueue(key)).toMatchObject([
+      { id: item.id, hostInput: "paused" },
+    ]);
+  });
+
+  it("keeps a stale automatic sender from releasing an item after Pause", async () => {
+    const store = useMessageQueueStore.getState();
+    const item = store.enqueue(key, {
+      text: "next input",
+      hostInput: "submitting",
+    })!;
+    store.setItemStatus(key, item.id, "sending", undefined, "paused");
+    store.resumeQueue(key);
+    const paused = deferred<string[]>();
+    vi.mocked(request).mockReturnValue(paused.promise);
+
+    const pause = withQueueControlLock(key, () =>
+      pauseChatQueue(key, key, "agent-a"),
+    );
+    const staleSender = withSendLock(key, () =>
+      recoverSendingQueueHead(
+        key,
+        new AbortController().signal,
+        "agent-a",
+        key,
+        "retry required",
+      ),
+    );
+    paused.resolve([item.clientMessageId!]);
+    await Promise.all([pause, staleSender]);
+
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "/console/chat/queue/chat-a/pause",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(store.getRunState(key)).toBe("paused");
+    expect(store.getQueue(key)).toMatchObject([
+      { id: item.id, hostInput: "paused", resumeRequested: false },
+    ]);
+  });
+});
+
+describe("recovering the result of Resume", () => {
+  const store = () => useMessageQueueStore.getState();
+
+  function pausedInputs() {
+    const items = ["warranty", "delivery"].map(
+      (text) => store().enqueue(key, { text, hostInput: "submitting" })!,
+    );
+    store().pauseQueue(
+      key,
+      items.map((item) => item.clientMessageId!),
+    );
+    return items;
+  }
+
+  const resume = () => resumeChatQueue(key, key, "agent-a", "send failed");
+  const states = () =>
+    store()
+      .getQueue(key)
+      .map((item) => item.hostInput);
+
+  it.each(["available", "unavailable"])(
+    "reconciles Resume before the first poll after Stop when receipts are %s",
+    async (availability) => {
+      const [first, second] = ["warranty", "delivery"].map((text) => {
+        const input = store().enqueue(key, { text, hostInput: "submitting" })!;
+        store().setItemStatus(key, input.id, "sending", undefined, "pending");
+        return input;
+      });
+      store().pauseQueue(key);
+      const fetch = vi.mocked(request).mockImplementation(async (path) => {
+        if (availability === "unavailable")
+          throw new TypeError("connection lost");
+        const receipt = { status: "paused", disposition: "queued" };
+        return path.endsWith("/receipts")
+          ? [receipt, receipt]
+          : { ...receipt, status: "pending" };
+      });
+
+      if (availability === "unavailable") {
+        await expect(resume()).rejects.toThrow();
+        expect(fetch).toHaveBeenCalledExactlyOnceWith(
+          "/console/chat/queue/chat-a/receipts",
+          expect.objectContaining({
+            body: JSON.stringify([
+              first.clientMessageId,
+              second.clientMessageId,
+            ]),
+          }),
+        );
+        expect(store().getRunState(key)).toBe("paused");
+        return;
+      }
+      await resume();
+
+      expect(fetch).toHaveBeenCalledWith(
+        `/console/chat/queue/chat-a/resume?input_id=${first.clientMessageId}&scope=queue`,
+        expect.objectContaining({ method: "POST" }),
+      );
+      expect(states()).toEqual(["pending", "pending"]);
+    },
+  );
+
+  it.each(["queue", "next"] as const)(
+    "uses the host receipts when the %s release response is lost",
+    async (scope) => {
+      const [warranty, delivery] = pausedInputs();
+      const local =
+        scope === "next"
+          ? store().enqueue(key, { text: "returns" })
+          : undefined;
+      if (local) store().reorder(key, [warranty, local, delivery]);
+      const fetch = vi
+        .mocked(request)
+        .mockImplementation(async (path, options) => {
+          if (!path.endsWith("/receipts"))
+            throw new TypeError("connection lost");
+          const ids: string[] = JSON.parse(String(options?.body));
+          return ids.map((id) => ({
+            status: id === warranty.clientMessageId ? "completed" : "pending",
+            disposition: "queued",
+          }));
+        });
+      if (scope === "queue") {
+        await resume();
+      } else {
+        // A mixed queue releases one host item when it reaches the front.
+        store().resumeQueue(key);
+        await recoverSendingQueueHead(
+          key,
+          new AbortController().signal,
+          "agent-a",
+          key,
+          "send failed",
+        );
+      }
+      expect(store().getQueue(key)).toMatchObject([
+        ...(local ? [{ id: local.id, status: "pending" }] : []),
+        {
+          id: delivery.id,
+          hostInput: scope === "queue" ? "pending" : "paused",
+        },
+      ]);
+      expect(store().getRunState(key)).toBe("running");
+      const commands = fetch.mock.calls
+        .filter(([path]) => !path.endsWith("/receipts"))
+        .map(([path]) => path);
+      expect(commands).toEqual([
+        `/console/chat/queue/chat-a/resume?input_id=${warranty.clientMessageId}&scope=${scope}`,
+      ]);
+    },
+  );
+
+  it.each(["host reachable", "host unreachable"])(
+    "keeps the inputs when Resume never reaches the host (%s)",
+    async (connection) => {
+      pausedInputs();
+      const fetch = vi.mocked(request).mockImplementation(async (path) => {
+        if (!path.endsWith("/receipts") || connection === "host unreachable")
+          throw new TypeError("connection lost");
+        return Array(2).fill({ status: "paused", disposition: "queued" });
+      });
+      await expect(resume()).rejects.toThrow("connection lost");
+      if (connection === "host unreachable") {
+        expect(states()).toEqual(["unconfirmed", "unconfirmed"]);
+        expect(store().getRunState(key)).toBe("running");
+        fetch.mockResolvedValue(
+          Array(2).fill({ status: "paused", disposition: "queued" }),
+        );
+        await refreshHostInputs(
+          key,
+          undefined,
+          "agent-a",
+          key,
+          store().getQueue(key),
+          "send failed",
+        );
+      } else {
+        expect(store().getRunState(key)).toBe("paused");
+      }
+      expect(states()).toEqual(["paused", "paused"]);
+    },
+  );
+});
+
 describe("persisted sending recovery", () => {
   it("removes a confirmed receipt after reload and preserves the next queued task", async () => {
     const head = sendingHead();
@@ -496,3 +738,74 @@ describe("persisted sending recovery", () => {
     );
   });
 });
+
+it.each([
+  [{ status: "failed", reason: "previous_stop_failed" }, true],
+  [{ status: "failed", reason: "start_failed" }, true],
+  [{ status: "unconsumed" }, true],
+  [{ status: "cancelled", reason: "preceding_run_stopped" }, true],
+  [{ status: "cancelled" }, false],
+  [null, false],
+] as const)(
+  "retries with a new identity only for confirmed unstarted input (%o)",
+  async (receipt, newId) => {
+    const store = useMessageQueueStore.getState();
+    const item = store.enqueue(key, {
+      text: "follow-up",
+      hostInput: "submitting",
+      agentId: "agent-a",
+    })!;
+    vi.mocked(request).mockResolvedValue([
+      receipt && { input_id: item.clientMessageId, ...receipt },
+    ]);
+    await refreshHostInputs(key, undefined, "agent-a", key, [item], "failed");
+    expect(store.getRunState(key)).toBe("error");
+    await resumeChatQueue(key, key, "agent-a", "failed");
+    const retry = store.claimLocalInput(key, item.id)!;
+    expect(retry.text).toBe(item.text);
+    expect(retry.clientMessageId).toBeTruthy();
+    if (newId) expect(retry.clientMessageId).not.toBe(item.clientMessageId);
+    else expect(retry.clientMessageId).toBe(item.clientMessageId);
+  },
+);
+
+it.each(["paused", "pending"] as const)(
+  "reconciles a missing receipt with a %s host input before retry",
+  async (status) => {
+    const store = useMessageQueueStore.getState();
+    const item = store.enqueue(key, {
+      text: "follow-up",
+      hostInput: "submitting",
+      agentId: "agent-a",
+      backendSessionId: "s",
+    })!;
+    const serverRow = {
+      input_id: item.clientMessageId,
+      status,
+      text: item.text,
+      received_at: new Date().toISOString(),
+      attachments: [],
+    };
+    vi.mocked(request).mockImplementation(async (path) => {
+      if (path.endsWith("/receipts")) return [null];
+      if (path.endsWith("/queue/" + key)) return [serverRow];
+      if (path.includes("/resume"))
+        return { status: "claimed", disposition: "started" };
+      return { status: "idle", messages: [] };
+    });
+    await refreshHostInputs(key, undefined, "agent-a", key, [item], "failed");
+    expect(store.getRunState(key)).toBe("error");
+    await restoreHostQueue(key, "agent-a", key);
+    expect(store.getQueue(key)).toMatchObject([
+      { id: item.id, hostInput: status },
+    ]);
+    expect(store.getRunState(key)).toBe(
+      status === "paused" ? "paused" : "idle",
+    );
+    if (status === "pending") return;
+    await resumeChatQueue(key, key, "agent-a", "failed");
+    expect(store.getQueue(key)).toMatchObject([
+      { id: item.id, hostInput: "claimed" },
+    ]);
+  },
+);
