@@ -85,7 +85,7 @@ To update QwenPaw, use the method matching your installation type:
 qwenpaw update
 ```
 
-For a uv-managed virtual environment, the updater prefers uv on PATH. If both uv and pip are missing, it tries the current virtual environment’s bundled `ensurepip`. The resulting pip must still pass the installer version check. If it is too old, make a supported uv available on PATH and retry.
+For a uv-managed virtual environment, the updater prefers uv on PATH. If both uv and pip are missing, it first checks that the current virtual environment’s bundled `ensurepip` provides a supported pip version, then bootstraps pip and checks it again. Unsupported bundled versions are rejected before changing the environment; make a supported uv available on PATH and retry.
 
 3. If installed from source, pull the latest code and reinstall:
 

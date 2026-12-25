@@ -21,7 +21,11 @@ from packaging.version import InvalidVersion, Version
 from ..__version__ import __version__
 from ..constant import WORKING_DIR
 from ..config.utils import LastApiEndpoint, read_last_api_record
-from ..utils.runtime_environment import require_pip, require_uv
+from ..utils.runtime_environment import (
+    require_ensurepip,
+    require_pip,
+    require_uv,
+)
 from ..utils.runtime_api import api_client, read_runtime_api
 from .http import deployment_url
 from .process_utils import (
@@ -614,8 +618,9 @@ def run_update_worker(plan_path: str | Path) -> int:
                     and sys.prefix != sys.base_prefix
                 ):
                     click.echo("[qwenpaw] Seeding pip in the uv environment")
+                    require_ensurepip(command[0])
                     subprocess.run(
-                        [command[0], "-I", "-m", "ensurepip", "--upgrade"],
+                        [command[0], "-I", "-m", "ensurepip"],
                         check=True,
                     )
                     if require_pip(command[0]):
