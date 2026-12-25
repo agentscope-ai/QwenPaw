@@ -5,8 +5,11 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
+import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -2417,6 +2420,267 @@ async def test_spawn_fork_background_uses_submit_echo_for_watchdog(
     assert captured["task_timeout"] is None
     assert watch["timeout"] == 3600
     assert "[TIMEOUT: 3600s]" in response.content[0].text
+
+
+@pytest.mark.parametrize(
+    "status, cancel_at",
+    [
+        (200, None),
+        (200, "post"),
+        (200, "bind"),
+        (400, None),
+        (403, "post"),
+        (404, None),
+        (409, None),
+        (409, "post"),
+        (500, None),
+        (None, None),
+    ],
+)
+async def test_background_fork_submission_response(
+    monkeypatch,
+    tmp_path,
+    cancel_at,
+    status,
+):
+    """A response still belongs to the fork after its caller goes away."""
+    from qwenpaw.agents import fork_project
+    from qwenpaw.config import context
+
+    _patch_caller(monkeypatch, task_id="task-parent")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    scope = fork_project.begin_fork_scope(workspace)
+    worktree = tmp_path / ".qwenpaw/worktrees/child"
+    worktree.mkdir(parents=True)
+    branch = "fork/child"
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    settled = asyncio.Event()
+    requests = []
+    watches = []
+
+    async def fork(**_kwargs):
+        return {
+            "fork_session_id": "child",
+            "worktree_path": str(worktree),
+            "worktree_branch": branch,
+        }
+
+    def hold_worker():
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+
+    bind = fork_project.bind_fork_task
+
+    def delayed_bind(*args, **kwargs):
+        hold_worker()
+        return bind(*args, **kwargs)
+
+    def respond(request):
+        requests.append(request)
+        if request.method == "GET":
+            return httpx.Response(
+                200,
+                json={"status": "finished", "result": {"status": "completed"}},
+            )
+        if cancel_at != "bind":
+            hold_worker()
+        if status is None:
+            raise httpx.ReadTimeout("response lost")
+        if status != 200:
+            return httpx.Response(status, json={"detail": "busy"})
+        return httpx.Response(200, json={"task_id": "t1", "timeout": 90})
+
+    async def watch(task_id, path, name, *, timeout, expected_scope):
+        watches.append((task_id, path, name, timeout, expected_scope))
+        settled.set()
+
+    mark_failed = fork_project.mark_fork_failed
+
+    def fail(*args, **kwargs):
+        mark_failed(*args, **kwargs)
+        loop.call_soon_threadsafe(settled.set)
+
+    monkeypatch.setattr(
+        context,
+        "get_current_workspace_dir",
+        lambda: workspace,
+    )
+    monkeypatch.setattr(agent_management, "_call_fork_api", fork)
+    monkeypatch.setattr(
+        agent_management,
+        "_build_subagent_request_context",
+        AsyncMock(return_value={}),
+    )
+    monkeypatch.setattr(
+        agent_management,
+        "create_agent_api_client",
+        lambda _: httpx.Client(
+            base_url="http://test/api/",
+            transport=httpx.MockTransport(respond),
+        ),
+    )
+    if cancel_at == "bind":
+        # The registry write alone survives cancellation even without the
+        # shield. Let the real watchdog poll the accepted task as well.
+        monkeypatch.setattr(fork_project, "bind_fork_task", delayed_bind)
+        monkeypatch.setattr(
+            fork_project,
+            "finalize_fork_worktree_or_fail",
+            lambda *a, **kw: loop.call_soon_threadsafe(settled.set),
+        )
+    else:
+        monkeypatch.setattr(
+            agent_management,
+            "_watch_background_fork_finalize",
+            watch,
+        )
+    monkeypatch.setattr(fork_project, "mark_fork_failed", fail)
+
+    caller = asyncio.create_task(
+        agent_management._spawn_forked_subagent(
+            "audit",
+            "bot-a",
+            "child",
+            True,
+            None,
+        ),
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        if cancel_at:
+            caller.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(caller), 1)
+    finally:
+        release.set()
+
+    if status in (500, None):
+        error = httpx.ReadTimeout if status is None else httpx.HTTPStatusError
+        with pytest.raises(error):
+            await caller
+        assert [req.method for req in requests] == ["POST"]
+        assert not watches
+        registry = json.loads(
+            (tmp_path / fork_project.REGISTRY_REL).read_text(),
+        )
+        assert registry["forks"][branch]["status"] == "pending"
+        return
+    if not cancel_at:
+        text = (await caller).content[0].text
+        if status == 409:
+            assert text == "ERROR: busy"
+        elif status != 200:
+            assert text.startswith("ERROR:")
+            assert "[FORK_BRANCH:" not in text
+        else:
+            assert "[FORK_BRANCH: fork/child]" in text
+    await asyncio.wait_for(settled.wait(), 5)
+    methods = ["POST", "GET"] if cancel_at == "bind" else ["POST"]
+    assert [req.method for req in requests] == methods
+    payload = json.loads(requests[0].content)
+    assert payload["caller_session_id"] == "root-session"
+    assert payload["parent_task_id"] == "task-parent"
+    registry = json.loads((tmp_path / fork_project.REGISTRY_REL).read_text())
+    entry = registry["forks"][branch]
+    if status != 200:
+        assert entry["status"] == "failed"
+        assert not entry["task_id"]
+        assert not watches
+    else:
+        assert entry["task_id"] == "t1"
+        if cancel_at == "bind":
+            assert requests[1].url.path.endswith("/console/chat/task/t1")
+        else:
+            assert watches == [("t1", str(worktree), branch, 90, scope)]
+
+
+async def test_background_fork_cancelled_while_queued(monkeypatch, tmp_path):
+    """Cancelling before the executor starts must not admit a new worker."""
+    from qwenpaw.agents import fork_project
+    from qwenpaw.config import context
+
+    _patch_caller(monkeypatch)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    fork_project.begin_fork_scope(workspace)
+    worktree = tmp_path / ".qwenpaw/worktrees/child"
+    worktree.mkdir(parents=True)
+    branch = "fork/child"
+    monkeypatch.setattr(
+        context,
+        "get_current_workspace_dir",
+        lambda: workspace,
+    )
+    monkeypatch.setattr(
+        agent_management,
+        "_call_fork_api",
+        AsyncMock(
+            return_value={
+                "fork_session_id": "child",
+                "worktree_path": str(worktree),
+                "worktree_branch": branch,
+            },
+        ),
+    )
+    watch = AsyncMock()
+    monkeypatch.setattr(
+        agent_management,
+        "_watch_background_fork_finalize",
+        watch,
+    )
+    posts = []
+
+    def submit(*args):
+        posts.append(args)
+        return {"task_id": "unexpected"}
+
+    monkeypatch.setattr(agent_management, "submit_agent_chat_task", submit)
+    loop = asyncio.get_running_loop()
+    run = loop.run_in_executor
+    queued = asyncio.Event()
+    release = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(release.wait, 10)
+
+        def enqueue(executor, func, *args):
+            future = run(executor or pool, func, *args)
+            queued.set()
+            return future
+
+        async def build_context(*_args, **_kwargs):
+            # Route work to the saturated pool only after register_fork.
+            monkeypatch.setattr(loop, "run_in_executor", enqueue)
+            return {}
+
+        monkeypatch.setattr(
+            agent_management,
+            "_build_subagent_request_context",
+            build_context,
+        )
+        caller = asyncio.create_task(
+            agent_management._spawn_forked_subagent(
+                "audit",
+                "bot-a",
+                "child",
+                True,
+                None,
+            ),
+        )
+        try:
+            await asyncio.wait_for(queued.wait(), 3)
+            caller.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(caller), 1)
+        finally:
+            release.set()
+        await asyncio.gather(*agent_management._detached_fork_submissions)
+    assert not posts
+    watch.assert_not_called()
+    registry = json.loads((tmp_path / fork_project.REGISTRY_REL).read_text())
+    assert registry["forks"][branch]["status"] == "failed"
 
 
 async def test_spawn_batch_fork_omitted_timeout_is_none(monkeypatch):
