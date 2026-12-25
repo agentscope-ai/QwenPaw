@@ -655,8 +655,11 @@ export function HistoryMessageWindowCard() {
     const topBeforeClamp = scroll.scrollTop;
     const { start, end, hasReserve } = historyScrollEdges(scroll);
     // A fast gesture or thumb drag must not leave the reader in unloaded space.
+    // The native bottom can be fractional while both DOM heights are rounded.
+    // Avoid fighting bottom-follow over a subpixel difference.
     if (hasReserve && topBeforeClamp < start) scroll.scrollTop = start;
-    else if (hasReserve && topBeforeClamp > end) scroll.scrollTop = end;
+    else if (hasReserve && topBeforeClamp > end + EDGE_TOLERANCE_PX)
+      scroll.scrollTop = end;
     const remaining =
       scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
     setAtBottom(remaining <= BOTTOM_THRESHOLD_PX);
