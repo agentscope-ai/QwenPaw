@@ -17,7 +17,7 @@ from typing import Any, Callable, Collection, Iterable, NamedTuple
 from uuid import uuid4
 
 from .._session_request import session_storage_identity
-from .._session_signals import RECORDED_INPUT_KEY
+from .._session_signals import RECORDED_INPUT_KEY, VOICE_INPUT_KEY
 from ..agents.context.scroll.continuation_summary import contains_secret
 from ..agents.context.scroll.serialize import strip_headline
 from ..agents.tools.agent_management import extract_agent_text_content
@@ -302,10 +302,12 @@ class VoiceContextHook(HookBase):
         if key in self.calls.values():
             self.allow_interrupts(ctx.workspace, key)
         context = getattr(request, "request_context", None) or {}
-        if context.get("source") == VOICE_SOURCE and "voice_input" in context:
+        if context.get("source") == VOICE_SOURCE and (
+            VOICE_INPUT_KEY in context
+        ):
             # The handoff was frozen with its background. Speech that came
             # in while this turn was starting belongs to the next one.
-            set_model_text(ctx.input_msgs[-1], context["voice_input"])
+            set_model_text(ctx.input_msgs[-1], context[VOICE_INPUT_KEY])
         elif self.unseen:
             text = await self._take(ctx.workspace, identity)
             if text:
@@ -893,7 +895,7 @@ class VoiceDialogue:
         channel = await ws.channel_manager.get_channel("console")
         context = {
             "source": VOICE_SOURCE,
-            "voice_input": item.model_text(),
+            VOICE_INPUT_KEY: item.model_text(),
         }
         if item.speech.home is not None:
             context[RECORDED_INPUT_KEY] = item.speech.id
@@ -953,7 +955,7 @@ class VoiceDialogue:
     async def _steer(self) -> str | None:
         """Hand queued follow-ups to the running turn once it accepts them."""
         turn = self.turn
-        while turn.waiting:
+        while turn is not None and turn.waiting:
             control = self.workspace.steer_runs.get(self._key)
             if control is None or control.unavailable:
                 return None  # still starting, waiting for approval or ending

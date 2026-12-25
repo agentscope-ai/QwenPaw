@@ -236,16 +236,20 @@ export class VoiceCall {
   }
 
   private finish(patch: Partial<VoiceState>): void {
+    const connecting = this.state.phase === "connecting";
     if (!this.finished) {
       clearTimeout(this.timer);
       this.mic?.close();
       this.player.close(); // reports what was heard before the stop frame
       this.send({ type: "stop" });
-      if (this.socket?.readyState === WebSocket.CONNECTING) this.socket.close();
       this.typed?.reject(new Error("The call ended"));
       this.typed = undefined;
     }
     this.set({ notice: undefined, acceptsText: false, ...patch });
+    // A live call is closed by the host, once it has stored the last words.
+    // Before that there is nothing to store, so leave at once. The host then
+    // stops setting the call up.
+    if (connecting) this.socket?.close();
   }
 
   private set(patch: Partial<VoiceState>): void {

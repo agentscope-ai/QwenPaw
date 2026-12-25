@@ -248,6 +248,18 @@ it("releases the microphone when the user leaves while connecting", async () => 
   expect(browser.sockets).toHaveLength(0);
 });
 
+it("leaves a call that is not ready yet at once", async () => {
+  const { call, onHistoryChanged } = dial();
+  await vi.waitFor(() => expect(browser.sockets).toHaveLength(1));
+  const [socket] = browser.sockets;
+  socket.open();
+  call.hangup();
+  expect(socket.json().slice(-1)).toEqual([{ type: "stop" }]);
+  expect(socket.readyState).toBe(3);
+  expect(call.state.phase).toBe("ended");
+  expect(onHistoryChanged).toHaveBeenCalledExactlyOnceWith("chat");
+});
+
 it("gives up on a host that never gets ready", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { call } = dial();

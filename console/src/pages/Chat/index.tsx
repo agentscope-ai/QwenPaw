@@ -2246,6 +2246,8 @@ export default function ChatPage() {
       const created = await sessionApi.createSession({ name });
       if (Array.isArray(created) || isLocalTimestampId(created.session.id))
         throw new Error("Chat was not created");
+      // The chat stays, as it does after a superseded creation in sessionApi.
+      // A message typed meanwhile may have joined that creation.
       if (!isChatActiveRef.current || queueVisitRef.current !== queueVisit)
         throw new DOMException("Chat changed", "AbortError");
       sessionApi.activateCreatedSession(created.session.id);

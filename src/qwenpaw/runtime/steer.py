@@ -136,6 +136,7 @@ class SteerControl:
                         task.cancel()
                     if self.on_accept:
                         try:
+                            # pylint: disable-next=not-callable
                             self.on_accept(client_message_id, user_message_id)
                         except (asyncio.CancelledError, Exception) as exc:
                             logger.warning(

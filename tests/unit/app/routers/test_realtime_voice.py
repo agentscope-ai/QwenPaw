@@ -38,6 +38,7 @@ _SPEC = importlib.util.spec_from_file_location(
     Path(__file__).resolve().parents[4]
     / "plugins/bundle/voice-chat/plugin.py",
 )
+assert _SPEC is not None and _SPEC.loader is not None
 PLUGIN = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(PLUGIN)
 
@@ -286,7 +287,11 @@ def test_grants_are_scoped_single_use_and_replaced(monkeypatch, voice_app):
         rejected(third, third["token"])
         ws.config.backend = "other"
         assert issue().status_code == 409
-        assert client.get(CAPS).json()["enabled"] is False
+        # The settings page still lists the models, for the other agents.
+        shown = client.get(CAPS).json()
+        assert shown["enabled"] is False
+        assert [m["model"] for m in shown["models"]] == [QWEN]
+        assert (shown["provider_id"], shown["model"]) == ("dashscope", QWEN)
 
 
 # Transport
@@ -352,6 +357,28 @@ def connect(voice_app, monkeypatch, tmp_path):
 
     run.worker = worker
     return run
+
+
+@pytest.mark.parametrize("frame", ['{"type": "stop"}', None, "{"])
+async def test_hanging_up_before_ready_never_reaches_the_provider(
+    connect,
+    voice_app,
+    frame,
+):
+    worker = connect.worker
+    worker.health = {"state": "starting", "component_state": "starting"}
+    request = SimpleNamespace(app=voice_app.app, state=SimpleNamespace())
+    row = await routes.create(routes.StartCall(**voice_app.body), request)
+    browser = Browser(voice_app.app, row["token"])
+    task = asyncio.create_task(routes.stream(browser, row["session_id"]))
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    browser.frames.put_nowait(frame)
+    await asyncio.wait_for(task, 2)
+    worker.call.assert_not_awaited()
+    worker.stop.assert_awaited_once()
+    assert browser.code == 1000 and browser.sent.empty()
+    assert not routes._grants(voice_app.app.state)
 
 
 async def test_stop_waits_for_every_accepted_audio_frame(connect):

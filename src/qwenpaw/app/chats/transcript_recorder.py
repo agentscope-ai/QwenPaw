@@ -249,7 +249,12 @@ class TranscriptRecorder:
         if terminal is not None:
             messages = []
             for message in value.output:
-                if not message.content:
+                # Only record_row stores a display row. One that changed
+                # while the turn was ending is newer there than it is here.
+                if not message.content or (
+                    message.id in self._rows
+                    and (message.metadata or {}).get("display_only")
+                ):
                     continue
                 if message.id not in self._ordinals:
                     self._ordinals[message.id] = self._next_ordinal

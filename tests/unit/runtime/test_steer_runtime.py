@@ -924,6 +924,45 @@ async def test_display_rows_around_a_steer(tmp_path, applied):
 
 
 @pytest.mark.asyncio
+async def test_a_row_changed_while_the_turn_ends_keeps_its_last_version(
+    tmp_path,
+):
+    """The final response still holds the version from before the change."""
+    store = TranscriptStore(tmp_path / "s.db")
+    identity = {"session_id": "s", "user_id": "u", "channel": "console"}
+    request = SimpleNamespace(
+        **identity,
+        request_context={},
+        input=[
+            Message(id="u1", role="user", content=[TextContent(text="go")]),
+        ],
+    )
+    recorder = TranscriptRecorder(store=store, request=request)
+    await recorder.start()
+    control = SteerControl(recorder)
+    control.envelope = envelope = Envelope("s")
+    envelope.bind_turn(recorder.turn_id, "u1", "scope")
+
+    def said(text):
+        return Message(
+            id="said",
+            role="assistant",
+            content=[TextContent(text=text)],
+            metadata={"display_only": True},
+        ).completed()
+
+    assert await control.show(said("first words"))
+    async for event in envelope.finalize():
+        if not isinstance(event, Message):
+            # The output is taken, and the turn is not committed yet.
+            assert await control.show(said("all words"))
+        await recorder.observe(event)
+    page = store.get_page(**identity)
+    assert [m.content[0].text for m in page.messages] == ["go", "all words"]
+    store.close()
+
+
+@pytest.mark.asyncio
 async def test_stop_during_commit_drains_context_before_snapshot(tmp_path):
     store = TranscriptStore(tmp_path / "s.db")
     request = SimpleNamespace(

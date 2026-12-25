@@ -104,6 +104,8 @@ def _live_endpoint(provider: Any, model: str) -> LiveEndpoint | None:
             path = "live"
         else:
             return None
+        # This "model" names the Qwen-Audio-Live service and is the same for
+        # every model. The worker selects ``model`` in its session.update.
         return LiveEndpoint(
             f"wss://{host}/api-ws/v1/{path}?model=qwen-audio-3.1-live",
             "live:LiveWorker",
@@ -218,18 +220,17 @@ async def capabilities(request: Request) -> dict:
     state = request.app.state
     ref = _extension(state)
     disabled = {"enabled": False, "configured": False, "models": []}
-    if (
-        ref is None
-        or (await get_agent_for_request(request)).config.backend != "qwenpaw"
-    ):
+    if ref is None:
         return disabled
     spec = ref.spec
     if spec.state is None:
         # Its page would open the microphone before the call is refused.
         return {**disabled, "reason": OUTDATED}
     provider, endpoint = _selection(state, spec)
+    agent = await get_agent_for_request(request)
     return {
-        "enabled": True,
+        # The model is set for every agent. Only this one cannot be called.
+        "enabled": agent.config.backend == "qwenpaw",
         "configured": endpoint is not None,
         "provider_id": spec.provider_id,
         "provider_name": provider.name if provider else "",
@@ -467,6 +468,23 @@ async def _attached(call: VoiceCall, input_rate: int) -> None:
         await asyncio.gather(*jobs, return_exceptions=True)
 
 
+async def _hung_up(socket: WebSocket) -> None:
+    """Return once the browser stops or leaves a call that is not ready.
+
+    Anything else it sends until then is dropped. No audio has come yet
+    that a mute could discard.
+    """
+    while True:
+        frame = await socket.receive()
+        if frame["type"] == "websocket.disconnect":
+            return
+        try:
+            if json.loads(frame.get("text") or "{}").get("type") == "stop":
+                return
+        except (ValueError, AttributeError):
+            return  # a frame that cannot be read ends the call later too
+
+
 async def _serve(socket: WebSocket, grant: Grant) -> None:
     state, ws, chat = socket.app.state, grant.workspace, grant.chat
     zh = str(getattr(ws.config, "language", "zh")).startswith("zh")
@@ -481,6 +499,11 @@ async def _serve(socket: WebSocket, grant: Grant) -> None:
         voice,
     )
     process.register_method("host.event", call.event)
+    # Hanging up while the call is set up ends it here, like a newer call
+    # does. A provider that was not reached yet never gets the chat.
+    serving = asyncio.current_task()
+    hung_up = asyncio.create_task(_hung_up(socket))
+    hung_up.add_done_callback(lambda t: t.cancelled() or serving.cancel())
     try:
         await call.validate()
         await process.start(
@@ -510,6 +533,8 @@ async def _serve(socket: WebSocket, grant: Grant) -> None:
             },
             timeout=20,
         )
+        hung_up.cancel()  # from here on _listen reads the stream
+        await asyncio.gather(hung_up, return_exceptions=True)
         if opened.get("protocol") != PROTOCOL:
             raise RuntimeError("Voice Chat 0.15.3 or newer is required")
         call.accepts_text = opened.get("text") is True
@@ -520,6 +545,7 @@ async def _serve(socket: WebSocket, grant: Grant) -> None:
         await call.send("ready", text=call.accepts_text)
         await _attached(call, grant.endpoint.input_rate)
     finally:
+        hung_up.cancel()
         try:
             # A newer call may cancel this one while it stores its last words.
             await run_async_to_completion(call.close())

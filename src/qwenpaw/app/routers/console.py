@@ -39,6 +39,7 @@ from ...services.session_thinking import (
     thinking_view,
 )
 from ...config.config import ModelSlotConfig, load_agent_config
+from ..._session_signals import HOST_CONTEXT_KEYS
 from ...utils.io_utils import run_sync_io
 from ...utils.logging import LOG_FILE_PATH, sanitize_log_value
 from ..agent_context import get_agent_for_request
@@ -755,6 +756,9 @@ def _extract_session_and_payload(request_data: Union[AgentRequest, dict]):
         rc = getattr(request_data, "request_context", None)
     else:
         rc = request_data.get("request_context")
+    if isinstance(rc, dict) and HOST_CONTEXT_KEYS & rc.keys():
+        # They would change what the model reads and what the chat records.
+        rc = {k: v for k, v in rc.items() if k not in HOST_CONTEXT_KEYS}
     if isinstance(rc, dict) and rc:
         meta["request_context"] = rc
 

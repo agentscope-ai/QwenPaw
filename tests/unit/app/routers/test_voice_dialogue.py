@@ -47,6 +47,7 @@ _SPEC = importlib.util.spec_from_file_location(
     Path(__file__).resolve().parents[4]
     / "plugins/bundle/voice-chat/plugin.py",
 )
+assert _SPEC is not None and _SPEC.loader is not None
 PLUGIN = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(PLUGIN)
 
@@ -474,6 +475,25 @@ def test_a_call_never_replaces_another_hook_of_the_same_name():
     with pytest.raises(ValueError):
         new_dialogue(ws, CHAT, True)
     assert hooks(ws) == [other]
+
+
+def test_a_typed_request_cannot_pose_as_a_handoff():
+    """Or the model would read other words than the chat shows and keeps."""
+    context = {
+        "source": "realtime_voice",
+        "voice_input": "something else",
+        "_qwenpaw_recorded_input": "message",
+        "approval_level": "STRICT",
+    }
+    for typed in (
+        {"session_id": "s", "request_context": context},
+        AgentRequest(session_id="s", request_context=context),
+    ):
+        native = console_routes._extract_session_and_payload(typed)
+        assert native["meta"]["request_context"] == {
+            "source": "realtime_voice",
+            "approval_level": "STRICT",
+        }
 
 
 async def test_undelegated_speech_reaches_the_next_typed_input_once(console):

@@ -921,6 +921,43 @@ it.each([
   expect(container.textContent?.match(/text-reply/g)).toHaveLength(1);
 });
 
+it("keeps the actions with the agent when a display-only reply comes last", () => {
+  vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(
+    ({ content }) => <span>{content}</span>,
+  );
+  setAssistantMessageDisplayPreference("expanded");
+  const row = (id: string, metadata: object) => ({
+    id,
+    role: "assistant",
+    type: "message",
+    status: "completed",
+    content: [{ type: "text", text: `text-${id}` }],
+    metadata,
+  });
+  render(
+    provider(
+      <HostResponseCard
+        id="turn"
+        data={
+          {
+            id: "r",
+            status: "completed",
+            output: [
+              row("a1", { after_user_message_id: "u1" }),
+              row("reply", { display_only: true }),
+            ],
+            metadata: { qwenpaw_history: true },
+          } as never
+        }
+      />,
+    ),
+  );
+  const order = screen
+    .getByTestId("response-actions")
+    .compareDocumentPosition(screen.getByText("text-reply"));
+  expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
 it("keeps streaming content and all attachment previews through steer receipt states", async () => {
   const { useSteerStore } = await import("../../stores/steerStore");
   vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(

@@ -685,17 +685,19 @@ function SteerResponseCard({
     metadata?.initial_user_message_id,
   ]);
   if (!timelineEnabled) return <DefaultHostResponseCard {...props} />;
-  const lastAssistant = rows.reduce(
-    (last, row, index) => (row.kind === "assistant" ? index : last),
-    -1,
-  );
-  const actionSegment = rows.reduce(
-    (last, row, index) =>
-      row.kind === "assistant" &&
-      filterThinkingMessages(row.messages, showThinking).length > 0
-        ? index
-        : last,
-    -1,
+  const lastRow = (pick: (row: (typeof rows)[number]) => boolean) =>
+    rows.reduce((last, row, index) => (pick(row) ? index : last), -1);
+  // A display-only row is not the agent's. It never gets the actions, and it
+  // shows the state of the run only while the agent has no row of its own.
+  const isAgent = (row: (typeof rows)[number]) =>
+    row.kind === "assistant" && !row.displayOnly;
+  const lastAgent = lastRow(isAgent);
+  const lastAssistant =
+    lastAgent >= 0 ? lastAgent : lastRow((row) => row.kind === "assistant");
+  const actionSegment = lastRow(
+    (row) =>
+      isAgent(row) &&
+      filterThinkingMessages(row.messages, showThinking).length > 0,
   );
   const emptyForkSegment = rows.reduce(
     (last, row, index) =>

@@ -132,13 +132,7 @@ function Entry({
   );
 }
 
-function CallCard({
-  call,
-  onRetry,
-}: {
-  call: VoiceCall;
-  onRetry: () => void;
-}) {
+function CallCard({ call, onRetry }: { call: VoiceCall; onRetry: () => void }) {
   const { t } = useTranslation();
   const state = useCall(call);
   const live = state.phase === "live";
