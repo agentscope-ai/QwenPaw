@@ -21,7 +21,11 @@ from packaging.version import InvalidVersion, Version
 from ..__version__ import __version__
 from ..constant import WORKING_DIR
 from ..config.utils import LastApiEndpoint, read_last_api_record
-from ..utils.runtime_environment import require_pip, require_uv
+from ..utils.runtime_environment import (
+    require_ensurepip,
+    require_pip,
+    require_uv,
+)
 from ..utils.runtime_api import api_client, read_runtime_api
 from .http import deployment_url
 from .process_utils import (
@@ -602,10 +606,28 @@ def run_update_worker(plan_path: str | Path) -> int:
     try:
         for command in commands:
             if command[1:3] == ["-m", "pip"]:
-                if not require_pip(command[0]):
-                    raise RuntimeError(
-                        "pip is missing from the update environment",
+                if require_pip(command[0]):
+                    continue
+                install = plan.get("install") or {}
+                if (
+                    command is commands[0]
+                    and install.get("environment_kind") == "virtualenv"
+                    and install.get("installer", "").lower().startswith("uv")
+                    and command[0] == install.get("python_executable")
+                    and command[0] == sys.executable
+                    and sys.prefix != sys.base_prefix
+                ):
+                    click.echo("[qwenpaw] Seeding pip in the uv environment")
+                    require_ensurepip(command[0])
+                    subprocess.run(
+                        [command[0], "-I", "-m", "ensurepip"],
+                        check=True,
                     )
+                    if require_pip(command[0]):
+                        continue
+                raise RuntimeError(
+                    "pip is missing from the update environment",
+                )
             elif command[1:3] == ["pip", "install"]:
                 require_uv(command[0])
         for command in commands:

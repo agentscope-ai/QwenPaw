@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 import json
+import subprocess
 from pathlib import Path
 from functools import partial
 
@@ -1138,3 +1139,259 @@ def test_update_worker_runs_upgrade_before_channel_preparation(
     output = capsys.readouterr().out
     assert output.index("upgraded") < output.index("prepared")
     assert "Update completed successfully" in output
+
+
+def _write_uv_venv_plan(
+    plan_path: Path,
+    *,
+    command: list[str] | None = None,
+    prepare_channels_command: list[str] | None = None,
+) -> None:
+    command = command or [
+        sys.executable,
+        "-m",
+        "pip",
+        "install",
+        "qwenpaw",
+    ]
+    _write_plan(
+        plan_path,
+        command=command,
+        prepare_channels_command=prepare_channels_command,
+    )
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    plan["install"] = {
+        "installer": "uv",
+        "environment_kind": "virtualenv",
+        "python_executable": command[0],
+    }
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "rechecked",
+    [
+        True,
+        False,
+        pytest.param(RuntimeError("Unsafe pip"), id="outdated-pip"),
+    ],
+)
+def test_uv_venv_bootstraps_missing_pip_then_rechecks(
+    tmp_path,
+    monkeypatch,
+    rechecked,
+):
+    from unittest.mock import MagicMock, Mock
+
+    from qwenpaw.cli import update_cmd
+
+    plan_path = tmp_path / "plan.json"
+    _write_uv_venv_plan(plan_path)
+    check = Mock(side_effect=[False, rechecked])
+    bundled = Mock()
+    bootstrap = Mock()
+    launch = MagicMock()
+    proc = launch.return_value.__enter__.return_value
+    proc.stdout = []
+    proc.wait.return_value = 0
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(update_cmd, "require_pip", check)
+    monkeypatch.setattr(update_cmd, "require_ensurepip", bundled)
+    monkeypatch.setattr(update_cmd.subprocess, "run", bootstrap)
+    monkeypatch.setattr(update_cmd.subprocess, "Popen", launch)
+    assert run_update_worker(plan_path) == (0 if rechecked is True else 1)
+    bundled.assert_called_once_with(sys.executable)
+    bootstrap.assert_called_once_with(
+        [sys.executable, "-I", "-m", "ensurepip"],
+        check=True,
+    )
+    assert check.call_count == 2
+    assert launch.call_count == int(rechecked is True)
+
+
+def test_uv_venv_rejects_old_bundled_pip_before_bootstrapping(
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    from unittest.mock import Mock
+
+    from qwenpaw.cli import update_cmd
+
+    plan_path = tmp_path / "plan.json"
+    _write_uv_venv_plan(plan_path)
+    check = Mock(return_value=False)
+    bundled = Mock(side_effect=RuntimeError("Unsafe bundled pip"))
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail(
+            "Unsupported bundled pip must not change or update packages",
+        )
+
+    monkeypatch.setattr(update_cmd, "require_pip", check)
+    monkeypatch.setattr(update_cmd, "require_ensurepip", bundled)
+    monkeypatch.setattr(update_cmd.subprocess, "run", unexpected)
+    monkeypatch.setattr(update_cmd.subprocess, "Popen", unexpected)
+    assert run_update_worker(plan_path) == 1
+    check.assert_called_once_with(sys.executable)
+    bundled.assert_called_once_with(sys.executable)
+    assert not plan_path.exists()
+    assert "Unsafe bundled pip" in capsys.readouterr().out
+
+
+def test_uv_venv_does_not_update_when_ensurepip_fails(
+    tmp_path,
+    monkeypatch,
+):
+    from unittest.mock import Mock
+
+    from qwenpaw.cli import update_cmd
+
+    plan_path = tmp_path / "plan.json"
+    _write_uv_venv_plan(plan_path)
+    check = Mock(return_value=False)
+    bootstrap = Mock(
+        side_effect=subprocess.CalledProcessError(1, "ensurepip"),
+    )
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Failed ensurepip must not start an update")
+
+    monkeypatch.setattr(update_cmd, "require_pip", check)
+    monkeypatch.setattr(update_cmd, "require_ensurepip", Mock())
+    monkeypatch.setattr(update_cmd.subprocess, "run", bootstrap)
+    monkeypatch.setattr(update_cmd.subprocess, "Popen", unexpected)
+    assert run_update_worker(plan_path) == 1
+    check.assert_called_once_with(sys.executable)
+    bootstrap.assert_called_once_with(
+        [sys.executable, "-I", "-m", "ensurepip"],
+        check=True,
+    )
+    assert not plan_path.exists()
+
+
+@pytest.mark.parametrize(
+    (
+        "installer",
+        "environment_kind",
+        "plan_python",
+        "command_python",
+        "system_interpreter",
+    ),
+    [
+        ("pip", "virtualenv", None, None, False),
+        ("uv", "system", None, None, False),
+        ("uv", "virtualenv", "/other/python", None, False),
+        ("uv", "virtualenv", "/other/python", "/other/python", False),
+        ("uv", "virtualenv", None, None, True),
+    ],
+    ids=[
+        "non-uv",
+        "system-environment",
+        "plan-python-mismatch",
+        "worker-python-mismatch",
+        "system-interpreter",
+    ],
+)
+def test_update_worker_only_bootstraps_the_selected_uv_venv(
+    tmp_path,
+    monkeypatch,
+    installer,
+    environment_kind,
+    plan_python,
+    command_python,
+    system_interpreter,
+):
+    from qwenpaw.cli import update_cmd
+
+    command_python = command_python or sys.executable
+    plan_path = tmp_path / "plan.json"
+    command = [command_python, "-m", "pip", "install", "qwenpaw"]
+    _write_uv_venv_plan(plan_path, command=command)
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    plan["install"].update(
+        installer=installer,
+        environment_kind=environment_kind,
+        python_executable=plan_python or sys.executable,
+    )
+    plan_path.write_text(json.dumps(plan), encoding="utf-8")
+
+    def unavailable(*_args, **_kwargs):
+        pytest.fail("Ineligible environments must not bootstrap pip")
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Missing pip must not start an update")
+
+    monkeypatch.setattr(update_cmd, "require_pip", lambda _: False)
+    monkeypatch.setattr(update_cmd, "require_ensurepip", unavailable)
+    monkeypatch.setattr(update_cmd.subprocess, "run", unavailable)
+    monkeypatch.setattr(update_cmd.subprocess, "Popen", unexpected)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    monkeypatch.setattr(
+        sys,
+        "base_prefix",
+        str(tmp_path) if system_interpreter else "/usr",
+    )
+    assert run_update_worker(plan_path) == 1
+    assert not plan_path.exists()
+
+
+def test_update_worker_does_not_bootstrap_secondary_preparation(
+    tmp_path,
+    monkeypatch,
+):
+    from unittest.mock import Mock
+
+    from qwenpaw.cli import update_cmd
+
+    plan_path = tmp_path / "plan.json"
+    command = [sys.executable, "-m", "pip", "install", "qwenpaw"]
+    _write_uv_venv_plan(
+        plan_path,
+        command=command,
+        prepare_channels_command=command,
+    )
+    check = Mock(side_effect=[True, False])
+
+    def unavailable(*_args, **_kwargs):
+        pytest.fail("Preparation must not bootstrap pip")
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Unsafe preparation must not start an update")
+
+    monkeypatch.setattr(update_cmd, "require_pip", check)
+    monkeypatch.setattr(update_cmd, "require_ensurepip", unavailable)
+    monkeypatch.setattr(update_cmd.subprocess, "run", unavailable)
+    monkeypatch.setattr(update_cmd.subprocess, "Popen", unexpected)
+    assert run_update_worker(plan_path) == 1
+    assert check.call_count == 2
+    assert not plan_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("version", "accepted"),
+    [("26.2.1", False), ("26.2.2", True)],
+)
+def test_ensurepip_version_uses_pip_minimum(monkeypatch, version, accepted):
+    from qwenpaw.utils import runtime_environment
+
+    calls = []
+
+    def version_probe(command, **_kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            f"pip {version}\n",
+            "",
+        )
+
+    monkeypatch.setattr(runtime_environment.subprocess, "run", version_probe)
+    if accepted:
+        assert runtime_environment.require_ensurepip("chosen-python")
+    else:
+        with pytest.raises(RuntimeError, match="requires >= 26.2.2"):
+            runtime_environment.require_ensurepip("chosen-python")
+    assert calls == [
+        ["chosen-python", "-I", "-m", "ensurepip", "--version"],
+    ]
