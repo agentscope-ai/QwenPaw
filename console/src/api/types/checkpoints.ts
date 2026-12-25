@@ -47,6 +47,8 @@ export interface CheckpointStatus {
   auto_enabled: boolean;
   has_checkpoints: boolean;
   workspace_dir: string;
+  maintenance_recommended?: boolean;
+  repository_size_mb?: number;
 }
 
 export interface RestoreRequest {
