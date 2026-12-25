@@ -477,9 +477,19 @@ cd ..
 # Скопируйте результат сборки консоли в директорию пакета
 mkdir -p src/qwenpaw/console
 cp -R console/dist/. src/qwenpaw/console/
+```
 
-# Установите Python-пакет
-pip install -e .
+В новом окружении, созданном с помощью `uv venv`, установите одной командой QwenPaw и версию pip, необходимую для установки зависимостей плагинов.
+
+```bash
+uv pip install "pip>=26.2.2" -e .
+```
+
+Если в окружении Python уже есть pip, вместо этого можно выполнить следующие команды.
+
+```bash
+python -m pip install --upgrade "pip>=26.2.2"
+python -m pip install -e .
 ```
 
 - **Разработка** (тесты, форматирование): `pip install -e ".[dev,test,full]"`

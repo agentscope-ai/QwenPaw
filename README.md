@@ -470,9 +470,19 @@ cd ..
 # Copy console build output to package directory
 mkdir -p src/qwenpaw/console
 cp -R console/dist/. src/qwenpaw/console/
+```
 
-# Install Python package
-pip install -e .
+In a fresh `uv venv`, use uv to install QwenPaw and the pip version required for plugin dependencies in one step.
+
+```bash
+uv pip install "pip>=26.2.2" -e .
+```
+
+If your Python environment already has pip, use these commands instead.
+
+```bash
+python -m pip install --upgrade "pip>=26.2.2"
+python -m pip install -e .
 ```
 
 - **Dev** (tests, formatting): `pip install -e ".[dev,test,full]"`
