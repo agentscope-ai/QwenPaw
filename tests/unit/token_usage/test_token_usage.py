@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from contextvars import ContextVar
 from datetime import date
 from unittest.mock import AsyncMock, MagicMock
 
+import aiofiles
 import pytest
 
 from qwenpaw.providers.adapters.usage import cache_usage
@@ -284,6 +286,124 @@ class TestTokenUsageBuffer:
         assert entry["call_count"] == 3
 
     @pytest.mark.asyncio
+    async def test_query_during_startup_preserves_consumed_usage(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        path = tmp_path / "usage.json"
+        history = {"2026-04-23": {"openai:gpt-4": _row()}}
+        path.write_text(json.dumps(history), encoding="utf-8")
+        consumer_reading = asyncio.Event()
+        release_consumer = asyncio.Event()
+        release_query = asyncio.Event()
+
+        async def read_snapshot(file):
+            snapshot = json.loads(file.read_text(encoding="utf-8"))
+            if not consumer_reading.is_set():
+                consumer_reading.set()
+                await release_consumer.wait()
+            else:
+                await release_query.wait()
+            return snapshot
+
+        monkeypatch.setattr(
+            "qwenpaw.token_usage.buffer.load_data",
+            read_snapshot,
+        )
+        buffer = TokenUsageBuffer(path)
+        buffer.start()
+        await asyncio.wait_for(consumer_reading.wait(), timeout=5)
+        try:
+            buffer.enqueue(_ev())
+            query = asyncio.create_task(buffer.get_merged_data())
+            # Start the query before the consumer finishes its initial read.
+            asyncio.get_running_loop().call_soon(release_consumer.set)
+            await asyncio.wait_for(buffer._queue.join(), timeout=5)
+            release_query.set()
+            result = await asyncio.wait_for(query, timeout=5)
+        finally:
+            release_consumer.set()
+            release_query.set()
+            await buffer.stop()
+
+        assert result["2026-04-24"][_EMPTY_AGENT_KEY]["call_count"] == 1
+        assert result["2026-04-23"] == history["2026-04-23"]
+        assert json.loads(path.read_text(encoding="utf-8")) == result
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("pending", [False, True])
+    async def test_stop_after_unreadable_usage_file(
+        self,
+        tmp_path,
+        monkeypatch,
+        pending,
+    ):
+        path = tmp_path / "usage.json"
+        history = {"2026-04-23": {"openai:gpt-4": _row(call_count=17)}}
+        original = json.dumps(history).encode()
+        path.write_bytes(original)
+        attempted = asyncio.Event()
+
+        def unavailable(*args, **kwargs):
+            attempted.set()
+            raise PermissionError("temporary read failure")
+
+        buffer = TokenUsageBuffer(path, flush_interval=3600)
+        with monkeypatch.context() as patch:
+            patch.setattr(aiofiles, "open", unavailable)
+            buffer.start()
+            await asyncio.wait_for(attempted.wait(), timeout=3)
+            if pending:
+                buffer.enqueue(_ev())
+                partial = await buffer.get_merged_data()
+                row = partial["2026-04-24"][_EMPTY_AGENT_KEY]
+                assert row["call_count"] == 1
+                with pytest.raises(PermissionError):
+                    await asyncio.wait_for(buffer.stop(), timeout=3)
+            else:
+                await asyncio.wait_for(buffer.stop(), timeout=3)
+            assert path.read_bytes() == original
+
+        if pending:
+            await asyncio.wait_for(buffer.stop(), timeout=3)
+            written = json.loads(path.read_bytes())
+            assert written["2026-04-23"] == history["2026-04-23"]
+            assert written["2026-04-24"][_EMPTY_AGENT_KEY]["call_count"] == 1
+
+    @pytest.mark.asyncio
+    async def test_consumer_resumes_after_transient_usage_read_error(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        path = tmp_path / "usage.json"
+        history = {"2026-04-23": {"openai:gpt-4": _row(call_count=17)}}
+        path.write_text(json.dumps(history), encoding="utf-8")
+        real_open = aiofiles.open
+        attempted = asyncio.Event()
+
+        def fail_first(*args, **kwargs):
+            if not attempted.is_set():
+                attempted.set()
+                raise PermissionError("temporary read failure")
+            return real_open(*args, **kwargs)
+
+        monkeypatch.setattr(aiofiles, "open", fail_first)
+        buffer = TokenUsageBuffer(path, flush_interval=1)
+        buffer.start()
+        try:
+            await asyncio.wait_for(attempted.wait(), timeout=3)
+            buffer.enqueue(_ev())
+            await asyncio.wait_for(buffer._queue.join(), timeout=3)
+            merged = await buffer.get_merged_data()
+            assert merged["2026-04-23"] == history["2026-04-23"]
+            assert merged["2026-04-24"][_EMPTY_AGENT_KEY]["call_count"] == 1
+        finally:
+            await buffer.stop()
+        assert json.loads(path.read_bytes()) == merged
+
+    @pytest.mark.asyncio
     async def test_stop_does_not_wipe_history_when_seed_interrupted(
         self,
         tmp_path,
@@ -363,6 +483,50 @@ class TestTokenUsageBuffer:
         written = json.loads(path.read_text(encoding="utf-8"))
         assert written["2026-04-23"]["openai:gpt-4"]["prompt_tokens"] == 7
         assert written["2026-04-24"][_EMPTY_AGENT_KEY]["prompt_tokens"] == 100
+
+    @pytest.mark.asyncio
+    async def test_stop_waits_for_periodic_disk_write(
+        self,
+        tmp_path,
+        monkeypatch,
+    ):
+        path = tmp_path / "usage.json"
+        loop = asyncio.get_running_loop()
+        writing = asyncio.Event()
+        written = asyncio.Event()
+        release = threading.Event()
+
+        def delayed_write(file, snapshot):
+            count = snapshot["2026-04-24"][_EMPTY_AGENT_KEY]["call_count"]
+            if count == 1:
+                loop.call_soon_threadsafe(writing.set)
+                assert release.wait(timeout=10)
+            ok = save_data_sync(file, snapshot)
+            if count == 1:
+                loop.call_soon_threadsafe(written.set)
+            return ok
+
+        monkeypatch.setattr(
+            "qwenpaw.token_usage.buffer.save_data_sync",
+            delayed_write,
+        )
+        buffer = TokenUsageBuffer(path, flush_interval=0)
+        buffer.start()
+        buffer.enqueue(_ev())
+        await asyncio.wait_for(writing.wait(), timeout=5)
+        buffer.enqueue(_ev())
+        await buffer._queue.join()
+        stopping = asyncio.create_task(buffer.stop())
+        try:
+            # Give shutdown a chance to finish before releasing the old write.
+            await asyncio.wait({stopping}, timeout=0.25)
+        finally:
+            release.set()
+            await asyncio.wait_for(stopping, timeout=5)
+            await asyncio.wait_for(written.wait(), timeout=5)
+
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        assert stored["2026-04-24"][_EMPTY_AGENT_KEY]["call_count"] == 2
 
     @pytest.mark.asyncio
     async def test_flush_retries_after_transient_write_failure(

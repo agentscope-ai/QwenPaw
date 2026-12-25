@@ -13,15 +13,14 @@ logger = logging.getLogger(__name__)
 
 
 async def load_data(path: Path) -> dict:
-    """Load token usage data from *path*."""
-    if not path.exists():
-        return {}
-
+    """Read usage history, propagating I/O errors on an existing file."""
     try:
         async with aiofiles.open(path, mode="r", encoding="utf-8") as f:
             raw = await f.read()
         data = json.loads(raw) if raw.strip() else {}
-    except (json.JSONDecodeError, OSError) as exc:
+    except FileNotFoundError:
+        return {}
+    except json.JSONDecodeError as exc:
         logger.warning(
             "token_usage: failed to read %s: %s — starting with empty data",
             path,
