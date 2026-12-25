@@ -174,7 +174,6 @@ class _MCPClientMixin:
     session: ClientSession | None
     is_connected: bool
     _oauth_required: bool
-    _cached_tools: Any
     _stop_event: asyncio.Event
     _reload_event: asyncio.Event
     _ready_event: asyncio.Event
@@ -261,7 +260,6 @@ class _MCPClientMixin:
                             self._logger.info(
                                 f"Stopping MCP client: {self.name}",
                             )
-                            self._cached_tools = None
                         else:
                             self._logger.info(
                                 f"Reloading MCP client: {self.name}",
@@ -445,101 +443,40 @@ class _MCPClientMixin:
     # Public API
     # ------------------------------------------------------------------
 
-    async def list_tools(self):  # noqa: C901 pylint: disable=too-many-branches
-        """Return all tools available from the MCP server.
+    @property
+    def is_reconnecting(self) -> bool:
+        task = self._lifecycle_task
+        return (
+            not self.is_connected
+            and not self._stop_event.is_set()
+            and not self._oauth_required
+            and not self._circuit_open
+            and task is not None
+            and not task.done()
+        )
 
-        Returns raw MCP ``Tool`` schema objects. Tool wrapping belongs to the
-        runtime exposure layer, not the transport client.
+    async def list_tools(self):
+        """Return fresh schemas. MCPConnection owns caching and retry."""
+        if self.is_reconnecting:
+            await self._wait_ready(_LIST_TOOLS_RECONNECT_WAIT)
+            if self.is_reconnecting:
+                raise TimeoutError("MCP session is reconnecting")
 
-        If the client is in a transient reconnect window (``is_connected``
-        is False but the lifecycle task is still alive), return cached
-        schemas immediately when available.  Otherwise wait briefly for
-        the reconnect to finish before raising.  This keeps a single
-        flaky MCP client from killing the user's turn — agentscope's
-        ``Toolkit.get_tool_schemas`` has no per-client error handling
-        and one ``list_tools`` failure aborts the whole schema fetch
-        (and thus ``compress_context`` → ``_reply``).
-
-        Returns:
-            List of raw MCP Tool objects
-
-        Raises:
-            RuntimeError: If not connected and no reconnect is in flight,
-                or if the reconnect does not complete within
-                ``_LIST_TOOLS_RECONNECT_WAIT`` seconds.
-        """
-        if self._circuit_open:
-            raise self._circuit_open_error()
-
-        gone, last_exc = False, None
-        if not self.is_connected:
-            has_task = self._lifecycle_task is not None and not (
-                self._lifecycle_task.done()
-            )
-            if has_task and not self._stop_event.is_set():
-                cached = self._cached_tools_if_disconnected()
-                if cached is not None:
-                    self._logger.warning(
-                        "MCP client '%s' not connected; serving cached "
-                        "schemas while reconnecting.",
-                        self.name,
-                    )
-                    return cached
-                self._logger.info(
-                    "MCP client '%s' not connected; waiting up to %.1fs "
-                    "for reconnect before list_tools.",
-                    self.name,
-                    _LIST_TOOLS_RECONNECT_WAIT,
-                )
-                await self._wait_ready(_LIST_TOOLS_RECONNECT_WAIT)
-
-        for attempt in (0, 1):
-            session, closed = self.session, self._session_closed
-            if self._stop_event.is_set() or not (
-                self.is_connected and session
+        self._validate_connection()
+        session, closed = self.session, self._session_closed
+        if session is None:
+            raise self._not_connected_error()
+        try:
+            result = await self._await_rpc(session.list_tools(), closed)
+        except Exception as exc:
+            if self._stop_event.is_set():
+                raise self._not_connected_error() from exc
+            if isinstance(exc, _SessionGoneError) or (
+                self._handle_transport_error(exc, session)
             ):
-                break
-            try:
-                res = await self._await_rpc(session.list_tools(), closed)
-            except Exception as exc:
-                last_exc = exc
-                gone = isinstance(exc, _SessionGoneError)
-                if not (gone or self._handle_transport_error(exc, session)):
-                    raise
-                if self._stop_event.is_set():
-                    raise self._not_connected_error() from exc
-                cached = self._cached_tools_if_disconnected()
-                if cached is not None:
-                    self._logger.warning(
-                        "MCP client '%s' session failed during list_tools; "
-                        "serving cached schemas while reconnecting.",
-                        self.name,
-                    )
-                    return cached
-                if attempt == 0:
-                    await self._wait_ready(_LIST_TOOLS_RECONNECT_WAIT)
-                    if self._stop_event.is_set():
-                        raise self._not_connected_error() from exc
-                    continue
-                break
-            self._cached_tools = res.tools
-            return res.tools
-
-        cached = self._cached_tools_if_disconnected()
-        if cached is not None:
-            self._logger.warning(
-                "MCP client '%s' still disconnected after %.1fs; serving "
-                "cached schemas from last successful list_tools.",
-                self.name,
-                _LIST_TOOLS_RECONNECT_WAIT,
-            )
-            return cached
-
-        if last_exc is not None:
-            if gone:
-                raise self._rpc_gone_error() from last_exc
-            raise last_exc
-        raise self._not_connected_error()
+                raise ConnectionError("MCP session interrupted") from exc
+            raise
+        return result.tools
 
     async def call_tool(self, name: str, arguments: dict | None = None):
         """Call a tool on the MCP server.
@@ -724,7 +661,6 @@ class _MCPClientMixin:
             self._lifecycle_task = None
             self._begin_session_teardown()
             self._abandon_session_rpcs()
-            self._cached_tools = None
             self._reload_event.clear()
 
     async def _reap_lifecycle_task(self, lifecycle_task: asyncio.Task) -> None:
@@ -832,11 +768,6 @@ class _MCPClientMixin:
 
     async def _wait_ready(self, timeout: float | None = None) -> None:
         await self._wait_pair(self._ready_event, self._stop_event, timeout)
-
-    def _cached_tools_if_disconnected(self) -> Any:
-        if self.is_connected or self._stop_event.is_set():
-            return None
-        return self._cached_tools
 
     def _not_connected_error(self) -> RuntimeError:
         return RuntimeError(
@@ -963,9 +894,6 @@ class StdIOStatefulClient(_MCPClientMixin):
         self.session: ClientSession | None = None
         self.is_connected = False
 
-        # Tool cache
-        self._cached_tools = None
-
     async def _setup_transport(
         self,
         stack: AsyncExitStack,
@@ -1065,9 +993,6 @@ class HttpStatefulClient(_MCPClientMixin):
         # Session state
         self.session: ClientSession | None = None
         self.is_connected = False
-
-        # Tool cache
-        self._cached_tools = None
 
     async def _setup_transport(
         self,

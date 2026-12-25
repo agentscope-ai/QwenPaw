@@ -174,6 +174,7 @@ class ProjectSummary:
     cover_version_id: str | None = None
     cover_version_source: str | None = None
     final_video_version_id: str | None = None
+    replica_template_id: str | None = None
 
 
 def _project_json_stamp(entry: Path) -> tuple[int, int] | None:
@@ -565,7 +566,7 @@ class ProjectStore:
         - AudioCreation.source_asset_version_id → audio track uses this
         - R2VCreation storyboard/video_reference_version_ids
         - OverlayCreation.reference_version_ids
-        - I2VCreation.first_frame_version_id
+        - I2VCreation.first_frame_version_id / last_frame_version_id
         - S2VCreation.portrait_version_id / audio_version_id
 
         Automatic snapshot timelines count here too: a snapshot freezes the
@@ -918,6 +919,15 @@ class ProjectStore:
                                 detachable=True,
                             ),
                         )
+                    if creation.last_frame_version_id == version_id:
+                        references.append(
+                            _timeline_reference_record(
+                                timeline,
+                                element,
+                                "i2v-last-frame",
+                                detachable=True,
+                            ),
+                        )
                 # S2VCreation inputs are consumed directly by r2v_execution
                 # without ever being copied into an owned version, so dropping
                 # the file here would break an active digital-human shot.
@@ -1142,6 +1152,10 @@ class ProjectStore:
             if creation.first_frame_version_id == version_id:
                 creation = creation.model_copy(
                     update={"first_frame_version_id": None},
+                )
+            if creation.last_frame_version_id == version_id:
+                creation = creation.model_copy(
+                    update={"last_frame_version_id": None},
                 )
         elif isinstance(creation, S2VCreation):
             s2v_updates: dict[str, Any] = {}
@@ -1448,6 +1462,9 @@ class ProjectStore:
                 cover_version_source=cover[1] if cover else None,
                 final_video_version_id=_final_video_reference(
                     snapshot.project,
+                ),
+                replica_template_id=(
+                    snapshot.project.settings.replica_template_id
                 ),
             )
             if stamp_before_read is not None:

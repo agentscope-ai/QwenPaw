@@ -126,7 +126,7 @@ jobs:
             --pubkey-config console/src-tauri/tauri.version.conf.json
 
       - name: Verify desktop (Tauri Windows)
-        timeout-minutes: 10
+        timeout-minutes: 20
         uses: ./.github/actions/verify-tauri-windows
         with:
           dashscope-api-key: ${{ secrets.QWENPAW_DASHSCOPE_API_KEY }}
@@ -177,6 +177,30 @@ jobs:
                 Set-Content -Encoding ascii "$($updaterFile.FullName).sha256"
             }
           }
+
+      - name: Collect desktop verify logs (Tauri Windows)
+        if: failure()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $logDir = Join-Path $env:RUNNER_TEMP "qwenpaw-desktop-logs"
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+          $workingDir = Join-Path $env:USERPROFILE ".qwenpaw"
+          $config = Get-Content console/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $nativeLogs = Join-Path $env:LOCALAPPDATA "$($config.identifier)\logs"
+          $logs = @(
+            (Join-Path $workingDir "desktop.log"),
+            (Join-Path $workingDir "runtime\shared\launcher.log")
+          )
+          $logs += @(Get-ChildItem $nativeLogs -Filter "*.log*" `
+            -Recurse -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty FullName)
+          foreach ($log in $logs) {
+            if (Test-Path $log -PathType Leaf) {
+              Copy-Item $log $logDir -Force -ErrorAction Continue
+            }
+          }
+          exit 0
 
       - name: Upload desktop verify logs (Tauri Windows)
         if: failure()

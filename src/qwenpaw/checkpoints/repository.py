@@ -102,6 +102,7 @@ class CheckpointRepository:
         *args: str,
         input_text: str | None = None,
         input_bytes: bytes | None = None,
+        timeout: float | None = _GIT_TIMEOUT_SECONDS,
     ) -> str:
         if input_text is not None and input_bytes is not None:
             raise ValueError("Git input must be text or bytes, not both")
@@ -117,7 +118,7 @@ class CheckpointRepository:
                 ),
                 capture_output=True,
                 check=False,
-                timeout=_GIT_TIMEOUT_SECONDS,
+                timeout=timeout,
             )
         except FileNotFoundError as exc:
             raise CheckpointError(GIT_REQUIRED_MESSAGE) from exc
@@ -125,7 +126,7 @@ class CheckpointRepository:
             raise CheckpointError(
                 "git "
                 f"{' '.join(args)} timed out after "
-                f"{_GIT_TIMEOUT_SECONDS} seconds",
+                f"{timeout} seconds",
             ) from exc
         if proc.returncode != 0:
             detail = (

@@ -8,10 +8,20 @@ import os
 import shutil
 import socket
 import subprocess
+import threading
 import uuid
+from collections import deque
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Generic,
+    Iterator,
+    Optional,
+    TypeVar,
+)
 
 import httpx
 
@@ -49,6 +59,47 @@ from .runtime_release import (
 
 logger = logging.getLogger(__name__)
 
+_ProbeValue = TypeVar("_ProbeValue")
+
+
+class _RuntimeProbe(Generic[_ProbeValue]):
+    """Share one async probe per runtime generation and clear it when done."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._slot: tuple[int, asyncio.Task[_ProbeValue]] | None = None
+
+    @property
+    def task(self) -> asyncio.Task[_ProbeValue] | None:
+        """Return the current probe task, when one is in flight."""
+        slot = self._slot
+        return slot[1] if slot is not None else None
+
+    def ensure(
+        self,
+        generation: int,
+        probe: Callable[[int], Awaitable[_ProbeValue]],
+    ) -> asyncio.Task[_ProbeValue]:
+        """Return the shared task for *generation*, starting one if needed."""
+        current = self._slot
+        if (
+            current is not None
+            and current[0] == generation
+            and not current[1].done()
+        ):
+            return current[1]
+        task = asyncio.create_task(probe(generation), name=self._name)
+        self._slot = (generation, task)
+
+        def clear_probe(done: asyncio.Task[_ProbeValue]) -> None:
+            if self._slot == (generation, done):
+                self._slot = None
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(clear_probe)
+        return task
+
 
 class LlamaCppBackend(BinaryDownloads):
     """
@@ -57,6 +108,9 @@ class LlamaCppBackend(BinaryDownloads):
     """
 
     _MIN_MACOS_VERSION = (13, 3)
+    _SERVER_LOG_TAIL_LINES = 20
+    _SERVER_LOG_TAIL_BYTES = 8192
+    _SERVER_LOG_DRAIN_WAIT_SECONDS = 1.0
 
     def __init__(self, *, data_dir: Path):
         self.os_name = self._resolve_os_name()
@@ -70,7 +124,23 @@ class LlamaCppBackend(BinaryDownloads):
         self._server_log_task: asyncio.Task[None] | None = None
         self._server_port: int | None = None
         self._server_model_name: str | None = None
+        self._server_log_lines: deque[str] = deque(
+            maxlen=self._SERVER_LOG_TAIL_LINES,
+        )
         self._server_transitioning = False
+        self._accelerator_info: dict[str, str | None] | None = None
+        self._version: str | None = None
+        # Probes run in worker threads and can finish from a different task
+        # than the one that started them. The lock guards cache generations;
+        # task references stay on the event loop.
+        self._probe_lock = threading.Lock()
+        self._probe_generation = 0
+        self._accelerator_probe: _RuntimeProbe[
+            dict[str, str | None] | None
+        ] = _RuntimeProbe("llamacpp_accelerator_probe")
+        self._version_probe: _RuntimeProbe[str] = _RuntimeProbe(
+            "llamacpp_version_probe",
+        )
         self._progress = DownloadProgressTracker()
         self._download_controller = ProcessDownloadController(
             progress=self._progress,
@@ -128,6 +198,10 @@ class LlamaCppBackend(BinaryDownloads):
     def is_server_transitioning(self) -> bool:
         """Return whether the llama.cpp server is starting or stopping."""
         return self._server_transitioning
+
+    def is_download_active(self) -> bool:
+        """Return whether a llama.cpp runtime download is still running."""
+        return self._is_download_active()
 
     def cancel_download(self) -> None:
         """Request cancellation of the current llama.cpp download."""
@@ -194,6 +268,10 @@ class LlamaCppBackend(BinaryDownloads):
             raise RuntimeError(
                 "A llama.cpp download is already in progress.",
             )
+        # The installed runtime is about to be replaced, so cached probe
+        # results no longer describe what is on disk and in-flight probes
+        # must not publish their result into the new generation.
+        self._invalidate_runtime_probes()
 
         staging_dir = dest_dir.parent / f".llamacpp-{uuid.uuid4().hex}"
         filename = self._build_filename(tag)
@@ -231,6 +309,7 @@ class LlamaCppBackend(BinaryDownloads):
         max_context_length: int | None = None,
         port: int | None = None,
         before_restart: Callable[[int], None] | None = None,
+        gpu_acceleration: bool | None = None,
     ) -> LlamaCppServerSetupResult:
         """Setup llama.cpp server and return the runtime port and model info.
 
@@ -240,6 +319,7 @@ class LlamaCppBackend(BinaryDownloads):
             max_context_length: Optional context window passed to llama.cpp
             port: Optional fixed server port. None means auto select.
             before_restart: Check whether the running process can be replaced.
+            gpu_acceleration: Whether llama.cpp may offload layers to the GPU.
         """
         resolved_model_path, resolved_mmproj_path = await run_io(
             self._prepare_model_files,
@@ -274,27 +354,39 @@ class LlamaCppBackend(BinaryDownloads):
                     self._server_process.poll(),
                 )
         process = self._server_process
+        prevalidated_port = None
         if process is not None and process.poll() is None:
+            # Validate a requested replacement port before stopping the current
+            # server so an unavailable port does not leave no server running.
+            if port is not None and port != self._server_port:
+                prevalidated_port = self._resolve_server_port(port)
             if before_restart is not None:
                 before_restart(process.pid)
             await self.shutdown_server()
 
         self._server_transitioning = True
         try:
-            port = self._resolve_server_port(port)
+            port = (
+                prevalidated_port
+                if prevalidated_port is not None
+                else self._resolve_server_port(port)
+            )
             process = await self._create_server_process(
                 resolved_model_path=resolved_model_path,
                 resolved_mmproj_path=resolved_mmproj_path,
                 model_name=model_name,
                 port=port,
                 max_context_length=max_context_length,
+                gpu_acceleration=gpu_acceleration,
             )
 
             self._server_process = process
             self._server_port = port
             self._server_model_name = model_name
+            await self._cancel_server_log_task()
+            self._server_log_lines.clear()
             self._server_log_task = asyncio.create_task(
-                self._drain_server_logs(),
+                self._drain_server_logs(process),
                 name="llamacpp_server_logs",
             )
 
@@ -339,18 +431,121 @@ class LlamaCppBackend(BinaryDownloads):
                 else {}
             ),
         )
-        return [
-            line.strip()
-            for line in (result.stdout + result.stderr).splitlines()
-            if line.strip() and not line.startswith("ggml")
-        ][1:]
+        devices = []
+        for raw_line in (result.stdout + result.stderr).splitlines():
+            line = raw_line.strip()
+            if (
+                not line
+                or line.startswith("ggml")
+                or line.startswith("Available devices")
+                or ":" not in line
+            ):
+                continue
+            devices.append(line)
+        return devices
 
-    async def get_version(self) -> str:
-        """get llama.cpp server version using `llama-server --version`."""
-        installed, message = self.check_llamacpp_installation()
-        if not installed:
-            raise RuntimeError(message or "llama.cpp server is not installed")
+    def _invalidate_runtime_probes(self) -> None:
+        """Detach existing probe results from a replaced runtime."""
+        with self._probe_lock:
+            self._probe_generation += 1
+            self._accelerator_info = None
+            self._version = None
 
+    async def _probe_accelerator(
+        self,
+        generation: int,
+    ) -> dict[str, str | None] | None:
+        """Probe one runtime generation, publishing only if still current."""
+        try:
+            devices = await self.list_devices()
+        except (RuntimeError, subprocess.SubprocessError, OSError) as exc:
+            logger.debug("Failed to list llama.cpp devices: %s", exc)
+            return None
+
+        info: dict[str, str | None] = {
+            "accelerator": "cpu",
+            "device_name": None,
+        }
+        for line in devices:
+            name, _, detail = line.partition(":")
+            device_name = detail.split("(", maxsplit=1)[0].strip()
+            name = name.strip().upper()
+            if name.startswith("MTL"):
+                info = {
+                    "accelerator": "metal",
+                    "device_name": device_name or None,
+                }
+                break
+            if name.startswith("CUDA"):
+                # The managed runtime ships Metal and CUDA builds. Unknown
+                # backends (for example a custom Vulkan build) are reported
+                # as CPU rather than claiming an accelerator the API cannot
+                # represent.
+                info = {
+                    "accelerator": "cuda",
+                    "device_name": device_name or None,
+                }
+                break
+        with self._probe_lock:
+            if generation == self._probe_generation:
+                self._accelerator_info = info
+        return info
+
+    async def get_accelerator_snapshot(self) -> dict[str, str | None]:
+        """Return cached accelerator metadata without waiting for a probe."""
+        with self._probe_lock:
+            info = self._accelerator_info
+            generation = self._probe_generation
+        if info is not None:
+            return dict(info)
+        if not self.check_llamacpp_installation()[0]:
+            info = {"accelerator": "cpu", "device_name": None}
+            with self._probe_lock:
+                if (
+                    generation == self._probe_generation
+                    and self._accelerator_info is None
+                ):
+                    self._accelerator_info = info
+            return dict(info)
+        self._accelerator_probe.ensure(generation, self._probe_accelerator)
+        with self._probe_lock:
+            info = self._accelerator_info
+        if info is not None:
+            return dict(info)
+        return {"accelerator": None, "device_name": None}
+
+    async def get_accelerator_info(self) -> dict[str, str | None]:
+        """Return the active GPU backend and device name, when available."""
+        with self._probe_lock:
+            info = self._accelerator_info
+            generation = self._probe_generation
+        if info is not None:
+            return dict(info)
+        if not self.check_llamacpp_installation()[0]:
+            info = {"accelerator": "cpu", "device_name": None}
+            with self._probe_lock:
+                if (
+                    generation == self._probe_generation
+                    and self._accelerator_info is None
+                ):
+                    self._accelerator_info = info
+            return dict(info)
+        task = self._accelerator_probe.ensure(
+            generation,
+            self._probe_accelerator,
+        )
+        info = await asyncio.shield(task)
+        if info is None:
+            with self._probe_lock:
+                info = self._accelerator_info
+        return (
+            dict(info)
+            if info is not None
+            else {"accelerator": None, "device_name": None}
+        )
+
+    async def _probe_version(self, generation: int) -> str:
+        """Read the runtime version and publish it for its generation."""
         try:
             result = await run_io(
                 subprocess.run,
@@ -376,11 +571,42 @@ class LlamaCppBackend(BinaryDownloads):
                 # slice, which breaks once the build number is not 4 digits.
                 tokens = line.removeprefix(prefix).split()
                 if tokens:
-                    return tokens[0]
+                    version = tokens[0]
+                    with self._probe_lock:
+                        if generation == self._probe_generation:
+                            self._version = version
+                    return version
         raise RuntimeError(
             "Unexpected version output from llama.cpp server: "
             f"{(result.stdout + result.stderr)}",
         )
+
+    async def get_version_snapshot(self) -> str | None:
+        """Return the cached runtime version without waiting for a probe."""
+        with self._probe_lock:
+            version = self._version
+            generation = self._probe_generation
+        if version is not None:
+            return version
+        installed, _ = self.check_llamacpp_installation()
+        if not installed:
+            return None
+        self._version_probe.ensure(generation, self._probe_version)
+        with self._probe_lock:
+            return self._version
+
+    async def get_version(self) -> str:
+        """get llama.cpp server version using `llama-server --version`."""
+        with self._probe_lock:
+            version = self._version
+            generation = self._probe_generation
+        if version is not None:
+            return version
+        installed, message = self.check_llamacpp_installation()
+        if not installed:
+            raise RuntimeError(message or "llama.cpp server is not installed")
+        task = self._version_probe.ensure(generation, self._probe_version)
+        return await asyncio.shield(task)
 
     def _is_download_active(self) -> bool:
         """Return whether the background download thread is active."""
@@ -393,6 +619,7 @@ class LlamaCppBackend(BinaryDownloads):
         model_name: str,
         port: int,
         max_context_length: int | None,
+        gpu_acceleration: bool | None = None,
     ) -> subprocess.Popen:
         self.log_dir.mkdir(parents=True, exist_ok=True)
         command = [
@@ -406,9 +633,9 @@ class LlamaCppBackend(BinaryDownloads):
             "--alias",
             model_name,
             "--log-file",
-            str(self.log_dir / "llama-server.log"),
+            str(self.server_log_path),
             "--gpu-layers",
-            "auto",
+            "auto" if gpu_acceleration is not False else "0",
         ]
         logger.info(
             "Start llama.cpp server with command:\n  > %s",
@@ -445,6 +672,10 @@ class LlamaCppBackend(BinaryDownloads):
                     str(resolved_mmproj_path),
                 ],
             )
+            if gpu_acceleration is False:
+                # llama.cpp offloads the multimodal projector by default even
+                # when the language model has no GPU layers.
+                command.append("--no-mmproj-offload")
 
         logger.info(
             "Setting up llama.cpp server for model %s at path %s%s",
@@ -469,6 +700,7 @@ class LlamaCppBackend(BinaryDownloads):
             # if we die abruptly the kernel takes it down too, instead of
             # leaving an orphan holding its port and its memory (#8830).
             self._server_job.assign(process)
+            self._server_log_lines.clear()
             self._server_process = process
             return process
 
@@ -665,6 +897,7 @@ class LlamaCppBackend(BinaryDownloads):
             )
 
         # A successful swap is complete even if old-file cleanup is delayed.
+        self._invalidate_runtime_probes()
         shutil.rmtree(backup_dir, ignore_errors=True)
 
         return (
@@ -709,6 +942,66 @@ class LlamaCppBackend(BinaryDownloads):
             )
         return requested_port
 
+    @property
+    def server_log_path(self) -> Path:
+        """The log file llama-server writes to for the current launch."""
+        return self.log_dir / "llama-server.log"
+
+    def _record_server_log_line(self, text: str) -> None:
+        """Keep a bounded tail of the current server process's output."""
+        encoded = text.encode("utf-8")
+        if len(encoded) > self._SERVER_LOG_TAIL_BYTES:
+            text = encoded[-self._SERVER_LOG_TAIL_BYTES :].decode(
+                "utf-8",
+                errors="replace",
+            )
+        self._server_log_lines.append(text)
+        total = sum(
+            len(item.encode("utf-8")) for item in self._server_log_lines
+        )
+        while (
+            len(self._server_log_lines) > 1
+            and total > self._SERVER_LOG_TAIL_BYTES
+        ):
+            total -= len(self._server_log_lines.popleft().encode("utf-8"))
+
+    async def _wait_for_server_logs(self) -> None:
+        """Wait briefly for the log reader to drain output after early exit."""
+        task = self._server_log_task
+        if task is not None:
+            if not task.done():
+                with suppress(asyncio.TimeoutError, Exception):
+                    await asyncio.wait_for(
+                        asyncio.shield(task),
+                        timeout=self._SERVER_LOG_DRAIN_WAIT_SECONDS,
+                    )
+            return
+        if self._server_process and self._server_process.stdout:
+            with suppress(asyncio.TimeoutError, Exception):
+                await asyncio.wait_for(
+                    self._drain_server_logs(self._server_process),
+                    timeout=self._SERVER_LOG_DRAIN_WAIT_SECONDS,
+                )
+
+    def _server_exit_message(self, returncode: int | None) -> str:
+        """Explain a dead server by its exit code and the tail of its log.
+
+        The bare "exited before becoming ready" leaves the reader with no way
+        to tell a missing runtime, an OOM kill and a bad model file apart. The
+        exit code and the last log lines distinguish them without another run.
+        """
+        head = (
+            "llama.cpp server exited before becoming ready "
+            f"(exit code {returncode})"
+        )
+        tail = "\n".join(self._server_log_lines)
+        if tail:
+            return f"{head}. Last server output:\n{tail}"
+        return (
+            f"{head}. No server output was captured "
+            f"(see {self.server_log_path})."
+        )
+
     async def server_ready(
         self,
         timeout: float = 120.0,
@@ -721,9 +1014,11 @@ class LlamaCppBackend(BinaryDownloads):
         deadline = asyncio.get_running_loop().time() + timeout
         async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
             while asyncio.get_running_loop().time() < deadline:
-                if self._server_process.poll() is not None:
+                returncode = self._server_process.poll()
+                if returncode is not None:
+                    await self._wait_for_server_logs()
                     raise RuntimeError(
-                        "llama.cpp server exited before becoming ready",
+                        self._server_exit_message(returncode),
                     )
                 try:
                     response = await client.get(health_url)
@@ -746,20 +1041,25 @@ class LlamaCppBackend(BinaryDownloads):
                 await asyncio.sleep(1)
         raise RuntimeError("Timed out waiting for llama.cpp server to start")
 
-    async def _drain_server_logs(self) -> None:
-        if not self._server_process or not self._server_process.stdout:
+    async def _drain_server_logs(
+        self,
+        process: subprocess.Popen | None = None,
+    ) -> None:
+        target = process if process is not None else self._server_process
+        if not target or not target.stdout:
             return
 
         while True:
-            line = await asyncio.to_thread(
-                self._server_process.stdout.readline,
-            )
+            try:
+                line = await asyncio.to_thread(target.stdout.readline)
+            except (OSError, ValueError):
+                break
             if not line:
                 break
-            logger.debug(
-                "llama-server: %s",
-                line.decode("utf-8", errors="replace").rstrip(),
-            )
+            text = line.decode("utf-8", errors="replace").rstrip()
+            logger.debug("llama-server: %s", text)
+            if self._server_process is target and text:
+                self._record_server_log_line(text)
 
     async def _cancel_server_log_task(self) -> None:
         task = self._server_log_task
@@ -800,6 +1100,7 @@ class LlamaCppBackend(BinaryDownloads):
         self._server_log_task = None
         self._server_port = None
         self._server_model_name = None
+        self._server_log_lines.clear()
         self._server_transitioning = False
 
     def _shutdown_server_at_exit(self) -> None:

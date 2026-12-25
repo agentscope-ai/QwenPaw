@@ -21,9 +21,13 @@ import {
 } from "@/api/modules/pluginMarket";
 import { compareVersions } from "@/layouts/constants";
 import { marketPluginMatches } from "@/utils/marketPluginIdentity";
-import { reloadFrontendPlugin, reloadPawApp } from "@/plugins/usePluginLoader";
+import {
+  ensureEnabledPlugin,
+  reloadFrontendPlugin,
+  reloadPawApp,
+  unloadPluginRuntime,
+} from "@/plugins/usePluginLoader";
 import { refreshHarnessCatalog } from "@/plugins/harnesses";
-import { removePluginRuntime } from "@/plugins/pluginRuntimeCleanup";
 import { removePluginAppState } from "@/os/osCleanup";
 import { runPluginInstall } from "../dependencyUpgrade";
 
@@ -58,6 +62,14 @@ async function reloadInstalledPluginRuntime(plugin: PluginInfo): Promise<void> {
     return;
   }
   await reloadFrontendPlugin(plugin.id);
+}
+
+async function ensureInstalledPluginRuntime(plugin: PluginInfo): Promise<void> {
+  if (!plugin.frontend_entry) return;
+  await ensureEnabledPlugin(
+    plugin.id,
+    plugin.plugin_type === "app" ? { expectedType: "app" } : {},
+  );
 }
 
 export function usePluginManager() {
@@ -307,7 +319,9 @@ export function usePluginManager() {
               throw new Error(result.errors?.join("\n") || t(failureKey));
           }
         }
-        if (action === "disable") removePluginRuntime(plugin.id);
+        if (action === "disable") unloadPluginRuntime(plugin.id);
+        else if (action === "enable")
+          await ensureInstalledPluginRuntime(plugin);
         else await reloadInstalledPluginRuntime(plugin);
         message.success(
           t(
@@ -340,16 +354,23 @@ export function usePluginManager() {
         title: t("pluginManager.confirmTitle"),
         content: t("pluginManager.uninstallConfirm", { name: plugin.name }),
         okType: "danger",
-        okText: t("pluginManager.uninstall"),
+        okText: t(
+          plugin.plugin_type === "app"
+            ? "confirmation.uninstallApp"
+            : "confirmation.uninstallPlugin",
+        ),
+        autoFocusButton: "cancel",
         cancelText: t("common.cancel"),
         onOk: async () => {
           setUninstallingId(plugin.id);
           try {
             await uninstallPlugin(plugin.id);
             if (plugin.plugin_type === "app") {
+              // `removePluginAppState` runs the loader teardown itself, so a
+              // pending entry for this app is invalidated there too.
               removePluginAppState(plugin.id);
             } else {
-              removePluginRuntime(plugin.id);
+              unloadPluginRuntime(plugin.id);
             }
             message.success(t("pluginManager.uninstallSuccess"));
             await refresh();

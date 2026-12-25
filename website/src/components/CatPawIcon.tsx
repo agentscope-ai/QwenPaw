@@ -1,12 +1,14 @@
 /**
  * QwenPaw branding logo (logo.png). Favicon uses qwenpaw-symbol.svg.
  */
+import { BASE_URL } from "@/lib/base-path";
+
 interface CatPawIconProps {
   size: number;
   className?: string;
 }
 
-const LOGO_SRC = "/logo.png";
+const LOGO_SRC = `${BASE_URL}logo.png`;
 
 export function CatPawIcon({ size, className = "" }: CatPawIconProps) {
   return (

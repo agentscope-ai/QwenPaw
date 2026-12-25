@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 from uuid import uuid4
 
+from ...utils.sqlite_uri import sqlite_uri
 from .event_schema import initialize_database
 
 _BUSY_TIMEOUT_MS = 5_000
@@ -117,8 +118,14 @@ class ConversationEventStore:
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
         try:
+            # On exFAT the first schema write can change the file's inode.
+            # Validate existing databases before changing their journal mode.
+            empty = self._conn.execute("PRAGMA page_count").fetchone()[0] == 0
+            if empty:
+                self._conn.execute("PRAGMA journal_mode=WAL")
             initialize_database(self._conn)
-            self._conn.execute("PRAGMA journal_mode=WAL")
+            if not empty:
+                self._conn.execute("PRAGMA journal_mode=WAL")
         except BaseException:
             self._conn.close()
             self._closed = True
@@ -253,7 +260,7 @@ class ConversationEventStore:
         """Read committed events in append order using a read-only handle."""
         if after_seq < 0:
             raise ValueError("after_seq must not be negative")
-        uri = f"{self._path.resolve().as_uri()}?mode=ro"
+        uri = sqlite_uri(self._path.resolve(), "ro")
         connection = sqlite3.connect(uri, uri=True)
         connection.row_factory = sqlite3.Row
         try:
@@ -267,7 +274,7 @@ class ConversationEventStore:
 
     def read_object(self, content_hash: str) -> tuple[str, bytes] | None:
         """Read one immutable object by hash."""
-        uri = f"{self._path.resolve().as_uri()}?mode=ro"
+        uri = sqlite_uri(self._path.resolve(), "ro")
         connection = sqlite3.connect(uri, uri=True)
         connection.row_factory = sqlite3.Row
         try:

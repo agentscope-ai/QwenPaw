@@ -17,7 +17,7 @@ from typing import Any, Literal
 from urllib.parse import urljoin, urlsplit
 
 from packaging.version import InvalidVersion, Version
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..constant import EnvVarLoader, WORKING_DIR
 from .model_info import ModelInfo, release_date
@@ -534,6 +534,53 @@ METADATA_CACHE_PATH = CATALOG_CACHE_DIR / f"model_info.remote.json"
 METADATA_URL = f"https://models.dev/api.json"
 METADATA_ENABLED_ENV = f"QWENPAW_MODEL_METADATA_ENABLED"
 METADATA_REFRESH_INTERVAL = 24 * 60 * 60
+_RESERVED_METADATA_FIELDS = frozenset(
+    {f"id", f"name", f"capability_provenance"},
+)
+_KNOWN_INPUT_MODALITIES = frozenset(
+    {f"text", f"image", f"audio", f"video", f"pdf"},
+)
+_COPYABLE_METADATA_FIELDS = (
+    frozenset(ModelInfo.model_fields) - _RESERVED_METADATA_FIELDS
+)
+
+
+def _is_valid_remote_model_id(model_id: Any) -> bool:
+    """Return whether a remote model ID is non-empty valid UTF-8 text."""
+    if not isinstance(model_id, str) or not model_id.strip():
+        return False
+    try:
+        model_id.encode(f"utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _apply_documented_provenance(
+    baseline_model: ModelInfo | None,
+    fields: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Preserve documentation-backed model fields and provenance entries."""
+    provenance: dict[str, dict[str, Any]] = {}
+    if baseline_model is None:
+        return provenance
+    for field, origin in baseline_model.capability_provenance.items():
+        if not (
+            isinstance(origin, dict)
+            and origin.get(f"source") == f"documentation"
+        ):
+            continue
+        if origin.get(f"status") == f"unknown":
+            fields.pop(field, None)
+        elif (
+            field in _COPYABLE_METADATA_FIELDS
+            and field in baseline_model.model_fields_set
+        ):
+            value = getattr(baseline_model, field)
+            if value is not None:
+                fields[field] = value
+        provenance[field] = origin
+    return provenance
 
 
 # Keep metadata ingestion gates adjacent to their provenance updates.
@@ -565,6 +612,13 @@ def update_model_metadata(timeout: float = 10) -> None:
         template_ids = []
         documented = {model.id: model for model in provider.models}
         for model_id, row in rows.items():
+            if not _is_valid_remote_model_id(model_id):
+                logger.warning(
+                    f"Skipping invalid remote model ID for %s: %r",
+                    key,
+                    model_id,
+                )
+                continue
             if not isinstance(row, dict):
                 continue
             limits = row.get(f"limit", {})
@@ -582,9 +636,15 @@ def update_model_metadata(timeout: float = 10) -> None:
                 if isinstance(modalities, dict)
                 else None
             )
-            if isinstance(modalities, list):
+            if (
+                isinstance(modalities, list)
+                and modalities
+                and all(isinstance(item, str) for item in modalities)
+                and any(item in _KNOWN_INPUT_MODALITIES for item in modalities)
+            ):
                 for kind in (f"image", f"audio", f"video"):
                     fields[f"supports_{kind}"] = kind in modalities
+            baseline_model = documented.get(model_id)
             for source, target, minimum in (
                 (f"context", f"max_input_length", 1000),
                 (f"input", f"input_token_limit", 1),
@@ -592,28 +652,36 @@ def update_model_metadata(timeout: float = 10) -> None:
             ):
                 value = limits.get(source)
                 if type(value) is int and value >= minimum:
+                    if (
+                        target == f"max_output_length"
+                        and baseline_model is not None
+                        and baseline_model.max_output_length is not None
+                    ):
+                        value = min(value, baseline_model.max_output_length)
                     fields[target] = value
-            baseline_model = documented.get(model_id)
-            provenance = {}
-            if baseline_model is not None:
-                for (
-                    field,
-                    origin,
-                ) in baseline_model.capability_provenance.items():
-                    if origin.get(f"source") == f"documentation":
-                        fields[field] = getattr(baseline_model, field)
-                        provenance[field] = origin
-            if fields:
-                if row.get(f"family") in provider.template_families:
-                    template_ids.append(model_id)
-                models.append(
-                    ModelInfo(
-                        id=model_id,
-                        name=model_id,
-                        capability_provenance=provenance,
-                        **fields,
-                    ),
+            if not fields:
+                continue
+            provenance = _apply_documented_provenance(baseline_model, fields)
+            if not fields:
+                continue
+            try:
+                model = ModelInfo(
+                    id=model_id,
+                    name=model_id,
+                    capability_provenance=provenance,
+                    **fields,
                 )
+            except ValidationError as exc:
+                logger.warning(
+                    f"Skipping invalid remote metadata for %s/%s: %s",
+                    key,
+                    model_id,
+                    exc,
+                )
+                continue
+            if row.get(f"family") in provider.template_families:
+                template_ids.append(model_id)
+            models.append(model)
         if models:
             providers[key] = provider.model_copy(
                 update={
@@ -636,6 +704,7 @@ def update_model_metadata(timeout: float = 10) -> None:
         providers=providers,
     )
     install_catalog_document(document, destination)
+    _read_json.cache_clear()
     read_catalog_cached.cache_clear()
 
 

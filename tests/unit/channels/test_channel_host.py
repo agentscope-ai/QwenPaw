@@ -1615,6 +1615,8 @@ async def test_channel_worker_forwards_sdk_and_plugin_logs(
                 f"        lark.info('SDK connected to %s', endpoint)\n"
                 f"        logging.getLogger(__name__).error(\n"
                 f"            'driver failure 白名单 %s', config['app_secret'])\n"
+                f"        assert sys.stderr.encoding.lower() == 'utf-8'\n"
+                f"        assert sys.__stderr__.encoding.lower() == 'utf-8'\n"
                 f"        print('raw stdout diagnostic')\n"
                 f"        twilio = logging.getLogger('twilio.http_client')\n"
                 f"        twilio.info('Query Params: twilio-private-value')\n"
@@ -1666,7 +1668,8 @@ async def test_channel_worker_forwards_sdk_and_plugin_logs(
             assert f"omitted " not in output()
     finally:
         logger.removeHandler(handler)
-        logging.getLogger(f"apscheduler").removeHandler(handler)
+        for name in ("apscheduler", "agentscope", "as"):
+            logging.getLogger(name).removeHandler(handler)
         handler.close()
 
 

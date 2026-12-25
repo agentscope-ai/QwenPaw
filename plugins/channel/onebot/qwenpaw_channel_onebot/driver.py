@@ -203,13 +203,14 @@ class OneBotDriver(SharedResponseDriver):
     async def _open(self, params, request):
         self._identity(params)
         self._require_connected()
-        route = self._target(
-            params["to_handle"],
-            dict(params.get("meta") or {}),
-        )
-        handle = "onebot:reply:" + uuid.uuid4().hex
+        with self.target_resolution():
+            route = self._target(
+                params[f"to_handle"],
+                dict(params.get(f"meta") or {}),
+            )
+        handle = f"onebot:reply:{uuid.uuid4().hex}"
         await self._persist_route(handle, route)
-        return {"response_handle": handle}
+        return {f"response_handle": handle}
 
     async def _handle_platform_event(self, value):
         if self._stopping or not self._connected:

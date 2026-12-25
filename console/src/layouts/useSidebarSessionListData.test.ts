@@ -17,6 +17,10 @@ import { useChatRouteResolution } from "../pages/Chat/hooks/useChatRouteResoluti
 import sessionApi from "../pages/Chat/sessionApi";
 import { useAgentStore } from "../stores/agentStore";
 import {
+  sessionSwitch,
+  useSessionSwitchStore,
+} from "../stores/sessionSwitchStore";
+import {
   SESSION_LIST_REFRESH_EVENT,
   useSessionListStore,
 } from "../stores/sessionListStore";
@@ -214,7 +218,19 @@ describe("useSessionListData switchingSessionId lifecycle (#5354)", () => {
   const OTHER_CHAT = "44444444-bbbb-4bbb-8bbb-444444444444";
 
   function renderWithCurrent(currentSessionId: string | undefined) {
-    const onSessionClick = vi.fn();
+    const onSessionClick = vi.fn((targetId: string) => {
+      if (targetId === currentSessionId) {
+        sessionSwitch.cancel();
+        return;
+      }
+      sessionSwitch.begin({
+        owner: sessionApi.getActiveOwner(),
+        sourcePath: `/chat/${currentSessionId}`,
+        targetId,
+        targetName: targetId,
+        controller: new AbortController(),
+      });
+    });
     const setSessions = vi.fn();
     const hook = renderHook(
       ({ current }: { current: string | undefined }) =>
@@ -255,7 +271,7 @@ describe("useSessionListData switchingSessionId lifecycle (#5354)", () => {
     expect(onSessionClick).not.toHaveBeenCalled();
   });
 
-  it("clears switchingSessionId once currentSessionId settles (normal switch)", async () => {
+  it("路由变化后继续保留提示，直到当前意图确认接管", async () => {
     sessionApi.setActiveAgent("agent-a");
     const { hook } = renderWithCurrent(A_CHAT);
 
@@ -264,31 +280,25 @@ describe("useSessionListData switchingSessionId lifecycle (#5354)", () => {
     });
     expect(hook.result.current.switchingSessionId).toBe(OTHER_CHAT);
 
-    // Navigation completed → URL/session id updated
     hook.rerender({ current: OTHER_CHAT });
-    await waitFor(() =>
-      expect(hook.result.current.switchingSessionId).toBeNull(),
+    expect(hook.result.current.switchingSessionId).toBe(OTHER_CHAT);
+    act(() =>
+      sessionSwitch.complete(
+        useSessionSwitchStore.getState().intent!.requestId,
+      ),
     );
+    expect(hook.result.current.switchingSessionId).toBeNull();
   });
 
-  it("clears switchingSessionId on the sidebar-switch-done event (failure path)", async () => {
+  it("无身份完成事件不能清理提示，点回当前项交由父级取消", async () => {
     sessionApi.setActiveAgent("agent-a");
-    const { hook } = renderWithCurrent(A_CHAT);
-
-    await act(async () => {
-      hook.result.current.handleSessionClick(OTHER_CHAT);
-    });
+    const { hook, onSessionClick } = renderWithCurrent(A_CHAT);
+    act(() => hook.result.current.handleSessionClick(OTHER_CHAT));
+    act(() => window.dispatchEvent(new Event("qwenpaw:sidebar-switch-done")));
     expect(hook.result.current.switchingSessionId).toBe(OTHER_CHAT);
-
-    // Simple-mode sidebar signals completion via a DOM event even when the
-    // session id never changed (e.g. the switch failed).
-    await act(async () => {
-      window.dispatchEvent(new Event("qwenpaw:sidebar-switch-done"));
-    });
-
-    await waitFor(() =>
-      expect(hook.result.current.switchingSessionId).toBeNull(),
-    );
+    act(() => hook.result.current.handleSessionClick(A_CHAT));
+    expect(onSessionClick).toHaveBeenLastCalledWith(A_CHAT);
+    expect(hook.result.current.switchingSessionId).toBeNull();
   });
 });
 

@@ -38,12 +38,12 @@ plugin = Plugin()
 """
 
 
-def package(tmp_path, version):
+def package(tmp_path, version, source=SOURCE):
     root = tmp_path / version
     root.mkdir()
     plugin = make_plugin(
         root,
-        SOURCE.replace("__VERSION__", version),
+        source.replace("__VERSION__", version),
         ["tools", "storage", "config"],
     )
     manifest = json.loads((plugin / "plugin.json").read_text())
@@ -98,6 +98,55 @@ async def test_install_config_disable_upgrade_uninstall_preserves_user_data(
             )
             == 3
         )
+
+
+SETTINGS_SOURCE = """
+from qwenpaw.plugins.tools import ToolSpec, ToolResult
+
+
+class Plugin:
+    def register(self, plugin):
+        async def tool(call, args):
+            return ToolResult.text(
+                "__VERSION__:" + (call.config.secret("api_key") or "")
+            )
+
+        plugin.register_tool(
+            ToolSpec(
+                "settings_tool",
+                "Tool with a settings field",
+                {"type": "object"},
+                tool,
+                enabled=True,
+                config_fields=(
+                    {"name": "api_key", "label": "API key", "type": "password"},
+                ),
+            )
+        )
+
+
+plugin = Plugin()
+"""
+
+
+async def test_reinstall_and_upgrade_keep_tool_settings_working(tmp_path):
+    """register() must not change the parsed manifest that replace compares."""
+    from qwenpaw.plugins.testing import PluginTestHost
+
+    one = package(tmp_path, "1.0.0", SETTINGS_SOURCE)
+    two = package(tmp_path, "2.0.0", SETTINGS_SOURCE)
+    async with PluginTestHost(tmp_path / "host") as host:
+        assert (await host.install(one)).ok
+        await host.configure_tool("settings_tool", {"api_key": "secret"})
+
+        reinstalled = await host.install(one, replace=True)
+        assert reinstalled.ok, reinstalled.diagnostics
+        upgraded = await host.install(two, replace=True)
+        assert upgraded.ok, upgraded.diagnostics
+        assert upgraded.version == "2.0.0"
+
+        result = await host.call_tool("settings_tool", {})
+        assert result.content[0].text == "2.0.0:secret"
 
 
 @pytest.mark.parametrize("point", ["before_commit", "post_commit_cleanup"])

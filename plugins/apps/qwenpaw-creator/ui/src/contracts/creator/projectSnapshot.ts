@@ -16,6 +16,18 @@ export interface SubtitleStyleDocument extends ProjectJsonRecord {
   font_family?: string | null;
 }
 
+export interface PersonRecordDocument extends ProjectJsonRecord {
+  person_id: string;
+  description: string;
+  version_id: string;
+  frame_ts: number;
+}
+
+export interface ReplicaTargetSelectionDocument extends ProjectJsonRecord {
+  person_version_id: string;
+  subject_index: number;
+}
+
 export interface ProjectSettingsDocument extends ProjectJsonRecord {
   production_stage?: "script" | "media";
   script_approval_fingerprint?: string | null;
@@ -25,10 +37,21 @@ export interface ProjectSettingsDocument extends ProjectJsonRecord {
   language: string;
   target_duration_seconds: number | null;
   content_type: string | null;
+  video_continuity?: "continuity" | "throughput";
   subtitle_policy?: "auto" | "on" | "off";
   subtitle_template?: string | null;
   subtitle_style?: SubtitleStyleDocument | null;
   execution_preauthorization?: ProjectJsonRecord | null;
+  replica_template_id?: string | null;
+  replica_adhoc?: boolean;
+  video_template_id?: string | null;
+  persons?: PersonRecordDocument[];
+  replica_targets?: ReplicaTargetSelectionDocument[];
+  replica_background?: string | null;
+  replica_scene_versions?: string[];
+  replica_last_prompt?: string;
+  /** LLM judgement: prompt already carries an image-to-image mapping. */
+  replica_self_mapped?: boolean | null;
 }
 
 export interface CreativeStrategyDocument extends ProjectJsonRecord {
@@ -220,6 +243,12 @@ export interface R2VCreationDocument extends ProjectJsonRecord {
   visual_variant_refs: Record<string, string>;
   cast_lineup_refs?: string[];
   recipe: GenerationRecipeDocument | null;
+  generation_plan?: {
+    method: "r2v" | "r2v_last_frame" | "video_extend";
+    use_storyboard: boolean;
+    predecessor_element_id?: string | null;
+    anchor_instruction?: string;
+  } | null;
   storyboard_prompt: string;
   storyboard_reference_version_ids: string[];
   video_prompt: string;
@@ -250,6 +279,8 @@ export interface I2VCreationDocument extends ProjectJsonRecord {
   narrative: string;
   continuity: string;
   first_frame_version_id: string | null;
+  last_frame_version_id?: string | null;
+  predecessor_element_id?: string | null;
   video_prompt: string;
   generate_audio?: boolean;
   recipe: GenerationRecipeDocument | null;
@@ -531,8 +562,10 @@ export interface ProjectPatchRequest {
 /** One entry of the authoritative [Image N] reference order (backend view). */
 export interface R2VReferenceOrderItem {
   index: number;
+  imageIndex?: number | null;
+  videoIndex?: number | null;
   versionId: string;
-  kind: "storyboard" | "source" | "artifact";
+  kind: "storyboard" | "source" | "artifact" | "continuity";
   name: string;
   available?: boolean;
 }
@@ -562,4 +595,17 @@ export interface ProjectPatchResponse {
     regenerationRequired: boolean;
     renderBlockedByGeneration: boolean;
   };
+}
+/** Frozen wire request of one Element's latest video task (read-only). */
+export interface WirePreviewResponse {
+  found: boolean;
+  taskId?: string;
+  createdAt?: string;
+  status?: string;
+  mode?: string;
+  continuityShape?: string;
+  prompt?: string;
+  referenceVersionIds?: string[];
+  anchorVersionId?: string;
+  bgmReferenceUrl?: string;
 }

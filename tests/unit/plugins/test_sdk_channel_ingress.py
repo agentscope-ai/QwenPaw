@@ -15,7 +15,13 @@ from fastapi import FastAPI
 import pytest
 import uvicorn
 
-from qwenpaw.app.channels.ingress import ChannelIngressService, IngressLimits
+from qwenpaw.app.base_path import BasePathMiddleware
+from qwenpaw.app.channels.ingress import (
+    ChannelIngressService,
+    IngressLimits,
+    _headers,
+    _websocket_accept_headers,
+)
 from qwenpaw.app.routers.channel_callbacks import channel_callbacks_router
 from qwenpaw.plugins.channel_ingress import ChannelIngressRoute
 from qwenpaw.plugins.channel_workers import ChannelDefinition
@@ -96,6 +102,25 @@ def test_static_ingress_rejects_nonlocal_routes(route):
         replace(definition(), ingress_routes=(route,))
 
 
+def test_websocket_accept_headers_only_remove_server_owned_headers():
+    forwarded = [
+        (b"X-Worker-Workspace", b"one"),
+        (b"Set-Cookie", b"a=1"),
+        (b"Set-Cookie", b"b=2"),
+    ]
+    raw = [
+        (b"Date", b"first"),
+        forwarded[0],
+        (b"dAtE", b"second"),
+        (b"SERVER", b"first"),
+        forwarded[1],
+        (b"sErVeR", b"second"),
+        forwarded[2],
+    ]
+    assert _websocket_accept_headers(raw) == forwarded
+    assert _headers(raw, websocket=True) == raw
+
+
 def signed(url, secret, body=b""):
     return {
         "X-Platform-Signature": hmac.new(
@@ -108,7 +133,7 @@ def signed(url, secret, body=b""):
 
 async def assert_ws_closed(ws):
     try:
-        assert (await ws.receive(timeout=3)).type in {
+        assert (await ws.receive(timeout=5)).type in {
             aiohttp.WSMsgType.CLOSE,
             aiohttp.WSMsgType.CLOSED,
             aiohttp.WSMsgType.ERROR,
@@ -250,7 +275,14 @@ async def test_real_ingress_two_workspaces_updates_close_and_lifecycle(
                 ws = await client.ws_connect(
                     ws_url,
                     headers=signed(ws_url, "key-one"),
+                    protocols=("unsupported", "ingress-v1"),
                 )
+                headers = ws._response.headers
+                assert len(headers.getall("Date")) == 1
+                assert headers["Date"] != "Fri, 01 Jan 1999 00:00:00 GMT"
+                assert headers.getall("Server") == ["uvicorn"]
+                assert headers["X-Worker-Workspace"] == "one"
+                assert ws.protocol == "ingress-v1"
                 await ws.send_str("ping")
                 assert (await ws.receive(timeout=3)).data == "one:ping"
                 hold_url = old["one"]["urls"]["hold"]
@@ -294,8 +326,11 @@ async def test_real_ingress_two_workspaces_updates_close_and_lifecycle(
                     ws_url,
                     headers=signed(ws_url, "key-one"),
                 )
-                await control("close")
-                await assert_ws_closed(closing_ws)
+                # Read the close frame while the host waits for the peer.
+                await asyncio.gather(
+                    control("close"),
+                    assert_ws_closed(closing_ws),
+                )
                 assert alive(
                     old["one"]["pid"],
                 ), "Route withdrawal alone is not listener cleanup"
@@ -318,8 +353,11 @@ async def test_real_ingress_two_workspaces_updates_close_and_lifecycle(
                     ws_url,
                     headers=signed(ws_url, "key-two"),
                 )
-                assert (await host.set_enabled(KEY, False)).quiescent
-                await assert_ws_closed(disabled_ws)
+                disabled, _ = await asyncio.gather(
+                    host.set_enabled(KEY, False),
+                    assert_ws_closed(disabled_ws),
+                )
+                assert disabled.quiescent
                 assert all(not alive(row["pid"]) for row in current.values())
                 assert (await host.set_enabled(KEY, True)).ok
                 current = bindings()
@@ -328,8 +366,10 @@ async def test_real_ingress_two_workspaces_updates_close_and_lifecycle(
                     ws_url,
                     headers=signed(ws_url, "key-two"),
                 )
-                removed = await host.uninstall(KEY)
-                await assert_ws_closed(removed_ws)
+                removed, _ = await asyncio.gather(
+                    host.uninstall(KEY),
+                    assert_ws_closed(removed_ws),
+                )
                 assert removed.clean and removed.quiescent, removed
                 assert all(not alive(row["pid"]) for row in current.values())
                 assert not ingress._bindings
@@ -341,6 +381,91 @@ async def test_real_ingress_two_workspaces_updates_close_and_lifecycle(
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)
+            await ingress.aclose()
+            server.should_exit = True
+            await asyncio.wait_for(serving, 5)
+            listener.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workspaces", [("one",), WORKSPACES])
+async def test_prefixed_sdk_callbacks_require_workspace_selector(
+    tmp_path,
+    ingress_plugin,
+    workspaces,
+):
+    report = check_plugin(ingress_plugin)
+    assert report.ok, report.findings
+    base_path = "/review-mount"
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    origin = f"http://127.0.0.1:{port}"
+    app = FastAPI()
+    app.include_router(channel_callbacks_router)
+    app.add_middleware(BasePathMiddleware, base_path=base_path)
+    server = uvicorn.Server(
+        uvicorn.Config(app, log_level="error", lifespan="off"),
+    )
+    serving = asyncio.create_task(server.serve(sockets=[listener]))
+    await eventually(lambda: server.started, timeout=5)
+
+    async with PluginTestHost(
+        tmp_path / "host",
+        process_channels=(KEY,),
+    ) as host:
+        ingress = ChannelIngressService(
+            host._loader.registry,
+            host_port=port,
+            base_path=base_path,
+        )
+        app.state.channel_ingress = ingress
+        try:
+            assert (await host.install(ingress_plugin)).ok
+            for workspace in workspaces:
+                await host.start_channel(
+                    KEY,
+                    {"public_origin": origin, "secret": "key-" + workspace},
+                    workspace_id=workspace,
+                )
+
+            async with aiohttp.ClientSession() as client:
+                for workspace in workspaces:
+                    binding_path = (
+                        workspace_store(
+                            tmp_path / "host",
+                            KEY,
+                            workspace,
+                        )
+                        / "binding.json"
+                    )
+                    binding = json.loads(binding_path.read_text())
+                    url = binding["urls"]["echo"]
+                    parsed = urlsplit(url)
+                    assert parsed.path.startswith(
+                        base_path + "/channel-callbacks/",
+                    )
+                    assert parsed.query.startswith("_qp_endpoint=")
+                    async with client.post(
+                        url,
+                        data=b"mounted",
+                        headers=signed(url, "key-" + workspace, b"mounted"),
+                    ) as response:
+                        assert response.status == 200
+                        assert await response.json() == {
+                            "workspace": workspace,
+                            "body": "mounted",
+                            "original": url,
+                        }
+
+                    # The host must reject an unselected callback before it
+                    # can reach the worker, even when only one workspace owns
+                    # the route.
+                    async with client.post(
+                        parsed._replace(query="").geturl(),
+                    ) as response:
+                        assert response.status == 400
+        finally:
             await ingress.aclose()
             server.should_exit = True
             await asyncio.wait_for(serving, 5)

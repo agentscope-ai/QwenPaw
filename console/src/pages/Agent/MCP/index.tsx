@@ -102,12 +102,14 @@ function MCPPage({
   const plugin = useMCPPlugin(managementMounted);
   const activeButUnavailable =
     plugin.state?.status === "active" && plugin.state.available === false;
+  const needsPluginAction =
+    plugin.state &&
+    (plugin.state.status !== "active" ||
+      activeButUnavailable ||
+      plugin.state.workspace?.eligible === false);
   const readOnly =
-    plugin.busy ||
-    !managementAvailable ||
-    plugin.state?.status !== "active" ||
-    activeButUnavailable ||
-    plugin.state.workspace?.eligible === false;
+    plugin.busy || !managementAvailable || !plugin.state || !!needsPluginAction;
+  const showReadOnlyNotice = readOnly && (plugin.error || needsPluginAction);
   const recoveryCodes = [
     ...new Set([
       ...(plugin.state?.diagnostics ?? []),
@@ -124,6 +126,8 @@ function MCPPage({
     toggleEnabled,
     deleteClient,
     createClient,
+    refreshConnection,
+    reconnectClient,
     updateClient,
     updatePolicy,
     refreshClients,
@@ -356,30 +360,6 @@ function MCPPage({
         }
       />
 
-      {plugin.state?.version && (
-        <div>{t("mcp.plugin.version", { version: plugin.state.version })}</div>
-      )}
-      {plugin.state?.update && (
-        <Alert
-          type="info"
-          showIcon
-          message={t("mcp.plugin.updateAvailable", {
-            version: plugin.state.update.version,
-          })}
-          action={
-            <Button loading={plugin.busy} onClick={() => void plugin.update()}>
-              {t("mcp.plugin.update")}
-            </Button>
-          }
-        />
-      )}
-      {plugin.state?.update_diagnostics?.length ? (
-        <Alert
-          type="warning"
-          showIcon
-          message={t("mcp.plugin.versionCheckUnavailable")}
-        />
-      ) : null}
       {!readOnly && plugin.error && (
         <Alert type="error" showIcon message={plugin.error} />
       )}
@@ -416,7 +396,7 @@ function MCPPage({
         />
       )}
 
-      {readOnly && recoveryCodes.length === 0 && (
+      {showReadOnlyNotice && recoveryCodes.length === 0 && (
         <Alert
           type={
             plugin.error || plugin.state?.status === "failed" ? "error" : "info"
@@ -548,6 +528,8 @@ function MCPPage({
                           readOnly={readOnly}
                           client={client}
                           onToggle={handleToggleEnabled}
+                          onReconnect={reconnectClient}
+                          onRefreshConnection={refreshConnection}
                           onDelete={handleDelete}
                           onUpdate={updateClient}
                           onUpdatePolicy={updatePolicy}

@@ -104,6 +104,50 @@ describe("legacy registerRoutes shim", () => {
     expect(settings.find((i) => i.id === "newPlugin.foo")).toBeUndefined();
   });
 
+  it("returns a disposable that withdraws this call's route, menu and pluginSystem entries", async () => {
+    const { pluginSystem } = await import("../../hostExternals");
+    const handle = window.QwenPaw.registerRoutes!("cloudpaw", [
+      {
+        path: "/legacy-disposable-only",
+        component: Comp,
+        label: "Disposable",
+        icon: "D",
+      },
+    ]);
+    expect(
+      routeRegistry
+        .snapshot()
+        .some((r) => r.id === "legacy:cloudpaw:legacy-disposable-only"),
+    ).toBe(true);
+    expect(
+      pluginSystem
+        .getRoutes()
+        .some((r) => r.path === "/legacy-disposable-only"),
+    ).toBe(true);
+
+    handle.dispose();
+
+    expect(
+      routeRegistry
+        .snapshot()
+        .some((r) => r.id === "legacy:cloudpaw:legacy-disposable-only"),
+    ).toBe(false);
+    const settings = menuRegistry.snapshot("primary.settings");
+    const pluginsGroup = settings.find((i) => i.id === "plugins-group") as
+      | { __children?: Array<{ id: string }> }
+      | undefined;
+    expect(
+      pluginsGroup?.__children?.some(
+        (c) => c.id === "legacy:cloudpaw:legacy-disposable-only",
+      ),
+    ).toBeFalsy();
+    expect(
+      pluginSystem
+        .getRoutes()
+        .some((r) => r.path === "/legacy-disposable-only"),
+    ).toBe(false);
+  });
+
   it("legacy registerToolRender still writes to pluginSystem", async () => {
     const { pluginSystem } = await import("../../hostExternals");
     const RenderFC = () => null;
@@ -227,6 +271,100 @@ describe("localized legacy route declarations", () => {
       view.unmount();
       await i18n.changeLanguage("en");
     }
+  });
+
+  it("keeps legacy route registrations isolated when a shared route object is reused", async () => {
+    const { pluginSystem } = await import("../../hostExternals");
+    const shared = {
+      path: "/shared/legacy-route",
+      component: Comp,
+      label: "Shared",
+      icon: "S",
+    };
+    const first = pluginSystem.addRoutes("A", [shared]);
+    first.dispose();
+    const second = pluginSystem.addRoutes("A", [shared]);
+    first.dispose();
+    expect(
+      pluginSystem.getRoutes().filter((r) => r.path === shared.path),
+    ).toHaveLength(1);
+    second.dispose();
+    expect(
+      pluginSystem.getRoutes().filter((r) => r.path === shared.path),
+    ).toHaveLength(0);
+
+    const healthy = pluginSystem.addRoutes("healthy", [shared]);
+    const candidate = pluginSystem.addRoutes("candidate", [shared]);
+    candidate.dispose();
+    candidate.dispose();
+    expect(
+      pluginSystem.getRoutes().filter((r) => r.path === shared.path),
+    ).toHaveLength(1);
+    healthy.dispose();
+    expect(pluginSystem.getRoutes().some((r) => r.path === shared.path)).toBe(
+      false,
+    );
+  });
+
+  it("rolls back earlier legacy routes when a batch throws part way", async () => {
+    const { pluginSystem } = await import("../../hostExternals");
+    expect(() =>
+      window.QwenPaw.registerRoutes!("batch-author", [
+        {
+          path: "/plugin/batch-author/first",
+          component: Comp,
+          label: "First",
+          icon: "F",
+        },
+        { component: Comp, label: "Missing path", icon: "M" } as {
+          path: string;
+          component: typeof Comp;
+          label: string;
+          icon: string;
+        },
+      ]),
+    ).toThrow(/route\.path/);
+    expect(
+      routeRegistry
+        .snapshot()
+        .some((r) => r.id === "legacy:batch-author:plugin/batch-author/first"),
+    ).toBe(false);
+    expect(
+      pluginSystem
+        .getRoutes()
+        .some((r) => r.path === "/plugin/batch-author/first"),
+    ).toBe(false);
+    const pluginsGroup = menuRegistry
+      .snapshot("primary.settings")
+      .find((i) => i.id === "plugins-group") as
+      | { __children?: Array<{ id: string }> }
+      | undefined;
+    expect(
+      pluginsGroup?.__children?.some(
+        (c) => c.id === "legacy:batch-author:plugin/batch-author/first",
+      ),
+    ).not.toBe(true);
+  });
+
+  it("treats a rejected duplicate route as an empty disposable", () => {
+    const first = window.QwenPaw.route!.add("author-a", {
+      id: "author-a.dup",
+      path: "/plugin/author-a/dup",
+      component: Comp,
+    });
+    const duplicate = window.QwenPaw.route!.add("author-b", {
+      id: "author-b.dup",
+      path: "/plugin/author-a/dup",
+      component: Comp,
+    });
+    duplicate.dispose();
+    expect(
+      routeRegistry.snapshot().some((r) => r.path === "/plugin/author-a/dup"),
+    ).toBe(true);
+    first.dispose();
+    expect(
+      routeRegistry.snapshot().some((r) => r.path === "/plugin/author-a/dup"),
+    ).toBe(false);
   });
 
   it("preserves old string labels and absent-title route fallback", async () => {

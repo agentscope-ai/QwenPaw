@@ -1,10 +1,91 @@
 # -*- coding: utf-8 -*-
 """Steer ownership, atomic application and replay contracts."""
 
+from contextlib import closing
+from datetime import datetime, timezone
+from unittest.mock import patch
+
 import pytest
 
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.schemas import Message, TextContent
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["retired", "components", "commit", "running", "cancelled"],
+)
+def test_plain_fork_hint_rejects_unready_boundary(tmp_path, invalid):
+    identity = dict(session_id="s", user_id="u", channel="console")
+    with closing(TranscriptStore(tmp_path / "hint.db")) as store:
+        store.start_turn(**identity, turn_id="first")
+        store.write_runtime_state(
+            **identity,
+            turn_id="first",
+            state={"agent": {"state": {}}},
+        )
+        store.finish_turn(
+            session_id="s",
+            turn_id="first",
+            status="cancelled" if invalid == "cancelled" else "completed",
+        )
+        revision = store._conn.execute(
+            "SELECT revision_id FROM turn_context_revision",
+        ).fetchone()[0]
+        if invalid == "retired":
+            store._append_fact(
+                event_type="migration.state_retired",
+                payload={"revision_id": revision},
+                idempotency_key=f"migration:retired:{revision}",
+                recorded_at="2026-12-09T00:00:00Z",
+            )
+        elif invalid == "components":
+            store._conn.execute("DELETE FROM revision_components")
+        elif invalid == "commit":
+            store._conn.execute(
+                "DELETE FROM event_log WHERE event_type='runtime.committed'",
+            )
+        elif invalid == "running":
+            store._conn.execute(
+                "UPDATE transcript_turns SET status='running'",
+            )
+        store._conn.commit()
+        assert not store.can_fork_turn(**identity, turn_id="first")
+
+
+def test_plain_fork_hint_does_not_bypass_actual_fork_validation(tmp_path):
+    identity = dict(session_id="s", user_id="u", channel="console")
+    with closing(TranscriptStore(tmp_path / "source.db")) as store:
+        store.start_turn(**identity, turn_id="t")
+        store.write_runtime_state(
+            **identity,
+            turn_id="t",
+            state={"agent": {"scroll": {}}},
+        )
+        store.finish_turn(session_id="s", turn_id="t", status="completed")
+        store._conn.execute(
+            "UPDATE content_objects SET payload=? WHERE codec=?",
+            (b"{}", "agent-delta-v1"),
+        )
+        store._conn.commit()
+        assert store.can_fork_turn(**identity, turn_id="t")
+        with closing(TranscriptStore(tmp_path / "child.db")) as child:
+            with pytest.raises(ValueError, match="hash mismatch"):
+                child.fork_completed_turn_from(
+                    source_path=store.path,
+                    source_session_id="s",
+                    source_chat_id="chat",
+                    turn_id="t",
+                    target_session_id="child",
+                    target_user_id="u",
+                    target_channel="console",
+                )
+            assert (
+                child._conn.execute(
+                    "SELECT COUNT(*) FROM session_runtime",
+                ).fetchone()[0]
+                == 0
+            )
 
 
 def test_steer_receipt_survives_reopen_and_replays_once(tmp_path):
@@ -33,6 +114,11 @@ def test_steer_receipt_survives_reopen_and_replays_once(tmp_path):
         content=[{"type": "text", "text": "fix"}],
     )
     assert receipt["status"] == "accepted"
+    accepted_at = receipt["created_at"]
+    accepted_iso = datetime.fromtimestamp(
+        accepted_at,
+        timezone.utc,
+    ).isoformat()
     assert (
         store.accept_steer(
             session_id="s",
@@ -56,12 +142,17 @@ def test_steer_receipt_survives_reopen_and_replays_once(tmp_path):
         sequence_number=7,
         metadata={"input_kind": "steer", "client_message_id": "c"},
     ).completed()
-    store.apply_steers(
-        session_id="s",
-        turn_id="t",
-        messages=[(msg, 2)],
-        step_index=1,
-    )
+    with patch(
+        "qwenpaw.app.chats.transcript._utc_now",
+        return_value="2099-01-01T00:00:00+00:00",
+    ):
+        store.apply_steers(
+            session_id="s",
+            turn_id="t",
+            messages=[(msg, 2)],
+            step_index=1,
+        )
+    assert msg.metadata["timestamp"] == accepted_iso
     store.close()
     store = TranscriptStore(path)
     store.rebuild_projections()
@@ -87,6 +178,8 @@ def test_steer_receipt_survives_reopen_and_replays_once(tmp_path):
         latest=True,
         include_messages=True,
     )[0]["message"]
+    assert receipts[0]["created_at"] == accepted_at
+    assert recovered["metadata"]["timestamp"] == accepted_iso
     assert recovered["id"] == msg.id
     assert recovered["content"][0]["text"] == "fix"
     history = store.get_page(
@@ -94,6 +187,14 @@ def test_steer_receipt_survives_reopen_and_replays_once(tmp_path):
         user_id="u",
         channel="console",
     ).messages
+    assert history[1].metadata["timestamp"] == accepted_iso
+    assert (
+        store._conn.execute(
+            "SELECT created_at FROM transcript_messages WHERE message_id = ?",
+            (msg.id,),
+        ).fetchone()[0]
+        == accepted_iso
+    )
     assert history[0].metadata["qwenpaw_turn_state"] == {
         "status": "running",
     }
@@ -192,6 +293,10 @@ def test_steer_apply_rolls_back_batch_on_invalid_message(tmp_path):
         store.list_steers(session_id="s", turn_id="t")[0]["status"] == "failed"
     )
     assert store.list_steers(session_id="s")[0]["reason"] == "invocation_lost"
+    assert (
+        store.list_steers(session_id="s")[0]["created_at"]
+        == receipt["created_at"]
+    )
     store.close()
 
 

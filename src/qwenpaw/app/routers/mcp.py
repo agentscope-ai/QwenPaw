@@ -8,7 +8,9 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, HTTPException, Path, Request
 from pydantic import BaseModel, Field
 
+from ..agent_context import get_agent_for_request
 from ..mcp.config_service import MCPConfigService
+from ..mcp.plugin_service import configuration_workspace, require_runtime
 from ..mcp.schemas import (
     MCPAccessPolicy,
     MCPAccessPrincipalOption,
@@ -42,9 +44,6 @@ def _mcp_service(agent: Any) -> MCPConfigService:
 
 
 async def _agent_for_request(request: Request) -> Any:
-    from ..agent_context import get_agent_for_request
-    from ..mcp.plugin_service import configuration_workspace, require_runtime
-
     if request.method != "GET":
         try:
             require_runtime(request)
@@ -65,9 +64,6 @@ async def list_mcp_tools(
     client_key: str = Path(...),
 ) -> List[MCPToolInfo]:
     """Query a running MCP server for its available tools."""
-    from ..agent_context import get_agent_for_request
-    from ..mcp.plugin_service import require_runtime
-
     require_runtime(request)
     agent = await get_agent_for_request(request)
     return await _mcp_service(agent).list_tools(client_key)
@@ -173,6 +169,21 @@ async def create_mcp_client(
     """Create a new MCP client configuration."""
     agent = await _agent_for_request(request)
     return await _mcp_service(agent).create_client(client_key, client)
+
+
+@router.post(
+    "/reconnect/{client_key:path}",
+    response_model=MCPClientInfo,
+    status_code=202,
+)
+async def reconnect_mcp_client(
+    request: Request,
+    client_key: str = Path(...),
+) -> MCPClientInfo:
+    """Retry a saved connection without rewriting its configuration."""
+    require_runtime(request)
+    agent = await get_agent_for_request(request)
+    return await _mcp_service(agent).reconnect(client_key)
 
 
 @router.patch(

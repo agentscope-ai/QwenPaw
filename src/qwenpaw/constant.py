@@ -79,19 +79,42 @@ CUSTOM_AGENT_STARTUP_CONCURRENCY = EnvVarLoader.get_int(
 )
 
 
+def _normalize_resolved_path(path: Path) -> Path:
+    """Strip Windows verbatim prefixes so resolved paths stay standard."""
+    if os.name != "nt":
+        return path
+    raw = str(path)
+    if raw[:8].casefold() == "\\\\?\\unc\\":
+        return Path(f"\\\\{raw[8:]}")
+    if raw.startswith("\\\\?\\"):
+        rest = raw[4:]
+        if (
+            len(rest) >= 3
+            and rest[0].isalpha()
+            and rest[1] == ":"
+            and rest[2] in ("\\", "/")
+        ):
+            return Path(rest)
+    return path
+
+
 # WORKING_DIR priority:
 # 1. QWENPAW_WORKING_DIR env var is set → use it
 # 2. ~/.copaw exists (legacy installation) → use it as-is
 # 3. Default → ~/.qwenpaw
 _explicit_working_dir = EnvVarLoader.get_str("QWENPAW_WORKING_DIR")
 if _explicit_working_dir:
-    WORKING_DIR = Path(_explicit_working_dir).expanduser().resolve()
+    WORKING_DIR = _normalize_resolved_path(
+        Path(_explicit_working_dir).expanduser().resolve(),
+    )
 else:
     _legacy_copaw_dir = Path("~/.copaw").expanduser()
     if _legacy_copaw_dir.exists():
-        WORKING_DIR = _legacy_copaw_dir.resolve()
+        WORKING_DIR = _normalize_resolved_path(_legacy_copaw_dir.resolve())
     else:
-        WORKING_DIR = Path("~/.qwenpaw").expanduser().resolve()
+        WORKING_DIR = _normalize_resolved_path(
+            Path("~/.qwenpaw").expanduser().resolve(),
+        )
 # Load user-level .env (e.g. ~/.qwenpaw/.env) after WORKING_DIR is resolved.
 # Repo root .env was loaded at the top of this module; it takes precedence
 # over the user-level file because load_dotenv(..., override=False) keeps
@@ -122,19 +145,24 @@ QWENPAW_CLIENT_MESSAGE_ID_KEY = "qwenpaw_client_message_id"
 QWENPAW_USER_CONTENT_KEY = "qwenpaw_original_user_content"
 SCROLL_MEMORY_MESSAGE_TAG = "scroll_memory"
 AUTO_MEMORY_SEARCH_BLOCK_IDS_KEY = "auto_memory_search_block_ids"
+GOAL_COMPLETED_METADATA_KEY = f"qwenpaw_goal_completed"
 EXTERNAL_USER_QUERY_MESSAGE_TAG = "external_user_query"
 AUTO_CONTINUE_MESSAGE_TAG = "auto_continue"
 LOOP_CONTINUATION_MESSAGE_TAG = "loop_continuation"
 RUBRIC_EVALUATION_MESSAGE_TAG = "rubric_evaluation"
+TASK_NOTIFICATION_MESSAGE_TAG = "task_notification"
 # User-role messages the runtime injects to keep a turn going. They are NOT
 # new requests: the scroll active-turn anchor (live scan + SQL floor) must
 # skip them, or the anchor jumps to the stub and the REAL request becomes
 # evictable/searchable again (the #5746 failure mode, loop-session flavor).
+# Background-task completion notices are injected the same way: the model
+# must act on them, but they are not user transcript.
 SYNTHETIC_USER_MESSAGE_TAGS = frozenset(
     {
         AUTO_CONTINUE_MESSAGE_TAG,
         LOOP_CONTINUATION_MESSAGE_TAG,
         RUBRIC_EVALUATION_MESSAGE_TAG,
+        TASK_NOTIFICATION_MESSAGE_TAG,
     },
 )
 

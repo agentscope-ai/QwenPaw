@@ -9,10 +9,28 @@ import { revealCachedMessage } from "./MeasuredMessageWindow";
 
 afterEach(cleanup);
 
-it("keeps valid table structure and reveals the final row with bounded DOM", () => {
+it("opts scrollable tables with inline code into the chat table styles", () => {
+  const command =
+    "pytest tests/unit/modes/test_code_mode_subagent_isolation.py -v";
+  const view = render(
+    <XMarkdown
+      content={`Run \`${command}\`\n\n| Command | Result |\n| --- | --- |\n| \`${command}\` | 4 passed |`}
+      components={{ table: WindowedMarkdownTable }}
+    />,
+  );
+
+  expect(view.getByRole("table")).toHaveAttribute("data-chat-scroll-table");
+  expect(view.getByRole("table").parentElement).not.toHaveAttribute("tabindex");
+  expect(view.container.querySelector("td code")).toHaveTextContent(command);
+  expect(
+    view.container.querySelector("p code")?.closest("[data-chat-scroll-table]"),
+  ).toBeNull();
+});
+
+it.each([201, 1000])("keeps %i rows scrollable with bounded DOM", (count) => {
   const content =
     "| Module | State |\n| --- | --- |\n" +
-    Array.from({ length: 1000 }, (_, i) => `| module-${i} | verified |`).join(
+    Array.from({ length: count }, (_, i) => `| module-${i} | verified |`).join(
       "\n",
     );
   const view = render(
@@ -26,6 +44,10 @@ it("keeps valid table structure and reveals the final row with bounded DOM", () 
       />
     </div>,
   );
+  const table = view.getByRole("table");
+  expect(table).not.toHaveAttribute("data-chat-scroll-table");
+  expect(table).toHaveStyle({ minWidth: "32em", tableLayout: "fixed" });
+  expect(table.parentElement).toHaveAttribute("tabindex", "0");
   expect(
     view.container.querySelectorAll("tbody > tr[data-window-row]"),
   ).toHaveLength(32);
@@ -39,12 +61,12 @@ it("keeps valid table structure and reveals the final row with bounded DOM", () 
     expect(
       revealCachedMessage(
         view.container.firstElementChild as HTMLElement,
-        "table-row:999",
+        `table-row:${count - 1}`,
         () => {},
       ),
     ).toBe(true);
   });
-  expect(view.getByText("module-999")).toBeInTheDocument();
+  expect(view.getByText(`module-${count - 1}`)).toBeInTheDocument();
   expect(
     view.container.querySelectorAll("tbody > tr[data-window-row]"),
   ).toHaveLength(32);

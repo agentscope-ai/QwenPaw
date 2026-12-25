@@ -16,6 +16,9 @@ import logging
 import subprocess
 import sys
 
+if sys.platform == f"win32":
+    from _winapi import CreateJunction
+
 import pytest
 
 from qwenpaw.plugins.loader import PluginLoader
@@ -1900,7 +1903,13 @@ async def test_dependency_directory_classification_retains_provider_ownership(
         paths = (site, nested, other)
     elif layout == "alias":
         alias = tmp_path / "site-alias"
-        alias.symlink_to(site, target_is_directory=True)
+        try:
+            alias.symlink_to(site, target_is_directory=True)
+        except OSError as exc:
+            if sys.platform != f"win32" or exc.winerror != 1314:
+                raise
+            # A junction exercises the same alias without developer mode.
+            CreateJunction(str(site), str(alias))
         paths = (site, alias, alias / "owner/_vendor")
     else:
         paths = (site, nested)

@@ -22,6 +22,8 @@ def _request_message_metadata(
     role: str,
     metadata: dict[str, Any] | None,
     content: list[Any],
+    *,
+    default_tag: str = EXTERNAL_USER_QUERY_MESSAGE_TAG,
 ) -> dict[str, Any]:
     if role != "user":
         return {}
@@ -41,7 +43,10 @@ def _request_message_metadata(
             for part in content
             if hasattr(part, "model_dump")
         ]
-    result[QWENPAW_MESSAGE_TAG_KEY] = EXTERNAL_USER_QUERY_MESSAGE_TAG
+    # ``default_tag`` is set by trusted in-process callers (background-task
+    # notifications); a request body can never carry it, because the tag is
+    # taken from a PrivateAttr that the request validator strips from input.
+    result[QWENPAW_MESSAGE_TAG_KEY] = default_tag
     return result
 
 
@@ -72,6 +77,8 @@ def _get_last_user_text(msgs: List[Any]) -> str | None:
 # pylint: disable=too-many-branches
 def _request_input_to_msgs(
     input_list: List[Any],
+    *,
+    default_tag: str = EXTERNAL_USER_QUERY_MESSAGE_TAG,
 ) -> List[Any]:
     """Convert ``AgentRequest.input`` (list of 1.x Message) to a list of
     agentscope 2.0 ``Msg`` objects.
@@ -181,6 +188,7 @@ def _request_input_to_msgs(
                     role,
                     getattr(m, "metadata", None),
                     getattr(m, "content", None) or [],
+                    default_tag=default_tag,
                 ),
             ),
         )

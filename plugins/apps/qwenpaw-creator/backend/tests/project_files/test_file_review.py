@@ -962,6 +962,7 @@ def test_reject_prunes_i2v_and_s2v_exact_version_inputs(tmp_path) -> None:
         "narrative": "猫发现老鼠",
         "video_prompt": "动画，猫追老鼠",
         "first_frame_version_id": "av-1",
+        "last_frame_version_id": "av-1",
     }
     elements["el-2"] = {
         "element_id": "el-2",
@@ -994,6 +995,7 @@ def test_reject_prunes_i2v_and_s2v_exact_version_inputs(tmp_path) -> None:
     elements = project.timelines.items["timeline:main"].elements_by_id
     assert "av-1" not in project.assets.artifact_versions_by_id
     assert elements["el-1"].creation.first_frame_version_id is None
+    assert elements["el-1"].creation.last_frame_version_id is None
     assert elements["el-2"].creation.portrait_version_id is None
     assert elements["el-2"].creation.audio_version_id is None
 
