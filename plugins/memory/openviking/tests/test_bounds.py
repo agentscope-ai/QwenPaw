@@ -3,7 +3,9 @@
 """Search-output budgets and bounded completed-state cache behavior."""
 
 from dataclasses import replace
+from functools import partial
 from math import ceil
+from unittest.mock import Mock
 
 import pytest
 from agentscope.message import ToolResultState
@@ -16,14 +18,73 @@ from plugins.memory.openviking.backend.prompts import (
 )
 
 
+@pytest.fixture(name="budget_manager_factory")
+def _budget_manager_factory(manager_factory, budget_host):
+    return partial(
+        manager_factory,
+        manager_cls=budget_host(manager_module.OpenVikingMemoryManager),
+    )
+
+
+def test_auto_search_budget_delegates_to_host(
+    manager_factory,
+    with_host_budget,
+):
+    shared_budget = Mock(return_value=123)
+    manager_cls = with_host_budget(
+        manager_module.OpenVikingMemoryManager,
+        shared_budget,
+    )
+    manager = manager_factory(manager_cls=manager_cls)
+
+    assert (
+        manager._auto_search_result_budget(
+            query="设备🧭",
+            max_results=2,
+            max_context_bytes=1024,
+            estimate_divisor=2.0,
+        )
+        == 123
+    )
+    shared_budget.assert_called_once_with(
+        query="设备🧭",
+        max_results=2,
+        max_context_bytes=1024,
+        estimate_divisor=2.0,
+    )
+
+
+def test_auto_search_budget_does_not_hide_host_errors(
+    manager_factory,
+    monkeypatch,
+):
+    manager = manager_factory()
+    builder = Mock(side_effect=RuntimeError("host budget failed"))
+    monkeypatch.setattr(manager, "_build_auto_memory_search_msg", builder)
+
+    with pytest.raises(RuntimeError, match="host budget failed"):
+        manager._auto_search_result_budget(
+            query="hi",
+            max_results=3,
+            max_context_bytes=1024,
+        )
+    assert builder.call_args.kwargs["estimate_divisor"] == 4.0
+
+
 @pytest.mark.parametrize(
     ("text", "max_bytes"),
     [
         ("记" * 100, -1),
         ("记" * 100, 0),
-        ("记" * 100, len(manager_module.TRUNCATION_MARKER.encode("utf-8")) - 1),
+        (
+            "记" * 100,
+            len(manager_module.TRUNCATION_MARKER.encode("utf-8")) - 1,
+        ),
         ("记" * 100, len(manager_module.TRUNCATION_MARKER.encode("utf-8"))),
-        ("记" * 100, len(manager_module.TRUNCATION_MARKER.encode("utf-8")) + 2),
+        (
+            "记" * 100,
+            len(manager_module.TRUNCATION_MARKER.encode("utf-8")) + 2,
+        ),
         (
             " \t\n" + "记" * 100,
             len(manager_module.TRUNCATION_MARKER.encode("utf-8")) + 3,
@@ -104,11 +165,11 @@ def _assert_bounded_recall(result, manager, source_body):
 )
 async def test_auto_recall_reserves_overhead_before_request(
     budget_case,
-    manager_factory,
+    budget_manager_factory,
     client_factory,
     user_message,
 ):
-    manager = manager_factory()
+    manager = budget_manager_factory()
     divisor = manager.context.token_estimate_divisor
     overhead = _recall_overhead(manager)
     minimum_budget = ceil(
@@ -157,18 +218,23 @@ async def test_auto_recall_reserves_overhead_before_request(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("query", "max_results", "divisor"),
-    [("hi", 3, 4.0), ("x" * 50, 3, 4.0), ("🧭" * 50, 20, 4.0), ("hi", 3, 2.0)],
+    [
+        ("hi", 3, 4.0),
+        ("x" * 50, 3, 4.0),
+        pytest.param("🧭" * 50, 20, 4.0, id="utf8-query"),
+        ("hi", 3, 2.0),
+    ],
 )
 async def test_auto_recall_request_budget_tracks_actual_message(
     query,
     max_results,
     divisor,
-    manager_factory,
+    budget_manager_factory,
     client_factory,
     attach_client,
     user_message,
 ):
-    manager = manager_factory(
+    manager = budget_manager_factory(
         config=OpenVikingMemoryConfig(
             auto_memory_search_config={"max_results": max_results},
         ),
@@ -228,16 +294,20 @@ async def test_auto_recall_does_not_inject_empty_remote_results(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("field", ["digest", "rendered"])
-@pytest.mark.parametrize("body", ["é" * 1000, "记忆🧭" * 1000])
+@pytest.mark.parametrize(
+    "body",
+    ["é" * 1000, "记忆🧭" * 1000],
+    ids=["latin", "cjk"],
+)
 async def test_auto_recall_bounds_oversized_body_without_clipping_notice(
     field,
     body,
-    manager_factory,
+    budget_manager_factory,
     client_factory,
     attach_client,
     user_message,
 ):
-    manager = manager_factory()
+    manager = budget_manager_factory()
     divisor = manager.context.token_estimate_divisor
     manager._config.retrieval_token_budget = ceil(
         _recall_overhead(manager) / divisor

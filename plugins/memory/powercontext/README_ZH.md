@@ -48,8 +48,13 @@ cd ../../../../
 qwenpaw plugin install plugins/memory/powercontext
 ```
 
-如果 QwenPaw 已停止，安装后重新启动；如果正在运行，CLI 会使用热安装 API。重新安装已有
-插件时添加 `--force`。
+如果 QwenPaw 已停止，安装后重新启动；如果正在运行，CLI 会使用热安装 API。
+
+重新安装已修改的插件时使用 `--force`。从插件 `1.0.1` 开始，要求 QwenPaw
+`2.3.0b3` 或更高版本。注册时会检查宿主的原始版本，低于要求时明确拒绝加载并
+提示升级。
+
+自动召回优先使用宿主提供的共享预算函数；宿主没有该函数时，保留原有计算方式。
 
 ### 4. 配置 Agent
 
@@ -104,7 +109,7 @@ qwenpaw plugin list
 ## 运行要求
 
 - 可访问的 PowerContext 服务。
-- QwenPaw 支持 memory backend 插件。
+- QwenPaw `2.3.0b3` 或更高版本。
 - `requirements.txt` 中的 Python 包；QwenPaw 插件安装器会自动安装。
 
 ## 开发
