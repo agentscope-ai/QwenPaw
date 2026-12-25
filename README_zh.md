@@ -106,6 +106,8 @@ qwenpaw app
 
 然后在浏览器中打开控制台 **http://127.0.0.1:8088/** 配置模型。若要在钉钉、飞书、微信等 app 内对话，请参考 [频道配置](https://qwenpaw.agentscope.io/docs/channels) 文档。
 
+可按频道设置 `tool_call_format: "name_only"` 或 `"compact"`，以简化工具调用进度展示；默认 `"full"` 保持原有格式。详见[频道配置](https://qwenpaw.agentscope.io/docs/channels)。
+
 Codex 和 Qoder 后端需在 **设置 → 插件** 中单独安装。`full` 不包含两家 SDK；过渡期 `codex`/`qoder` extra 只准备依赖。已有用户应在升级后重启宿主前，按[离线准备与迁移说明](https://qwenpaw.agentscope.io/docs/plugins#可选-codex-与-qoder-后端)完成迁移。
 
 ![QwenPaw 控制台聊天首页](https://img.alicdn.com/imgextra/i3/O1CN01RkVYIjIiWRJ5qXns_!!6000000000875-2-tps-2880-1800.png)
