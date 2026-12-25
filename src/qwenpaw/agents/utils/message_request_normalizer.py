@@ -21,6 +21,7 @@ from ...constant import (
     QWENPAW_MESSAGE_TAG_KEY,
     SCROLL_MEMORY_MESSAGE_TAG,
     SYNTHETIC_USER_MESSAGE_TAGS,
+    VIDEO_LIMIT_PLACEHOLDER,
 )
 from ...providers.capping_formatter import (
     MAX_IMAGE_SIDE,
@@ -561,7 +562,38 @@ def _is_empty_media_block(block: Any) -> bool:
     return not data
 
 
-def omitted_media_marker(peers: list[Any]) -> Any:
+def _older_video_ids(msgs: list[Msg], keep: int) -> set[int]:
+    """Return ``id()`` of each video beyond the *keep* newest ones.
+
+    Videos inside a hint block cannot be stripped, so they use up the budget
+    first. Otherwise the request would still exceed the provider limit.
+    """
+    strippable: list[int] = []
+    for msg in msgs:
+        if not isinstance(msg.content, list):
+            continue
+        for block in msg.content:
+            block_type = _get(block, "type")
+            if _is_video_block(block):
+                strippable.append(id(block))
+            elif block_type in ("tool_result", "hint"):
+                field = "output" if block_type == "tool_result" else "hint"
+                nested = _get(block, field)
+                if not isinstance(nested, list):
+                    continue
+                videos = [id(item) for item in nested if _is_video_block(item)]
+                if block_type == "hint":
+                    keep -= len(videos)
+                else:
+                    strippable.extend(videos)
+    excess = len(strippable) - max(keep, 0)
+    return set(strippable[: max(excess, 0)])
+
+
+def omitted_media_marker(
+    peers: list[Any],
+    text: str = MEDIA_UNSUPPORTED_PLACEHOLDER,
+) -> Any:
     """Return a "media was removed" text item shaped like *peers*.
 
     ``tool_result.output`` holds plain dicts in the 1.x message shape and
@@ -574,8 +606,8 @@ def omitted_media_marker(peers: list[Any]) -> Any:
     answers as if it had seen the image.
     """
     if peers and isinstance(peers[0], dict):
-        return {"type": "text", "text": MEDIA_UNSUPPORTED_PLACEHOLDER}
-    return TextBlock(type="text", text=MEDIA_UNSUPPORTED_PLACEHOLDER)
+        return {"type": "text", "text": text}
+    return TextBlock(type="text", text=text)
 
 
 def _strip_media_blocks_in_place(  # pylint: disable=too-many-branches,too-many-statements,too-many-nested-blocks
@@ -583,6 +615,7 @@ def _strip_media_blocks_in_place(  # pylint: disable=too-many-branches,too-many-
     *,
     audio_only: bool = False,
     video_only: bool = False,
+    keep_newest_videos: int = 0,
     document_only: bool = False,
     tool_result_only: bool = False,
     empty_only: bool = False,
@@ -591,7 +624,8 @@ def _strip_media_blocks_in_place(  # pylint: disable=too-many-branches,too-many-
 
     Handles both 1.x dict blocks and 2.0 Pydantic block objects. When
     ``audio_only`` is true, image, video, and file blocks are preserved.
-    With ``video_only``, only video blocks are removed.
+    With ``video_only``, only video blocks are removed, except for the
+    ``keep_newest_videos`` newest ones.
     When ``document_only`` is true, only PDF document blocks are removed
     (image/audio/video blocks are preserved). With ``tool_result_only``,
     stripping applies only to blocks nested inside tool results, so
@@ -600,12 +634,20 @@ def _strip_media_blocks_in_place(  # pylint: disable=too-many-branches,too-many-
     removed (see :func:`_is_empty_media_block`).
     """
     total_stripped = 0
+    placeholder = MEDIA_UNSUPPORTED_PLACEHOLDER
     if empty_only:
         should_strip = _is_empty_media_block
     elif document_only:
         should_strip = _is_document_block
     elif audio_only:
         should_strip = _is_audio_block
+    elif video_only and keep_newest_videos > 0:
+        placeholder = VIDEO_LIMIT_PLACEHOLDER
+        older_videos = _older_video_ids(msgs, keep_newest_videos)
+
+        def should_strip(block: Any) -> bool:
+            return id(block) in older_videos
+
     elif video_only:
         should_strip = _is_video_block
     else:
@@ -671,7 +713,7 @@ def _strip_media_blocks_in_place(  # pylint: disable=too-many-branches,too-many-
                             elif not _is_document_block(item):
                                 stripped_kinds.add("image")
                         tool_name = _get(block, "name")
-                        marker = omitted_media_marker(filtered)
+                        marker = omitted_media_marker(filtered, placeholder)
                         marked: list[Any] = []
                         replaced_announcement = False
                         for item in filtered:
@@ -689,7 +731,7 @@ def _strip_media_blocks_in_place(  # pylint: disable=too-many-branches,too-many-
                             marked.append(marker)
                         replacement = marked
                 elif stripped_count:
-                    replacement = MEDIA_UNSUPPORTED_PLACEHOLDER
+                    replacement = placeholder
                 else:
                     # Nothing was stripped: keep the original output as it is.
                     # An already-empty tool result must stay empty, otherwise
@@ -705,7 +747,7 @@ def _strip_media_blocks_in_place(  # pylint: disable=too-many-branches,too-many-
 
         if not new_content and stripped_this_message > 0:
             new_content.append(
-                TextBlock(type="text", text=MEDIA_UNSUPPORTED_PLACEHOLDER),
+                TextBlock(type="text", text=placeholder),
             )
 
         msg.content = new_content
@@ -762,6 +804,7 @@ def normalize_messages_for_model_request(
     target_family: str = "openai",
     strip_audio: bool = False,
     strip_video: bool = False,
+    keep_newest_videos: int = 0,
 ) -> list[Msg]:
     """Return a normalized copy for provider request formatting.
 
@@ -773,6 +816,8 @@ def normalize_messages_for_model_request(
             Used to strip fields that belong to other providers.
         strip_audio: Whether to remove only audio blocks from the request copy.
         strip_video: Whether to remove video blocks before media preparation.
+        keep_newest_videos: How many of the newest videos ``strip_video``
+            leaves in the request. ``0`` removes all of them.
 
     Returns:
         A filtered copy. Image downscaling is **not** done here: it decodes,
@@ -818,7 +863,11 @@ def normalize_messages_for_model_request(
             tool_result_only=True,
         )
     if supports_multimodal and strip_video:
-        _strip_media_blocks_in_place(normalized, video_only=True)
+        _strip_media_blocks_in_place(
+            normalized,
+            video_only=True,
+            keep_newest_videos=keep_newest_videos,
+        )
     return normalized
 
 
@@ -829,6 +878,7 @@ async def normalize_messages_for_model_request_async(
     target_family: str = "openai",
     strip_audio: bool = False,
     strip_video: bool = False,
+    keep_newest_videos: int = 0,
     max_bytes: int = MAX_INLINE_MEDIA_BYTES,
     max_side: int = MAX_IMAGE_SIDE,
     max_total_bytes: int | None = None,
@@ -868,6 +918,7 @@ async def normalize_messages_for_model_request_async(
         target_family=target_family,
         strip_audio=strip_audio,
         strip_video=strip_video,
+        keep_newest_videos=keep_newest_videos,
     )
     # Rescale only the request copy: the stored message keeps its original
     # bytes, so the user can still retrieve the full-resolution image later.

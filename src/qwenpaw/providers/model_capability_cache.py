@@ -63,6 +63,8 @@ class ModelCapabilityCache:
         ``rejects_video`` (bool):
             The endpoint rejects video input while other media can remain
             supported.
+        ``max_videos`` (int):
+            The number of videos that the endpoint accepts in one request.
         ``rejects_video_account`` (str):
             HMAC fingerprint for an account whose video input is temporarily
             unavailable.

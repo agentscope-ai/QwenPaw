@@ -506,3 +506,10 @@ TRUNCATION_NOTICE_MARKER = "<<<TRUNCATED>>>"
 MEDIA_UNSUPPORTED_PLACEHOLDER = (
     "[Media content removed - model does not support this media type]"
 )
+
+# Placeholder used when a video is left out because the provider accepts fewer
+# videos per request than the context holds. The model does support video.
+VIDEO_LIMIT_PLACEHOLDER = (
+    "[Older video removed - the provider limits the number of videos "
+    "per request]"
+)

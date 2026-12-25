@@ -716,6 +716,11 @@ async def _normalize_messages_for_formatter(
     strip_video = bool(
         getattr(formatter_instance, "_qwenpaw_force_strip_video", False),
     )
+    keep_newest_videos = getattr(
+        formatter_instance,
+        "_qwenpaw_keep_newest_videos",
+        0,
+    )
 
     if is_anthropic_formatter:
         target_family = "anthropic"
@@ -794,6 +799,7 @@ async def _normalize_messages_for_formatter(
         target_family=target_family,
         strip_audio=strip_audio,
         strip_video=strip_video,
+        keep_newest_videos=keep_newest_videos,
         max_bytes=max_bytes,
         max_side=max_image_side,
         max_total_bytes=max_total_bytes,

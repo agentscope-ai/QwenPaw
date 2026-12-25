@@ -67,6 +67,7 @@ _VIDEO_SCHEMA_ERROR = (
     "messages[443]: unknown variant `video_url`, "
     "expected one of `text`, `image_url`, `file`"
 )
+_VIDEO_COUNT_EXCEEDED = "Video count 2 exceeds limit 1 per request"
 _VIDEO_ZERO_LIMIT = (
     "At most 0 video(s) may be provided in one prompt. (parameter=video)"
 )
@@ -1408,7 +1409,64 @@ async def test_positive_video_limit_does_not_disable_next_valid_input(
     # Keep one video, removing the redundant file-delivery exchange.
     session.agent.state.context = session.agent.state.context[:1]
     _ = [event async for event in session.agent._reasoning()]
-    _assert_recovery(session, [2, 0, 1], learned=False)
+    _assert_recovery(session, [2, 1, 1], learned=False)
+
+
+async def test_video_count_limit_keeps_the_newest_video(video_session):
+    """#8474: this wording was not recognized, so the session stayed dead."""
+    session = video_session
+    agent = session.agent
+    before = _dump_context(agent.state.context)
+    session.errors.append(_error(400, _VIDEO_COUNT_EXCEEDED))
+
+    first = [event async for event in agent._reasoning()]
+    second = [event async for event in agent._reasoning()]
+
+    assert [events[-1].content[0].text for events in (first, second)] == [
+        "done",
+        "done",
+    ]
+    # One rejected request in total: the second turn is trimmed up front.
+    _assert_recovery(session, [2, 1, 1], learned=False)
+    for request in session.requests[1:]:
+        # The older copy belongs to the first user message.
+        assert model_factory._count_wire_video_blocks(request[:1]) == 0
+    assert first[-1].metadata["qwenpaw_media_omitted"] == {
+        "count": 1,
+        "reason": "provider video limit",
+    }
+    assert _dump_context(agent.state.context) == before
+
+
+async def test_video_count_limit_already_met_drops_all_videos(video_session):
+    """Keeping the same videos would only resend the rejected request."""
+    session = video_session
+    session.errors.append(
+        _error(400, "At most 2 video(s) may be provided in one prompt."),
+    )
+    _ = [event async for event in session.agent._reasoning()]
+    _assert_recovery(session, [2, 0], learned=False)
+    assert session.cache.get("test:video", "max_videos") is None
+
+
+async def test_failed_video_count_retry_does_not_learn_the_limit(
+    video_session,
+):
+    session = video_session
+    session.errors.extend(
+        [_error(400, _VIDEO_COUNT_EXCEEDED), _error(400, "invalid request")],
+    )
+    with pytest.raises(APIStatusError, match="invalid request"):
+        _ = [event async for event in session.agent._reasoning()]
+    _assert_recovery(session, [2, 1], learned=False)
+    assert session.cache.get("test:video", "max_videos") is None
+
+
+def test_audio_count_exceeded_wording_is_an_audio_limit() -> None:
+    error = RuntimeError("Audio count 3 exceeds limit 1 per request")
+    assert QwenPawAgent._is_audio_count_limit_error(error)
+    assert QwenPawAgent._is_modality_specific_media_rejection(error)
+    assert not QwenPawAgent._is_video_fallback_error(error)
 
 
 async def test_failed_video_retry_does_not_learn_or_mutate_history(
@@ -1505,6 +1563,8 @@ async def test_video_cache_expires_and_is_scoped_to_model(
         ("video input is not supported", True, True),
         (_VIDEO_ACCOUNT_REJECTION, True, False),
         ("At most 2 videos may be provided in one prompt", True, False),
+        ("Video count 2 exceeds limit 1 per request", True, False),
+        ("Video count 1 exceeds limit 0 per request", True, True),
         ("unknown variant `input_audio`, expected `video_url`", False, False),
         ("unknown variant `image_url`", False, False),
         ("invalid video URL", False, False),

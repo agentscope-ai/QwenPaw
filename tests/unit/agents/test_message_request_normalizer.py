@@ -9,6 +9,7 @@ import pytest
 from agentscope.message import (
     Base64Source,
     DataBlock,
+    HintBlock,
     Msg,
     TextBlock,
     ToolCallBlock,
@@ -33,6 +34,7 @@ from qwenpaw.constant import (
     MEDIA_UNSUPPORTED_PLACEHOLDER,
     QWENPAW_MESSAGE_TAG_KEY,
     SYNTHETIC_USER_MESSAGE_TAGS,
+    VIDEO_LIMIT_PLACEHOLDER,
 )
 
 # -----------------------------------------------------------------------------
@@ -88,6 +90,88 @@ def test_video_only_message_uses_existing_media_placeholder():
     assert [(block.type, block.text) for block in result[0].content] == [
         ("text", MEDIA_UNSUPPORTED_PLACEHOLDER),
     ]
+
+
+def _video_history() -> list[Msg]:
+    def tool_result(name: str) -> list:
+        return [
+            ToolCallBlock(id=name, name="view_video", input="{}"),
+            ToolResultBlock(
+                id=name,
+                name="view_video",
+                output=[
+                    TextBlock(text=f"Video loaded: {name}.mp4"),
+                    _data_block("video/mp4", f"file:///{name}.mp4"),
+                ],
+            ),
+        ]
+
+    return [
+        Msg(
+            name="user",
+            role="user",
+            content=[_data_block("video/mp4", "file:///oldest.mp4")],
+        ),
+        Msg(name="agent", role="assistant", content=tool_result("older")),
+        Msg(name="agent", role="assistant", content=tool_result("newest")),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("keep", "expected"),
+    [
+        (0, []),
+        (1, ["newest"]),
+        (2, ["older", "newest"]),
+        (5, ["oldest", "older", "newest"]),
+    ],
+)
+def test_video_limit_keeps_the_newest_videos(keep, expected):
+    messages = _video_history()
+    before = [msg.model_dump() for msg in messages]
+    result = normalize_messages_for_model_request(
+        messages,
+        supports_multimodal=True,
+        strip_video=True,
+        keep_newest_videos=keep,
+    )
+    dumped = json.dumps([msg.model_dump(mode="json") for msg in result])
+    names = ("oldest", "older", "newest")
+    assert [n for n in names if f"file:///{n}.mp4" in dumped] == expected
+    # The success line must go together with the video it announces.
+    assert [n for n in names[1:] if f"Video loaded: {n}" in dumped] == [
+        n for n in expected if n != "oldest"
+    ]
+    # The model supports video, so a trimmed one must not say otherwise.
+    assert (MEDIA_UNSUPPORTED_PLACEHOLDER in dumped) == (keep == 0)
+    assert dumped.count(VIDEO_LIMIT_PLACEHOLDER) == (
+        3 - len(expected) if keep else 0
+    )
+    assert [msg.model_dump() for msg in messages] == before
+
+
+def test_video_limit_counts_hint_videos_that_cannot_be_stripped():
+    messages = _video_history()
+    messages.append(
+        Msg(
+            name="agent",
+            role="assistant",
+            content=[
+                HintBlock(
+                    hint=[_data_block("video/mp4", "file:///hint.mp4")],
+                ),
+            ],
+        ),
+    )
+    result = normalize_messages_for_model_request(
+        messages,
+        supports_multimodal=True,
+        strip_video=True,
+        keep_newest_videos=1,
+    )
+    dumped = json.dumps([msg.model_dump(mode="json") for msg in result])
+    assert dumped.count("file:///") == 1
+    assert "file:///hint.mp4" in dumped
 
 
 # -----------------------------------------------------------------------------

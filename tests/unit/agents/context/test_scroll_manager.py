@@ -15,6 +15,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from agentscope.message import (
+    DataBlock,
+    URLSource,
     HintBlock,
     Msg,
     TextBlock,
@@ -1586,6 +1588,45 @@ async def test_pretrim_insufficient_then_continues_to_eviction(
         "folded": 2,
     }
     assert agent.model.calls == 3
+
+
+@pytest.mark.parametrize(
+    ("media_type", "folded"),
+    [("video/mp4", True), ("application/zip", False)],
+)
+async def test_compaction_folds_url_media_with_a_short_caption(
+    store: HistoryStore,
+    media_type: str,
+    folded: bool,
+):
+    """#8474: URL videos stayed in context after every compaction."""
+    history = _completed_tool_history(7, padding=0)
+    results = [turn.content[2] for turn in history[1::2]]
+    for index, result in enumerate(results):
+        result.output = [
+            TextBlock(type="text", text="File sent"),
+            DataBlock(
+                source=URLSource(
+                    url=f"file:///media/{index}",
+                    media_type=media_type,
+                ),
+            ),
+        ]
+    mgr = make_manager(store)
+    agent = FakeAgent([*history, user("current")], tokens=[900, 300])
+    agent.context_config = _RealisticScrollConfig()
+    agent._split_return = ([], agent.state.context)
+    mgr._persist_new(agent)
+    mgr.acknowledge_model_input_tool_results({r.id for r in results})
+
+    await mgr.compress(agent)
+
+    # The five newest results are always protected.
+    assert [len(result.output) for result in results] == (
+        [1, 1, 2, 2, 2, 2, 2] if folded else [2] * 7
+    )
+    if folded:
+        assert results[0].output[0].text.startswith("[scroll folded]")
 
 
 async def test_manual_compact_skips_pretrim_and_performs_eviction(

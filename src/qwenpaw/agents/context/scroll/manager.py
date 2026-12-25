@@ -49,6 +49,7 @@ from .eviction_index import EvictionIndex, Leaf, render_live_turn_banner
 from .history import HistoryStore
 from .serialize import msg_to_entries
 from ..types import DECISION_COMPACTED, ContextWindowUnfitError
+from ...utils.message_request_normalizer import _is_media_block
 from ...utils.tool_message_utils import _remove_unpaired_tool_messages
 
 logger = logging.getLogger(__name__)
@@ -1641,7 +1642,12 @@ class ScrollContextManager:
 
     @staticmethod
     def _tool_result_has_inline_media(block: Any) -> bool:
-        """Recognize inline media independently of the caption length."""
+        """Recognize inline media independently of the caption length.
+
+        A URL source counts too: the formatter puts that media in every
+        request, exactly like base64 data. Other linked files (a ZIP from
+        ``send_file_to_user``) reach the model as text only.
+        """
         output = (
             block.get("output")
             if isinstance(block, dict)
@@ -1660,11 +1666,16 @@ class ScrollContextManager:
             if isinstance(source, dict):
                 if source.get("type") == "base64" and source.get("data"):
                     return True
+                url = source.get("url") if source.get("type") == "url" else ""
             elif getattr(source, "type", None) == "base64" and getattr(
                 source,
                 "data",
                 None,
             ):
+                return True
+            else:
+                url = getattr(source, "url", None)
+            if url and _is_media_block(item):
                 return True
         return False
 
