@@ -6,9 +6,12 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any, AsyncGenerator
 
+import httpx
 import pytest
 from agentscope.event import EventType
 
+from qwenpaw.exceptions import StreamIdleTimeoutError
+from qwenpaw.hooks.error.error_hook import ErrorNormalizeHook
 from qwenpaw.runtime.envelope import Envelope
 from qwenpaw.schemas import (
     Message,
@@ -92,6 +95,70 @@ async def test_error_materializes_open_tool_call_and_output() -> None:
     assert messages[0].content[0].data["arguments"] == ('{"command":"pytest')
     assert messages[1].content[0].data["output"] == "1 passed"
     assert finalized[-1].status == RunStatus.Failed
+
+
+@pytest.mark.parametrize(
+    ("error", "code", "message_parts"),
+    [
+        pytest.param(
+            StreamIdleTimeoutError(
+                "unit:stream-model",
+                30,
+                "QWENPAW_LLM_STREAM_IDLE_TIMEOUT",
+                cleanup_deferred=True,
+            ),
+            "MODEL_TIMEOUT",
+            ("unit:stream-model", "30s", "QWENPAW_LLM_STREAM_IDLE_TIMEOUT"),
+            id="watchdog",
+        ),
+        pytest.param(
+            httpx.RemoteProtocolError("incomplete chunked read"),
+            "MODEL_STREAM_INTERRUPTED",
+            ("stream-model", "ended early"),
+            id="disconnect",
+        ),
+    ],
+)
+async def test_model_stream_failure_preserves_partial_text_and_error_code(
+    error,
+    code,
+    message_parts,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        "qwenpaw.app.chats.query_error_dump.write_query_error_dump",
+        lambda *_: None,
+    )
+    context = SimpleNamespace(
+        error=error,
+        request=None,
+        agent=SimpleNamespace(model=SimpleNamespace(model="stream-model")),
+        extras={},
+    )
+    await ErrorNormalizeHook().run(context)  # type: ignore[arg-type]
+    envelope = Envelope(session_id="session-1")
+    await _collect(
+        envelope.translate_event(
+            _event(
+                EventType.TEXT_BLOCK_DELTA,
+                block_id="text-1",
+                delta="partial reply",
+            ),
+        ),
+    )
+
+    finalized = await _collect(
+        envelope.error_envelope(
+            context.extras["_error_text"],
+            context.extras["_error_code"],
+        ),
+    )
+
+    response = finalized[-1]
+    assert response.status == RunStatus.Failed
+    assert response.error["code"] == code
+    assert all(part in response.error["message"] for part in message_parts)
+    assert response.output[-1].content[0].text == "partial reply"
 
 
 @pytest.mark.asyncio

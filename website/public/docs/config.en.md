@@ -137,7 +137,9 @@ When resizing is enabled, an image that requires resizing but cannot be processe
 | `QWENPAW_LLM_STREAM_FIRST_CONTENT_TIMEOUT` | `30`    | Shared budget per attempt for upstream request startup and the first content-bearing chunk; `0` disables the first-content timeout |
 | `QWENPAW_LLM_STREAM_IDLE_TIMEOUT`          | `30`    | Maximum cumulative upstream wait between content-bearing chunks after the first content arrives; `0` disables this idle timeout    |
 
-The two streaming timeouts count only upstream wait time, excluding rate-limiter queueing and pauses caused by downstream consumer backpressure. A rate-limiter acquire still pending after about 10 seconds logs one warning with the model, elapsed wait, and limiter state. Empty control chunks neither switch phases nor restore a timeout budget. Environment variables are read at process startup, so restart QwenPaw after changing them.
+The two streaming timeouts count only upstream wait time, excluding rate-limiter queueing and pauses caused by downstream consumer backpressure. A rate-limiter acquire still pending after about 10 seconds logs one warning with the model, elapsed wait, and limiter state. The active budget resets only when content arrives. You can adjust either timeout under **Settings → Environment Variables**. Changes apply to new model requests.
+
+If a stream stalls or disconnects after sending text or reasoning, QwenPaw can retry the model request within its configured retry budget. It applies the completed retry only if it can preserve the content already shown and append the rest. If recovery fails, the partial reply stays visible. A watchdog timeout reports the model, the time it waited, and the variable that controls that timeout.
 
 **Security & Authentication:**
 
