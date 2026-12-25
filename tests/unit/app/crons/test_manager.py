@@ -14,6 +14,7 @@ concurrent writes — already fixed upstream).
 from __future__ import annotations
 
 import asyncio
+import threading
 from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -26,6 +27,7 @@ from qwenpaw.app.crons.models import (
     CronJobState,
     ScheduleSpec,
 )
+from qwenpaw.app.crons.repo.json_repo import JsonJobRepository
 from tests.unit.app.conftest import (
     InMemoryJobRepository,
     make_cron_job_spec,
@@ -267,6 +269,88 @@ async def test_create_or_replace_job_registers_with_scheduler(
 
     assert manager._scheduler.get_job("j1") is not None
     await manager.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "replace_existing",
+    [False, True],
+    ids=["create", "replace"],
+)
+@pytest.mark.parametrize(
+    "registration_fails",
+    [False, True],
+    ids=["commit", "rollback"],
+)
+async def test_cancelled_write_keeps_job_file_and_scheduler_consistent(
+    tmp_path,
+    monkeypatch,
+    replace_existing,
+    registration_fails,
+):
+    repo = JsonJobRepository(tmp_path / "jobs.json")
+    manager = CronManager(
+        repo=repo,
+        workspace=MagicMock(),
+        channel_manager=AsyncMock(),
+        start_paused=True,
+    )
+    old_job = make_cron_job_spec(job_id="cancel-write")
+    job = old_job.model_copy(
+        update={"schedule": ScheduleSpec(cron="17 3 * * *")},
+    )
+    if replace_existing:
+        await repo.upsert_job(old_job)
+    await manager.start()
+
+    persisted = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    save = repo._save_sync
+    register = manager._register_or_update
+
+    def save_and_wait(jobs_file):
+        save(jobs_file)
+        loop.call_soon_threadsafe(persisted.set)
+        assert release.wait(timeout=10)
+
+    async def register_or_fail(spec):
+        if spec.schedule == job.schedule:
+            raise RuntimeError("scheduler rejected new registration")
+        await register(spec)
+
+    if registration_fails:
+        monkeypatch.setattr(manager, "_register_or_update", register_or_fail)
+    monkeypatch.setattr(repo, "_save_sync", save_and_wait)
+    task = asyncio.create_task(manager.create_or_replace_job(job))
+    try:
+        await asyncio.wait_for(persisted.wait(), timeout=5)
+        assert task.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        saved = await JsonJobRepository(tmp_path / "jobs.json").get_job(
+            "cancel-write",
+        )
+        scheduled = manager._scheduler.get_job("cancel-write")
+        if registration_fails and not replace_existing:
+            assert saved is None
+            assert scheduled is None
+        else:
+            expected = old_job if registration_fails else job
+            assert saved is not None
+            assert saved.schedule == expected.schedule
+            assert scheduled is not None
+            assert str(scheduled.trigger) == str(
+                manager._build_trigger(expected),
+            )
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await manager.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -678,7 +762,6 @@ async def test_api_replace_preserves_omitted_share_session(
 ):
     """Legacy replacement JSON must not opt existing jobs out of sharing."""
     from qwenpaw.app.crons.api import replace_job
-    from qwenpaw.app.crons.repo.json_repo import JsonJobRepository
 
     path = tmp_path / "jobs.json"
     repo = JsonJobRepository(path)
@@ -713,7 +796,6 @@ async def test_api_replace_preserves_omitted_share_session(
 @pytest.mark.asyncio
 async def test_api_create_defaults_to_unshared_session(tmp_path):
     from qwenpaw.app.crons.api import create_job
-    from qwenpaw.app.crons.repo.json_repo import JsonJobRepository
 
     repo = JsonJobRepository(tmp_path / "jobs.json")
     manager = CronManager(
