@@ -12,6 +12,8 @@ from qwenpaw.app.channels.command_registry import (
     session_command_request,
 )
 from qwenpaw.app.channels.session_feedback import admission_feedback
+from qwenpaw.channel_protocol.models import InboundEvent
+from qwenpaw.channel_protocol.normalization import normalize_inbound_event
 from qwenpaw.runtime.session_commands import (
     parse_session_command,
     queue_control,
@@ -143,6 +145,43 @@ def test_queue_confirmation_uses_agent_language_and_private_preview(
     unknown.intent = "steer"
     ack = admission_feedback(unknown, receipt, language)
     assert ack and "Build" not in ack and "/queue" not in ack
+
+
+@pytest.mark.parametrize("kind", ["dm", "group", "unknown"])
+def test_driver_queue_preview_requires_explicit_dm(kind):
+    event = InboundEvent(
+        event_id="event",
+        channel_key="sample",
+        instance_id="instance",
+        generation=1,
+        conversation={"id": "room", "type": kind},
+        sender_id="alice",
+        acl_sender_id="alice",
+        sender_name="Alice",
+        content_parts=({"type": "text", "text": "secret"},),
+        event_kind="message",
+        metadata={
+            "session_id": "room",
+            "user_id": "alice",
+            "debounce_key": "alice",
+            "is_group": False,
+        },
+    )
+    payload = normalize_inbound_event(event)
+    request = AgentRequest(
+        channel=event.channel_key,
+        input=[Message(content=payload["content_parts"])],
+        channel_meta=payload["meta"],
+    )
+    envelope = SessionInput.from_request("chat", request)
+    receipt = InputReceipt(
+        input_id=envelope.input_id,
+        session_id=envelope.session_id,
+        disposition="followup_queued",
+        queue_number=1,
+    )
+    text = admission_feedback(envelope, receipt, "en")
+    assert text and ("secret" in text) == (kind == "dm")
 
 
 @pytest.fixture

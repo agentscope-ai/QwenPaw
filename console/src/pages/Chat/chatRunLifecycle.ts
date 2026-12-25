@@ -94,9 +94,12 @@ export function applyHostInputReceipt(
   } else {
     const message = receipt.reason || errorMessage;
     const unstarted =
-      receipt.status === "failed" &&
-      (receipt.reason === "previous_stop_failed" ||
-        receipt.reason === "start_failed");
+      receipt.status === "unconsumed" ||
+      (receipt.status === "cancelled" &&
+        receipt.reason === "preceding_run_stopped") ||
+      (receipt.status === "failed" &&
+        (receipt.reason === "previous_stop_failed" ||
+          receipt.reason === "start_failed"));
     store.setItemStatus(
       queueKey,
       itemId,

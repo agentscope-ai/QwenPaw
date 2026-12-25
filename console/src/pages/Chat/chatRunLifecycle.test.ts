@@ -739,9 +739,16 @@ describe("persisted sending recovery", () => {
   });
 });
 
-it.each(["previous_stop_failed", "start_failed", undefined])(
-  "retries with a new identity only for a confirmed failure before start (%s)",
-  async (reason) => {
+it.each([
+  [{ status: "failed", reason: "previous_stop_failed" }, true],
+  [{ status: "failed", reason: "start_failed" }, true],
+  [{ status: "unconsumed" }, true],
+  [{ status: "cancelled", reason: "preceding_run_stopped" }, true],
+  [{ status: "cancelled" }, false],
+  [null, false],
+] as const)(
+  "retries with a new identity only for confirmed unstarted input (%o)",
+  async (receipt, newId) => {
     const store = useMessageQueueStore.getState();
     const item = store.enqueue(key, {
       text: "follow-up",
@@ -749,9 +756,7 @@ it.each(["previous_stop_failed", "start_failed", undefined])(
       agentId: "agent-a",
     })!;
     vi.mocked(request).mockResolvedValue([
-      reason
-        ? { input_id: item.clientMessageId, status: "failed", reason }
-        : null,
+      receipt && { input_id: item.clientMessageId, ...receipt },
     ]);
     await refreshHostInputs(key, undefined, "agent-a", key, [item], "failed");
     expect(store.getRunState(key)).toBe("error");
@@ -759,7 +764,7 @@ it.each(["previous_stop_failed", "start_failed", undefined])(
     const retry = store.claimLocalInput(key, item.id)!;
     expect(retry.text).toBe(item.text);
     expect(retry.clientMessageId).toBeTruthy();
-    if (reason) expect(retry.clientMessageId).not.toBe(item.clientMessageId);
+    if (newId) expect(retry.clientMessageId).not.toBe(item.clientMessageId);
     else expect(retry.clientMessageId).toBe(item.clientMessageId);
   },
 );
