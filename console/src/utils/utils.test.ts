@@ -1,6 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { getAgentDisplayName } from "./agentDisplayName";
-import { parseMarkdownFrontmatter, stripFrontmatter } from "./markdown";
+import {
+  escapeSingleTildes,
+  parseMarkdownFrontmatter,
+  stripFrontmatter,
+} from "./markdown";
 
 // ---------------------------------------------------------------------------
 // getAgentDisplayName
@@ -113,5 +117,44 @@ describe("parseMarkdownFrontmatter", () => {
         { key: "name", value: "memory-search" },
       ],
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// escapeSingleTildes
+// ---------------------------------------------------------------------------
+
+describe("escapeSingleTildes", () => {
+  it("escapes single tildes in numeric ranges", () => {
+    expect(escapeSingleTildes("600~1500 t/s and 64~128G")).toBe(
+      "600\\~1500 t/s and 64\\~128G",
+    );
+  });
+
+  it("keeps double-tilde strikethrough intact", () => {
+    expect(escapeSingleTildes("~~gone~~ and ~5 min")).toBe(
+      "~~gone~~ and \\~5 min",
+    );
+  });
+
+  it("leaves inline code spans untouched", () => {
+    expect(escapeSingleTildes("`a~b` and c~d")).toBe("`a~b` and c\\~d");
+  });
+
+  it("leaves fenced code blocks untouched", () => {
+    expect(escapeSingleTildes("```\na~b\n```\nc~d")).toBe(
+      "```\na~b\n```\nc\\~d",
+    );
+    expect(escapeSingleTildes("~~~\na~b\n~~~\nc~d")).toBe(
+      "~~~\na~b\n~~~\nc\\~d",
+    );
+  });
+
+  it("does not double-escape an already escaped tilde", () => {
+    expect(escapeSingleTildes("a\\~b")).toBe("a\\~b");
+  });
+
+  it("returns content without tildes unchanged", () => {
+    expect(escapeSingleTildes("plain text")).toBe("plain text");
   });
 });
