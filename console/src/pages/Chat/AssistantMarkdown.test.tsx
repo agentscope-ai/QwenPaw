@@ -485,6 +485,41 @@ describe("assistant code block plugins", () => {
     ).toBeNull();
   });
 
+  it("keeps currency amounts as literal text instead of inline math", () => {
+    const cases = [
+      "The plan costs $5 a month, or $50 a year.",
+      "Pricing: ($1.65/M input, ~$4.95/M output)",
+      "Flights range from $208-$532.",
+    ];
+    for (const text of cases) {
+      const view = render(
+        <AssistantMarkdown
+          messageId="currency"
+          content={text}
+          cursor={false}
+        />,
+      );
+      expect(view.container.textContent).toContain(text);
+      expect(view.container.querySelector(".katex")).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it("still renders inline and display LaTeX formulas", () => {
+    const view = render(
+      <AssistantMarkdown
+        messageId="math"
+        content={"Solve $2x + 1 = 7$ for x.\n\n$$E = mc^2$$"}
+        cursor={false}
+      />,
+    );
+    expect(
+      view.container.querySelectorAll(".katex").length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(view.container.querySelector(".katex-display")).not.toBeNull();
+    expect(view.container.textContent).not.toContain("$2x + 1 = 7$");
+  });
+
   it("isolates a throwing plugin to the original code fallback", () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     chatExtensions.addCodeBlock("bad", "openui-lang", () => {
