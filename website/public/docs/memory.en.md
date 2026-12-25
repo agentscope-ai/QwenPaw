@@ -314,6 +314,8 @@ them.
 
 Daily notes alone eventually become another pile of files. Auto-Dream scans recently changed daily memory and integrates reusable material into `digest/`.
 
+In the agent's memory settings, choose **Hourly** and set the minute of each hour. For example, minute `30` with an interval of six hours saves `30 */6 * * *` and runs at 00:30, 06:30, 12:30 and 18:30 in the scheduler’s timezone. **Custom (cron)** accepts a raw expression. Settings show the last successful Dream, including runs with inbox notifications disabled. After a restart, one missed run is caught up. Counting begins when this version first observes an enabled schedule and starts again when the schedule changes or is re-enabled.
+
 #### First, Classify Three Types of Memory
 
 Auto-Dream first decides which kind of durable memory an item represents. The three types map to different directories and determine how the final note should be written:

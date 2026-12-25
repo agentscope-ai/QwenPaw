@@ -15,7 +15,7 @@ from inspect import signature
 import logging
 import os
 from contextlib import asynccontextmanager
-from functools import partial
+from functools import cached_property, partial
 from typing import Any, TYPE_CHECKING
 
 from agentscope.message import Msg, TextBlock, ToolResultState
@@ -38,6 +38,7 @@ from .base_memory_manager import (
     memory_registry,
 )
 from .embedding_model import EmbeddingTestResult
+from .dream_history import DreamHistory
 from .prompts import build_memory_guidance_prompt
 from .reme_config import get_reme_app_config
 from .reme_embedding import (
@@ -498,6 +499,21 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
             tools.append(self.memory_list_tags)
         return tools
 
+    @cached_property
+    def _dream_history(self) -> DreamHistory:
+        return DreamHistory(self.working_dir)
+
+    def get_runtime_status(
+        self,
+        *,
+        auto_memory_interval: int | None = None,
+    ) -> dict[str, Any]:
+        status = super().get_runtime_status(
+            auto_memory_interval=auto_memory_interval,
+        )
+        status["last_dream_success_at"] = self._dream_history.last_success
+        return status
+
     def list_cron_jobs(self) -> list[ServiceCronJob]:
         """Declare the scheduled maintenance jobs supported by ReMe."""
         if self._reme is None or not getattr(self._reme, "is_started", False):
@@ -505,11 +521,18 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
 
         cfg = self._load_memory_config()
         jobs: list[ServiceCronJob] = []
-        if cfg.dream_cron_enabled and cfg.dream_cron:
+        dream_cron = (
+            cfg.dream_cron.strip()
+            if cfg.dream_cron_enabled and cfg.dream_cron
+            else None
+        )
+        catch_up_since = self._dream_history.observe(dream_cron)
+        if dream_cron:
             jobs.append(
                 ServiceCronJob(
                     key="dream",
-                    cron=cfg.dream_cron,
+                    cron=dream_cron,
+                    catch_up_since=catch_up_since,
                     callback=partial(
                         self._run_scheduled_action,
                         "auto_dream",
@@ -1251,6 +1274,12 @@ class ReMeLightMemoryManager(BaseMemoryManager, MemoryActionProvider):
                     # ReMe's BaseJob can return success=False with the tag
                     # index error in ``answer`` instead of raising it.
                     require_healthy_tag_index(reme)
+                if (
+                    action == "auto_dream"
+                    and result is not None
+                    and result.success
+                ):
+                    await run_sync_io(self._dream_history.record_success)
                 return result
 
         # Host-managed actions acquire the exclusive lifecycle lock and must
