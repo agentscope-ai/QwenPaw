@@ -2,6 +2,7 @@
 # pylint: disable=protected-access
 from __future__ import annotations
 
+import asyncio
 import time
 
 import pytest
@@ -122,6 +123,61 @@ async def test_qpm_zero_disables_window() -> None:
         await limiter.acquire()
         limiter.release()
     assert len(limiter._request_times) == 0
+
+
+async def test_cancelled_concurrency_waiter_preserves_qpm_capacity() -> None:
+    limiter = LLMRateLimiter(max_concurrent=1, max_qpm=2, jitter_range=0.0)
+    await limiter.acquire()
+
+    waiter = asyncio.create_task(limiter.acquire())
+    await asyncio.sleep(0.01)
+    assert not waiter.done()
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+
+    assert limiter.stats()["requests_last_60s"] == 1
+    limiter.release()
+
+    # Third call must admit immediately without waiting 60s for a phantom QPM entry.
+    await asyncio.wait_for(limiter.acquire(), timeout=0.5)
+    assert limiter.stats()["requests_last_60s"] == 2
+    limiter.release()
+
+
+async def test_qpm_counts_when_a_queued_call_is_dispatched() -> None:
+    limiter = LLMRateLimiter(max_concurrent=1, max_qpm=2, jitter_range=0.0)
+    await limiter.acquire()
+
+    waiter = asyncio.create_task(limiter.acquire())
+    await asyncio.sleep(0.05)
+    # While still blocked on concurrency, waiter has not been dispatched yet.
+    assert len(limiter._request_times) == 1
+
+    before_dispatch = time.monotonic()
+    limiter.release()
+    await asyncio.wait_for(waiter, timeout=0.5)
+    assert len(limiter._request_times) == 2
+    assert limiter._request_times[-1] >= before_dispatch
+    limiter.release()
+
+
+async def test_concurrency_waiter_observes_new_cooldown() -> None:
+    limiter = LLMRateLimiter(max_concurrent=1, max_qpm=5, jitter_range=0.0)
+    await limiter.acquire()
+
+    waiter = asyncio.create_task(limiter.acquire())
+    await asyncio.sleep(0.01)
+
+    await limiter.report_rate_limit(retry_after=0.15)
+    limiter.release()
+
+    await asyncio.sleep(0.03)
+    assert not waiter.done(), "waiter must respect 429 cooldown set while waiting"
+
+    await asyncio.wait_for(waiter, timeout=1.0)
+    assert limiter.stats()["total_paused"] >= 1
+    limiter.release()
 
 
 # ---------------------------------------------------------------------------
