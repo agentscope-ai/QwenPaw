@@ -9,6 +9,8 @@ tests cover the integrated CRUD path without mocking the repo away.
 from __future__ import annotations
 
 import asyncio
+import json
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -467,6 +469,53 @@ async def test_touch_chat_refreshes_updated_at(manager: ChatManager):
 
     assert touched is not None
     assert touched.updated_at >= before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["finish", "lookup", "touch"])
+async def test_legacy_catalog_update_time_is_utc(
+    manager: ChatManager,
+    repo_path: Path,
+    operation: str,
+):
+    # Pre-#771 catalogs persisted datetime.utcnow() without an offset.
+    legacy = {"id": "legacy", "session_id": "session", "user_id": "user"}
+    other = {
+        **legacy,
+        "id": "older",
+        "updated_at": "2026-01-01T17:59:00+08:00",
+    }
+    legacy["updated_at"] = "2026-01-01T10:00:00"
+    repo_path.write_text(
+        json.dumps({"version": 1, "chats": [other, legacy]}),
+        encoding="utf-8",
+    )
+
+    if operation == "finish":
+        finished = datetime(2026, 1, 1, 9, 59, tzinfo=timezone.utc)
+        await manager.mark_chat_finished("legacy", finished)
+        stored = await manager.get_chat("legacy")
+        assert stored is not None
+        assert stored.last_finished_at == finished
+        assert stored.updated_at == datetime(
+            2026,
+            1,
+            1,
+            10,
+            tzinfo=timezone.utc,
+        )
+    elif operation == "lookup":
+        assert (
+            await manager.get_chat_id_by_session("session", DEFAULT_CHANNEL)
+            == "legacy"
+        )
+    else:
+        touched = await manager.touch_chat_by_session(
+            "session",
+            DEFAULT_CHANNEL,
+        )
+        assert touched is not None
+        assert touched.id == "legacy"
 
 
 @pytest.mark.asyncio

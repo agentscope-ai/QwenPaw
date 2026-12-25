@@ -190,6 +190,14 @@ class ChatSpec(BaseModel):
         description="Parent turn sequence used as the fork boundary",
     )
 
+    @field_validator("updated_at")
+    @classmethod
+    def normalize_legacy_updated_at(cls, value: datetime) -> datetime:
+        """Older chat catalogs stored UTC update times without an offset."""
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
+
     @field_validator("storage_id")
     @classmethod
     def validate_storage_filename(cls, value: str) -> str:
