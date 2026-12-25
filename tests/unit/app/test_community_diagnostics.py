@@ -52,6 +52,7 @@ def test_environment_evidence_non_windows_omits_system_build(
     monkeypatch.setattr(sys, "platform", sys_plat)
     monkeypatch.setattr(platform, "system", lambda: os_name)
     monkeypatch.setattr(platform, "release", lambda: raw_release)
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
 
     data = json.loads(environment_evidence([]))
     assert data["system"] == os_name

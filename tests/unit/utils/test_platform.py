@@ -402,6 +402,17 @@ class TestGetOsBuild:
         ):
             assert get_os_build() is None
 
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                return_value=_win_ver(build=True),
+                create=True,
+            ),
+        ):
+            assert get_os_build() is None
+
 
 class TestGetPlatformSummary:
     """Tests for get_platform_summary()."""

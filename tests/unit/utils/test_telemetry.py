@@ -384,6 +384,7 @@ def test_get_environment_info_non_windows_omits_os_build(
     monkeypatch.setattr(sys, "platform", sys_plat)
     monkeypatch.setattr(platform, "system", lambda: os_name)
     monkeypatch.setattr(platform, "release", lambda: raw_release)
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
     monkeypatch.setattr(telemetry_module, "_detect_gpu", lambda: False)
 
     info = get_environment_info()
