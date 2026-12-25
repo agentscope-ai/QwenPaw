@@ -128,15 +128,27 @@ semantic colour roles (`accent*`, `success*`, `warning*`, `error*`, `info*`,
 `themeTokens` capability. Every role must supply both `light` and `dark`;
 unknown names are rejected rather than ignored, so a typo fails loudly.
 
-What an override does not reach: this is a colour surface, not a full UI theme.
-Only the roles listed above participate — every other `--app-*` name stays
-internal, and layout, spacing, typography, iconography and chart palettes are
-out of scope. Host markup that hardcodes `rgb()`/`rgba()` instead of referencing
-a token will not follow the override, and neither will anything a third party
-paints itself (canvases, embedded charts, plugin-owned component libraries that
-ship their own colours). Declaring `themeTokens` therefore means "this plugin
-restyles the surfaces that use these roles", not "this plugin rethemes the whole
-console".
+The shape / depth / focus roles (`radius*`, `focus-ring*`, `shadow*`,
+`scrollbar-thumb*`, `fill*`) require SDK 1.3 and the `themeShapeTokens`
+capability. Their values are validated against the role kind: colour roles
+accept CSS colours or `var(--app-<colour role>)` (reference cycles are
+rejected, including cycles that only appear once overrides from several
+plugins are stacked); length roles accept `0` or non-negative lengths
+(`focus-ring-width` and `focus-ring-offset` exclude percentages), and shadow
+roles accept `none` or a box-shadow list (no `var()` references).
+`focus-ring-width` is px-only and at least `2px`. Keep the focus ring at a
+3:1 contrast against adjacent colours in both schemes.
+
+What an override does not reach: this is a bounded semantic token surface
+(colour, shape, depth and focus), not a full UI theme. Only the roles listed
+above participate — every other `--app-*` name stays internal, and layout,
+spacing, typography, iconography and chart palettes are out of scope. Host
+markup that hardcodes `rgb()`/`rgba()` instead of referencing a token will not
+follow the override, and neither will anything a third party paints itself
+(canvases, embedded charts, plugin-owned component libraries that ship their
+own colours). Declaring `themeTokens` or `themeShapeTokens` therefore means
+"this plugin restyles the surfaces that use these roles", not "this plugin
+rethemes the whole console".
 
 Harness Settings extensions require SDK 1.1. Import `HarnessSettingsProps` and
 `getHost` from this public package and register through

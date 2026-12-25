@@ -187,3 +187,40 @@ def test_theme_tokens_capability_gates_on_sdk_version():
     # so the backend accepts it and the console must not re-parse the raw
     # string into "0.x" and reject a plugin that this check just approved.
     validate_sdk({"version": "0!1.2.0", "capabilities": ["themeTokens"]})
+
+
+def test_theme_shape_tokens_capability_gates_on_sdk_version():
+    """Shape / depth / focus roles need SDK 1.3.0 and themeShapeTokens."""
+    from qwenpaw.plugins import SDKCompatibilityError
+    from qwenpaw.plugins.sdk_version import validate_sdk
+
+    with pytest.raises(
+        SDKCompatibilityError,
+        match="themeShapeTokens requires SDK version",
+    ):
+        validate_sdk(
+            {"version": "1.2.0", "capabilities": ["themeShapeTokens"]},
+        )
+
+    validate_sdk({"version": "1.3.0", "capabilities": ["themeShapeTokens"]})
+    validate_sdk(
+        {
+            "version": "1.3.0",
+            "capabilities": ["themeTokens", "themeShapeTokens"],
+        },
+    )
+
+    # Prereleases below the minimum do not qualify, while PEP 440 spellings
+    # of the same release (epoch / leading v) are accepted like Group 1.
+    for version in ("1.3.0rc1", "1.3.0.dev1"):
+        with pytest.raises(
+            SDKCompatibilityError,
+            match="themeShapeTokens requires SDK version",
+        ):
+            validate_sdk(
+                {"version": version, "capabilities": ["themeShapeTokens"]},
+            )
+    for version in ("0!1.3.0", "v1.3.0"):
+        validate_sdk(
+            {"version": version, "capabilities": ["themeShapeTokens"]},
+        )
