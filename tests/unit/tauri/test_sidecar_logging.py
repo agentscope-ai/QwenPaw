@@ -6,8 +6,10 @@ import io
 import logging
 import os
 from pathlib import Path
+import platform
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -190,3 +192,29 @@ def test_logs_survive_uvicorn_logging_config_until_native_crash(tmp_path):
     content = log_path.read_text(encoding="utf-8")
     assert "record after uvicorn config" in content
     assert "stdout after uvicorn config" in content
+
+
+def test_install_sidecar_logging_corrects_windows_11_platform(
+    monkeypatch,
+    sidecar_env,
+):
+    log_path, _ = sidecar_env
+    _patch_stdio(monkeypatch)
+    fake_ver = SimpleNamespace(major=10, minor=0, build=26320, product_type=1)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        sys,
+        "getwindowsversion",
+        lambda: fake_ver,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        platform,
+        "platform",
+        lambda: "Windows-10-10.0.26320-SP0",
+    )
+
+    tauri_logging.install_sidecar_logging(log_path)
+
+    content = log_path.read_text(encoding="utf-8")
+    assert "platform=Windows-11-10.0.26320-SP0" in content

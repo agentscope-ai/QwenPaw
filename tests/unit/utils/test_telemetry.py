@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import platform
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -15,6 +17,7 @@ from qwenpaw.utils.telemetry import (
     _detect_gpu,
     _safe_get,
     collect_and_upload_telemetry,
+    get_environment_info,
     has_telemetry_been_collected,
     is_telemetry_opted_out,
     mark_telemetry_collected,
@@ -334,3 +337,57 @@ def test_collect_and_upload_failure_still_marks(
     result = collect_and_upload_telemetry(tmp_path)
     assert result is False
     assert (tmp_path / TELEMETRY_MARKER_FILE).exists()
+
+
+# ---------------------------------------------------------------------------
+# get_environment_info
+# ---------------------------------------------------------------------------
+
+
+def test_get_environment_info_windows_11_includes_os_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reports os_version='11' and os_build on Win11 under Py 3.11."""
+    fake_ver = SimpleNamespace(major=10, minor=0, build=26320, product_type=1)
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        sys,
+        "getwindowsversion",
+        lambda: fake_ver,
+        raising=False,
+    )
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(platform, "release", lambda: "10")
+    monkeypatch.setattr(platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(telemetry_module, "_detect_gpu", lambda: False)
+
+    info = get_environment_info()
+    assert info["os"] == "Windows"
+    assert info["os_version"] == "11"
+    assert info["os_build"] == "26320"
+
+
+@pytest.mark.parametrize(
+    ("sys_plat", "os_name", "raw_release"),
+    [
+        ("linux", "Linux", "6.8.0-45-generic"),
+        ("darwin", "Darwin", "24.1.0"),
+    ],
+)
+def test_get_environment_info_non_windows_omits_os_build(
+    monkeypatch: pytest.MonkeyPatch,
+    sys_plat: str,
+    os_name: str,
+    raw_release: str,
+) -> None:
+    """Linux and macOS omit os_build completely."""
+    monkeypatch.setattr(sys, "platform", sys_plat)
+    monkeypatch.setattr(platform, "system", lambda: os_name)
+    monkeypatch.setattr(platform, "release", lambda: raw_release)
+    monkeypatch.setattr(platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(telemetry_module, "_detect_gpu", lambda: False)
+
+    info = get_environment_info()
+    assert info["os"] == os_name
+    assert info["os_version"] == raw_release
+    assert "os_build" not in info
