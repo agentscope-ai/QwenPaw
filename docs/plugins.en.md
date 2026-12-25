@@ -242,6 +242,10 @@ the actual workspace ID, with additional App/Channel identity where applicable. 
 names are not workspace identities. Media writes return a public `Attachment`; paths must
 remain within the plugin's data scope. Normal reload preserves persistent data.
 
+The plugin installation directory is managed by QwenPaw and may be replaced during
+updates. Use `context.storage` for persistent runtime data instead of writing directly to
+the plugin installation directory.
+
 Register tasks, connections, threads, and processes with `context.resources`. Lifecycle
 protection covers managed resources, not arbitrary global threads or external services
 that the author never registered.
@@ -439,6 +443,8 @@ context manager yielding the base URL. The host enters it before each call and
 exits when that call ends or its stream closes. The plugin remains in use until
 the owning turn ends. In `connect`, `ctx.connection_purpose` identifies inference
 (`inference`), a connectivity check (`check`), or a multimodal capability probe (`probe`).
+Optional `after_restore` callback runs after startup attempts to prepare selected models, including
+when none are selected; use it for background work that must not race model restoration.
 
 Read `handle.published_model_ids` for the current IDs saved by `update(models=...)`.
 
