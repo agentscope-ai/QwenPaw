@@ -5238,7 +5238,9 @@
         "cpuLimit": "CPU cores",
         "memoryLimit": "Memory (MB)",
         "pidsLimit": "Maximum processes",
-        "shmSize": "Shared memory (MB)"
+        "shmSize": "Shared memory (MB)",
+        "gpu": "GPU passthrough",
+        "gpuHint": "Allow managed containers to use NVIDIA GPUs (requires the NVIDIA Container Toolkit on the host)."
       },
       "quotas": {
         "title": "Global runtime capacity",

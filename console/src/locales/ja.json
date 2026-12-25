@@ -4144,7 +4144,9 @@
         "cpuLimit": "CPUコア",
         "memoryLimit": "メモリ(MB)",
         "pidsLimit": "最大プロセス数",
-        "shmSize": "共有メモリ (MB)"
+        "shmSize": "共有メモリ (MB)",
+        "gpu": "GPU パススルー",
+        "gpuHint": "管理対象コンテナが NVIDIA GPU を使用できるようにします（ホストに NVIDIA Container Toolkit が必要です）。"
       },
       "quotas": {
         "title": "グローバルなランタイム容量",

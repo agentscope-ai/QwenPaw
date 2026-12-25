@@ -4457,7 +4457,9 @@
         "cpuLimit": "Núcleos de CPU",
         "memoryLimit": "Memória (MB)",
         "pidsLimit": "Máximo de processos",
-        "shmSize": "Memória compartilhada (MB)"
+        "shmSize": "Memória compartilhada (MB)",
+        "gpu": "Passthrough de GPU",
+        "gpuHint": "Permite que contêineres gerenciados usem GPUs NVIDIA (requer o NVIDIA Container Toolkit no host)."
       },
       "quotas": {
         "title": "Capacidade de tempo de execução global",

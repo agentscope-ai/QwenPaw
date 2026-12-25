@@ -902,7 +902,9 @@
         "cpuLimit": "lõi CPU",
         "memoryLimit": "Bộ nhớ (MB)",
         "pidsLimit": "Quy trình tối đa",
-        "shmSize": "Bộ nhớ dùng chung (MB)"
+        "shmSize": "Bộ nhớ dùng chung (MB)",
+        "gpu": "Chuyển tiếp GPU",
+        "gpuHint": "Cho phép các vùng chứa được quản lý sử dụng GPU NVIDIA (yêu cầu NVIDIA Container Toolkit trên máy chủ)."
       },
       "quotas": {
         "title": "Dung lượng thời gian chạy toàn cầu",
