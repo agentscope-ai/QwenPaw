@@ -423,6 +423,8 @@ In Console chat, select assistant response text and click **Quote to follow-up**
 
 In the Console, `/clear` and a successful `/new` leave the chat empty when you reopen it or reload the page. See [Magic commands](https://qwenpaw.agentscope.io/docs/commands).
 
+Use `/history compact` to see why Scroll did or did not compress the current session.
+
 Full documentation: [qwenpaw.agentscope.io/docs](https://qwenpaw.agentscope.io/docs)
 
 ---

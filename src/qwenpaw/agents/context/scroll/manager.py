@@ -47,6 +47,7 @@ from .continuation_summary import (
 )
 from .eviction_index import EvictionIndex, Leaf, render_live_turn_banner
 from .history import HistoryStore
+from .report import CompactCheck, CompactionReport
 from .serialize import msg_to_entries
 from ..types import DECISION_COMPACTED, ContextWindowUnfitError
 from ...utils.tool_message_utils import _remove_unpaired_tool_messages
@@ -161,6 +162,7 @@ class ScrollContextManager:
         self._leaf_by_id: dict[str, Leaf] = {}  # msg.id -> its index leaf
         self._index = EvictionIndex(session_id=session_id, agent_id=agent_id)
         self._continuation_summary: ContinuationSummary | None = None
+        self.compaction_report = CompactionReport()
         self._summary_update_failed = False
         # What the most recent compress() actually did — /compact reads this
         # to report honestly (an in-place fold changes no message count, so
@@ -456,6 +458,11 @@ class ScrollContextManager:
         if not changed:
             return False
         after = await self._live_tokens(agent)
+        # Overflow recovery may fold more media after compress returns.
+        check = self.compaction_report.latest
+        if check is not None:
+            check.after = after
+            check.folded = self.last_compress["folded"]
         # Eviction counts do not prove that the provider request shrank.
         # Require restored headroom before retrying a rejected request.
         if after >= before or after > target:
@@ -518,6 +525,14 @@ class ScrollContextManager:
             max(1, int(hard_limit * _OUTPUT_RESERVE_RATIO)),
         )
         effective_hard_limit = hard_limit - output_reserve
+        trigger = cfg.trigger_ratio * agent.model.context_size
+        base_cfg = getattr(agent, "context_config", cfg)
+        base_trigger_ratio = float(
+            getattr(base_cfg, "trigger_ratio", cfg.trigger_ratio),
+        )
+        is_forced_compaction = float(cfg.trigger_ratio) < base_trigger_ratio
+        decision = "skipped"
+        self._summary_outcome = "skipped"
         t0 = time.perf_counter()
         stage_t0 = t0
         timings: dict[str, float] = {}
@@ -528,7 +543,23 @@ class ScrollContextManager:
             timings[stage] = timings.get(stage, 0.0) + now - stage_t0
             stage_t0 = now
 
-        def log_timings(outcome: str) -> None:
+        def finish(outcome: str) -> None:
+            self.compaction_report.record(
+                CompactCheck(
+                    before=before,
+                    margin=self._token_estimate_margin,
+                    after=tokens,
+                    trigger=trigger,
+                    window=hard_limit,
+                    forced=is_forced_compaction,
+                    outcome=outcome,
+                    decision=decision,
+                    folded=self.last_compress["folded"],
+                    evicted=self.last_compress["evicted"],
+                    summary=self._summary_outcome,
+                    retries=self.last_compress.get("summary_retries", 0),
+                ),
+            )
             total = time.perf_counter() - t0
             parts = " ".join(
                 f"{name}={elapsed * 1000:.1f}ms"
@@ -550,15 +581,15 @@ class ScrollContextManager:
             mark("persist")
             kwargs = await as_internals.prepare_model_input(agent)
             mark("prepare_input")
-            tokens = await self._count_input_tokens(agent, kwargs)
+            before = tokens = await self._count_input_tokens(agent, kwargs)
             mark("count_tokens")
             if tokens > effective_hard_limit:
-                log_timings("persist_failed_unfit")
+                finish("persist_failed_unfit")
                 raise ContextWindowUnfitError(
                     tokens=tokens,
                     hard_limit=effective_hard_limit,
                 )
-            log_timings("persist_failed")
+            finish("persist_failed")
             return
         mark("persist")
 
@@ -567,12 +598,11 @@ class ScrollContextManager:
         #    still exact, so the steady state pays ONE count per compress.
         kwargs = await as_internals.prepare_model_input(agent)
         mark("prepare_input")
-        trigger = cfg.trigger_ratio * agent.model.context_size
-        tokens = await self._count_input_tokens(agent, kwargs)
+        before = tokens = await self._count_input_tokens(agent, kwargs)
         mark("count_tokens")
         if not self.should_compress(tokens, trigger):
             self._overflow_warned = False
-            log_timings("at_or_below_trigger")
+            finish("at_or_below_trigger")
             return
 
         # 3) Before evicting dialogue, reclaim recoverable tool output from
@@ -585,11 +615,6 @@ class ScrollContextManager:
         #    turns. The complete active turn and five newest tool results stay
         #    verbatim; text-only outputs at or below 200 characters are not
         #    worth replacing with recovery pointers.
-        base_cfg = getattr(agent, "context_config", cfg)
-        base_trigger_ratio = float(
-            getattr(base_cfg, "trigger_ratio", cfg.trigger_ratio),
-        )
-        is_forced_compaction = float(cfg.trigger_ratio) < base_trigger_ratio
         if not is_forced_compaction:
             if getattr(agent, "decision_compaction_enabled", False):
                 # Results are already durable; only expose references whose
@@ -630,6 +655,7 @@ class ScrollContextManager:
                     tokens=tokens - self._token_estimate_margin,
                     source_refs=refs,
                 )
+                decision = "applied" if result.changed else "unchanged"
                 tokens = (
                     self._adjust_token_estimate(result.tokens_after)
                     if result.changed
@@ -637,7 +663,7 @@ class ScrollContextManager:
                 )
                 if result.changed and tokens <= trigger:
                     self._overflow_warned = False
-                    log_timings("decision_compaction_below_trigger")
+                    finish("decision_compaction_below_trigger")
                     return
             pre_folded, tokens = await self._batch_fold_completed_tool_results(
                 agent,
@@ -653,7 +679,7 @@ class ScrollContextManager:
                 )
                 if tokens <= trigger:
                     self._overflow_warned = False
-                    log_timings("pre_trimmed_below_trigger")
+                    finish("pre_trimmed_below_trigger")
                     return
 
         # 4) Pairing-safe split; keep the recent tail, evict the middle.
@@ -814,7 +840,7 @@ class ScrollContextManager:
         # than ``reserve``, preserving the existing warning unchanged.
         overflow_threshold = pressure_threshold
         if tokens > effective_hard_limit:
-            log_timings("unfit")
+            finish("unfit")
             raise ContextWindowUnfitError(
                 tokens=tokens,
                 hard_limit=effective_hard_limit,
@@ -830,7 +856,7 @@ class ScrollContextManager:
                 )
         else:
             self._overflow_warned = False
-        log_timings("done")
+        finish("done")
 
     @staticmethod
     def _bounded_summary_text(value: Any, limit: int) -> str:
@@ -1438,6 +1464,7 @@ class ScrollContextManager:
                     focus_hint=focus_hint,
                 )
         except TimeoutError as exc:
+            self._summary_outcome = "failed"
             self._summary_update_failed = True
             logger.warning(
                 "scroll: continuation summary update timed out after "
@@ -1550,6 +1577,7 @@ class ScrollContextManager:
                 break
 
         if updated is None:
+            self._summary_outcome = "failed"
             self._summary_update_failed = True
             logger.warning(
                 "scroll: continuation summary update failed; "
@@ -1563,6 +1591,7 @@ class ScrollContextManager:
                 else None,
             )
             return
+        self._summary_outcome = "updated"
         self._continuation_summary = updated
         self._summary_update_failed = False
 
@@ -2280,6 +2309,7 @@ class ScrollContextManager:
         durable instead of re-appending it.
         """
         return {
+            "compaction_report": self.compaction_report.model_dump(),
             "token_estimate": (
                 {
                     "margin": self._token_estimate_margin,
@@ -2326,6 +2356,9 @@ class ScrollContextManager:
         self._token_estimate_margin = 0
         self._token_estimate_model_key = None
         self._token_estimate_context_size = None
+        self.compaction_report = CompactionReport.restore(
+            data.get("compaction_report"),
+        )
         estimate = data.get("token_estimate")
         if (
             isinstance(estimate, dict)

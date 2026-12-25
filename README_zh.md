@@ -423,6 +423,8 @@ QwenPaw 内置五层核心安全防护：
 
 在控制台中，执行 `/clear` 或成功执行 `/new` 后，重新打开聊天或刷新页面仍会显示空会话。详见[魔法命令](https://qwenpaw.agentscope.io/docs/commands)。
 
+用 `/history compact` 查看当前会话的 Scroll 压缩触发原因和结果。
+
 完整文档：[qwenpaw.agentscope.io/docs](https://qwenpaw.agentscope.io/docs)
 
 ---

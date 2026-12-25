@@ -840,6 +840,20 @@ class CommandHandler(ConversationCommandHandlerMixin):
         _args: str = "",
     ) -> Msg:
         """Process /history command."""
+        if _args.strip().lower() == "compact":
+            from .context.scroll.report import CompactionReport
+
+            manager = getattr(self._agent, "_context_manager", None)
+            report = getattr(manager, "compaction_report", None)
+            if not isinstance(report, CompactionReport):
+                state = self._scroll_state
+                report = CompactionReport.restore(
+                    state.get("compaction_report")
+                    if isinstance(state, dict)
+                    else None,
+                )
+            return await self._make_system_msg(report.render())
+
         agent_config = await self._get_runtime_config_async()
         running_config = agent_config.running
         from .utils import get_token_counter

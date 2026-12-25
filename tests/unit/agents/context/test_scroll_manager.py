@@ -1367,6 +1367,7 @@ async def test_summary_timeout_preserves_valid_previous_without_retry(
     await mgr.compress(agent)
 
     assert hanging.summary_calls == 1
+    assert mgr.compaction_report.latest.summary == "failed"
     assert mgr.describe_summary() == previous
     assert "Summary status: stale" in agent.state.context[0].get_text_content()
 
@@ -2342,6 +2343,7 @@ async def test_compress_does_not_evict_when_persist_fails(
     # Persist failed → degraded, and the context was left untouched (no
     # placeholder injected, no rows pointing at nonexistent durable data).
     assert store.degraded is True
+    assert mgr.compaction_report.latest.outcome == "persist_failed"
     assert [m.id for m in agent.state.context] == [m.id for m in ctx]
 
 
@@ -2587,3 +2589,70 @@ def test_empty_restore_discards_previous_scroll_state(store):
     manager.load_state({})
     assert manager.to_dict() == make_manager(store).to_dict()
     assert store.count("s1") == count
+
+
+async def test_history_compact_survives_quiet_check_and_reload(store):
+    from qwenpaw.agents.command_handler import CommandHandler
+
+    old = [user("private question"), assistant("private response")]
+    current = user("private followup")
+    mgr = make_manager(store)
+    agent = FakeAgent([*old, current])
+    agent.state.summary = ""
+    agent.model = PlainSummaryModel([900, 300, 800], ["bad", "bad"])
+    agent.context_config = _RealisticScrollConfig()
+    agent._split_return = (old, [current])
+    await mgr.compress(agent)
+    assert len(agent.model.summary_calls) == 2
+    await mgr.compress(agent)
+    checkpoint = mgr.to_dict()
+    restored = make_manager(store)
+    restored.load_state(checkpoint)
+    agent._context_manager = restored
+    for handler in (
+        CommandHandler(agent_name="a", agent=agent),
+        CommandHandler(
+            agent_name="a",
+            state=agent.state,
+            scroll_state=checkpoint,
+        ),
+    ):
+        reply = await handler.handle_command("/history compact")
+        text = reply.get_text_content()
+        assert "800 <= 800" in text
+        assert "900 > 800" in text
+        assert "after 300" in text
+        assert "evicted 2" in text
+        assert "summary failed" in text
+        assert "private" not in text
+        assert "provider unavailable" not in text
+        assert handler.updated_scroll_state is None
+    assert len(agent.model.summary_calls) == 2
+    assert agent.model.calls == 3
+
+
+@pytest.mark.parametrize("bad", [None, {}, {"latest": {"outcome": "private"}}])
+async def test_history_compact_handles_old_or_malformed_state(bad):
+    from qwenpaw.agents.command_handler import CommandHandler
+
+    handler = CommandHandler(
+        agent_name="a",
+        state=SimpleNamespace(context=[], summary=""),
+        scroll_state={"compaction_report": bad},
+    )
+    reply = await handler.handle_command("/history compact")
+    assert "No Scroll" in reply.get_text_content()
+
+
+async def test_history_compact_reports_overflow_margin(store):
+    mgr = make_manager(store)
+    old = [user("old"), assistant("answer")]
+    current = user("continue")
+    agent = FakeAgent([*old, current], tokens=[600, 600, 300, 300])
+    agent.context_config = _CopyableScrollConfig()
+    agent._split_return = (old, [current])
+    assert await mgr.recover_from_context_overflow(agent)
+    report = mgr.compaction_report.render()
+    assert "forced" in report
+    assert "600 + margin 200 = 800 > 0" in report
+    assert "after 500" in report
