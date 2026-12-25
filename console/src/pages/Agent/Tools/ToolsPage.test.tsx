@@ -2,6 +2,9 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
   plugin: false,
+  search: false,
+  loadTools: vi.fn(),
+  saveToolConfig: vi.fn(),
   toggleEnabled: vi.fn(),
   enableAll: vi.fn(),
   disableAll: vi.fn(),
@@ -24,7 +27,18 @@ vi.mock("react-i18next", async (importOriginal) => {
 });
 vi.mock("./useTools", () => ({
   useTools: () => ({
-    tools: state.plugin
+    tools: state.search
+      ? [
+          {
+            name: "web_search",
+            enabled: true,
+            description: "Search",
+            config_fields: [
+              { name: "provider", type: "select", label: "Provider" },
+            ],
+          },
+        ]
+      : state.plugin
       ? [
           {
             name: "read_file",
@@ -47,18 +61,49 @@ vi.mock("./useTools", () => ({
     batchLoading: false,
     ...state,
     toggleAsyncExecution: vi.fn(),
-    loadTools: vi.fn(),
-    saveToolConfig: vi.fn(),
   }),
+}));
+vi.mock("./WebSearchConfigModal", () => ({
+  SearchSummary: () => null,
+  WebSearchConfigModal: ({
+    onSave,
+  }: {
+    onSave: (values: Record<string, unknown>) => Promise<void>;
+  }) => (
+    <button
+      onClick={() =>
+        void onSave({
+          provider: "example",
+          provider_plugin_id: "example-search",
+        }).catch(() => undefined)
+      }
+    >
+      Save search
+    </button>
+  ),
 }));
 import ToolsPage from "./index";
 import { useTranslation } from "react-i18next";
 beforeEach(async () => {
   vi.clearAllMocks();
   state.plugin = false;
+  state.search = false;
   await useTranslation().i18n.changeLanguage("en");
 });
 describe("ToolsPage", () => {
+  it("refreshes the card after losing a plugin save response", async () => {
+    state.search = true;
+    state.saveToolConfig.mockRejectedValueOnce(new TypeError("offline"));
+    const { container } = render(<ToolsPage />);
+    fireEvent.click(
+      container.querySelector('[data-settings-open="web-search"]')!,
+    );
+    fireEvent.click(await screen.findByText("Save search"));
+    await waitFor(() =>
+      expect(state.loadTools).toHaveBeenCalledWith({ background: true }),
+    );
+    expect(state.saveToolConfig).toHaveBeenCalledTimes(1);
+  });
   it("keeps plugin names and descriptions untranslated in Chinese", async () => {
     state.plugin = true;
     await useTranslation().i18n.changeLanguage("zh");

@@ -96,6 +96,16 @@ The host supplies configuration, logging, models, and storage in the call contex
 Registration and activation callbacks are not generally moved to worker threads; avoid
 blocking work there and await storage operations from async activation callbacks.
 
+## SDK 1.3 web search providers
+
+Keep the host tool `web_search(search_term)` and its approval policy. Declare `"sdk":{"version":"1.3.0","capabilities":["web_search"]}` and `"meta":{"web_search":[{"id":"example"}]}` in `plugin.json`. Each ID must match `[a-z0-9][a-z0-9_-]*` and be unique across registrations. The host reserves `anysearch`, `tavily` and `firecrawl`. Call `context.register_web_search(WebSearchSpec(...))` once for each declared ID. Labels may be translated. The host releases the returned Registration with the plugin.
+
+Import `WebSearchSpec`, `WebSearchContext`, `WebSearchRequest` and `WebSearchResult` from `qwenpaw.plugins.web_search`. A synchronous or asynchronous `search(ctx, request)` receives a trimmed `request.query` and `request.max_results`. Return a list of WebSearchResult objects with string title, url and optional content. Prefer asynchronous network calls. The host applies a 30 second default timeout and honors shorter parent deadlines. Blocking synchronous code cannot be forcibly stopped.
+
+Declare text, select, number, boolean and password fields in `config_fields`. Clearing an optional number removes the stored value and restores its default. Without a default, the field is omitted from `ctx.settings`. Each call gets a fresh `ctx.settings` for its workspace and provider. Passwords cannot have defaults. Never log, retain or return them. Plugin configuration remains in `ctx.config`. Switching preserves other providers’ settings. Include the workspace credential store and its encryption material in backups. Install only trusted plugins.
+
+Install and enable your plugin, then select its provider on the target agent’s Tools page. The choice takes effect after saving. Disabling, uninstalling or losing configuration stops searches until the original plugin and valid settings are restored. An unspecified provider defaults to AnySearch.
+
 ## SDK 1.2: driver protocols
 
 SDK `1.2.0` adds the `drivers` capability and `DriverProtocolSpec`. SDK 1.0

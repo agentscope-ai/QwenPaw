@@ -13,7 +13,7 @@ from .anysearch import (
 )
 from .base import SearchProvider, format_search_results
 from .firecrawl import FirecrawlProvider
-from .factory import get_search_provider
+from .factory import get_search_provider, list_search_providers
 from .tavily import TavilyProvider
 
 __all__ = [
@@ -22,6 +22,7 @@ __all__ = [
     "AnySearchProvider",
     "FirecrawlProvider",
     "get_search_provider",
+    "list_search_providers",
     "format_search_results",
     "_current_agent_anysearch_key",
     "_parse_auto_registered_credentials",

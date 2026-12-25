@@ -3430,6 +3430,8 @@
     "webSearchApiKeyLabel": "Chave de API (opcional)",
     "webSearchQuotaHintBefore": "Grátis: 100 chamadas/dia. Registre-se em ",
     "webSearchQuotaHintAfter": " para 1.000/dia.",
+    "webSearchFirecrawlKeyHintBefore": "Opcional. Se a chave não estiver configurada ou a autenticação falhar, o Firecrawl tentará uma busca anônima. Obtenha uma chave em ",
+    "webSearchFirecrawlKeyHintAfter": ".",
     "webSearchTavilyKeyHintBefore": "Opcional. Se não configurado ou se a autenticação falhar, a busca gratuita será usada. Obtenha uma chave em ",
     "webSearchTavilyKeyHintAfter": ".",
     "active": "ativo(s)",
@@ -3587,6 +3589,22 @@
       "runtime": "Execução e automação",
       "migration": "Migração de aplicativos",
       "other": "Sem categoria"
+    },
+    "searchBuiltins": "Integrados",
+    "searchPlugin": "Plugin",
+    "searchLoadError": "Não foi possível carregar as configurações de pesquisa.",
+    "searchInvalid": "Verifique os campos e limites.",
+    "searchPartial": "Configurações salvas. Confira a seleção.",
+    "searchUnconfirmed": "Não foi possível confirmar o salvamento. As tentativas foram pausadas. Reabra as configurações de pesquisa e confira o provedor e os dados.",
+    "searchChanged": "O plugin de pesquisa mudou. O salvamento foi pausado. Recarregue ou reabra as configurações e confira antes de editar.",
+    "searchReload": "Descartar rascunho e recarregar",
+    "searchConflict": "Não foi possível confirmar o salvamento. Suas alterações continuam no formulário. Confira e tente novamente.",
+    "searchReset": "Reconfigure os campos alterados",
+    "searchStatus": {
+      "disabled": "Desativado. Ative o plugin.",
+      "missing": "Reinstale da fonte original.",
+      "failed": "Falha ao carregar o plugin.",
+      "unavailable": "Indisponível nesta versão."
     },
     "webSearchConfigLoadError": "Falha ao carregar as credenciais deste provedor. Tente novamente antes de salvar."
   },

@@ -13,6 +13,7 @@ Covers:
 # flake8: noqa: E501
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -30,14 +31,23 @@ from qwenpaw.security.secret_store import mask_secret_value
 
 
 def _workspace(agent_id: str = "default") -> SimpleNamespace:
-    return SimpleNamespace(agent_id=agent_id)
+    return SimpleNamespace(
+        agent_id=agent_id,
+        workspace_dir=Path(__file__).parent / "unused",
+    )
 
 
 def _registry_mock(*, tool_config: dict | None = None) -> MagicMock:
     """A PluginRegistry stand-in where web_search is never a plugin tool."""
     registry = MagicMock(name="PluginRegistry")
     registry.get_plugin_id_for_tool.return_value = None
-    registry.get_tool_config.return_value = tool_config or {}
+    registry.profile = SimpleNamespace(
+        tools=SimpleNamespace(
+            builtin_tools={
+                "web_search": SimpleNamespace(config=tool_config or {}),
+            },
+        ),
+    )
     return registry
 
 
@@ -82,8 +92,8 @@ async def test_get_tool_config_reads_credential_and_masks() -> None:
             return_value=registry,
         ),
         patch(
-            "qwenpaw.app.agent_context.get_agent_for_request",
-            AsyncMock(return_value=_workspace()),
+            "qwenpaw.app.routers.tools._search_context",
+            AsyncMock(return_value=(_workspace(), registry.profile)),
         ),
         patch(
             "qwenpaw.app.driver_config_service.DriverConfigService"
@@ -122,8 +132,8 @@ async def test_get_tool_config_blank_provider_reads_default_credential(
             return_value=registry,
         ),
         patch(
-            "qwenpaw.app.agent_context.get_agent_for_request",
-            AsyncMock(return_value=_workspace()),
+            "qwenpaw.app.routers.tools._search_context",
+            AsyncMock(return_value=(_workspace(), registry.profile)),
         ),
         patch(
             "qwenpaw.app.driver_config_service.DriverConfigService"
@@ -150,8 +160,8 @@ async def test_get_tool_config_no_stored_key_omits_api_key() -> None:
             return_value=registry,
         ),
         patch(
-            "qwenpaw.app.agent_context.get_agent_for_request",
-            AsyncMock(return_value=_workspace()),
+            "qwenpaw.app.routers.tools._search_context",
+            AsyncMock(return_value=(_workspace(), registry.profile)),
         ),
         patch(
             "qwenpaw.app.driver_config_service.DriverConfigService"
@@ -182,8 +192,8 @@ async def test_get_tool_config_reads_tavily_credential_and_masks() -> None:
             return_value=registry,
         ),
         patch(
-            "qwenpaw.app.agent_context.get_agent_for_request",
-            AsyncMock(return_value=_workspace()),
+            "qwenpaw.app.routers.tools._search_context",
+            AsyncMock(return_value=(_workspace(), registry.profile)),
         ),
         patch(
             "qwenpaw.app.driver_config_service.DriverConfigService"
@@ -219,8 +229,8 @@ async def test_get_tool_config_provider_query_wins_over_saved_config() -> None:
             return_value=registry,
         ),
         patch(
-            "qwenpaw.app.agent_context.get_agent_for_request",
-            AsyncMock(return_value=_workspace()),
+            "qwenpaw.app.routers.tools._search_context",
+            AsyncMock(return_value=(_workspace(), registry.profile)),
         ),
         patch(
             "qwenpaw.app.driver_config_service.DriverConfigService"
@@ -257,8 +267,8 @@ async def _update(
             return_value=registry,
         ),
         patch(
-            "qwenpaw.app.agent_context.get_agent_for_request",
-            AsyncMock(return_value=_workspace()),
+            "qwenpaw.app.routers.tools._search_context",
+            AsyncMock(return_value=(_workspace(), registry.profile)),
         ),
         patch(
             "qwenpaw.app.driver_config_service.DriverConfigService"
@@ -277,6 +287,24 @@ async def _update(
             body=ToolConfigUpdate(config=config),
             request=None,
         )
+
+
+@pytest.mark.asyncio
+async def test_reject_reserved_key_before_changing_provider() -> None:
+    registry = _registry_mock(tool_config={"provider": "tavily"})
+    store = AsyncMock()
+    with patch("qwenpaw.app.routers.tools.update_agent_config_async") as save:
+        with pytest.raises(HTTPException) as error:
+            await _update(
+                config={"provider": "anysearch", "api_key": "ENC:invalid"},
+                registry=registry,
+                credential_store=store,
+                load_optional_credential=AsyncMock(return_value=None),
+            )
+    assert error.value.status_code == 422
+    save.assert_not_called()
+    store.put.assert_not_called()
+    store.delete.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -426,8 +454,8 @@ async def test_update_tool_config_config_failure_leaves_credential_untouched() -
             return_value=registry,
         ),
         patch(
-            "qwenpaw.app.agent_context.get_agent_for_request",
-            AsyncMock(return_value=_workspace()),
+            "qwenpaw.app.routers.tools._search_context",
+            AsyncMock(return_value=(_workspace(), registry.profile)),
         ),
         patch(
             "qwenpaw.app.driver_config_service.DriverConfigService"
@@ -473,8 +501,8 @@ async def test_update_tool_config_credential_failure_rolls_back_config() -> None
             return_value=registry,
         ),
         patch(
-            "qwenpaw.app.agent_context.get_agent_for_request",
-            AsyncMock(return_value=_workspace()),
+            "qwenpaw.app.routers.tools._search_context",
+            AsyncMock(return_value=(_workspace(), registry.profile)),
         ),
         patch(
             "qwenpaw.app.driver_config_service.DriverConfigService"
@@ -535,3 +563,87 @@ def test_builtin_credential_ref_tavily_returns_slot() -> None:
         _builtin_credential_ref("web_search", {"provider": "tavily"})
         == "tool/web_search/tavily"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value",
+    [
+        "[42]",
+        "false",
+        "null",
+        "[broken-marker",
+        "directory",
+        "dangling",
+        "empty-file",
+        "null-root",
+        "comment-only",
+    ],
+)
+async def test_corrupt_builtin_credentials_fail_closed(
+    value,
+    tmp_path,
+    monkeypatch,
+    caplog,
+):
+    from qwenpaw.agents.tools.web_search import web_search
+    from qwenpaw.agents.tools.websearch import credentials, factory, tavily
+    from qwenpaw.app.routers import tools
+
+    path = tmp_path / "credentials.yaml"
+    contents = (
+        "version: 1\ncredentials:\n  tool/web_search/tavily:\n"
+        f"    kind: static\n    secrets:\n      api_key: {value}\n"
+    )
+    contents = {
+        "empty-file": "",
+        "null-root": "null\n",
+        "comment-only": "# empty\n",
+    }.get(value, contents)
+    if value == "directory":
+        path.mkdir()
+    elif value == "dangling":
+        try:
+            path.symlink_to(tmp_path / "missing")
+        except OSError as exc:
+            pytest.skip(f"Symlinks not supported here: {exc}")
+    else:
+        path.write_text(contents, encoding="utf-8")
+    profile = _registry_mock(tool_config={"provider": "tavily"}).profile
+    workspace = SimpleNamespace(agent_id="default", workspace_dir=tmp_path)
+    monkeypatch.setattr(
+        tools,
+        "_search_context",
+        AsyncMock(return_value=(workspace, profile)),
+    )
+    monkeypatch.setattr(factory, "load_agent_config", lambda _: profile)
+    monkeypatch.setattr(
+        credentials,
+        "get_current_workspace_dir",
+        lambda: tmp_path,
+    )
+    post = AsyncMock(return_value={"results": []})
+    monkeypatch.setattr(tavily, "_post", post)
+    result = await web_search("test")
+    post.assert_not_awaited()
+    assert result.content[0].text == (
+        "web_search failed: Invalid search settings"
+    )
+    assert "broken-marker" not in caplog.text
+    update = AsyncMock()
+    monkeypatch.setattr(tools, "update_agent_config_async", update)
+    body = ToolConfigUpdate(config={"provider": "tavily", "api_key": ""})
+    with pytest.raises(HTTPException) as read:
+        await get_tool_config("web_search", None)
+    with pytest.raises(HTTPException) as write:
+        await update_tool_config("web_search", body, None)
+    for error in (read, write):
+        assert error.value.status_code == 503
+        assert "broken-marker" not in str(error.value.detail)
+    update.assert_not_awaited()
+    if value == "directory":
+        assert path.is_dir()
+    elif value == "dangling":
+        assert path.is_symlink() and not path.exists()
+    else:
+        assert path.read_text(encoding="utf-8") == contents

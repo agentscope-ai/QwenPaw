@@ -1,4 +1,6 @@
 import { useAgentStore } from "@/stores/agentStore";
+import { subscribeToPluginChanges } from "@/utils/pluginChangeEvents";
+import { SearchSummary } from "./WebSearchConfigModal";
 import { useAutoSave } from "@/hooks/useAutoSave";
 import { SharedModal as Modal } from "@/components/interaction/SharedModal";
 import {
@@ -187,6 +189,13 @@ export default function ToolsPage() {
     loadTools,
     saveToolConfig,
   } = useTools();
+  useEffect(
+    () =>
+      subscribeToPluginChanges(() => {
+        void loadTools({ background: true });
+      }),
+    [loadTools],
+  );
   useEffect(() => {
     if (tools.length > 0) entered.current = true;
   }, [tools.length]);
@@ -473,6 +482,14 @@ export default function ToolsPage() {
                             <p className={styles.description}>
                               {toolDescription(tool)}
                             </p>
+                            {tool.web_search_error && (
+                              <div role="alert">
+                                {t("tools.searchLoadError")}
+                              </div>
+                            )}
+                            {tool.web_search_current && (
+                              <SearchSummary item={tool.web_search_current} />
+                            )}
                             {tool.name === "browser" &&
                               browserRestartPending(tool) && (
                                 <span className={styles.pending} role="status">
@@ -576,10 +593,20 @@ export default function ToolsPage() {
       {currentTool && WEBSEARCH_TOOL_NAMES.has(currentTool.name) ? (
         <WebSearchConfigModal
           key={`${configAgentId}:${currentTool.name}`}
-          tool={currentTool}
+          tool={
+            tools.find((item) => item.name === currentTool.name) ?? currentTool
+          }
           visible={configModalVisible}
           onClose={() => setConfigModalVisible(false)}
-          onSave={handleSaveConfig}
+          onSave={async (values) => {
+            try {
+              await handleSaveConfig(values);
+            } catch (error) {
+              // A lost response can still mean the provider changed.
+              void loadTools({ background: true });
+              throw error;
+            }
+          }}
         />
       ) : (
         currentTool && (

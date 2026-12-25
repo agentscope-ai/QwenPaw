@@ -10,12 +10,21 @@ from typing import Any, List, Optional
 from fastapi import APIRouter, Body, HTTPException, Path, Request
 from pydantic import BaseModel, Field
 
+from ...agents.tools.websearch import factory as search
+from ...agents.tools.websearch.credentials import (
+    InvalidSettings,
+    SettingsConflict,
+    builtin_api_key,
+    plugin_settings,
+    search_credential_path,
+)
 from ...config import load_config
 from ...config.config import AgentProfileConfig, update_agent_config_async
 from ...config.utils import mutate_config
 from ...drivers.credentials.types import CredentialRecord
 from ...governance.tool_registry import DEFAULT_REGISTRY
 from ...security.secret_store import (
+    is_encrypted,
     mask_secret_value,
     restore_masked_secret_value,
 )
@@ -61,6 +70,14 @@ class ToolConfigField(BaseModel):
     max: Optional[float] = Field(None, description="Maximum value for number")
 
 
+class WebSearchBackendDescriptor(BaseModel):
+    id: str
+    label: str
+    plugin_id: str | None = None
+    status: str
+    description: str = ""
+
+
 class ToolInfo(BaseModel):
     """Tool information for API responses."""
 
@@ -75,6 +92,9 @@ class ToolInfo(BaseModel):
         description="Whether to execute the tool asynchronously in background",
     )
     icon: str = Field(default="🔧", description="Emoji icon for the tool")
+    web_search_backends: list[WebSearchBackendDescriptor] | None = None
+    web_search_error: bool = False
+    web_search_current: WebSearchBackendDescriptor | None = None
     requires_config: bool = Field(
         default=False,
         description="Whether tool requires configuration",
@@ -104,7 +124,7 @@ _BUILTIN_TOOL_CONFIG_FIELDS: dict[str, list[dict]] = {
             "name": "provider",
             "label": "Provider",
             "type": "select",
-            "options": ["tavily", "anysearch", "firecrawl"],
+            "options": list(search.BUILTINS),
             "default": "anysearch",
         },
         {
@@ -142,7 +162,11 @@ def _persist_browser_experimental(config: dict[str, Any]) -> None:
     mutate_config(apply_experimental)
 
 
-def _build_tool_info(tool_config: Any, tool_name: str) -> ToolInfo:
+def _build_tool_info(
+    tool_config: Any,
+    tool_name: str,
+    loader=None,
+) -> ToolInfo:
     """Build a complete ToolInfo from a tool config, including plugin metadata.
 
     Reads requires_config, config_fields and config_values from the plugin
@@ -233,10 +257,61 @@ def _build_tool_info(tool_config: Any, tool_name: str) -> ToolInfo:
             ToolConfigField(**f)
             for f in _BUILTIN_TOOL_CONFIG_FIELDS[tool_name]
         ]
-        if tool_config.config:
-            tool_info.config_values = dict(tool_config.config)
+        try:
+            items = [
+                WebSearchBackendDescriptor(**row)
+                for row in search.list_search_providers()
+            ]
+            tool_info.web_search_backends = items
+            tool_info.config_fields[0].options = [item.id for item in items]
+            name, owner = search.identity(tool_config.config or {})
+            current = next(
+                (
+                    item
+                    for item in items
+                    if (item.id, item.plugin_id) == (name, owner)
+                ),
+                None,
+            )
+            if current is None:
+                current = WebSearchBackendDescriptor(
+                    **search.inactive_descriptor(name, owner, loader),
+                )
+            tool_info.web_search_current = current
+            tool_info.config_values = {"provider": name}
+            if owner:
+                tool_info.config_values["provider_plugin_id"] = owner
+        except Exception:
+            # A broken search selection must not hide unrelated tools.
+            tool_info.web_search_error = True
 
     return tool_info
+
+
+async def _search_context(request):
+    from ..agent_context import get_agent_for_request
+
+    agent_id = getattr(request.state, "agent_id", None) or request.headers.get(
+        "X-Agent-Id",
+    )
+    try:
+        profile, directory = await run_sync_io(search.read_profile, agent_id)
+    except search.UnknownAgentError:
+        raise HTTPException(404, f"Agent '{agent_id}' not found") from None
+    except Exception:
+        raise HTTPException(503, "Tool configuration unavailable") from None
+    workspace = await get_agent_for_request(request, agent_id=profile.id)
+    if directory.resolve() != workspace.workspace_dir.resolve():
+        raise HTTPException(503, "Search workspace mismatch")
+    return workspace, profile
+
+
+async def _tool_context(request, tool_name):
+    from ..agent_context import get_agent_for_request
+
+    if tool_name == "web_search":
+        return await _search_context(request)
+    return await get_agent_for_request(request), None
 
 
 @router.get("", response_model=List[ToolInfo])
@@ -248,11 +323,7 @@ async def list_tools(
     Returns:
         List of tool information
     """
-    from ..agent_context import get_agent_for_request
-    from ...config.config import load_agent_config
-
-    workspace = await get_agent_for_request(request)
-    agent_config = load_agent_config(workspace.agent_id)
+    _, agent_config = await _search_context(request)
 
     # Ensure tools config exists with defaults
     if not agent_config.tools or not agent_config.tools.builtin_tools:
@@ -265,10 +336,15 @@ async def list_tools(
     else:
         builtin_tools = agent_config.tools.builtin_tools
 
-    return [
-        _build_tool_info(tool_config, tool_config.name)
-        for tool_config in builtin_tools.values()
-    ]
+    loader = getattr(request.app.state, "plugin_loader", None)
+
+    def project():
+        return [
+            _build_tool_info(tool_config, tool_config.name, loader)
+            for tool_config in builtin_tools.values()
+        ]
+
+    return await run_sync_io(project)
 
 
 @router.patch("/{tool_name}/toggle", response_model=ToolInfo)
@@ -288,10 +364,9 @@ async def toggle_tool(
     Raises:
         HTTPException: If tool not found
     """
-    from ..agent_context import get_agent_for_request
     from ...config.config import load_agent_config, save_agent_config
 
-    workspace = await get_agent_for_request(request)
+    workspace, _ = await _tool_context(request, tool_name)
     agent_config = load_agent_config(workspace.agent_id)
 
     if (
@@ -318,7 +393,12 @@ async def toggle_tool(
     # Hot reload config (async, non-blocking)
     schedule_agent_reload(request, workspace.agent_id)
 
-    return _build_tool_info(tool_config, tool_name)
+    return await run_sync_io(
+        _build_tool_info,
+        tool_config,
+        tool_name,
+        getattr(request.app.state, "plugin_loader", None),
+    )
 
 
 @router.patch("/{tool_name}/async-execution", response_model=ToolInfo)
@@ -340,10 +420,9 @@ async def update_tool_async_execution(
     Raises:
         HTTPException: If tool not found
     """
-    from ..agent_context import get_agent_for_request
     from ...config.config import load_agent_config, save_agent_config
 
-    workspace = await get_agent_for_request(request)
+    workspace, _ = await _tool_context(request, tool_name)
     agent_config = load_agent_config(workspace.agent_id)
 
     if (
@@ -365,7 +444,87 @@ async def update_tool_async_execution(
     # Hot reload config (async, non-blocking)
     schedule_agent_reload(request, workspace.agent_id)
 
-    return _build_tool_info(tool_config, tool_name)
+    return await run_sync_io(
+        _build_tool_info,
+        tool_config,
+        tool_name,
+        getattr(request.app.state, "plugin_loader", None),
+    )
+
+
+async def _search_credentials(workspace):
+    await run_sync_io(search_credential_path, workspace.workspace_dir)
+    return DriverConfigService(workspace)
+
+
+async def _save_search_plugin(workspace, data, target, saved):
+    if set(data) != {
+        "provider",
+        "provider_plugin_id",
+        "values",
+        "secret_changes",
+    }:
+        raise HTTPException(422, "Expected grouped search settings")
+    adapter = search.bind(*target)
+    if not adapter:
+        raise HTTPException(409, "Search provider changed")
+    try:
+        service = await _search_credentials(workspace)
+        await plugin_settings(
+            service.credential_store,
+            adapter,
+            changes=data,
+        )
+    except InvalidSettings as exc:
+        raise HTTPException(422, f"Invalid search field: {exc}") from None
+    except SettingsConflict:
+        raise HTTPException(409, "Reload search settings") from None
+    except Exception:
+        raise HTTPException(503, "Search settings unavailable") from None
+
+    selection = dict(provider=target[0], provider_plugin_id=target[1])
+
+    def select(profile):
+        if not adapter.active:
+            raise SettingsConflict
+        search.ensure_search_tools(profile)
+        profile.tools.builtin_tools["web_search"].config = selection
+
+    if target != saved:
+        try:
+            await update_agent_config_async(workspace.agent_id, select)
+        except Exception:
+            try:
+                profile, _ = await run_sync_io(
+                    search.read_profile,
+                    workspace.agent_id,
+                )
+                current = search.selection(profile)
+            except Exception:
+                current = None
+            if current != target:
+                raise HTTPException(
+                    409,
+                    dict(
+                        message="Search settings saved. Check selection.",
+                        settings_saved=True,
+                        selection_saved=False if current else None,
+                    ),
+                ) from None
+    return dict(
+        status="success",
+        message="Configuration updated",
+    )
+
+
+def _saved_search_for_edit(profile, provider):
+    """Allow an explicit replacement for an invalid saved identity."""
+    try:
+        return search.selection(profile)
+    except ValueError:
+        if isinstance(provider, str) and provider.strip():
+            return None
+        raise HTTPException(503, "Search configuration unavailable") from None
 
 
 @router.get("/{tool_name}/config")
@@ -373,6 +532,7 @@ async def get_tool_config(
     tool_name: str = Path(...),
     request: Request = None,
     provider: str | None = None,
+    provider_plugin_id: str | None = None,
 ) -> dict[str, Any]:
     """Get tool configuration (sensitive fields masked).
 
@@ -389,12 +549,64 @@ async def get_tool_config(
         Tool configuration with sensitive fields masked
     """
     from ...plugins.registry import PluginRegistry
-    from ..agent_context import get_agent_for_request
 
-    workspace = await get_agent_for_request(request)
+    workspace, profile = await _tool_context(request, tool_name)
     registry = PluginRegistry()
 
-    # Get tool config for this agent
+    if tool_name == "web_search":
+        try:
+            saved = _saved_search_for_edit(profile, provider)
+            if provider is None and provider_plugin_id is None:
+                name, owner = saved
+            else:
+                name, owner = search.identity(
+                    dict(
+                        provider=provider,
+                        provider_plugin_id=provider_plugin_id,
+                    ),
+                )
+            result = {"provider": name}
+            if owner:
+                result["provider_plugin_id"] = owner
+                adapter = search.bind(name, owner)
+                if not adapter:
+                    if (name, owner) != saved:
+                        raise HTTPException(409, "Search provider changed")
+                    loader = getattr(request.app.state, "plugin_loader", None)
+                    result.update(
+                        await run_sync_io(
+                            search.inactive_descriptor,
+                            name,
+                            owner,
+                            loader,
+                        ),
+                    )
+                    return result
+                service = await _search_credentials(workspace)
+                result.update(
+                    await plugin_settings(
+                        service.credential_store,
+                        adapter,
+                        form=True,
+                    ),
+                )
+                return result
+            service = await _search_credentials(workspace)
+            record = await service.load_optional_credential(
+                _builtin_credential_ref(tool_name, result),
+            )
+            key = builtin_api_key(record)
+            if key:
+                result["api_key"] = mask_secret_value(key)
+            return result
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(
+                503,
+                "Search configuration unavailable",
+            ) from None
+
     config = (
         await run_sync_io(
             registry.get_tool_config,
@@ -437,37 +649,6 @@ async def get_tool_config(
                         masked_config[field["name"]] = "***"
             return masked_config
 
-    elif tool_name in _BUILTIN_TOOL_CONFIG_FIELDS:
-        result = dict(config)
-        pw_field = next(
-            (
-                f
-                for f in _BUILTIN_TOOL_CONFIG_FIELDS[tool_name]
-                if f["type"] == "password"
-            ),
-            None,
-        )
-        if pw_field:
-            ref_provider = (
-                (provider or "").strip()
-                or str(result.get("provider") or "").strip()
-                or ("anysearch" if tool_name == "web_search" else None)
-            )
-            if ref_provider:
-                result["provider"] = ref_provider
-                ref = _builtin_credential_ref(
-                    tool_name,
-                    {"provider": ref_provider},
-                )
-                if ref:
-                    record = await DriverConfigService(
-                        workspace,
-                    ).load_optional_credential(ref)
-                    key = record.secrets.get("api_key", "") if record else ""
-                    if key:
-                        result[pw_field["name"]] = mask_secret_value(key)
-        return result
-
     return config
 
 
@@ -492,14 +673,38 @@ async def update_tool_config(
             update fails for an unexpected reason
     """
     from ...plugins.registry import PluginRegistry
-    from ..agent_context import get_agent_for_request
 
-    workspace = await get_agent_for_request(request)
+    workspace, profile = await _tool_context(request, tool_name)
     registry = PluginRegistry()
 
     # Get plugin manifest to check for password fields
     plugin_id = registry.get_plugin_id_for_tool(tool_name)
     requested_config = dict(body.config)
+    if tool_name == "web_search":
+        saved = _saved_search_for_edit(
+            profile,
+            requested_config.get("provider"),
+        )
+        try:
+            target = search.identity(requested_config)
+        except ValueError:
+            raise HTTPException(409, "Invalid search identity") from None
+        if target[1]:
+            return await _save_search_plugin(
+                workspace,
+                requested_config,
+                target,
+                saved,
+            )
+        if requested_config.keys() - {"provider", "api_key"} or not isinstance(
+            requested_config.get("api_key", ""),
+            str,
+        ):
+            raise HTTPException(422, "Invalid builtin settings")
+        if is_encrypted(requested_config.get("api_key", "")):
+            raise HTTPException(422, "Invalid search credential")
+        if requested_config.get("provider", "").strip():
+            requested_config["provider"] = target[0]
     password_fields: set[str] = set()
 
     # Builtin-tool credential slot handling (web_search api_key): the key
@@ -512,7 +717,7 @@ async def update_tool_config(
 
     def _restore_tool_config(agent_config: AgentProfileConfig) -> None:
         tool_config = agent_config.tools.builtin_tools[tool_name]
-        tool_config.config = dict(old_tool_config) if old_tool_config else None
+        tool_config.config = dict(old_tool_config)
 
     if plugin_id:
         manifest = registry.get_plugin_manifest(plugin_id)
@@ -552,13 +757,17 @@ async def update_tool_config(
             incoming = requested_config.pop(pw_field["name"])
             ref = _builtin_credential_ref(tool_name, requested_config)
             if ref:
-                credential_service = DriverConfigService(workspace)
-                old_record = await credential_service.load_optional_credential(
-                    ref,
-                )
-                old_key = (
-                    old_record.secrets.get("api_key", "") if old_record else ""
-                )
+                try:
+                    credential_service = await _search_credentials(workspace)
+                    old_record = (
+                        await credential_service.load_optional_credential(ref)
+                    )
+                    old_key = builtin_api_key(old_record)
+                except Exception:
+                    raise HTTPException(
+                        503,
+                        "Search credential unavailable",
+                    ) from None
                 new_key = restore_masked_secret_value(incoming, old_key)
                 if new_key:
                     credential_action = ("put", ref, new_key)
@@ -567,6 +776,8 @@ async def update_tool_config(
 
     def apply_tool_config(agent_config: AgentProfileConfig) -> None:
         nonlocal old_tool_config
+        if tool_name == "web_search":
+            search.ensure_search_tools(agent_config)
         if (
             not agent_config.tools
             or tool_name not in agent_config.tools.builtin_tools
@@ -624,7 +835,7 @@ async def update_tool_config(
                 await credential_service.credential_store.delete(
                     credential_action[1],
                 )
-        except Exception as e:
+        except Exception:
             try:
                 await update_agent_config_async(
                     workspace.agent_id,
@@ -634,8 +845,8 @@ async def update_tool_config(
                 pass  # Best-effort rollback; the config write already failed.
             raise HTTPException(
                 status_code=500,
-                detail=f"Failed to save credential: {str(e)}",
-            ) from e
+                detail="Failed to save credential",
+            ) from None
 
     if tool_name == "browser":
         await run_sync_io(
