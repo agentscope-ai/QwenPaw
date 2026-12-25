@@ -13,6 +13,23 @@ _WINDOWS_11_MIN_BUILD = 22000
 _VER_NT_WORKSTATION = 1
 
 
+def _windows_version() -> tuple[int, int, int, int | None]:
+    """Return the host NT major, minor, build and Windows product type."""
+    ver = sys.getwindowsversion()
+    version = (ver.major, ver.minor, ver.build)
+    native = getattr(ver, "platform_version", None)
+    # Compatibility mode can mask the OS version. The kernel32.dll version
+    # can also lag behind Windows, so use a mismatch only as a signal.
+    if native and native != version:
+        try:
+            major, minor, build = map(int, platform.version().split("."))
+            if major > 0 and minor >= 0 and build > 0:
+                version = (major, minor, build)
+        except (OSError, ValueError):
+            pass
+    return (*version, getattr(ver, "product_type", None))
+
+
 def _is_windows_11_workstation() -> bool:
     """Return True when running on a Windows 11 workstation build.
 
@@ -24,12 +41,12 @@ def _is_windows_11_workstation() -> bool:
     if sys.platform != "win32":
         return False
     try:
-        ver = sys.getwindowsversion()
+        major, minor, build, product_type = _windows_version()
         return (
-            ver.major == 10
-            and ver.minor == 0
-            and ver.build >= _WINDOWS_11_MIN_BUILD
-            and ver.product_type == _VER_NT_WORKSTATION
+            major == 10
+            and minor == 0
+            and build >= _WINDOWS_11_MIN_BUILD
+            and product_type == _VER_NT_WORKSTATION
         )
     except Exception:  # noqa: BLE001
         return False
@@ -47,7 +64,7 @@ def get_os_build() -> str | None:
     if sys.platform != "win32":
         return None
     try:
-        build = sys.getwindowsversion().build
+        _, _, build, _ = _windows_version()
         if (
             isinstance(build, int)
             and not isinstance(build, bool)

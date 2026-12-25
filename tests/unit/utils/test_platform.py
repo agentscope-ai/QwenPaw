@@ -214,6 +214,50 @@ def _win_ver(
 class TestGetOsRelease:
     """Tests for get_os_release()."""
 
+    @pytest.mark.parametrize(
+        ("product_type", "raw_release", "expected_release"),
+        [
+            (1, "10", "11"),
+            (1, "11", "11"),
+            (2, "2025Server", "2025Server"),
+            (3, "2025Server", "2025Server"),
+        ],
+    )
+    def test_windows_compatibility_mode_uses_host_version(
+        self,
+        product_type: int,
+        raw_release: str,
+        expected_release: str,
+    ) -> None:
+        """Windows 7 emulation must not hide the host release or build."""
+        ver = _win_ver(
+            major=6,
+            minor=1,
+            build=7600,
+            product_type=product_type,
+        )
+        ver.platform_version = (10, 0, 26100)
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                return_value=ver,
+                create=True,
+            ),
+            patch.object(platform, "version", return_value="10.0.26100"),
+            patch.object(platform, "release", return_value=raw_release),
+            patch.object(
+                platform,
+                "platform",
+                return_value=f"Windows-{raw_release}-10.0.26100",
+            ),
+        ):
+            assert get_os_release() == expected_release
+            assert get_os_build() == "26100"
+            expected_summary = f"Windows-{expected_release}-10.0.26100"
+            assert get_platform_summary() == expected_summary
+
     @pytest.mark.parametrize("build", [22000, 26320])
     def test_windows_11_python_311_style_release_10(
         self,
@@ -361,6 +405,26 @@ class TestGetOsRelease:
 
 class TestGetOsBuild:
     """Tests for get_os_build()."""
+
+    @pytest.mark.parametrize("version", ["10.0.22631", "unknown", "10.0.0"])
+    def test_windows_dll_build_does_not_override_os_build(
+        self,
+        version: str,
+    ) -> None:
+        """The kernel32.dll build can lag behind the installed OS build."""
+        ver = _win_ver(build=22631)
+        ver.platform_version = (10, 0, 22621)
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                return_value=ver,
+                create=True,
+            ),
+            patch.object(platform, "version", return_value=version),
+        ):
+            assert get_os_build() == "22631"
 
     def test_windows_returns_build_string(self) -> None:
         with (
