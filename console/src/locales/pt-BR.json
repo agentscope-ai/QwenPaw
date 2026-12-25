@@ -4940,8 +4940,6 @@
     "description": "Instalar, gerenciar e remover plugins sem reiniciar o serviço.",
     "installed": "Plugins Instalados",
     "noPlugins": "Nenhum plugin instalado ainda",
-    "codexCliNotice": "A CLI do Codex não foi encontrada neste dispositivo. Continue para baixar e instalar a versão exigida pelo plugin ou cancele para fazer a instalação por conta própria.",
-    "preparingRuntime": "Preparando {{runtime}}. O primeiro download pode levar alguns minutos…",
     "installBtn": "Instalar Plugin",
     "installTitle": "Instalar Plugin",
     "dropPrimary": "Solte a pasta ou arquivo ZIP aqui",

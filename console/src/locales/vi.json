@@ -2556,8 +2556,6 @@
     "installed": "Plugin đã cài đặt",
     "marketTitle": "Thị trường Plugin",
     "noPlugins": "Chưa có plugin nào được cài đặt",
-    "codexCliNotice": "Không tìm thấy Codex CLI trên máy. Tiếp tục để tải và cài đặt phiên bản do plugin chỉ định hoặc hủy để tự cài đặt.",
-    "preparingRuntime": "Đang chuẩn bị {{runtime}}. Lần tải đầu tiên có thể mất vài phút…",
     "installBtn": "Cài đặt Plugin",
     "publishBtn": "Xuất bản Plugin",
     "installTitle": "Cài đặt Plugin",

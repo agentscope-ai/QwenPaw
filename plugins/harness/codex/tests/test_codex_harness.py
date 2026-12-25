@@ -425,7 +425,7 @@ def methods(process):
     return [method for method, _ in process.requests]
 
 
-def test_codex_auto_discovery_uses_local_cli_before_optional_sdk(
+def test_codex_auto_discovery_uses_local_cli_before_the_sdk(
     tmp_path,
     monkeypatch,
 ):

@@ -399,10 +399,8 @@ class PythonBackend:
         if owns_dependency_env:
             from .dependency_gate import SharedDependencyError
 
-            from ..utils.io_utils import run_sync_io
-
             additional = (
-                await run_sync_io(host_requirements, description.manifest)
+                host_requirements(description.manifest)
                 if allow_install
                 and getattr(
                     description.manifest,

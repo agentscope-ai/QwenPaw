@@ -1,15 +1,12 @@
-import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   t: (key: string) => key,
-  message: { success: vi.fn(), error: vi.fn(), loading: vi.fn() },
+  message: { success: vi.fn(), error: vi.fn() },
   fetchPluginCatalog: vi.fn(),
   installPlugin: vi.fn(),
-  confirm: vi.fn(),
 }));
-
-vi.mock("antd", () => ({ Modal: { confirm: h.confirm } }));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: h.t }),
@@ -174,51 +171,6 @@ describe("useOfficialPlugins catalog load", () => {
 });
 
 describe("useOfficialPlugins handleInstall", () => {
-  it.each(["accepted", "cancelled", "failing"])(
-    "reviews the Codex CLI before dependency installation (%s)",
-    async (outcome) => {
-      const accepted = outcome !== "cancelled";
-      const onInstalled = vi.fn();
-      const hide = vi.fn();
-      h.message.loading.mockReturnValue(hide);
-      h.installPlugin.mockRejectedValueOnce({
-        code: "HARNESS_RUNTIME_CONFIRMATION_REQUIRED",
-        runtime: "codex",
-      });
-      const { result } = renderHook(() => useOfficialPlugins({ onInstalled }));
-      await waitFor(() => expect(result.current.loading).toBe(false));
-      let pending: Promise<void>;
-      await act(async () => {
-        pending = result.current.handleInstall(ENTRY);
-      });
-      expect(h.installPlugin).toHaveBeenCalledTimes(1);
-      expect(h.message.loading).not.toHaveBeenCalled();
-      const [dialog] = h.confirm.mock.calls[0];
-      const notice = render(dialog.content);
-      expect(dialog.title).toBe("Codex CLI");
-      expect(notice.getByText("pluginManager.codexCliNotice")).toBeVisible();
-      if (outcome === "failing")
-        h.installPlugin.mockRejectedValueOnce(new Error("download failed"));
-      await act(async () => {
-        if (accepted) dialog.onOk();
-        else dialog.onCancel();
-        await pending;
-      });
-      expect(h.installPlugin).toHaveBeenCalledTimes(accepted ? 2 : 1);
-      expect(h.installPlugin).toHaveBeenLastCalledWith(ENTRY.install_url, {
-        force: false,
-        runtimeReview: accepted ? "codex" : "check",
-      });
-      expect(h.message.loading).toHaveBeenCalledTimes(accepted ? 1 : 0);
-      expect(hide).toHaveBeenCalledTimes(accepted ? 1 : 0);
-      expect(onInstalled).toHaveBeenCalledTimes(outcome === "accepted" ? 1 : 0);
-      expect(h.message.error.mock.calls).toEqual(
-        outcome === "failing" ? [["download failed"]] : [],
-      );
-      expect(result.current.installingId).toBeNull();
-    },
-  );
-
   it("installs without force for a fresh plugin, then notifies and reloads", async () => {
     const onInstalled = vi.fn();
     const { result } = renderHook(() => useOfficialPlugins({ onInstalled }));
@@ -227,7 +179,6 @@ describe("useOfficialPlugins handleInstall", () => {
       await result.current.handleInstall(ENTRY);
     });
     expect(h.installPlugin).toHaveBeenCalledWith(ENTRY.install_url, {
-      runtimeReview: "check",
       force: false,
     });
     expect(onInstalled).toHaveBeenCalledWith(RESULT);
@@ -248,7 +199,6 @@ describe("useOfficialPlugins handleInstall", () => {
       await result.current.handleInstall({ ...ENTRY, installed: true });
     });
     expect(h.installPlugin).toHaveBeenCalledWith(ENTRY.install_url, {
-      runtimeReview: "check",
       force: true,
     });
   });
@@ -262,7 +212,6 @@ describe("useOfficialPlugins handleInstall", () => {
       await result.current.handleInstall({ ...ENTRY, upgrade_available: true });
     });
     expect(h.installPlugin).toHaveBeenCalledWith(ENTRY.install_url, {
-      runtimeReview: "check",
       force: true,
     });
   });

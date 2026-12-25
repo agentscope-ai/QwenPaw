@@ -9,11 +9,11 @@ and the standard standalone install directory, in that order. A specific
 path takes precedence even when it is invalid. Fix or clear that setting
 to resume automatic detection. App and editor extension binaries are excluded.
 
-When no local CLI is found and no path is pinned, explicit installation,
-update or repair prepares the optional `openai-codex==0.144.4` fallback.
-Normal startup and chat never download it. If you remove your standalone
-CLI, repair the plugin to prepare the fallback. To use a newer model,
-check the selected executable in Harness settings.
+When no local CLI is found and no path is pinned, the backend uses the
+executable from the plugin's pinned `openai-codex==0.144.4` dependency.
+Dependency preparation belongs to explicit plugin installation or repair,
+never ordinary host startup. To use a newer model, check the selected
+executable in Harness settings.
 
 After installation, select Codex for a chat or as the Agent default. Existing Codex model, reasoning,
 approval/sandbox settings and native account remain valid. The backend forwards

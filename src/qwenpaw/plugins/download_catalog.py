@@ -317,10 +317,6 @@ def build_plugin_catalog() -> dict[str, Any]:
         if bundled_dir.is_dir()
         else get_builtin_hub_plugins_dir().glob("*/plugin.json"),
     )
-    from .harness_migration import (
-        BUNDLED_CODEX_SOURCE,
-        bundled_codex_manifest,
-    )
     from .local_model_legacy import bundled_local_source
 
     local_manifest = bundled_local_source() / "plugin.json"
@@ -329,15 +325,7 @@ def build_plugin_catalog() -> dict[str, Any]:
     mcp_manifest = get_optional_mcp_plugin_dir() / "plugin.json"
     if mcp_manifest.is_file():
         manifests.append(mcp_manifest)
-    codex_manifest = bundled_codex_manifest()
-    if codex_manifest:
-        manifests.append(codex_manifest)
     for path in sorted(set(manifests)):
-        if (
-            path == bundled_dir / "optional/codex/plugin.json"
-            and path != codex_manifest
-        ):
-            continue
         if path == mcp_manifest:
             try:
                 manifest = read_mcp_manifest(path.parent)
@@ -357,14 +345,6 @@ def build_plugin_catalog() -> dict[str, Any]:
         if not compatible:
             continue
         installed_version = installed.get(manifest.id)
-        if path == codex_manifest:
-            kind, source = "harness", BUNDLED_CODEX_SOURCE
-        elif manifest.id == PLUGIN_ID:
-            kind, source = "protocol", BUNDLED_SOURCE
-        else:
-            kind, source = manifest.plugin_type.value, str(
-                path.parent.resolve()
-            )
         plugins[(manifest.id, manifest.version)] = {
             "id": f"{manifest.id}-{manifest.version}",
             "plugin_id": manifest.id,
@@ -373,10 +353,14 @@ def build_plugin_catalog() -> dict[str, Any]:
             "description_i18n": manifest.description_i18n,
             "version": manifest.version,
             "author": manifest.author,
-            "kind": kind,
+            "kind": "protocol"
+            if manifest.id == PLUGIN_ID
+            else manifest.plugin_type.value,
             "size": "",
             "sha256": "",
-            "install_url": source,
+            "install_url": BUNDLED_SOURCE
+            if manifest.id == PLUGIN_ID
+            else str(path.parent.resolve()),
             "installed": manifest.id in installed,
             "installed_version": installed_version,
             "upgrade_available": _is_upgrade_available(

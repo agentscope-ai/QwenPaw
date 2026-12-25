@@ -3121,8 +3121,6 @@
     "description": "Instal, kelola, dan hapus plugin tanpa me-restart layanan.",
     "installed": "Plugin Terinstal",
     "noPlugins": "Belum ada plugin yang terinstal",
-    "codexCliNotice": "Codex CLI tidak ditemukan di perangkat ini. Lanjutkan untuk mengunduh dan menginstal versi yang ditentukan plugin, atau batalkan untuk menginstalnya sendiri.",
-    "preparingRuntime": "Menyiapkan {{runtime}}. Unduhan pertama mungkin memerlukan beberapa menit…",
     "installBtn": "Instal Plugin",
     "installTitle": "Instal Plugin",
     "dropPrimary": "Letakkan folder atau ZIP di sini",

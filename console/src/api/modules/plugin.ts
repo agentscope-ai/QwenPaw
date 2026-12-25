@@ -96,18 +96,7 @@ export interface DependencyUpgradeOperation {
   instructions?: string[];
 }
 
-export type HarnessRuntime = "codex";
-export type RuntimeReview = "check" | HarnessRuntime;
-
-function installHeaders(review?: RuntimeReview): Record<string, string> {
-  return {
-    ...buildAuthHeaders(),
-    ...(review && { "X-QwenPaw-Runtime-Review": review }),
-  };
-}
-
 interface PluginErrorDetail {
-  runtime?: HarnessRuntime;
   code?: string;
   operation?: DependencyUpgradeOperation;
   instructions?: string[];
@@ -116,7 +105,6 @@ interface PluginErrorDetail {
 export class PluginApiError extends Error {
   readonly status: number;
   readonly code?: string;
-  readonly runtime?: HarnessRuntime;
   readonly operation?: DependencyUpgradeOperation;
   readonly instructions: string[];
 
@@ -134,9 +122,6 @@ export class PluginApiError extends Error {
     this.name = "PluginApiError";
     this.status = status;
     this.code = detail.code;
-    if (detail.runtime === "codex") {
-      this.runtime = detail.runtime;
-    }
     this.operation = detail.operation;
     this.instructions = instructions;
   }
@@ -296,14 +281,14 @@ export async function fetchPluginCatalog(): Promise<OfficialPluginCatalog> {
 
 export async function installPlugin(
   source: string,
-  options?: { force?: boolean; runtimeReview?: RuntimeReview },
+  options?: { force?: boolean },
 ): Promise<InstallPluginResult> {
   const response = await requestWithPluginBusyConfirmation(
     (interruptTasks) =>
       fetch(getApiUrl("/plugins/install"), {
         method: "POST",
         headers: {
-          ...installHeaders(options?.runtimeReview),
+          ...buildAuthHeaders(),
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
@@ -334,10 +319,7 @@ export async function installPlugin(
 /**
  * Install a plugin from a local ZIP file via hot-reload.
  */
-export async function uploadPlugin(
-  file: File,
-  runtimeReview?: RuntimeReview,
-): Promise<InstallPluginResult> {
+export async function uploadPlugin(file: File): Promise<InstallPluginResult> {
   const form = new FormData();
   form.append("file", file);
 
@@ -351,7 +333,7 @@ export async function uploadPlugin(
         ),
         {
           method: "POST",
-          headers: installHeaders(runtimeReview),
+          headers: buildAuthHeaders(),
           body: form,
         },
       ),
@@ -376,11 +358,10 @@ export async function uploadPlugin(
 
 export async function repairPluginDependencies(
   pluginId: string,
-  runtimeReview?: RuntimeReview,
 ): Promise<RepairPluginDependenciesResult> {
   const response = await fetch(
     getApiUrl(`/plugins/${encodeURIComponent(pluginId)}/repair-dependencies`),
-    { method: "POST", headers: installHeaders(runtimeReview) },
+    { method: "POST", headers: buildAuthHeaders() },
   );
   if (!response.ok) {
     throw await pluginResponseError(

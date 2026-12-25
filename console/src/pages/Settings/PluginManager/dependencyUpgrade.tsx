@@ -10,7 +10,6 @@ import {
   PluginApiError,
   type DependencyUpgradeOperation,
   type InstallPluginResult,
-  type RuntimeReview,
 } from "@/api/modules/plugin";
 
 const active = new Map<
@@ -287,47 +286,12 @@ export function notifyInstallResult(
   else message.success(`${t("pluginManager.installSuccess")}: ${result.name}`);
 }
 
-function confirmRuntime(t: TFunction) {
-  return new Promise<boolean>((resolve) => {
-    Modal.confirm({
-      title: "Codex CLI",
-      content: t("pluginManager.codexCliNotice"),
-      okText: t("common.confirm"),
-      cancelText: t("common.cancel"),
-      onOk: () => resolve(true),
-      onCancel: () => resolve(false),
-      afterClose: () => resolve(false),
-    });
-  });
-}
-
 export async function runPluginInstall<T>(
-  install: (runtimeReview?: RuntimeReview) => Promise<T>,
+  install: () => Promise<T>,
   t: TFunction,
-  message?: Pick<MessageInstance, "loading">,
 ): Promise<T | InstallPluginResult | null> {
   try {
-    if (!message) return await install();
-    try {
-      return await install("check");
-    } catch (error) {
-      const failure = error as PluginApiError | null;
-      if (
-        failure?.code !== "HARNESS_RUNTIME_CONFIRMATION_REQUIRED" ||
-        !failure.runtime
-      )
-        throw error;
-      if (!(await confirmRuntime(t))) return null;
-      const hide = message.loading(
-        t("pluginManager.preparingRuntime", { runtime: "Codex CLI" }),
-        0,
-      );
-      try {
-        return await install(failure.runtime);
-      } finally {
-        hide();
-      }
-    }
+    return await install();
   } catch (error) {
     const failure = error as PluginApiError | null;
     if (

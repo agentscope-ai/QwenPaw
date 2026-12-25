@@ -5816,8 +5816,6 @@
     "description": "Install, manage, and remove plugins without restarting the service.",
     "installed": "Installed Plugins",
     "noPlugins": "No plugins installed yet",
-    "codexCliNotice": "No local Codex CLI was found. Continue to download and install the version required by the plugin, or cancel to install it yourself.",
-    "preparingRuntime": "Preparing {{runtime}}. The first download may take a few minutes…",
     "installBtn": "Install Plugin",
     "publishBtn": "Publish Plugin",
     "installTitle": "Install Plugin",

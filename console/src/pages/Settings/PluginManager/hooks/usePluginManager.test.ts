@@ -197,7 +197,6 @@ describe("usePluginManager", () => {
       });
       expect(hoisted.repairPluginDependenciesMock).toHaveBeenCalledWith(
         target.id,
-        "check",
       );
       expect(hoisted.setPluginEnabledMock).not.toHaveBeenCalled();
       expect(refreshMock).toHaveBeenCalledOnce();
@@ -258,7 +257,6 @@ describe("usePluginManager", () => {
       });
       expect(hoisted.repairPluginDependenciesMock).toHaveBeenCalledWith(
         target.id,
-        "check",
       );
       expect(hoisted.setPluginEnabledMock).not.toHaveBeenCalled();
       expect(refreshMock).toHaveBeenCalledOnce();
@@ -308,7 +306,7 @@ describe("usePluginManager", () => {
 
     expect(hoisted.installPluginMock).toHaveBeenCalledWith(
       "https://example.com/demo.zip",
-      { force: true, runtimeReview: "check" },
+      { force: true },
     );
     expect(refreshMock).toHaveBeenCalled();
   });
@@ -441,7 +439,7 @@ describe("usePluginManager", () => {
 
     expect(hoisted.installPluginMock).toHaveBeenCalledWith(
       "https://example.com/plugin.zip",
-      { force: true, runtimeReview: "check" },
+      { force: true },
     );
     expect(messageMock.success).toHaveBeenCalledWith(
       "pluginManager.updateAllSuccess",
@@ -575,7 +573,7 @@ describe("usePluginManager", () => {
     expect(hoisted.installPluginMock).toHaveBeenCalledTimes(2);
     expect(hoisted.installPluginMock).toHaveBeenLastCalledWith(
       "https://example.com/second.zip",
-      { force: true, runtimeReview: "check" },
+      { force: true },
     );
     expect(refreshMock).toHaveBeenCalledTimes(1);
     expect(result.current.updates.has("first")).toBe(true);

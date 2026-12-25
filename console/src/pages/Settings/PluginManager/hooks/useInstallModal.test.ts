@@ -11,7 +11,6 @@ import React from "react";
 
 const mocks = vi.hoisted(() => ({
   installPlugin: vi.fn(),
-  confirm: vi.fn(),
   uploadPlugin: vi.fn(),
   readDirEntry: vi.fn(),
   success: vi.fn(),
@@ -66,7 +65,6 @@ const formStore = vi.hoisted(() => ({
 }));
 
 vi.mock("antd", () => ({
-  Modal: { confirm: mocks.confirm },
   Form: {
     useForm: () => [
       {
@@ -105,41 +103,6 @@ afterEach(() => {
 });
 
 describe("useInstallModal", () => {
-  it.each(["ZIP", "URL"])(
-    "keeps the selected Codex %s when the CLI notice is cancelled",
-    async (kind) => {
-      const { result } = renderHook(() => useInstallModal(vi.fn()));
-      const file = new File(["zip"], "renamed.zip");
-      const source = "https://example.com/download?plugin=42";
-      formStore.values = { source };
-      act(() => {
-        result.current.openModal();
-        result.current.handleZipPicked({
-          target: { files: [file], value: "" },
-        } as unknown as React.ChangeEvent<HTMLInputElement>);
-      });
-      const install = kind === "ZIP" ? mocks.uploadPlugin : mocks.installPlugin;
-      install.mockRejectedValueOnce({
-        code: "HARNESS_RUNTIME_CONFIRMATION_REQUIRED",
-        runtime: "codex",
-      });
-      mocks.confirm.mockImplementationOnce(({ onCancel }) => onCancel());
-      await act(() =>
-        kind === "ZIP"
-          ? result.current.handleInstallLocal()
-          : result.current.handleInstallUrl(),
-      );
-      expect(mocks.confirm).toHaveBeenCalledOnce();
-      expect(install.mock.calls).toEqual([
-        kind === "ZIP" ? [file, "check"] : [source, { runtimeReview: "check" }],
-      ]);
-      expect(result.current.installOpen).toBe(true);
-      expect(result.current.localSel?.name).toBe(file.name);
-      expect(result.current.localInstalling).toBe(false);
-      expect(result.current.urlInstalling).toBe(false);
-    },
-  );
-
   it("opens and closes the modal", () => {
     const { result } = renderHook(() => useInstallModal(vi.fn()));
     expect(result.current.installOpen).toBe(false);
@@ -320,7 +283,7 @@ describe("useInstallModal", () => {
     await act(async () => {
       await result.current.handleInstallLocal();
     });
-    expect(mocks.uploadPlugin).toHaveBeenCalledWith(file, "check");
+    expect(mocks.uploadPlugin).toHaveBeenCalledWith(file);
     expect(onSuccess).toHaveBeenCalled();
     expect(mocks.success).toHaveBeenCalledWith(
       "pluginManager.installSuccess: localplug",
@@ -392,9 +355,7 @@ describe("useInstallModal", () => {
     await act(async () => {
       await result.current.handleInstallUrl();
     });
-    expect(mocks.installPlugin).toHaveBeenCalledWith("https://x.com/p", {
-      runtimeReview: "check",
-    });
+    expect(mocks.installPlugin).toHaveBeenCalledWith("https://x.com/p");
     expect(onSuccess).toHaveBeenCalled();
     act(() => {
       vi.advanceTimersByTime(900);

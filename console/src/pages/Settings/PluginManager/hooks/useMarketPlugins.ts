@@ -261,10 +261,8 @@ export function useMarketPlugins({
       try {
         const downloadUrl = buildMarketDownloadUrl(entry);
         const result = await runPluginInstall(
-          (runtimeReview) =>
-            installPlugin(downloadUrl, { force: true, runtimeReview }),
+          () => installPlugin(downloadUrl, { force: true }),
           tRef.current,
-          message,
         );
         if (result === null) return;
         message.success(

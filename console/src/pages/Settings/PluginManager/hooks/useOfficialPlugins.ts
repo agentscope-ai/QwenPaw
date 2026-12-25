@@ -60,13 +60,11 @@ export function useOfficialPlugins({ onInstalled }: UseOfficialPluginsOptions) {
       setInstallingId(entry.id);
       try {
         const result = await runPluginInstall(
-          (runtimeReview) =>
+          () =>
             installPlugin(entry.install_url, {
-              runtimeReview,
               force: entry.installed || entry.upgrade_available,
             }),
           t,
-          message,
         );
         if (result === null) return;
         message.success(`${t("pluginManager.installSuccess")}: ${result.name}`);

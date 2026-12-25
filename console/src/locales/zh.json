@@ -5831,8 +5831,6 @@
     "description": "安装、管理和卸载插件，无需重启服务。",
     "installed": "已安装插件",
     "noPlugins": "暂无已安装插件",
-    "codexCliNotice": "未检测到本机的 Codex CLI。继续后，QwenPaw 会下载并安装插件指定版本的 Codex CLI。你也可以取消，先自行安装。",
-    "preparingRuntime": "正在准备 {{runtime}}，首次下载可能需要几分钟…",
     "installBtn": "安装插件",
     "publishBtn": "发布插件",
     "installTitle": "安装插件",
