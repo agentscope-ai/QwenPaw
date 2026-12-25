@@ -1745,6 +1745,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     {
       promise: Promise<IAgentScopeRuntimeWebUISession>;
       owner: SessionOwnerToken;
+      signal?: AbortSignal;
     }
   > = new Map();
 
@@ -2144,16 +2145,18 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       return cached.session;
     }
 
-    // Reuse an in-flight request only within the same ownership epoch, so a
-    // new agent never adopts a request (and its captured owner) started by a
-    // previous agent.
+    // A rapid B → C → B switch can revisit B after abort but before cleanup.
     const existingRequest = this.sessionRequests.get(sessionId);
-    if (existingRequest && this.isActiveOwner(existingRequest.owner)) {
+    if (
+      existingRequest &&
+      !existingRequest.signal?.aborted &&
+      this.isActiveOwner(existingRequest.owner)
+    ) {
       return existingRequest.promise;
     }
 
     const requestPromise = this._doGetSession(sessionId, signal, owner);
-    const entry = { promise: requestPromise, owner };
+    const entry = { promise: requestPromise, owner, signal };
     this.sessionRequests.set(sessionId, entry);
 
     try {
