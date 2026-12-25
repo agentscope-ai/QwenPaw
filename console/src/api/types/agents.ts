@@ -122,6 +122,20 @@ export interface MemoryTagFilePage {
   page_size: number;
 }
 
+/**
+ * Cross-model fallback policy.
+ *
+ * The cooldown fields are optional: configs written before they existed
+ * omit them, and the backend fills in its defaults.
+ */
+export interface FallbackPolicyConfig {
+  enabled: boolean;
+  target_scope: "configured" | "free_only";
+  cooldown_enabled?: boolean;
+  cooldown_base_seconds?: number;
+  cooldown_max_seconds?: number;
+}
+
 export interface AgentProfileConfig {
   id: string;
   name: string;
@@ -138,10 +152,7 @@ export interface AgentProfileConfig {
   active_model?: ModelSlotConfig | null;
   decision_model?: ModelSlotConfig | null;
   fallback_models?: ModelSlotConfig[];
-  fallback_policy?: {
-    enabled: boolean;
-    target_scope: "configured" | "free_only";
-  };
+  fallback_policy?: FallbackPolicyConfig;
   subagent_model?: ModelSlotConfig | null;
   thinking_level?: ThinkingLevel;
   thinking_budget?: number | null;
@@ -160,10 +171,7 @@ export interface AgentModelSettingsPatch {
   active_model?: ModelSlotConfig | null;
   decision_model?: ModelSlotConfig | null;
   fallback_models?: ModelSlotConfig[];
-  fallback_policy?: {
-    enabled: boolean;
-    target_scope: "configured" | "free_only";
-  };
+  fallback_policy?: FallbackPolicyConfig;
   subagent_model?: ModelSlotConfig | null;
   thinking_level?: ThinkingLevel;
   thinking_budget?: number | null;
@@ -178,10 +186,7 @@ export interface CreateAgentRequest {
   skill_names?: string[];
   active_model?: ModelSlotConfig | null;
   fallback_models?: ModelSlotConfig[];
-  fallback_policy?: {
-    enabled: boolean;
-    target_scope: "configured" | "free_only";
-  };
+  fallback_policy?: FallbackPolicyConfig;
   subagent_model?: ModelSlotConfig | null;
   mail?: AgentMailConfig | null;
   backend?: AgentBackend;

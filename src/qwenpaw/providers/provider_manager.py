@@ -24,6 +24,7 @@ from ..utils.io_utils import (
     run_async_to_completion,
     run_sync_io,
 )
+from .model_cooldown import clear_provider_cooldowns
 from .model_sync import invalidate_api_metadata
 from .provider import (
     ModelInfo,
@@ -446,6 +447,10 @@ class ProviderManager(
             await self._restore_latest_snapshot(provider_id, provider_path)
             return False
         await self._commit_provider_snapshot(provider_id, candidate)
+        if _CONNECTION_CONFIG_FIELDS.intersection(changed_fields):
+            clear_provider_cooldowns(candidate.id)
+            if candidate.id != provider_id:
+                clear_provider_cooldowns(provider_id)
         if changed_fields:
             self._bump_provider_revision(provider_id)
         return True
@@ -552,6 +557,10 @@ class ProviderManager(
                 snapshot.models_syncing = False
             self._save_provider_snapshot(provider_id, snapshot)
             retired = self._install_provider_snapshot(provider_id, snapshot)
+            if _CONNECTION_CONFIG_FIELDS.intersection(changed_fields):
+                clear_provider_cooldowns(snapshot.id)
+                if snapshot.id != provider_id:
+                    clear_provider_cooldowns(provider_id)
             if changed_fields:
                 self._bump_provider_revision(provider_id)
             if retired is not None:

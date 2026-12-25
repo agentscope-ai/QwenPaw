@@ -23,6 +23,7 @@ from agentscope.model._model_usage import ChatUsage
 
 from qwenpaw.agents import model_factory
 from qwenpaw.config.config import ModelSlotConfig
+from qwenpaw.providers import model_cooldown
 from qwenpaw.providers.capping_formatter import (
     _CappingAnthropicFormatter,
     _CappingOpenAIFormatter,
@@ -31,6 +32,7 @@ from qwenpaw.providers.fallback_chat_model import (
     FallbackChatModel,
     install_fallback_notice_sink,
 )
+from qwenpaw.providers.model_cooldown import CooldownPolicy
 from qwenpaw.providers.model_selection import (
     current_model_slot,
     runtime_model_context,
@@ -174,6 +176,34 @@ def test_excluding_models_retains_multi_candidate_policy(
 
     assert filtered._models == models[1:]
     assert filtered._fallback_on_any_error is fallback_on_any_error
+
+
+def test_excluding_models_retains_cooldown_policy() -> None:
+    models = [
+        FakeModel(name, HttpError(503), provider_id=f"p") for name in f"MAB"
+    ]
+    custom_cooldown = CooldownPolicy(
+        enabled=False,
+        base_seconds=15.0,
+        max_seconds=120.0,
+    )
+    original = FallbackChatModel(models, cooldown=custom_cooldown)
+
+    filtered = original.without_models({(f"p", f"M")})
+
+    assert isinstance(filtered, FallbackChatModel)
+    assert filtered._cooldown == custom_cooldown
+
+
+def _without_cooldown() -> CooldownPolicy:
+    """Hold cooldown out of tests whose subject is not cooldown.
+
+    Cooldown makes a settled request expose the candidate the next
+    request will start with, so a test about identity, usage, or the
+    reset invariant must disable it to keep testing what it was written
+    for.  Cooldown behaviour has its own tests below.
+    """
+    return CooldownPolicy(enabled=False)
 
 
 async def test_falls_back_on_transient_error_before_output() -> None:
@@ -384,7 +414,10 @@ async def test_identity_and_context_follow_fallback(
         context_size=fallback_size,
         provider_id="fallback-provider",
     )
-    model = FallbackChatModel([primary, fallback])
+    model = FallbackChatModel(
+        [primary, fallback],
+        cooldown=_without_cooldown(),
+    )
 
     response = await model(messages=[], tools=[])
 
@@ -392,7 +425,8 @@ async def test_identity_and_context_follow_fallback(
     # During the request the response metadata reports the serving model;
     # once the request settles, identity resets to the primary so the
     # compaction budget and capability learning size for the model the
-    # NEXT request will try first.
+    # NEXT request will try first.  Cooldown is disabled here so that
+    # "next request" stays unambiguously the primary.
     actual = response.metadata["qwenpaw_actual_model"]
     assert actual["model_id"] == "fallback"
     assert actual["context_size"] == fallback_size
@@ -566,20 +600,403 @@ async def test_cancelled_full_wrapper_chain_closes_provider_stream() -> None:
         _limiters.clear()
 
 
-async def test_each_request_starts_from_primary_model() -> None:
-    primary = FakeModel(
-        "primary",
+async def _drain_stream(model: FallbackChatModel) -> list[ChatResponse]:
+    """Call *model* and collect its streamed chunks."""
+    response = await model(messages=[], tools=[])
+    return [chunk async for chunk in response]
+
+
+def _ok_stream_model(
+    name: str,
+    text: str = f"ok",
+    *,
+    context_size: int = 32_768,
+    provider_id: str = f"",
+) -> FakeModel:
+    return FakeModel(
+        name,
+        lambda: _stream(_response(text)),
+        context_size=context_size,
+        provider_id=provider_id,
+    )
+
+
+def _window_pair(
+    primary_size: int = 128_000,
+    fallback_size: int = 8_192,
+) -> tuple[FakeModel, FakeModel]:
+    return (
+        FakeModel(
+            f"primary",
+            HttpError(503),
+            context_size=primary_size,
+            provider_id=f"p-main",
+        ),
+        _ok_stream_model(
+            f"fallback",
+            context_size=fallback_size,
+            provider_id=f"p-small",
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    (f"cooldown", f"expected_primary_calls"),
+    [(_without_cooldown(), 2), (None, 1)],
+    ids=[f"cooldown-off", f"cooldown-on"],
+)
+async def test_cooldown_controls_whether_next_request_skips_primary(
+    cooldown: CooldownPolicy | None,
+    expected_primary_calls: int,
+) -> None:
+    primary = FakeModel(f"primary", lambda: _stream(error=HttpError(503)))
+    fallback = _ok_stream_model(f"fallback")
+    model = FallbackChatModel([primary, fallback], cooldown=cooldown)
+
+    for _ in range(2):
+        await _drain_stream(model)
+
+    assert primary.calls == expected_primary_calls
+    assert fallback.calls == 2
+
+
+async def test_cooling_candidate_is_a_last_resort_not_a_hole() -> None:
+    """A cooling candidate moves to the back rather than being dropped."""
+    primary = _ok_stream_model(f"primary", f"primary-ok")
+    fallback = FakeModel(f"fallback", HttpError(503))
+    model = FallbackChatModel([primary, fallback])
+    model_cooldown.record_model_failure(
+        f":primary",
+        HttpError(503),
+        CooldownPolicy(),
+    )
+
+    assert model._request_plan() == (1, 0)
+    chunks = await _drain_stream(model)
+    assert chunks[-1].content[0]["text"] == f"primary-ok"
+    assert (primary.calls, fallback.calls) == (1, 1)
+
+
+async def test_cooling_down_primary_is_retried_after_its_window(
+    cooldown_clock,
+) -> None:
+    primary = FakeModel(f"primary", lambda: _stream(error=HttpError(503)))
+    fallback = _ok_stream_model(f"fallback")
+    model = FallbackChatModel([primary, fallback])
+
+    await _drain_stream(model)
+    assert primary.calls == 1
+
+    primary.behavior = lambda: _stream(_response(f"recovered"))
+    cooldown_clock.value += 61.0
+    chunks = await _drain_stream(model)
+
+    assert primary.calls == 2
+    assert chunks[-1].content[0]["text"] == f"recovered"
+
+
+async def test_all_candidates_cooling_down_uses_the_configured_order() -> None:
+    """When every candidate is cooling down, the configured order runs."""
+    primary = _ok_stream_model(f"primary", f"primary-ok")
+    fallback = _ok_stream_model(f"fallback", f"unused")
+    model = FallbackChatModel([primary, fallback])
+    for key in (f":primary", f":fallback"):
+        model_cooldown.record_model_failure(
+            key,
+            HttpError(503),
+            CooldownPolicy(),
+        )
+
+    assert model._request_plan() == (0, 1)
+    chunks = await _drain_stream(model)
+    assert primary.calls == 1
+    assert chunks[-1].content[0]["text"] == f"primary-ok"
+
+
+async def test_skips_every_cooling_down_candidate() -> None:
+    primary = FakeModel(f"primary", lambda: _stream(error=HttpError(503)))
+    first_fallback = FakeModel(f"first-fallback", HttpError(503))
+    second_fallback = _ok_stream_model(f"second-fallback")
+    model = FallbackChatModel([primary, first_fallback, second_fallback])
+
+    await _drain_stream(model)
+    assert (primary.calls, first_fallback.calls) == (1, 1)
+    assert model_cooldown.is_on_cooldown(f":primary") is True
+    assert model_cooldown.is_on_cooldown(f":first-fallback") is True
+
+    chunks = await _drain_stream(model)
+    assert chunks[-1].content[0]["text"] == f"ok"
+    assert (primary.calls, first_fallback.calls, second_fallback.calls) == (
+        1,
+        1,
+        2,
+    )
+
+
+async def test_request_level_and_post_output_failures_do_not_cool() -> None:
+    """Request-level errors and post-output stream breaks leave models hot."""
+    primary = FakeModel(f"primary", lambda: _stream(error=HttpError(503)))
+    first_fallback = FakeModel(
+        f"first-fallback",
+        ValueError(f"context length exceeded"),
+    )
+    second_fallback = _ok_stream_model(f"second-fallback")
+    await _drain_stream(
+        FallbackChatModel([primary, first_fallback, second_fallback]),
+    )
+    assert model_cooldown.is_on_cooldown(f":primary") is True
+    assert model_cooldown.is_on_cooldown(f":first-fallback") is False
+
+    partial_primary = FakeModel(
+        f"partial",
+        lambda: _stream(_response(f"partial"), error=HttpError(503)),
+    )
+    model = FallbackChatModel(
+        [partial_primary, _ok_stream_model(f"unused")],
+    )
+    with pytest.raises(HttpError):
+        await _drain_stream(model)
+    assert model_cooldown.is_on_cooldown(f":partial") is False
+
+
+async def test_cooldown_start_publishes_a_notice() -> None:
+    sink = install_fallback_notice_sink()
+    primary = FakeModel(f"primary", lambda: _stream(error=HttpError(503)))
+    fallback = _ok_stream_model(f"fallback", provider_id=f"fallback-provider")
+    model = FallbackChatModel([primary, fallback])
+
+    await _drain_stream(model)
+    sink["events"] = []
+    sink["actual_model"] = None
+    await _drain_stream(model)
+
+    assert sink["events"] == [
+        {
+            f"type": f"model_fallback",
+            f"from_provider_id": f"",
+            f"from_model_id": f"primary",
+            f"to_provider_id": f"fallback-provider",
+            f"to_model_id": f"fallback",
+            f"reason_kind": f"cooldown",
+        },
+    ]
+    assert (sink["actual_model"] or {})["model_id"] == f"fallback"
+
+
+async def test_larger_fallback_exposes_next_start_capped_at_primary(
+    cooldown_clock,
+) -> None:
+    """Between requests, window stays capped at primary's and tracks expiry."""
+    primary, fallback = _window_pair(
+        primary_size=32_768,
+        fallback_size=262_144,
+    )
+    model = FallbackChatModel([primary, fallback])
+
+    await _drain_stream(model)
+    assert model.model == f"fallback"
+    assert model.model_key == f"fallback"
+    assert model.context_size == 32_768
+
+    cooldown_clock.value += 120.0
+    assert model._request_plan() == (0, 1)
+    assert model.model == f"primary"
+    assert model.context_size == 32_768
+
+
+async def test_smaller_fallback_window_tracks_fresh_chain_expiry_clear_and_task(
+    cooldown_clock,
+) -> None:
+    """Dynamic resolution keeps pre-request budget accurate across states."""
+    primary, fallback = _window_pair(primary_size=128_000, fallback_size=8_192)
+    model = FallbackChatModel([primary, fallback])
+
+    async def read_in_other_task() -> tuple[str, int]:
+        return model.model, model.context_size
+
+    await asyncio.create_task(_drain_stream(model))
+    # Another task and a freshly built chain both see the cooling 8K budget.
+    assert await asyncio.create_task(read_in_other_task()) == (
+        f"fallback",
+        8_192,
+    )
+
+    fresh = FallbackChatModel(list(_window_pair(128_000, 8_192)))
+    assert (fresh.model, fresh.model_key, fresh.context_size) == (
+        f"fallback",
+        f"fallback",
+        8_192,
+    )
+
+    # Cooldown expiry restores 128K without requiring another call.
+    cooldown_clock.value += 61.0
+    assert (model.model, model.context_size) == (f"primary", 128_000)
+
+    # Re-cooling then clearing the provider's cooldowns restores 128K too.
+    model_cooldown.record_model_failure(
+        f"p-main:primary",
+        HttpError(503),
+        CooldownPolicy(),
+    )
+    assert model.context_size == 8_192
+    model_cooldown.clear_provider_cooldowns(f"p-main")
+    assert (model.model, model.context_size) == (f"primary", 128_000)
+
+
+async def test_structured_output_skips_a_cooling_down_primary() -> None:
+    primary = FakeModel(f"primary", HttpError(503))
+    fallback = FakeModel(
+        f"fallback",
+        lambda: StructuredResponse(content={f"answer": f"ok"}),
+    )
+    model = FallbackChatModel([primary, fallback])
+
+    await model.generate_structured_output(messages=[], tools=[])
+    await model.generate_structured_output(messages=[], tools=[])
+    assert (primary.calls, fallback.calls) == (1, 2)
+
+
+async def test_cooldown_is_shared_across_chain_instances() -> None:
+    first = FallbackChatModel(
+        [
+            FakeModel(f"primary", lambda: _stream(error=HttpError(503))),
+            _ok_stream_model(f"fallback"),
+        ],
+    )
+    await _drain_stream(first)
+
+    second_primary = FakeModel(
+        f"primary",
         lambda: _stream(error=HttpError(503)),
     )
-    fallback = FakeModel("fallback", lambda: _stream(_response("ok")))
+    second = FallbackChatModel([second_primary, _ok_stream_model(f"fallback")])
+    await _drain_stream(second)
+    assert second_primary.calls == 0
+
+
+async def test_cooldown_keys_follow_the_wrapped_chain() -> None:
+    """Keys preserve provider scope across Retry + TokenRecording wrappers."""
+    _limiters.clear()
+    primary = FakeModel(f"primary", HttpError(503))
+    fallback = _ok_stream_model(f"fallback")
+    retry_config = RetryConfig(enabled=False)
+    rate_limit_config = RateLimitConfig(
+        max_concurrent=1,
+        max_qpm=0,
+        pause_seconds=1.0,
+        jitter_range=0.0,
+        acquire_timeout=10.0,
+    )
+    model = FallbackChatModel(
+        [
+            RetryChatModel(
+                TokenRecordingModelWrapper(provider_id, inner),
+                retry_config=retry_config,
+                rate_limit_config=rate_limit_config,
+            )
+            for provider_id, inner in (
+                (f"p-prov", primary),
+                (f"f-prov", fallback),
+            )
+        ],
+    )
+    sink = install_fallback_notice_sink()
+
+    try:
+        await _drain_stream(model)
+        assert model_cooldown.is_on_cooldown(f"p-prov:primary") is True
+        assert model_cooldown.is_on_cooldown(f"f-prov:fallback") is False
+        assert sink["events"] == [
+            {
+                f"type": f"model_fallback",
+                f"from_provider_id": f"p-prov",
+                f"from_model_id": f"primary",
+                f"to_provider_id": f"f-prov",
+                f"to_model_id": f"fallback",
+                f"reason_kind": f"transient",
+            },
+        ]
+
+        chunks = await _drain_stream(model)
+        assert chunks[-1].content[0]["text"] == f"ok"
+        assert (primary.calls, fallback.calls) == (1, 2)
+    finally:
+        _limiters.clear()
+
+
+async def test_quota_exceeded_4xx_cools_down_the_primary() -> None:
+    primary = FakeModel(
+        f"primary",
+        HttpError(402, f"insufficient quota"),
+        provider_id=f"p-quota",
+    )
+    fallback = _ok_stream_model(f"fallback", provider_id=f"p-backup")
     model = FallbackChatModel([primary, fallback])
 
     for _ in range(2):
-        response = await model(messages=[], tools=[])
-        _ = [chunk async for chunk in response]
+        chunks = await _drain_stream(model)
+        assert chunks[-1].content[0]["text"] == f"ok"
 
-    assert primary.calls == 2
-    assert fallback.calls == 2
+    assert (primary.calls, fallback.calls) == (1, 2)
+    assert model_cooldown.is_on_cooldown(f"p-quota:primary") is True
+
+
+async def test_nested_fallback_chain_manages_its_own_cooldowns() -> None:
+    """Nested FallbackChatModel candidates delegate leaf cooldowns inward."""
+    memory_model = FakeModel(f"memory", HttpError(503), provider_id=f"mem")
+    main_primary = FakeModel(
+        f"main-primary",
+        HttpError(503),
+        provider_id=f"main",
+    )
+    main_backup = _ok_stream_model(
+        f"main-backup",
+        f"from-backup",
+        provider_id=f"backup",
+    )
+    outer = FallbackChatModel(
+        [memory_model, FallbackChatModel([main_primary, main_backup])],
+        fallback_on_any_error=True,
+    )
+    assert outer._cooldown_keys == (f"mem:memory", None)
+
+    chunks = await _drain_stream(outer)
+    assert chunks[-1].content[0]["text"] == f"from-backup"
+    assert (memory_model.calls, main_primary.calls, main_backup.calls) == (
+        1,
+        1,
+        1,
+    )
+    assert model_cooldown.is_on_cooldown(f"mem:memory") is True
+    assert model_cooldown.is_on_cooldown(f"main:main-primary") is True
+
+    sink = install_fallback_notice_sink()
+    chunks = await _drain_stream(outer)
+    assert chunks[-1].content[0]["text"] == f"from-backup"
+    assert (memory_model.calls, main_primary.calls, main_backup.calls) == (
+        1,
+        1,
+        2,
+    )
+    assert sink["events"][0]["reason_kind"] == f"cooldown"
+    assert (sink["actual_model"] or {})["model_id"] == f"main-backup"
+
+
+async def test_forced_fallback_non_availability_error_does_not_cool() -> None:
+    """fallback_on_any_error still avoids cooling request-level errors."""
+    memory_model = FakeModel(
+        f"memory",
+        HttpError(400, f"malformed schema"),
+        provider_id=f"mem",
+    )
+    model = FallbackChatModel(
+        [memory_model, _ok_stream_model(f"main", provider_id=f"main")],
+        fallback_on_any_error=True,
+    )
+
+    chunks = await _drain_stream(model)
+    assert chunks[-1].content[0]["text"] == f"ok"
+    assert model_cooldown.is_on_cooldown(f"mem:memory") is False
 
 
 async def test_concurrent_requests_keep_fallback_state_isolated() -> None:
@@ -588,7 +1005,10 @@ async def test_concurrent_requests_keep_fallback_state_isolated() -> None:
         lambda: _stream(error=HttpError(503)),
     )
     fallback = FakeModel("fallback", lambda: _stream(_response("ok")))
-    model = FallbackChatModel([primary, fallback])
+    model = FallbackChatModel(
+        [primary, fallback],
+        cooldown=_without_cooldown(),
+    )
 
     async def consume() -> list[ChatResponse]:
         response = await model(messages=[], tools=[])
@@ -630,7 +1050,10 @@ async def test_concurrent_requests_keep_active_metadata_isolated() -> None:
         context_size=1_000_000,
         provider_id="fallback-provider",
     )
-    model = FallbackChatModel([primary, fallback])
+    model = FallbackChatModel(
+        [primary, fallback],
+        cooldown=_without_cooldown(),
+    )
 
     async def consume_first():
         response = await model(messages=[], tools=[])
@@ -655,9 +1078,12 @@ async def test_concurrent_requests_keep_active_metadata_isolated() -> None:
     first, second = await asyncio.gather(consume_first(), consume_second())
 
     # While each stream is live, the tasks see their own serving model.
-    assert first[1] == ("fallback", 1_000_000)
+    # The window is reported capped at the primary's, since the budget the
+    # next request runs under has to fit the primary too.
+    assert first[1] == ("fallback", 128_000)
     assert second[1] == ("primary", 128_000)
-    # After both requests settle, identity is back on the primary.
+    # After both requests settle, identity is back on the primary
+    # (cooldown is off, so the primary is unambiguously next in line).
     assert model.model_key == "primary"
     assert model.context_size == 128_000
     assert first[0].metadata["qwenpaw_actual_model"] == {
@@ -699,7 +1125,10 @@ async def test_usage_and_model_key_follow_actual_fallback(
         "fallback-provider",
         fallback,
     )
-    model = FallbackChatModel([wrapped_primary, wrapped_fallback])
+    model = FallbackChatModel(
+        [wrapped_primary, wrapped_fallback],
+        cooldown=_without_cooldown(),
+    )
 
     primary_slot = ModelSlotConfig(
         provider_id="primary-provider",
@@ -724,7 +1153,8 @@ async def test_usage_and_model_key_follow_actual_fallback(
     )
 
     # Usage is attributed per slot by TokenRecordingModelWrapper; the
-    # wrapper's own identity resets to the primary once the stream ends.
+    # wrapper's own identity resets to the primary once the stream ends
+    # (cooldown is off, so the primary is unambiguously next in line).
     assert model.model_key == "primary-provider:primary"
     assert usage is not None
     assert usage["provider_id"] == "fallback-provider"
@@ -750,6 +1180,7 @@ async def test_structured_output_reports_multi_hop_fallback() -> None:
     )
     model = FallbackChatModel(
         [primary, first_fallback, final_fallback],
+        cooldown=_without_cooldown(),
     )
 
     response = await model.generate_structured_output(messages=[], tools=[])
@@ -879,15 +1310,20 @@ async def test_active_model_resets_after_streamed_fallback() -> None:
         lambda: _stream(_response("ok")),
         context_size=262_144,
     )
-    model = FallbackChatModel([primary, fallback])
+    model = FallbackChatModel(
+        [primary, fallback],
+        cooldown=_without_cooldown(),
+    )
 
     response = await model(messages=[], tools=[])
     during: list[tuple[str, int]] = []
     async for _chunk in cast(AsyncGenerator[ChatResponse, None], response):
         during.append((model.model, model.context_size))
 
-    # While the fallback serves the stream, identity follows it ...
-    assert during == [("fallback", 262_144)]
+    # While the fallback serves the stream, identity follows it.  Its
+    # window is reported capped at the primary's, because the budget the
+    # next request will run under must fit the primary too.
+    assert during == [("fallback", 32_768)]
     # ... and once the stream settles it resets to the primary, which
     # the next request tries first (compaction must budget for it).
     assert model.model == "primary"
@@ -898,7 +1334,10 @@ async def test_active_model_resets_after_streamed_fallback() -> None:
 async def test_active_model_resets_when_all_models_fail() -> None:
     primary = FakeModel("primary", HttpError(503), context_size=32_768)
     fallback = FakeModel("fallback", HttpError(503), context_size=262_144)
-    model = FallbackChatModel([primary, fallback])
+    model = FallbackChatModel(
+        [primary, fallback],
+        cooldown=_without_cooldown(),
+    )
 
     with pytest.raises(HttpError):
         await model(messages=[], tools=[])
@@ -914,7 +1353,10 @@ async def test_active_model_resets_after_structured_fallback() -> None:
         lambda: StructuredResponse(content={"answer": "ok"}),
         context_size=262_144,
     )
-    model = FallbackChatModel([primary, fallback])
+    model = FallbackChatModel(
+        [primary, fallback],
+        cooldown=_without_cooldown(),
+    )
 
     await model.generate_structured_output(messages=[], tools=[])
 
@@ -938,7 +1380,10 @@ async def test_late_close_of_abandoned_stream_keeps_primary_active() -> None:
         lambda: _stream(_response("one"), _response("two")),
         context_size=262_144,
     )
-    model = FallbackChatModel([primary, fallback])
+    model = FallbackChatModel(
+        [primary, fallback],
+        cooldown=_without_cooldown(),
+    )
 
     stream1 = await model(messages=[], tools=[])
     first = await stream1.__anext__()
