@@ -13,8 +13,7 @@ import type { ToolInfo } from "../../../api/modules/tools";
  *
  * Deliberately not driven by ``tool.config_fields`` like the generic
  * ``ToolConfigModal``: web_search only ever has two fixed fields
- * (provider select + api_key password). The api_key field is optional for
- * every provider: tavily stays keyless when empty, anysearch may register
+ * (provider select + api_key password). Context.dev requires a key, while tavily stays keyless when empty, anysearch may register
  * anonymously. Keeping this as a standalone component means the shared
  * ``ToolConfigModal`` — used by all plugin tools — is never touched by
  * web_search-specific behavior.
@@ -151,6 +150,7 @@ export function WebSearchConfigModal({
   }, [canSubmit, form, schedule]);
 
   const isAnysearch = providerValue === "anysearch" || !providerValue;
+  const isContextDev = providerValue === "contextdev";
   const isTavily = providerValue === "tavily";
   const isLoading = loadState.status === "loading";
   const isError = loadState.status === "error";
@@ -189,10 +189,18 @@ export function WebSearchConfigModal({
             >
               <Select.Option value="tavily">tavily</Select.Option>
               <Select.Option value="anysearch">anysearch</Select.Option>
+              <Select.Option value="contextdev">Context.dev</Select.Option>
               <Select.Option value="firecrawl">firecrawl</Select.Option>
             </Select>
           </Form.Item>
-          <Form.Item name="api_key" label={t("tools.webSearchApiKeyLabel")}>
+          <Form.Item
+            name="api_key"
+            label={t(
+              isContextDev
+                ? "tools.webSearchContextDevKey"
+                : "tools.webSearchApiKeyLabel",
+            )}
+          >
             <Input.Password
               autoComplete="off"
               disabled={isLoading || isError}
@@ -240,6 +248,18 @@ export function WebSearchConfigModal({
                 anysearch.com
               </Typography.Link>
               {t("tools.webSearchQuotaHintAfter")}
+            </Typography.Text>
+          )}
+          {isContextDev && !isError && (
+            <Typography.Text type="secondary">
+              {t("tools.webSearchContextDevHint")}{" "}
+              <Typography.Link
+                href="https://www.context.dev/dashboard/api-keys"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Context.dev
+              </Typography.Link>
             </Typography.Text>
           )}
           {isTavily && !isError && (

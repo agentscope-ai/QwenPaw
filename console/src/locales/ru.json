@@ -3161,6 +3161,8 @@
     "configSaved": "Конфигурация сохранена",
     "configSaveError": "Не удалось сохранить конфигурацию",
     "webSearchProviderLabel": "Провайдер",
+    "webSearchContextDevKey": "API-ключ (обязательно)",
+    "webSearchContextDevHint": "Запросы отправляются в Context.dev и могут расходовать кредиты. Получить ключ на",
     "webSearchApiKeyLabel": "API-ключ (необязательно)",
     "webSearchQuotaHintBefore": "Без регистрации: 100 вызовов/день. На ",
     "webSearchQuotaHintAfter": ": 1000/день.",

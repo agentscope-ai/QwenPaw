@@ -359,6 +359,8 @@ Tools that need extra keys (e.g. `TAVILY_API_KEY` for web search) can be set in 
 
 > **Using local models only?** If you use [Local Models](#local-models) (QwenPaw Local / Ollama / LM Studio), you do **not** need any API key.
 
+For web search, choose a provider separately under **Agent → Tools → web_search**. For example, [Context.dev](website/public/docs/mcp.en.md#web-search-web_search) requires a search key for the selected agent.
+
 ## Local Models
 
 QwenPaw can run LLMs entirely on your machine — no API keys or cloud services required. See the [official docs](https://qwenpaw.agentscope.io/docs/models) for details.

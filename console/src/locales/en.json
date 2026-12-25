@@ -4287,6 +4287,8 @@
     "configSaved": "Configuration saved",
     "configSaveError": "Failed to save configuration",
     "webSearchProviderLabel": "Provider",
+    "webSearchContextDevKey": "API key (required)",
+    "webSearchContextDevHint": "Search queries go to Context.dev and may consume credits. Get a key at",
     "webSearchApiKeyLabel": "API Key (optional)",
     "webSearchQuotaHintBefore": "Free: 100 calls/day. Register at ",
     "webSearchQuotaHintAfter": " for 1,000/day.",

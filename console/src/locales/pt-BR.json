@@ -3427,6 +3427,8 @@
     "configSaved": "Configuração salva",
     "configSaveError": "Falha ao salvar configuração",
     "webSearchProviderLabel": "Provedor",
+    "webSearchContextDevKey": "Chave de API (obrigatória)",
+    "webSearchContextDevHint": "As buscas são enviadas ao Context.dev e podem consumir créditos. Obtenha a chave em",
     "webSearchApiKeyLabel": "Chave de API (opcional)",
     "webSearchQuotaHintBefore": "Grátis: 100 chamadas/dia. Registre-se em ",
     "webSearchQuotaHintAfter": " para 1.000/dia.",

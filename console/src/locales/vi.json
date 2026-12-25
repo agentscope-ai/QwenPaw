@@ -2128,6 +2128,8 @@
     "configSaved": "Đã lưu cấu hình",
     "configSaveError": "Lưu cấu hình thất bại",
     "webSearchProviderLabel": "Nhà cung cấp",
+    "webSearchContextDevKey": "Khóa API (bắt buộc)",
+    "webSearchContextDevHint": "Truy vấn được gửi đến Context.dev và có thể dùng tín dụng. Lấy khóa tại",
     "webSearchApiKeyLabel": "Khóa API (tùy chọn)",
     "webSearchQuotaHintBefore": "Miễn phí 100 lần gọi/ngày. Đăng ký tại ",
     "webSearchQuotaHintAfter": " để nhận 1.000 lần/ngày.",

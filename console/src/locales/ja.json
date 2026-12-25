@@ -3144,6 +3144,8 @@
     "configSaved": "設定を保存しました",
     "configSaveError": "設定の保存に失敗しました",
     "webSearchProviderLabel": "プロバイダー",
+    "webSearchContextDevKey": "API キー（必須）",
+    "webSearchContextDevHint": "検索語は Context.dev に送信され、クレジットを消費する場合があります。キーの取得先：",
     "webSearchApiKeyLabel": "APIキー（任意）",
     "webSearchQuotaHintBefore": "未登録時は1日100回まで。",
     "webSearchQuotaHintAfter": "で登録すると1日1,000回無料に。",
