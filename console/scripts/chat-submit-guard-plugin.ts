@@ -16,7 +16,13 @@ function loadSdkSubmitGuard(id: string) {
   const onChange = "onChange: longTextUploadController.handleContentChange,";
   const snapshot = "          snapshot = {";
   const clear = "    if (cleanup.clearContent) {";
+  const admission =
+    "          if (normalizedResult.clear) clearSubmittedInput(snapshot);";
+  const direct =
+    "          return submitInputWithAcceptance(function (onAccepted) {";
   const anchors = [
+    admission,
+    direct,
     submit,
     keyDown,
     revision,
@@ -34,7 +40,23 @@ function loadSdkSubmitGuard(id: string) {
   // Edits followed by undo change the SDK revision. Track the latest raw
   // value synchronously, and give a cleared composer a fresh identity so
   // retyping the same message starts a distinct draft.
+  // Direct submits bypass acceptance cleanup so later edits stay intact.
   return source
+    .replace(
+      admission,
+      `          snapshot.onDirectSubmit = normalizedResult.onDirectSubmit;
+${admission}`,
+    )
+    .replace(
+      direct,
+      `          if (snapshot.onDirectSubmit) {
+            if (snapshot.submitScope !== senderOptions?.getSubmitScope?.()) return;
+            clearSubmittedInput(snapshot);
+            snapshot.onDirectSubmit();
+            return props.onSubmit(data);
+          }
+${direct}`,
+    )
     .replace(
       revision,
       `${revision}
@@ -96,7 +118,7 @@ ${keyDown}`,
 
 export const chatSubmitGuardPlugin: Plugin = {
   // Vite uses the plugin name in its dependency optimizer cache key.
-  name: "qwenpaw-chat-submit-guard-v4",
+  name: "qwenpaw-chat-submit-guard-v5",
   enforce: "pre",
   load: loadSdkSubmitGuard,
 };

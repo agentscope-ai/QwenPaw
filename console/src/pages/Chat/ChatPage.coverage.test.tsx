@@ -2682,7 +2682,7 @@ describe("ChatPage coverage", () => {
     },
   );
 
-  it("clears an accepted draft only when the SDK consumes the input", async () => {
+  it("consumes the submitted draft before fetch and preserves subsequent edits", async () => {
     queueFeature.MESSAGE_QUEUE_ENABLED = false;
     renderWithProviders(
       <>
@@ -2710,6 +2710,12 @@ describe("ChatPage coverage", () => {
     expect(admission.clear).not.toBe(true);
     expect(localStorage.getItem(draftKey)).toContain("my draft");
 
+    capturedOptions.sender.onDraftConsumed("my draft");
+    admission.onDirectSubmit();
+    expect(localStorage.getItem(draftKey)).toBeNull();
+    fireEvent.input(screen.getByRole("textbox", { name: "composer" }), {
+      target: { value: "next draft" },
+    });
     const transportData = {
       context: admission.context,
       input: [{ role: "user", content: "my draft" }],
@@ -2730,9 +2736,7 @@ describe("ChatPage coverage", () => {
       channel: "console",
       agent_id: "default",
     });
-    expect(localStorage.getItem(draftKey)).toContain("my draft");
-    capturedOptions.sender.onDraftConsumed("my draft");
-    expect(localStorage.getItem(draftKey)).toBeNull();
+    expect(localStorage.getItem(draftKey)).toContain("next draft");
 
     act(() => {
       sessionSwitch.begin({

@@ -326,9 +326,14 @@ describe("long-text paste with the installed SDK", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it.each(["hello", "next message"])(
-    "clears a submitted input before acceptance and preserves the next draft (%s)",
-    async (nextDraft) => {
+  it.each([
+    { nextDraft: "hello", direct: true },
+    { nextDraft: "next message", direct: true },
+    { nextDraft: "hello", direct: false },
+    { nextDraft: "next message", direct: false },
+  ])(
+    "clears once and preserves $nextDraft with new files (direct=$direct)",
+    async ({ nextDraft, direct }) => {
       let finish!: () => void;
       const request = new Promise<void>((resolve) => {
         finish = resolve;
@@ -341,7 +346,11 @@ describe("long-text paste with the installed SDK", () => {
         <Composer
           upload={upload}
           submit={submit}
-          beforeSubmit={async () => ({ proceed: true, clear: true })}
+          beforeSubmit={async () =>
+            direct
+              ? { proceed: true, onDirectSubmit: () => {} }
+              : { proceed: true, clear: true }
+          }
         />,
       );
       const textarea = screen.getByRole("textbox");
@@ -375,7 +384,8 @@ describe("long-text paste with the installed SDK", () => {
       await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
       await act(async () => {
         upload.mock.calls[1][0].onSuccess?.({ url: "next.txt" });
-        submit.mock.calls[0][1]?.onAccepted?.();
+        if (direct) expect(submit.mock.calls[0][1]?.onAccepted).toBeUndefined();
+        else submit.mock.calls[0][1]?.onAccepted?.();
         finish();
       });
       expect(textarea).toHaveValue(nextDraft);

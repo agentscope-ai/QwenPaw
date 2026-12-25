@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { useChatAnywhereInput } from "@agentscope-ai/chat";
 
 const CHAT_LAYOUT_CLASS_SUFFIX = "-chat-anywhere-layout";
 const SENDER_ACTION_CLASS_SUFFIX = "-sender-actions-btn";
@@ -62,7 +61,6 @@ function labelSdkComposerActions(
     send: string;
     stop: string;
   },
-  loading: boolean,
 ) {
   const actionButtons = Array.from(
     layout.querySelectorAll<HTMLButtonElement>("button"),
@@ -83,7 +81,9 @@ function labelSdkComposerActions(
 
     if (findAncestorByClassToken(button, SENDER_ACTIONS_CLASS_SUFFIX)) {
       button.setAttribute(COMPOSER_SUBMIT_ATTRIBUTE, "true");
-      button.setAttribute("aria-label", loading ? labels.stop : labels.send);
+      // A busy sender can still show Send for a steer (including files only).
+      const stop = hasClassToken(button, "-sender-actions-btn-loading-button");
+      button.setAttribute("aria-label", stop ? labels.stop : labels.send);
     }
   }
 }
@@ -91,7 +91,6 @@ function labelSdkComposerActions(
 export default function ComposerAccessibilityLabels() {
   const { t } = useTranslation();
   const markerRef = useRef<HTMLSpanElement>(null);
-  const loading = useChatAnywhereInput((value) => value.loading);
 
   useLayoutEffect(() => {
     const marker = markerRef.current;
@@ -105,8 +104,7 @@ export default function ComposerAccessibilityLabels() {
       send: t("chat.composer.send"),
       stop: t("chat.composer.stop"),
     };
-    const applyLabels = () =>
-      labelSdkComposerActions(layout, labels, Boolean(loading));
+    const applyLabels = () => labelSdkComposerActions(layout, labels);
 
     applyLabels();
     const observer = new MutationObserver((records) => {
@@ -114,7 +112,7 @@ export default function ComposerAccessibilityLabels() {
     });
     observer.observe(layout, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [loading, t]);
+  }, [t]);
 
   return <span ref={markerRef} hidden />;
 }

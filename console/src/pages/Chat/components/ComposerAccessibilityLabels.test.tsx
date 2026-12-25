@@ -1,14 +1,7 @@
 // @vitest-environment jsdom
 import { render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import ComposerAccessibilityLabels from "./ComposerAccessibilityLabels";
-
-const inputState = vi.hoisted(() => ({ loading: false }));
-
-vi.mock("@agentscope-ai/chat", () => ({
-  useChatAnywhereInput: (selector: (value: typeof inputState) => unknown) =>
-    selector(inputState),
-}));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -58,12 +51,8 @@ function Harness({ showMarker = true }: { showMarker?: boolean }) {
 }
 
 describe("ComposerAccessibilityLabels", () => {
-  beforeEach(() => {
-    inputState.loading = false;
-  });
-
-  it("labels SDK microphone and send actions in the real multi-class layout", () => {
-    const view = render(<Harness />);
+  it("labels SDK microphone and send actions in the real multi-class layout", async () => {
+    render(<Harness />);
     const microphone = screen.getByRole("button", {
       name: "Start voice recording",
     });
@@ -73,13 +62,21 @@ describe("ComposerAccessibilityLabels", () => {
     expect(attachment).not.toHaveAttribute("data-qwenpaw-composer-submit");
     expect(send).toHaveAttribute("data-qwenpaw-composer-submit", "true");
 
-    inputState.loading = true;
-    view.rerender(<Harness />);
+    const loading = send.cloneNode(false) as HTMLButtonElement;
+    loading.classList.add("qwenpaw-sender-actions-btn-loading-button");
+    send.replaceWith(loading);
+    await waitFor(() =>
+      expect(loading).toHaveAttribute("aria-label", "Stop generating"),
+    );
     expect(
       screen.getByRole("button", { name: "Start voice recording" }),
     ).toBeTruthy();
     const stop = screen.getByRole("button", { name: "Stop generating" });
     expect(stop).toHaveAttribute("data-qwenpaw-composer-submit", "true");
+    stop.replaceWith(send);
+    await waitFor(() =>
+      expect(send).toHaveAttribute("aria-label", "Send message"),
+    );
     expect(microphone).not.toHaveAttribute("data-qwenpaw-composer-submit");
     expect(attachment).not.toHaveAttribute("data-qwenpaw-composer-submit");
   });

@@ -51,6 +51,12 @@ describe("chat composer SDK submit guard", () => {
     expect(source).toContain(
       "senderOptions?.onDraftConsumed?.(snapshot.originalContent)",
     );
+    expect(source).toContain(
+      "snapshot.onDirectSubmit = normalizedResult.onDirectSubmit;",
+    );
+    expect(source).toMatch(
+      /if \(snapshot.onDirectSubmit\) \{[^}]*clearSubmittedInput\(snapshot\);\s+snapshot.onDirectSubmit\(\);\s+return props.onSubmit\(data\);/,
+    );
     expect(source).toContain("if (pending.has(key)) return;");
     expect(source).toContain("pending.delete(key);");
   });

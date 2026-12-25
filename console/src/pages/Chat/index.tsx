@@ -893,7 +893,6 @@ function createActiveRunSync(key: string, visit: object | null) {
 const DIRECT_SUBMISSION = Symbol("directSubmission");
 type DirectSubmission = {
   switchVersion: number;
-  onAccepted?: () => void;
 };
 type DirectSubmissionContext = Record<string, unknown> & {
   [DIRECT_SUBMISSION]?: () => DirectSubmission | undefined;
@@ -4150,7 +4149,7 @@ export default function ChatPage() {
       assertCurrentSubmission();
       // The SDK's ordinary sender may have no Run handle. A running status
       // during this POST belongs to us. Resuming it would abort the original
-      // request before the SDK can acknowledge and consume its draft.
+      // request before the SDK receives the response headers.
       const currentSync = activeRunSyncRef.current;
       const tracksSubmission =
         currentSync.key === `${entrySnapshot.agentId}:${fallbackLocalChatId}` &&
@@ -4172,7 +4171,6 @@ export default function ChatPage() {
       }
 
       const localIdToResolve = fallbackLocalChatId;
-      if (response.ok) submission?.onAccepted?.();
       if (response.ok && projectSessionId) {
         setPendingThinking(requestSnapshot.agentId, projectSessionId, null);
       }
@@ -5178,7 +5176,12 @@ export default function ChatPage() {
       }));
     const handleBeforeSubmit = async (
       data: IAgentScopeRuntimeWebUIInputData,
-    ): Promise<boolean | IAgentScopeRuntimeWebUISenderBeforeSubmitResult> => {
+    ): Promise<
+      | boolean
+      | (IAgentScopeRuntimeWebUISenderBeforeSubmitResult & {
+          onDirectSubmit?: () => void;
+        })
+    > => {
       if (
         isComposingRef.current ||
         isSessionTransitionRef.current ||
@@ -5330,18 +5333,18 @@ export default function ChatPage() {
       return {
         proceed: true,
         query: prepared,
+        // Keep the queue shortcut's attachment fallback in sync with the SDK.
+        onDirectSubmit: () => {
+          pendingFileListRef.current = pendingFileListRef.current.filter(
+            (file) => !submittedFiles.has(file),
+          );
+        },
         session_id: identity.sessionId || undefined,
         context: buildChatSubmissionContext(
           {
             ...captureRequestContext(data.context),
             [DIRECT_SUBMISSION]: takeDirectSubmissionOnce({
               switchVersion,
-              // The SDK consumes the text draft separately via onDraftConsumed.
-              onAccepted: () => {
-                pendingFileListRef.current = pendingFileListRef.current.filter(
-                  (file) => !submittedFiles.has(file),
-                );
-              },
             }),
           },
           identity,
