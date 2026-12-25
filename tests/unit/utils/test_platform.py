@@ -4,12 +4,17 @@
 from __future__ import annotations
 
 import logging
+import platform
 import sys
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from qwenpaw.utils.platform import (
+    get_os_build,
+    get_os_release,
+    get_platform_summary,
     is_windows_admin,
     warn_unelevated_sandbox,
 )
@@ -181,3 +186,300 @@ class TestWarnUnelevatedSandbox:
             "unelevated sandbox check failed" in record.message
             for record in caplog.records
         )
+
+
+# ---------------------------------------------------------------------------
+# get_os_release / get_os_build / get_platform_summary
+# ---------------------------------------------------------------------------
+
+
+def _win_ver(
+    *,
+    major: int = 10,
+    minor: int = 0,
+    build: int = 26320,
+    product_type: int | None = 1,
+) -> SimpleNamespace:
+    """Create a fake ``sys.getwindowsversion()`` result for tests."""
+    attrs: dict[str, int] = {
+        "major": major,
+        "minor": minor,
+        "build": build,
+    }
+    if product_type is not None:
+        attrs["product_type"] = product_type
+    return SimpleNamespace(**attrs)
+
+
+class TestGetOsRelease:
+    """Tests for get_os_release()."""
+
+    @pytest.mark.parametrize("build", [22000, 26320])
+    def test_windows_11_python_311_style_release_10(
+        self,
+        build: int,
+    ) -> None:
+        """Corrects Python 3.11's '10' to '11' on Windows 11 builds."""
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                return_value=_win_ver(build=build, product_type=1),
+                create=True,
+            ),
+            patch.object(platform, "release", return_value="10"),
+        ):
+            assert get_os_release() == "11"
+
+    def test_windows_11_python_313_style_release_11(self) -> None:
+        """Keeps '11' when Python 3.12+ already reports '11'."""
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                return_value=_win_ver(build=26100, product_type=1),
+                create=True,
+            ),
+            patch.object(platform, "release", return_value="11"),
+        ):
+            assert get_os_release() == "11"
+
+    @pytest.mark.parametrize("build", [19045, 21999])
+    def test_windows_10_keeps_release_10(self, build: int) -> None:
+        """Windows 10 builds (< 22000) stay '10'."""
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                return_value=_win_ver(build=build, product_type=1),
+                create=True,
+            ),
+            patch.object(platform, "release", return_value="10"),
+        ):
+            assert get_os_release() == "10"
+
+    @pytest.mark.parametrize(
+        ("major", "minor", "raw_release"),
+        [
+            (12, 0, "12"),
+            (10, 1, "10.1"),
+        ],
+    )
+    def test_future_windows_version_preserves_raw_release(
+        self,
+        major: int,
+        minor: int,
+        raw_release: str,
+    ) -> None:
+        """Higher major/minor Windows versions keep platform.release()."""
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                return_value=_win_ver(
+                    major=major,
+                    minor=minor,
+                    build=30000,
+                    product_type=1,
+                ),
+                create=True,
+            ),
+            patch.object(platform, "release", return_value=raw_release),
+        ):
+            assert get_os_release() == raw_release
+
+    @pytest.mark.parametrize("product_type", [2, 3])
+    def test_windows_server_high_build_not_forced_to_11(
+        self,
+        product_type: int,
+    ) -> None:
+        """Server / DC editions with build >= 22000 keep original release."""
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                return_value=_win_ver(
+                    build=26100,
+                    product_type=product_type,
+                ),
+                create=True,
+            ),
+            patch.object(platform, "release", return_value="2025Server"),
+        ):
+            assert get_os_release() == "2025Server"
+
+    def test_missing_product_type_falls_back_to_platform_release(
+        self,
+    ) -> None:
+        """Missing product_type conservatively falls back to raw release."""
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                return_value=_win_ver(build=26320, product_type=None),
+                create=True,
+            ),
+            patch.object(platform, "release", return_value="10"),
+        ):
+            assert get_os_release() == "10"
+
+    def test_missing_getwindowsversion_falls_back(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Falls back to platform.release() if getwindowsversion is absent."""
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.delattr(sys, "getwindowsversion", raising=False)
+        monkeypatch.setattr(platform, "release", lambda: "10")
+        assert get_os_release() == "10"
+
+    @pytest.mark.parametrize(
+        ("sys_plat", "raw_release"),
+        [
+            ("linux", "6.8.0-45-generic"),
+            ("darwin", "24.1.0"),
+        ],
+    )
+    def test_non_windows_passes_through(
+        self,
+        sys_plat: str,
+        raw_release: str,
+    ) -> None:
+        """Linux and macOS return platform.release() directly."""
+        with (
+            patch.object(sys, "platform", sys_plat),
+            patch.object(platform, "release", return_value=raw_release),
+        ):
+            assert get_os_release() == raw_release
+
+
+class TestGetOsBuild:
+    """Tests for get_os_build()."""
+
+    def test_windows_returns_build_string(self) -> None:
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                return_value=_win_ver(build=26320),
+                create=True,
+            ),
+        ):
+            assert get_os_build() == "26320"
+
+    @pytest.mark.parametrize("sys_plat", ["linux", "darwin"])
+    def test_non_windows_returns_none(self, sys_plat: str) -> None:
+        with patch.object(sys, "platform", sys_plat):
+            assert get_os_build() is None
+
+    def test_windows_error_or_invalid_build_returns_none(self) -> None:
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                side_effect=OSError("unavailable"),
+                create=True,
+            ),
+        ):
+            assert get_os_build() is None
+
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                return_value=_win_ver(build=0),
+                create=True,
+            ),
+        ):
+            assert get_os_build() is None
+
+
+class TestGetPlatformSummary:
+    """Tests for get_platform_summary()."""
+
+    def test_corrects_python_311_windows_11_prefix(self) -> None:
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                return_value=_win_ver(build=26320, product_type=1),
+                create=True,
+            ),
+            patch.object(
+                platform,
+                "platform",
+                return_value="Windows-10-10.0.26320-SP0",
+            ),
+        ):
+            assert get_platform_summary() == "Windows-11-10.0.26320-SP0"
+
+    def test_corrects_terse_windows_10_on_windows_11(self) -> None:
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                return_value=_win_ver(build=26320, product_type=1),
+                create=True,
+            ),
+            patch.object(platform, "platform", return_value="Windows-10"),
+        ):
+            assert get_platform_summary() == "Windows-11"
+
+    def test_preserves_python_313_windows_11_string(self) -> None:
+        raw = "Windows-11-10.0.26100-SP0"
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                return_value=_win_ver(build=26100, product_type=1),
+                create=True,
+            ),
+            patch.object(platform, "platform", return_value=raw),
+        ):
+            assert get_platform_summary() == raw
+
+    def test_preserves_windows_10_and_server_and_non_windows(self) -> None:
+        win10_raw = "Windows-10-10.0.19045-SP0"
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                return_value=_win_ver(build=19045, product_type=1),
+                create=True,
+            ),
+            patch.object(platform, "platform", return_value=win10_raw),
+        ):
+            assert get_platform_summary() == win10_raw
+
+        srv_raw = "Windows-2025Server-10.0.26100-SP0"
+        with (
+            patch.object(sys, "platform", "win32"),
+            patch.object(
+                sys,
+                "getwindowsversion",
+                return_value=_win_ver(build=26100, product_type=3),
+                create=True,
+            ),
+            patch.object(platform, "platform", return_value=srv_raw),
+        ):
+            assert get_platform_summary() == srv_raw
+
+        linux_raw = "Linux-6.8.0-x86_64-with-glibc2.39"
+        with (
+            patch.object(sys, "platform", "linux"),
+            patch.object(platform, "platform", return_value=linux_raw),
+        ):
+            assert get_platform_summary() == linux_raw

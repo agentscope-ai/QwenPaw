@@ -28,6 +28,8 @@ Two reachability notes, both verified against agentscope 2.0.7.post1:
 from __future__ import annotations
 
 import json
+import platform
+import sys
 from enum import Enum
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -799,6 +801,24 @@ def test_env_context_invalid_timezone_falls_back_to_utc() -> None:
     assert "- Current date: " in out
     assert " UTC (" in out
     assert "Mars/Olympus" not in out
+
+
+def test_env_context_reports_windows_11_on_python_311_style_release() -> None:
+    fake_ver = SimpleNamespace(major=10, minor=0, build=26320, product_type=1)
+    with (
+        patch.object(sys, "platform", "win32"),
+        patch.object(
+            sys,
+            "getwindowsversion",
+            return_value=fake_ver,
+            create=True,
+        ),
+        patch.object(platform, "system", return_value="Windows"),
+        patch.object(platform, "release", return_value="10"),
+        patch.object(platform, "machine", return_value="AMD64"),
+    ):
+        out = _env_context()
+    assert "- OS: Windows 11 (AMD64)" in out
 
 
 # ---------------------------------------------------------------------------

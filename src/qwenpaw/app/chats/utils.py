@@ -39,6 +39,7 @@ from ...constant import (
     SYNTHETIC_USER_MESSAGE_TAGS,
 )
 from ...utils.media_paths import normalize_windows_verbatim_file_url
+from ...utils.platform import get_os_release
 
 # Maximum characters of a single ``tool_result`` output included in served
 # chat history when ``truncate_oversized_outputs=True``. Tool outputs such as
@@ -310,7 +311,7 @@ def build_env_context(
         "- Docs: https://qwenpaw.agentscope.io/",
     )
     parts.append(
-        f"- OS: {platform.system()} {platform.release()} "
+        f"- OS: {platform.system()} {get_os_release()} "
         f"({platform.machine()})",
     )
 

@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .community_report import redact_report_text
 from ..installation_origin import InstallationOrigin, validated_origin
+from ..utils.platform import get_os_build, get_os_release
 
 
 class DiagnosticsRequest(BaseModel):
@@ -124,16 +125,21 @@ def matching_logs(resources: list[dict], minutes: int) -> tuple[str, bool]:
 def environment_evidence(resources: list[dict]) -> str:
     from ..__version__ import __version__
 
+    env: dict[str, object] = {
+        "qwenpaw_version": __version__,
+        "system": platform.system(),
+        "system_release": get_os_release(),
+    }
+    system_build = get_os_build()
+    if system_build:
+        env["system_build"] = system_build
+    env["architecture"] = platform.machine()
+    env["python"] = platform.python_version()
+    env["resources"] = resources
+
     return redact_report_text(
         json.dumps(
-            {
-                "qwenpaw_version": __version__,
-                "system": platform.system(),
-                "system_release": platform.release(),
-                "architecture": platform.machine(),
-                "python": platform.python_version(),
-                "resources": resources,
-            },
+            env,
             ensure_ascii=False,
             indent=2,
         )[:5000],

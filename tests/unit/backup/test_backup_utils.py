@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import io
 import json
+import platform
 import sys
 import zipfile
 from types import SimpleNamespace
@@ -67,6 +68,37 @@ class TestGenerateBackupId:
 class TestGetSystemInfo:
     def test_snapshot_keys(self):
         info = bm.get_system_info()
+        assert set(info) == {
+            "os",
+            "os_version",
+            "os_release",
+            "machine",
+            "python_version",
+            "python_implementation",
+        }
+
+    def test_windows_11_python_311_style_release_preserves_keys(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        fake_ver = SimpleNamespace(
+            major=10,
+            minor=0,
+            build=26320,
+            product_type=1,
+        )
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(
+            sys,
+            "getwindowsversion",
+            lambda: fake_ver,
+            raising=False,
+        )
+        monkeypatch.setattr(platform, "system", lambda: "Windows")
+        monkeypatch.setattr(platform, "release", lambda: "10")
+
+        info = bm.get_system_info()
+        assert info["os_release"] == "11"
         assert set(info) == {
             "os",
             "os_version",

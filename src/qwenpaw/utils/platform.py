@@ -4,9 +4,72 @@
 from __future__ import annotations
 
 import logging
+import platform
 import sys
 
 logger = logging.getLogger(__name__)
+
+_WINDOWS_11_MIN_BUILD = 22000
+_VER_NT_WORKSTATION = 1
+
+
+def _is_windows_11_workstation() -> bool:
+    """Return True when running on a Windows 11 workstation build.
+
+    Windows 11 keeps the NT 10.0 kernel version and is distinguished from
+    Windows 10 by build >= 22000 on client workstation editions
+    (``product_type == 1``). Python 3.11's ``platform.release()`` maps
+    ``(10, 0)`` to ``"10"`` regardless of build number.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        ver = sys.getwindowsversion()
+        return (
+            ver.major == 10
+            and ver.minor == 0
+            and ver.build >= _WINDOWS_11_MIN_BUILD
+            and ver.product_type == _VER_NT_WORKSTATION
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def get_os_release() -> str:
+    """Return the OS release string, reporting ``"11"`` on Windows 11."""
+    if _is_windows_11_workstation():
+        return "11"
+    return platform.release()
+
+
+def get_os_build() -> str | None:
+    """Return the Windows OS build number as a string, or None elsewhere."""
+    if sys.platform != "win32":
+        return None
+    try:
+        build = sys.getwindowsversion().build
+        if (
+            isinstance(build, int)
+            and not isinstance(build, bool)
+            and build > 0
+        ):
+            return f"{build}"
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def get_platform_summary() -> str:
+    """Return ``platform.platform()`` with Windows 11 corrected on Py 3.11."""
+    raw = platform.platform()
+    if not _is_windows_11_workstation():
+        return raw
+    prefix = "Windows-10-"
+    if raw.startswith(prefix):
+        return f"Windows-11-{raw[len(prefix):]}"
+    if raw == "Windows-10":
+        return "Windows-11"
+    return raw
 
 
 def is_windows_admin() -> bool:

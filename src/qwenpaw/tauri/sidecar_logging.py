@@ -8,9 +8,10 @@ import faulthandler
 import logging
 import os
 from pathlib import Path
-import platform
 import sys
 from typing import TextIO
+
+from ..utils.platform import get_platform_summary
 
 _LOG_FILE: _HandlerStream | None = None
 _CRASH_FD: int | None = None
@@ -127,7 +128,7 @@ def install_sidecar_logging(log_path: Path) -> Path:
     started = datetime.now().isoformat()
     _LOG_FILE.write("\n")
     _LOG_FILE.write(f"== qwenpaw tauri sidecar {started} ==\n")
-    _LOG_FILE.write(f"platform={platform.platform()}\n")
+    _LOG_FILE.write(f"platform={get_platform_summary()}\n")
     _LOG_FILE.write(f"python={sys.executable}\n")
     _LOG_FILE.write(f"argv={sys.argv!r}\n")
     _LOG_FILE.write(f"cwd={os.getcwd()}\n")
