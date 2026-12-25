@@ -203,6 +203,7 @@ class DockerRuntimeProvisioner(RuntimeProvisioner):
             {
                 "HOME": workspace,
                 "QWENPAW_RUNNING_IN_CONTAINER": "true",
+                "QWENPAW_PORT": str(_CONTAINER_PORT),
                 "QWENPAW_AUTH_ENABLED": "true",
                 "QWENPAW_WORKING_DIR": workspace,
                 "QWENPAW_SECRET_DIR": "/app/working.secret",

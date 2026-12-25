@@ -237,6 +237,7 @@ def test_container_launch_applies_persistence_security_and_limits(
         ),
         {
             "QWENPAW_RUNTIME_INTERNAL_TOKEN": "runtime-token",
+            "QWENPAW_RUNTIME_API_URL": "http://other-tenant:9002",
             "QWENPAW_AUTH_ENABLED": "false",
             "PYTHONPATH": "/",
             "OPENAI_API_KEY": "tenant-key",
@@ -260,6 +261,9 @@ def test_container_launch_applies_persistence_security_and_limits(
     assert environment["OPENAI_API_KEY"] == "tenant-key"
     assert environment["QWENPAW_AUTH_ENABLED"] == "true"
     assert environment["QWENPAW_RUNTIME_INTERNAL_TOKEN"] == "runtime-token"
+    assert environment["QWENPAW_RUNTIME_API_URL"] == "http://127.0.0.1:8088"
+    assert environment["QWENPAW_PORT"] == "8088"
+    assert launch["ports"] == {"8088/tcp": ("127.0.0.1", None)}
     volumes = launch["volumes"]
     assert isinstance(volumes, dict)
     assert set(volumes) == {
@@ -276,6 +280,8 @@ async def test_docker_runtime_authenticates_internal_agent_requests(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from qwenpaw.agents.tools import agent_management
+
     client = _FakeClient()
     provisioner = DockerRuntimeProvisioner(tmp_path, client=client)
     _configure(provisioner)
@@ -286,6 +292,7 @@ async def test_docker_runtime_authenticates_internal_agent_requests(
     )
 
     # Use only the runtime settings that Hub passed to the container.
+    monkeypatch.setattr("qwenpaw.app.base_path._server_base_path", "")
     environment = client.containers.run_kwargs["environment"]
     assert isinstance(environment, dict)
     assert environment["QWENPAW_RUNTIME_INTERNAL_TOKEN"] == "runtime-token"
@@ -306,7 +313,8 @@ async def test_docker_runtime_authenticates_internal_agent_requests(
         "AsyncClient",
         partial(httpx.AsyncClient, transport=httpx.ASGITransport(app=app)),
     )
-    async with async_api_client("http://127.0.0.1:8088/api") as api:
+    endpoint = agent_management.resolve_agent_api_endpoint()
+    async with async_api_client(endpoint) as api:
         response = await api.post("/console/chat")
         published = await api.post(
             f"http://127.0.0.1:{running.port}/api/console/chat",
