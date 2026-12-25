@@ -14,7 +14,13 @@ from typing import Any, AsyncGenerator
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from agentscope.message import Msg, TextBlock, ToolResultBlock, ToolResultState
+from agentscope.message import (
+    Msg,
+    TextBlock,
+    ToolCallBlock,
+    ToolResultBlock,
+    ToolResultState,
+)
 from agentscope.tool import ToolChunk, ToolResponse
 
 from qwenpaw.agents.middlewares import (  # noqa: E402
@@ -896,3 +902,102 @@ def test_scroll_pruning_disabled_leaves_current_result_unbounded(tmp_path):
     assert result.content[0].text == text
     assert TRUNCATION_NOTICE_MARKER not in result.content[0].text
     assert not list((tmp_path / "tool_results").glob("*"))
+
+
+def test_historical_pruning_exempts_read_file_tool_call_block_by_input(
+    tmp_path,
+):
+    """AgentScope 2.0 ToolCallBlock exposes arguments on ``input``."""
+    middleware = ToolResultPruningMiddleware(
+        recent_n=1,
+        old_max_bytes=128,
+        recent_max_bytes=4096,
+        exempt_file_extensions={".MD"},
+        tool_results_dir=str(tmp_path),
+    )
+    md_text = "\n".join(f"doc-line-{i}: " + "a" * 30 for i in range(40))
+    py_text = "\n".join(f"code-line-{i}: " + "b" * 30 for i in range(40))
+    md_result = ToolResultBlock(
+        id="call-md",
+        name="read_file",
+        output=[TextBlock(text=md_text)],
+    )
+    py_result = ToolResultBlock(
+        id="call-py",
+        name="read_file",
+        output=[TextBlock(text=py_text)],
+    )
+    messages = [
+        Msg(
+            name="assistant",
+            role="assistant",
+            content=[
+                ToolCallBlock(
+                    id="call-md",
+                    name="read_file",
+                    input='{"file_path": "/workspace/NOTES.MD"}',
+                ),
+            ],
+        ),
+        Msg(name="assistant", role="assistant", content=[md_result]),
+        Msg(
+            name="assistant",
+            role="assistant",
+            content=[
+                ToolCallBlock(
+                    id="call-py",
+                    name="read_file",
+                    input='{"file_path": "/workspace/app.py"}',
+                ),
+            ],
+        ),
+        Msg(name="assistant", role="assistant", content=[py_result]),
+        Msg(name="user", role="user", content=[TextBlock(text="follow-up")]),
+    ]
+
+    middleware._prune_tool_results(messages)
+
+    assert md_result.output[0].text == md_text
+    assert TRUNCATION_NOTICE_MARKER not in md_result.output[0].text
+    assert TRUNCATION_NOTICE_MARKER in py_result.output[0].text
+
+
+def test_detect_exempt_tool_ids_supports_dict_input_and_mixed_case(tmp_path):
+    """Dict blocks using ``input`` and mixed-case config names stay exempt."""
+    middleware = ToolResultPruningMiddleware(
+        exempt_file_extensions={".MD"},
+        exempt_tool_names={"Read_Memory"},
+        tool_results_dir=str(tmp_path),
+    )
+    messages = [
+        types.SimpleNamespace(
+            content=[
+                {
+                    "type": "tool_use",
+                    "id": "call-dict-md",
+                    "name": "read_file",
+                    "input": {"file_path": "GUIDE.md"},
+                },
+                {
+                    "type": "tool_use",
+                    "id": "call-legacy-raw",
+                    "name": "read_file",
+                    "raw_input": '{"file_path": "LEGACY.md"}',
+                },
+                {
+                    "type": "tool_call",
+                    "id": "call-exempt-tool",
+                    "name": "read_memory",
+                    "input": "{}",
+                },
+            ],
+        ),
+    ]
+
+    exempt_ids = middleware._detect_exempt_tool_ids(messages)
+
+    assert exempt_ids == {
+        "call-dict-md",
+        "call-legacy-raw",
+        "call-exempt-tool",
+    }
