@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 
-from plugins.protocol.mcp.connection import MCPConnection
+from plugins.protocol.mcp.connection import MCPConnection, validate
 from plugins.protocol.mcp.mcp_stateful_client import HttpStatefulClient
 from plugins.protocol.mcp.mcp_streamable_http import (
     HttpAutoClient,
@@ -162,3 +162,61 @@ async def test_reconnect_waits_without_usable_cache(expired):
     with pytest.raises(TimeoutError):
         await connection.discover(Mock())
     connection._client._wait_ready.assert_awaited()
+
+
+@pytest.mark.parametrize(
+    ("transport", "mode"),
+    [
+        ("streamable_http", True),
+        ("streamable_http", False),
+        ("streamable_http", None),
+        ("streamable_http", "invalid"),
+        ("streamable_http", []),
+        ("sse", "legacy"),
+        ("stdio", "legacy"),
+    ],
+)
+def test_reject_invalid_endpoint_protocol_mode(transport, mode):
+    source = SimpleNamespace(
+        endpoint={
+            "transport": transport,
+            "url": URL,
+            "command": "test",
+            "protocol_mode": mode,
+        },
+    )
+    with pytest.raises(ValueError, match="protocol_mode"):
+        validate(source)
+
+
+@pytest.mark.parametrize("code", [-32601, -32020, -32021])
+async def test_modern_discover_404_remains_a_hard_failure(code):
+    methods = []
+
+    def respond(request):
+        msg = json.loads(request.content)
+        methods.append(msg["method"])
+        return httpx.Response(
+            404,
+            json={
+                "jsonrpc": "2.0",
+                "id": msg["id"],
+                "error": {
+                    "code": code,
+                    "message": "Method not found",
+                    "data": "api not found",
+                },
+            },
+        )
+
+    client = HttpAutoClient(
+        "demo",
+        url=URL,
+        logger=Mock(),
+        http_transport=httpx.MockTransport(respond),
+    )
+    with pytest.raises(RuntimeError, match=f"code={code}"):
+        await client.connect()
+    assert methods == ["server/discover"]
+    assert not client.is_connected
+    await client.close()

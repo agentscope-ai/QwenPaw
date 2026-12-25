@@ -39,6 +39,8 @@ export interface MCPClientInfo {
   connection_error?: string | null;
   /** MCP transport type */
   transport: "stdio" | "streamable_http" | "sse";
+  /** Configured protocol mode; null means an invalid saved DriverCard. */
+  protocol_mode?: "auto" | "legacy" | null;
   /** Remote MCP endpoint URL for HTTP/SSE transport */
   url: string;
   /** HTTP headers for remote transport */
@@ -105,6 +107,7 @@ export interface MCPClientCreateRequest {
     enabled?: boolean;
     /** MCP transport type */
     transport?: "stdio" | "streamable_http" | "sse";
+    protocol_mode?: "auto" | "legacy";
     /** Remote MCP endpoint URL for HTTP/SSE transport */
     url?: string;
     /** HTTP headers for remote transport */
@@ -208,6 +211,7 @@ export interface MCPClientUpdateRequest {
   enabled?: boolean;
   /** MCP transport type */
   transport?: "stdio" | "streamable_http" | "sse";
+  protocol_mode?: "auto" | "legacy";
   /** Remote MCP endpoint URL for HTTP/SSE transport */
   url?: string;
   /** HTTP headers for remote transport */

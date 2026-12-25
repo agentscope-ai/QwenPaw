@@ -1638,6 +1638,7 @@
       "network": "请检查网络和服务地址",
       "command": "请检查启动命令和工作目录",
       "connection_failed": "请检查连接配置和服务日志",
+      "invalid_protocol_mode": "protocol_mode 配置无效，请设为 auto，或为 Streamable HTTP 设为 legacy。",
       "retry": "重新连接",
       "retryError": "无法发起重连，请稍后重试"
     },

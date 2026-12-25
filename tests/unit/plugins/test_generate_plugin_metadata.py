@@ -705,7 +705,7 @@ def test_official_mcp_protocol_archive_is_a_checked_release(tmp_path):
         only=["qwenpaw-mcp"],
     )
     assert not failed
-    row = index["files"]["qwenpaw-mcp-1.0.1"]
+    row = index["files"]["qwenpaw-mcp-1.0.2"]
     assert row["platform"] == "protocol"
     checker = runpy.run_path(
         str(REPO_ROOT / "scripts/pack/check_plugin_versions.py"),

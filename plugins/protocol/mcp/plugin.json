@@ -1,7 +1,7 @@
 {
   "id": "qwenpaw-mcp",
   "name": "MCP",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "general",
   "description": "Connect MCP servers and manage their OAuth authorization.",
   "author": "QwenPaw Team",

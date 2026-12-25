@@ -38,6 +38,7 @@ from ...drivers.adapters.mcp_console import (
 from ...drivers.adapters.mcp_card_builder import (
     OAUTH_TOKEN_FIELDS,
     mcp_oauth_alias,
+    merge_mcp_client_fields,
 )
 from ...drivers.capabilities import mcp_tool_is_enabled, mcp_tool_whitelist
 from ...drivers.constants import (
@@ -138,6 +139,15 @@ class MCPConfigService:
             if card.enabled
             else ("disabled", None)
         )
+        mode = payload["protocol_mode"]
+        if mode not in ("auto", "legacy") or (
+            mode == "legacy" and payload["transport"] != "streamable_http"
+        ):
+            # A manually edited card may fail plugin validation. Keep every
+            # card visible and repairable without echoing arbitrary values.
+            payload["protocol_mode"] = None
+            status = "failed" if card.enabled else "disabled"
+            error = "invalid_protocol_mode"
         payload.update(connection_status=status, connection_error=error)
         if can_revoke:
             payload["oauth_status"] = {
@@ -723,14 +733,24 @@ def merge_update_with_existing(
     data.pop("access_summary", None)
     data.pop("connection_status", None)
     data.pop("connection_error", None)
-    update_data = updates.model_dump(exclude_unset=True)
-    data.update(
-        {
-            key: value
-            for key, value in update_data.items()
-            if value is not None
-        },
+    data = merge_mcp_client_fields(
+        data,
+        updates.model_dump(exclude_unset=True),
     )
+    if data.get("protocol_mode") is None:
+        raise HTTPException(
+            422,
+            "Invalid saved protocol_mode; explicitly set auto or legacy",
+        )
+    # A partial request may be incompatible with the resulting transport.
+    if (
+        data.get("protocol_mode") == "legacy"
+        and data.get("transport") != "streamable_http"
+    ):
+        raise HTTPException(
+            422,
+            "protocol_mode legacy requires streamable_http",
+        )
     return MCPClientCreateRequest.model_validate(data)
 
 

@@ -137,9 +137,21 @@ class _CredentialAuth(httpx.Auth):
             self._confirmed = True
 
 
+def _protocol_mode(endpoint, transport):
+    mode = endpoint.get("protocol_mode", "auto")
+    if mode not in ("auto", "legacy"):
+        raise ValueError("MCP endpoint.protocol_mode must be auto or legacy")
+    if mode == "legacy" and transport != "streamable_http":
+        raise ValueError(
+            "MCP endpoint.protocol_mode legacy requires streamable_http",
+        )
+    return mode
+
+
 def validate(source):
     endpoint = source.endpoint
     transport = str(endpoint.get("transport") or "stdio")
+    _protocol_mode(endpoint, transport)
     if transport == "stdio":
         command = endpoint.get("command")
         if not isinstance(command, str) or not command.strip():
@@ -176,6 +188,7 @@ class MCPConnection:
         self._capability_cache = None
         endpoint = self.source.endpoint
         transport = str(endpoint.get("transport") or "stdio")
+        protocol_mode = _protocol_mode(endpoint, transport)
         credentials = await self.credentials.resolve(self.context)
         connect_kwargs = {}
         if transport == "stdio":
@@ -206,7 +219,7 @@ class MCPConnection:
                 connect_kwargs["timeout"] = float(endpoint["http_timeout"])
             client = (
                 HttpAutoClient
-                if transport == "streamable_http"
+                if transport == "streamable_http" and protocol_mode == "auto"
                 else HttpStatefulClient
             )
             self._client = client(

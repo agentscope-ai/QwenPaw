@@ -1830,6 +1830,7 @@
       "network": "Check the network and server URL",
       "command": "Check the command and working directory",
       "connection_failed": "Check the connection settings and server logs",
+      "invalid_protocol_mode": "Invalid protocol_mode. Set auto, or legacy for Streamable HTTP.",
       "retry": "Reconnect",
       "retryError": "Could not start reconnection. Try again later."
     },

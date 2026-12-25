@@ -19,8 +19,14 @@ export function MCPConnectionEditor({
   const [advanced, setAdvanced] = useState(false);
   const config = readConnection(value);
   const error = connectionError(config);
-  const set = (key: string, next: unknown) =>
-    onChange(JSON.stringify({ ...config, [key]: next }, null, 2));
+  const set = (key: string, next: unknown) => {
+    const updated = { ...config, [key]: next };
+    // A normal endpoint edit is not an explicit choice of protocol era.
+    // Let the server compare origins even if the draft contained a manual
+    // selection previously. The advanced JSON editor may opt in again.
+    if (key === "transport" || key === "url") delete updated.protocol_mode;
+    onChange(JSON.stringify(updated, null, 2));
+  };
   const field = (key: string, label: string, multiline = false) => (
     <div
       className={styles.field}

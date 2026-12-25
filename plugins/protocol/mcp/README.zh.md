@@ -25,6 +25,31 @@ Driver 支持，不包含 Agent Mail 或 ACP 插件化。
 的情况。手工将来源改为启用后，下一轮扫描生效；连接和发现可能需要额外时间。
 插件未安装或未启用时没有 MCP 扫描。配置监测与服务连接条件相互独立。
 
+### 显式使用旧版 Streamable HTTP 协议
+
+对于已知的旧握手版 MCP 服务，如果 `server/discover` 返回 HTTP 404 /
+JSON-RPC -32601（参见 issue #8424），可以仅为该来源显式选择旧协议。
+在工作区 `drivers/mcp/<name>.yaml` DriverCard 中配置：
+
+```yaml
+endpoint:
+  transport: streamable_http
+  url: https://your-legacy-server.example/mcp
+  protocol_mode: legacy
+```
+
+保留该来源已有的请求头、凭据引用和访问策略。显式模式直接使用既有
+`initialize` 握手，不是已弃用的 SSE 传输，也不改变授权流程。默认
+（`auto` 或省略）仍使用现代发现与原有错误处理规则。MCP 管理 API 的
+创建或更新请求可以指定 `protocol_mode: "legacy"`；设为 `"auto"` 恢复自动探测。
+API 部分更新时，若改了传输方式或 HTTP origin，旧协议模式会复位，除非显式重新选择。
+仅 Streamable HTTP 支持 legacy 模式。该设置通过 DriverCard 或 API 配置，
+没有新增控制台表单项。普通控制台编辑不会隐式重新选择旧模式，高级 JSON
+编辑可显式指定；URL 用户信息发生改变时也会复位。手写无效值不会建立连接，
+更新后的宿主会显示配置错误，要求显式纠正。管理 API 和控制台行为需要包含本次
+变更的宿主；在更早的兼容宿主上单独更新 1.0.2 插件仅支持手写 DriverCard，
+不要通过旧宿主管理 API 编辑此卡。历史 `mcp.clients` 配置不支持此新字段。
+
 ### 故障恢复
 
 工具列表正常缓存 10 秒。刷新时遇到临时网络或服务端故障，同一连接可沿用最近 60 秒内
@@ -46,4 +71,4 @@ wheel、sdist 与桌面包使用同一份 `plugins/protocol/mcp` 资源，包括
 
 ### 插件版本与更新
 
-在「扩展 → 插件」中查看版本、更新、禁用或卸载 MCP 插件。插件目录包含内置和线上版本。更新时保留配置与启用状态。打开 MCP 客户端页面不会自动安装或更新插件。MCP 1.0.1 要求 SDK 1.2.0，以及携带该 SDK 的 QwenPaw 2.3.1 或更高版本；先发布兼容宿主，再发布插件。
+在「扩展 → 插件」中查看版本、更新、禁用或卸载 MCP 插件。插件目录包含内置和线上版本。更新时保留配置与启用状态。打开 MCP 客户端页面不会自动安装或更新插件。MCP 1.0.2 要求 SDK 1.2.0，以及携带该 SDK 的 QwenPaw 2.3.1 或更高版本；先发布兼容宿主，再发布插件。

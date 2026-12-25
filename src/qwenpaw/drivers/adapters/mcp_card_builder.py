@@ -7,6 +7,8 @@ import time
 from dataclasses import replace
 from typing import Any
 
+import httpx
+
 from .mcp_binding import (
     binding_plain_keys,
     binding_to_response,
@@ -112,6 +114,43 @@ def build_mcp_credential_record(
     )
 
 
+def _http_origin(url: str) -> tuple[str, bytes, int, bytes] | None:
+    """Use the HTTP client's origin rules; also distinguish URL userinfo."""
+    try:
+        parsed = httpx.URL(url)
+        default_port = {"http": 80, "https": 443}.get(parsed.scheme)
+        if default_port is None or not parsed.raw_host:
+            return None
+        port = parsed.port if parsed.port is not None else default_port
+        if not 1 <= port <= 65535:
+            return None
+        return parsed.scheme, parsed.raw_host, port, parsed.userinfo
+    except (httpx.InvalidURL, TypeError, ValueError):
+        return None
+
+
+def merge_mcp_client_fields(
+    current: dict[str, Any],
+    updates: dict[str, Any],
+) -> dict[str, Any]:
+    """Retain an opt-in only on the same transport and HTTP origin."""
+    changes = {
+        key: value for key, value in updates.items() if value is not None
+    }
+    data = {**current, **changes}
+    if (
+        data.get("protocol_mode") == "legacy"
+        and "protocol_mode" not in changes
+    ):
+        old, new = current.get("url") or "", data.get("url") or ""
+        origin = _http_origin(old)
+        if data.get("transport") != current.get("transport") or (
+            old != new and (origin is None or origin != _http_origin(new))
+        ):
+            data["protocol_mode"] = "auto"
+    return data
+
+
 def build_mcp_driver_card(
     client_key: str,
     client: Any,
@@ -123,8 +162,13 @@ def build_mcp_driver_card(
     """Build a DriverCard from console MCP create/update request data."""
     current = _card_to_client_data(existing) if existing else {}
     updates = _model_dump(client)
-    data = {**current, **{k: v for k, v in updates.items() if v is not None}}
+    data = merge_mcp_client_fields(current, updates)
     transport = str(data.get("transport") or "stdio")
+    protocol_mode = data.get("protocol_mode", "auto")
+    if protocol_mode not in ("auto", "legacy"):
+        raise ValueError("protocol_mode must be auto or legacy")
+    if protocol_mode == "legacy" and transport != "streamable_http":
+        raise ValueError("protocol_mode legacy requires streamable_http")
     secrets = dict(credential_record.secrets) if credential_record else {}
 
     if transport == "stdio":
@@ -168,6 +212,8 @@ def build_mcp_driver_card(
             "url": str(data.get("url") or ""),
             "headers": header_binding,
         }
+        if protocol_mode == "legacy":
+            endpoint["protocol_mode"] = protocol_mode
         http_timeout = data.get("http_timeout")
         if http_timeout is not None:
             endpoint["http_timeout"] = float(http_timeout)
@@ -281,6 +327,7 @@ def build_mcp_client_info_payload(
         "env": env,
         "cwd": str(endpoint.get("cwd") or ""),
         "http_timeout": endpoint.get("http_timeout"),
+        "protocol_mode": endpoint.get("protocol_mode", "auto"),
         "tools": card.config.get("tools"),
         "oauth_status": _oauth_status(oauth_credential),
         "access_summary": {
@@ -434,6 +481,7 @@ def _card_to_client_data(card: DriverCard | None) -> dict[str, Any]:
         ),
         "cwd": endpoint.get("cwd") or "",
         "http_timeout": endpoint.get("http_timeout"),
+        "protocol_mode": endpoint.get("protocol_mode", "auto"),
     }
 
 
