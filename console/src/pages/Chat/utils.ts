@@ -2,7 +2,7 @@
 // Types
 // ---------------------------------------------------------------------------
 import { chatApi } from "../../api/modules/chat";
-import { encodedPreviewPath } from "../../utils/filePreview";
+import { encodedPreviewPath, filePreviewPath } from "../../utils/filePreview";
 export type CopyableContent = {
   type?: string;
   text?: string;
@@ -203,8 +203,8 @@ export function toDisplayUrl(url: string | undefined): string {
   // them through filePreviewUrl would corrupt the URL and break rendering
   // of historical messages on session reload.
   if (url.startsWith("data:")) return url;
-  if (url.startsWith("file://")) url = url.replace("file://", "");
-  return chatApi.filePreviewUrl(url.startsWith("/") ? url : `/${url}`);
+  const path = filePreviewPath(url);
+  return chatApi.filePreviewUrl(path.startsWith("/") ? path : `/${path}`);
 }
 
 function resolveContentItemUrl(

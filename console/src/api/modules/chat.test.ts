@@ -76,6 +76,28 @@ describe("chatApi.filePreviewUrl", () => {
     const result = chatApi.filePreviewUrl("img.png");
     expect(result).not.toContain("?token");
   });
+
+  it.each(["media#1", "media?1", "media%201", "media 1", "media"])(
+    "preserves the filesystem path under %s during URL transport",
+    (directory) => {
+      const path = `/tmp/${directory}/note.txt`;
+      const result = chatApi.filePreviewUrl(path);
+      const url = new URL(result, "http://test");
+
+      expect(url.hash).toBe("");
+      expect(url.search).toBe("");
+      expect(decodeURIComponent(url.pathname)).toBe(
+        `/api/files/preview${path}`,
+      );
+    },
+  );
+
+  it("encodes a Windows filesystem path segment by segment", () => {
+    const result = chatApi.filePreviewUrl("C:/Work/a #?%20.txt");
+    expect(decodeURIComponent(result)).toBe(
+      "/api/files/preview/C:/Work/a #?%20.txt",
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------

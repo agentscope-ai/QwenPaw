@@ -2094,6 +2094,39 @@ def test_pawapp_cleanup_cors_uses_explicit_origins(tmp_path):
             assert "access-control-allow-origin" not in denied.headers
 
 
+@pytest.mark.parametrize(
+    ("encoded", "decoded"),
+    [
+        ("media%231", "media#1"),
+        ("media%3F1", "media?1"),
+        ("media%25201", "media%201"),
+        ("C:/My%20Files/%E6%96%87", "C:/My Files/文"),
+    ],
+)
+async def test_proxy_preserves_preview_path_and_query(
+    tmp_path,
+    encoded,
+    decoded,
+):
+    async def upstream(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == f"/api/files/preview/{decoded}/note.txt"
+        assert request.url.query == b"size=small%20preview"
+        return httpx.Response(200, stream=_ProxyStream())
+
+    with _client(tmp_path, httpx.MockTransport(upstream)) as hub:
+        token = _register(hub, "owner")
+        # TestClient unquotes a second time. Use the ASGI transport to match
+        # the single decode performed by a real server.
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=hub.app),
+            base_url="http://test",
+            headers={"Authorization": f"Bearer {token}"},
+        ) as client:
+            url = f"/api/files/preview/{encoded}/note.txt?size=small%20preview"
+            assert (await client.get(url)).status_code == 200
+            assert (await client.head(url)).status_code == 200
+
+
 def test_preview_query_auth_reaches_real_file_route(tmp_path, monkeypatch):
     workspace = tmp_path / "workspace"
     workspace.mkdir()

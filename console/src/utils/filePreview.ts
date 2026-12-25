@@ -1,5 +1,18 @@
 import { getRuntimeBasePath } from "./runtimeBasePath";
 
+/** Raw paths may contain literal delimiters. Only file URIs have a query or fragment. */
+export function filePreviewPath(value: string): string {
+  if (!value.startsWith("file://")) return value;
+  // Split before decoding so escaped delimiters remain filename characters.
+  const path = value.slice("file://".length).split(/[?#]/, 1)[0];
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    // Older file URLs can contain literal, unescaped percent signs.
+    return path;
+  }
+}
+
 /** Keep the file path encoded until the caller applies its platform rules. */
 export function encodedPreviewPath(url: string): string {
   const marker = "/files/preview/";
