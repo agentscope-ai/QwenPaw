@@ -60,6 +60,30 @@ _TOOL_PROGRESS_METHODS = {
     "item/mcpToolCall/progress": "message",
 }
 
+# CodexErrorInfo values for a request the provider declined or would not
+# bill. The host keeps such a request out of the history given to others.
+_PROVIDER_FAILURES = {
+    **dict.fromkeys(
+        (
+            "cyberPolicy",
+            "bioPolicy",
+            "misalignmentPolicyViolation",
+            "inferenceHookDenied",
+        ),
+        "provider_refusal",
+    ),
+    **dict.fromkeys(
+        (
+            "usageLimitExceeded",
+            "sessionBudgetExceeded",
+            "apiKeySpendLimitExceeded",
+            "projectSpendLimitExceeded",
+            "organizationSpendLimitExceeded",
+        ),
+        "provider_quota",
+    ),
+}
+
 _CODEX_CLI_INSTALL_MESSAGE = CODEX_RUNTIME_NOT_FOUND
 
 
@@ -1111,12 +1135,18 @@ class CodexBackend:
                 context,
                 context.thread_binding,
             ) as prepared:
-                return await self._command_result(
+                events = await self._command_result(
                     prepared.handle,
                     prepared.thread_id,
                     context,
                     command,
                 )
+                # A command can open the chat's first thread. Attest its
+                # account as an ordinary turn does.
+                for event in events:
+                    if event.kind == HarnessEventKind.SESSION_BOUND:
+                        event.data["namespace"] = prepared.namespace
+                return events
         session_id = self._session_key(context)
         cwd, settings = context.cwd, context.settings
         client = await self._prepare_runtime(
@@ -1405,6 +1435,7 @@ class CodexBackend:
         if mcp and (receipt is None or summary is None):
             return denied
         command = str(params.get("command") or "")
+        grant_root = params.get("grantRoot")
         is_command = "commandExecution" in method
         name = (
             "Codex command"
@@ -1426,12 +1457,32 @@ class CodexBackend:
                     description=command
                     or str(params.get("reason") or "")
                     or name,
+                    severity=(
+                        "high"
+                        if is_command or is_permissions or grant_root
+                        else "medium"
+                    ),
                     parameters={
                         "provider": "codex",
                         "provider_item_id": params.get("itemId"),
-                        "command": command,
+                        # Input for a running terminal is not a new command.
+                        # Older servers name no kind and mean a command.
+                        "kind": str(params.get("kind") or "command")
+                        if is_command
+                        else None,
+                        # As given: an empty command is not an absent one.
+                        "command": params.get("command"),
                         "cwd": params.get("cwd"),
                         "permissions": params.get("permissions"),
+                        "network": params.get("networkApprovalContext"),
+                        "grant_root": grant_root,
+                        # Codex keeps granted permissions until the turn
+                        # ends, and may keep a granted root for the session.
+                        "scope": "session"
+                        if grant_root
+                        else "turn"
+                        if is_permissions
+                        else None,
                     },
                 ),
                 timeout=300,
@@ -1799,16 +1850,12 @@ class CodexBackend:
                     event.data["read_only"] = True
                 return event
         if method == "error" and not params.get("willRetry", False):
-            error = params.get("error") or {}
-            text = str(error.get("message") or "Codex turn failed")
-            return HarnessEvent(kind=HarnessEventKind.ERROR, text=text)
+            return CodexBackend._error_event(params.get("error") or {})
         if method == "turn/completed":
             turn = params.get("turn") or {}
             status = turn.get("status")
             if status == "failed":
-                error = turn.get("error") or {}
-                text = str(error.get("message") or "Codex turn failed")
-                return HarnessEvent(kind=HarnessEventKind.ERROR, text=text)
+                return CodexBackend._error_event(turn.get("error") or {})
             if status in {"cancelled", "interrupted"}:
                 return HarnessEvent(kind=HarnessEventKind.CANCELLED)
             if status == "completed":
@@ -1818,6 +1865,18 @@ class CodexBackend:
                 text="Codex reported an unknown turn status",
             )
         return None
+
+    @staticmethod
+    def _error_event(error: dict[str, Any]) -> HarnessEvent:
+        info = error.get("codexErrorInfo")
+        failure = (
+            _PROVIDER_FAILURES.get(info) if isinstance(info, str) else None
+        )
+        return HarnessEvent(
+            kind=HarnessEventKind.ERROR,
+            text=str(error.get("message") or "Codex turn failed"),
+            data={"failure": failure} if failure else {},
+        )
 
     @staticmethod
     def _tool_event(

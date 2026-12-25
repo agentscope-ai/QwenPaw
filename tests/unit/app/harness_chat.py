@@ -2,6 +2,7 @@
 """A stored chat whose turns were answered by different Harnesses."""
 
 from functools import partial
+from uuid import uuid4
 
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.schemas import DataContent, Message, TextContent
@@ -30,6 +31,26 @@ def returned(name, output, call_id, **status):
         type="plugin_call_output",
         content=[DataContent(data=data)],
     ).completed()
+
+
+def fork(chat, turn=None, source=CHAT, name="copy"):
+    """Copy a chat up to one of its turns, or whole, and say who the copy is."""
+    copy = dict(CHAT, session_id=name)
+    chats = {
+        **{"source_" + key: value for key, value in source.items()},
+        **{"target_" + key: value for key, value in copy.items()},
+        "target_storage_id": uuid4().hex,
+    }
+    if turn is None:
+        chat.catalog.clone_session(**chats)
+        return copy
+    chat.catalog.fork_at_turn(
+        **chats,
+        source_chat_id=source["session_id"],
+        turn_id=turn,
+        native_context=True,
+    )
+    return copy
 
 
 class HarnessChat:

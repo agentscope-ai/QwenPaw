@@ -511,8 +511,22 @@ class Workspace:  # pylint: disable=too-many-public-methods
             self.transcript_store,
         )
 
-    async def harness_project(self, config, chat):
-        """Resolve the same primary project for submission and native forks."""
+    async def harness_project(self, config, chat, harness=None):
+        """Resolve the same primary project for submission and native forks.
+
+        Native sessions of a Harness without handoff are found by the
+        directory they started in, and its fork and history calls use the
+        workspace. Named here, it stays there whatever project is chosen.
+        """
+        capabilities = harness and self.backend_runtime.approval_capabilities(
+            harness,
+        )
+        if (
+            capabilities
+            and capabilities.fork_mode != "none"
+            and not capabilities.session_handoff
+        ):
+            return self.workspace_dir
         from ...services.project_directory import (
             agent_project_dirs_from_config,
             resolve_effective_project_dirs,
@@ -605,7 +619,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
                     ),
                 )
             cwd = (
-                await self.harness_project(config, chat)
+                await self.harness_project(config, chat, backend)
                 if persistent_console
                 else self.workspace_dir
             )

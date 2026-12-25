@@ -290,7 +290,13 @@ class TranscriptRecorder:
             or self._degraded
         ):
             return
-        pending = self._request.request_context.get(TURN_COMMIT_KEY, {})
+        context = self._request.request_context
+        pending = context.get(TURN_COMMIT_KEY, {})
+        # A replacement that did not complete replaces nothing: the context
+        # staged for it would take out the answer that is still shown.
+        discarded = False
+        if status != "completed" and context.get(REGENERATE_FROM):
+            discarded = pending.pop("runtime", None) is not None
         await self._write(
             self._store.commit_turn,
             session_id=self._session_id,
@@ -303,6 +309,7 @@ class TranscriptRecorder:
             messages=messages or [],
             runtime=pending.get("runtime"),
             usage=pending.get("usage"),
+            keep_context_usage=discarded,
         )
         if not self._degraded:
             self._finished = True

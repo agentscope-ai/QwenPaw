@@ -2,7 +2,7 @@
 # pylint: disable=protected-access
 """Check the same permission choice at selection, submission and dispatch."""
 
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from runpy import run_path
 from types import SimpleNamespace
@@ -31,7 +31,9 @@ from qwenpaw.app.workspace.workspace import Workspace
 from qwenpaw.plugins.harnesses import (
     HarnessApprovalPreset,
     HarnessCapabilities,
+    HarnessMCPServerDefinition,
     HarnessModel,
+    HarnessRuntimeCapabilities,
     HarnessSpec,
 )
 from qwenpaw.runtime.backends.approval import resolve_approval
@@ -112,6 +114,80 @@ def test_partial_agent_settings_custom_values_and_menu_order(specs):
     assert resolve().accepts(custom, presets)
     settings["approval_policy"] = "on-failure"
     assert not resolve().accepts(custom, presets)
+
+
+@pytest.mark.parametrize(
+    "harness, settings, projected",
+    [
+        ("codex", {"sandbox": "read-only"}, False),
+        ("codex", {}, False),
+        # Agent settings from before Codex had a reviewer mean "ask" or
+        # "auto". Both can write.
+        (
+            "codex",
+            {"sandbox": "workspace-write", "approval_policy": "on-request"},
+            True,
+        ),
+        (
+            "codex",
+            {"sandbox": "workspace-write", "approval_policy": "never"},
+            False,
+        ),
+        # A read-only preset that a writable one extends is still read-only.
+        ("layered", {"policy": "manual"}, False),
+        ("layered", {"policy": "manual", "sandbox": "write"}, True),
+    ],
+)
+async def test_external_tools_reach_only_a_writable_permission(
+    specs,
+    tmp_path,
+    harness,
+    settings,
+    projected,
+):
+    read = {"policy": "manual"}
+    layered = HarnessCapabilities(
+        approval_presets=(
+            HarnessApprovalPreset(
+                "ro",
+                "Read",
+                settings=read,
+                mode="read-only",
+            ),
+            HarnessApprovalPreset(
+                "rw",
+                "Write",
+                settings={**read, "sandbox": "write"},
+                mode="workspace-ask",
+            ),
+        ),
+    )
+    capabilities = (
+        specs["codex"].capabilities if harness == "codex" else layered
+    )
+
+    @asynccontextmanager
+    async def scope(**_):
+        yield SimpleNamespace(resources=None, deadline=None, cancelled=False)
+
+    entry = SimpleNamespace(
+        assert_active=lambda: None,
+        device_settings=lambda: {},
+        spec=SimpleNamespace(capabilities=capabilities),
+        _context=SimpleNamespace(_invocation=scope),
+    )
+    server = HarnessMCPServerDefinition("tool", "Tool", "stdio", "never-run")
+    resolved = HarnessRuntimeCapabilities(mcp_servers=(server,))
+    runtime = BackendExecution(tmp_path, registry=SimpleNamespace())
+    runtime._resolver = SimpleNamespace(
+        resolve=AsyncMock(return_value=resolved),
+    )
+    runtime._instance = AsyncMock(
+        return_value=SimpleNamespace(tasks={}, backend=None),
+    )
+    call = runtime._invocation(entry, settings, running=True, **CHAT)
+    async with call as (_, context):
+        assert bool(context.runtime_capabilities.mcp_servers) is projected
 
 
 class SavedChat:
@@ -292,7 +368,8 @@ async def test_first_switch_uses_the_targets_own_defaults(
 
 
 async def test_chat_permissions_round_trip_and_reset_independently(
-    chat, monkeypatch
+    chat,
+    monkeypatch,
 ):
     choices = {
         "codex": "full-access",
@@ -345,7 +422,9 @@ async def test_switch_requires_the_previewed_chat_permissions(chat):
     ):
         with pytest.raises(HTTPException) as blocked:
             await chat.save(
-                "qwenpaw", settings=settings, expected_switch=expected
+                "qwenpaw",
+                settings=settings,
+                expected_switch=expected,
             )
         assert blocked.value.status_code == 409
         assert blocked.value.detail["code"] == "harness_switch_changed"
@@ -358,7 +437,13 @@ async def test_first_message_persists_all_draft_choices(chat, monkeypatch):
     )
     monkeypatch.setattr(
         "qwenpaw.app.chats.api._chat_fork_state",
-        AsyncMock(return_value={"has_history": False, "binding": None}),
+        AsyncMock(
+            return_value={
+                "has_history": False,
+                "binding": None,
+                "has_failed_delivery": False,
+            },
+        ),
     )
     await save_session_backend(
         chat.workspace,
@@ -372,6 +457,175 @@ async def test_first_message_persists_all_draft_choices(chat, monkeypatch):
     )
     assert (await chat.view())["effective_approval"] == "auto"
     assert (await chat.choose("qwenpaw"))["effective_approval"] == "STRICT"
+
+
+@pytest.mark.parametrize(
+    "ending, sent, started",
+    [
+        ("completed", False, True),
+        ("failed", True, True),
+        ("cancelled", True, True),
+        # A turn that failed before it was sent reached no Harness.
+        ("failed", False, False),
+    ],
+)
+async def test_a_chat_without_history_can_choose_any_installed_harness(
+    chat,
+    specs,
+    tmp_path,
+    ending,
+    sent,
+    started,
+):
+    """A Harness without handoff cannot join a chat that has other turns."""
+    specs["solo"] = HarnessSpec(
+        id="solo",
+        label="Solo",
+        create=lambda *_: None,
+        capabilities=HarnessCapabilities(fork_mode="turn"),
+    )
+    history = HarnessChat(tmp_path)
+    chat.workspace._service_manager.services.update(
+        session=SimpleNamespace(ensure_legacy_migrated=AsyncMock()),
+        transcript_store=history.catalog,
+    )
+    with closing(history.catalog):
+        await chat.choose("qwenpaw")
+        chosen = await chat.choose("solo")
+        assert chosen["effective_harness"] == "solo"
+        await chat.choose("qwenpaw")
+        dispatch = {} if sent else None
+        history.begin("one", "qwenpaw", "Q", "A", dispatch=dispatch)
+        history.end("one", ending)
+        if not started:
+            assert (await chat.choose("solo"))["effective_harness"] == "solo"
+            return
+        with pytest.raises(HTTPException) as blocked:
+            await chat.choose("solo")
+        assert blocked.value.status_code == 409
+        assert "switching within a chat" in blocked.value.detail
+
+
+@pytest.mark.parametrize("target", ["codex", "qwenpaw"])
+@pytest.mark.parametrize(
+    "ending, during_save, harness",
+    [
+        ("failed", False, "codex"),
+        ("cancelled", False, "codex"),
+        ("completed", True, "codex"),
+        # Another request chose the Harness after this one read the chat.
+        ("completed", False, "qwenpaw"),
+    ],
+)
+async def test_a_first_choice_after_the_first_turn_changes_nothing(
+    chat,
+    tmp_path,
+    monkeypatch,
+    ending,
+    during_save,
+    harness,
+    target,
+):
+    """The turn may also end while the request reads the model catalog."""
+    workspace, history = chat.workspace, HarnessChat(tmp_path)
+    manager = workspace.chat_manager
+    workspace._service_manager.services.update(
+        session=SimpleNamespace(ensure_legacy_migrated=AsyncMock()),
+        transcript_store=history.catalog,
+    )
+    monkeypatch.setattr(
+        "qwenpaw.config.config.load_agent_config_async",
+        AsyncMock(return_value=workspace.config),
+    )
+
+    def first_turn():
+        history.begin("one", harness, "Q", "A", dispatch={})
+        history.end("one", ending)
+
+    async def models(*_):
+        if during_save:
+            first_turn()
+        return [HarnessModel("small", "Small")]
+
+    workspace.backend_runtime.call = models
+    draft = {"model": "small", "approval_preset": "auto"}
+    choice = (
+        {"settings": draft}
+        if target == "codex"
+        else {"draft_settings": {"codex": draft}}
+    )
+    with closing(history.catalog):
+        before = await manager.get_chat(chat.id)
+        if harness != "codex":
+            await manager.set_session_backend(chat.id, harness)
+        current = await manager.get_chat(chat.id)
+        if not during_save:
+            first_turn()
+        save = save_session_backend(
+            workspace,
+            before,
+            SessionBackendUpdate(backend_id=target, **choice),
+            if_unset=True,
+        )
+        if target == harness:
+            # The chat's own Harness is no error. Its draft is still dropped.
+            assert await save == current
+        else:
+            with pytest.raises(HTTPException) as blocked:
+                await save
+            assert blocked.value.status_code == 409
+            assert "already has history" in blocked.value.detail
+        assert await manager.get_chat(chat.id) == current
+
+
+@pytest.mark.parametrize(
+    "ending, dispatch, saved, accepted",
+    [
+        # Allocated by the first request, which has yet to save the choice.
+        (None, None, None, True),
+        ("completed", None, None, False),
+        # A command that opened no thread, and a turn that failed once sent.
+        ("completed", {"managed_command": True}, None, False),
+        ("failed", {}, None, False),
+        # A turn that failed before it was sent reached no Harness.
+        ("failed", None, None, True),
+        # Reset to the Agent's default, and preferences saved on their own.
+        (None, None, {"backend": None}, False),
+        (
+            None,
+            None,
+            {
+                "backend": "codex",
+                "preferences": {"model": "small"},
+                "preferences_only": True,
+            },
+            False,
+        ),
+    ],
+)
+async def test_the_browser_is_told_whether_its_first_choice_still_applies(
+    chat,
+    tmp_path,
+    ending,
+    dispatch,
+    saved,
+    accepted,
+):
+    workspace, history = chat.workspace, HarnessChat(tmp_path)
+    workspace._service_manager.services.update(
+        session=SimpleNamespace(ensure_legacy_migrated=AsyncMock()),
+        transcript_store=history.catalog,
+    )
+    with closing(history.catalog):
+        if ending:
+            history.begin("one", "codex", "Q", "A", dispatch=dispatch)
+            history.end("one", ending)
+        if saved:
+            await workspace.chat_manager.set_session_backend(chat.id, **saved)
+        view = await get_chat_harness(chat.id, workspace, draft=True)
+        assert view.pop("accepts_draft") is accepted
+        # Without a draft, the browser asks for the selection alone.
+        assert view == await chat.view()
 
 
 async def test_removed_permission_blocks_sending_until_changed(chat):

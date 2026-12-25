@@ -910,6 +910,14 @@ def test_clone_session_copies_completed_history_and_agent_runtime(
     )
     history.close()
     _finish(catalog, "parent")
+    # A clear made after the last turn, outside any turn.
+    catalog.write_runtime_state(
+        session_id="parent",
+        user_id="user-1",
+        channel="console",
+        state={"agent": {"state": {"summary": "cleared"}}},
+        reset_context=True,
+    )
     catalog.replace_runtime_state(
         session_id="parent",
         user_id="user-1",
@@ -990,6 +998,11 @@ def test_clone_session_copies_completed_history_and_agent_runtime(
         assert connection.execute(
             "SELECT session_id, content FROM conversation_history",
         ).fetchall() == [("child", "recall before clone")]
+        # The clear is copied too, before the state that the chat ended with.
+        assert connection.execute(
+            "SELECT json_extract(payload_json, '$.reason') FROM event_log "
+            "WHERE event_type = 'runtime.committed' ORDER BY seq",
+        ).fetchall() == [("turn_commit",), ("clear",), ("snapshot",)]
     for turn_id, target in [
         ("turn-parent", "grandchild"),
         ("continued", "continued-fork"),
@@ -1199,8 +1212,15 @@ def test_fork_at_completed_turn_rebuilds_boundary_state(
             "SELECT payload_json FROM event_log "
             "WHERE event_type = 'session.forked'",
         ).fetchone()
+        cleared = connection.execute(
+            "SELECT turn_id FROM event_log "
+            "WHERE event_type = 'runtime.committed' "
+            "AND json_extract(payload_json, '$.reason') = 'clear'",
+        ).fetchall()
     finally:
         connection.close()
+    # The turn that cleared the context still does so in the copy.
+    assert cleared == [("turn-2",)]
     assert recalls == [("child", "recall-1"), ("child", "recall-2")]
     assert lineage is not None
     assert json.loads(lineage[0]) == {

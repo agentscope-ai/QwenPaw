@@ -47,7 +47,11 @@ from plugins.harness.codex.discovery import (
 
 
 def command_event(
-    item_id, method="item/completed", *, read_only=False, **item
+    item_id,
+    method="item/completed",
+    *,
+    read_only=False,
+    **item,
 ):
     item = {"id": item_id, "type": "commandExecution", **item}
     return CodexBackend._convert_notification(
@@ -67,6 +71,24 @@ def test_declines_and_unknown_endings_keep_what_codex_reported():
     )
     assert event.kind == HarnessEventKind.ERROR
     assert "unknown turn status" in event.text
+    # Only a declined or unbilled request is named. The host keeps it out of
+    # the history another Harness receives.
+    for info, failure in (
+        ("cyberPolicy", "provider_refusal"),
+        ("usageLimitExceeded", "provider_quota"),
+        ("serverOverloaded", None),
+        ({"httpConnectionFailed": {"httpStatusCode": 502}}, None),
+    ):
+        error = {"message": "no", "codexErrorInfo": info}
+        for method, params in (
+            ("error", {"error": error}),
+            ("turn/completed", {"turn": {"status": "failed", "error": error}}),
+        ):
+            event = CodexBackend._convert_notification(
+                {"method": method, "params": params},
+            )
+            assert event.kind == HarnessEventKind.ERROR
+            assert event.data.get("failure") == failure
 
 
 def test_command_receipts_remain_distinct_through_public_history():
@@ -612,7 +634,7 @@ def test_policy_overrides_follow_current_catalog_and_do_not_forward_empty_grants
     def project(**changes):
         servers = (replace(server, **changes),)
         result = project_runtime(
-            HarnessRuntimeCapabilities(mcp_servers=servers)
+            HarnessRuntimeCapabilities(mcp_servers=servers),
         )
         overrides = {
             value.removeprefix("mcp_servers.project.")
@@ -863,6 +885,60 @@ async def test_approval_and_other_rpc_can_progress(runtime, outcome, expected):
         await asyncio.gather(task, return_exceptions=True)
 
 
+async def test_approval_requests_show_what_decides_their_reach(runtime):
+    backend = runtime.backend()
+    asked = AsyncMock(return_value="rejected")
+    call = runtime.call(_request_approval=asked)
+    backend._thread_contexts["thread"] = call
+    network = {"host": "example.org", "protocol": "https"}
+    for method, request, severity, shown in (
+        # Nothing is said of a command that was not given. An empty one is
+        # shown, as an empty set of permissions is.
+        (
+            "fileChange",
+            {},
+            "medium",
+            {"scope": None, "kind": None, "command": None},
+        ),
+        ("commandExecution", {"command": ""}, "high", {"command": ""}),
+        ("permissions", {"permissions": {}}, "high", {"permissions": {}}),
+        # Codex may keep a granted root for the rest of the session.
+        (
+            "fileChange",
+            {"grantRoot": "/srv"},
+            "high",
+            {"grant_root": "/srv", "scope": "session"},
+        ),
+        (
+            "commandExecution",
+            {"networkApprovalContext": network},
+            "high",
+            # A server from before kinds only asks about commands.
+            {"network": network, "scope": None, "kind": "command"},
+        ),
+        *(
+            ("commandExecution", {"kind": kind}, "high", {"kind": kind})
+            for kind in ("command", "writeStdin", "humanCommand")
+        ),
+        (
+            "permissions",
+            {"permissions": {"network": {}}},
+            "high",
+            {"scope": "turn", "kind": None},
+        ),
+    ):
+        params = {"threadId": "thread", "itemId": "item", **request}
+        answer = await backend._handle_server_request(
+            {"method": f"item/{method}/requestApproval", "params": params},
+        )
+        summary = asked.await_args.args[0]
+        assert shown.items() <= summary.parameters.items()
+        assert summary.severity == severity
+        # What the request is about never changes what a refusal sends back.
+        if method != "permissions":
+            assert answer == {"decision": "decline"}
+
+
 async def test_native_permission_preview_has_no_turn(runtime):
     backend = runtime.backend()
     call = runtime.call()
@@ -871,7 +947,7 @@ async def test_native_permission_preview_has_no_turn(runtime):
     params = dict(process.requests)["thread/start"]
     assert params["ephemeral"] is True and params["cwd"] == str(call.cwd)
     assert {"approvalPolicy", "sandbox", "approvalsReviewer"}.isdisjoint(
-        params
+        params,
     )
     assert not {"turn/start", "thread/resume"} & set(methods(process))
     assert process.returncode is not None and not backend._threads

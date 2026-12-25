@@ -4501,7 +4501,11 @@ export default function ChatPage() {
       if (response.status === 409) {
         const conflict = new ApiError(409, await response.text());
         if (queueVisitRef.current === submissionVisit) void refreshSelection();
-        throw new Error(conflictMessage(conflict));
+        const reason = conflictMessage(conflict);
+        // The SDK shows nothing for a rejected send. Regeneration reports
+        // its own failure.
+        if (!isRegeneration) message.error(reason);
+        throw new Error(reason);
       }
       if (response.ok) submission?.onAccepted?.();
       if (response.ok && projectSessionId) {
@@ -4559,6 +4563,7 @@ export default function ChatPage() {
       restoreLatestHistory,
       refreshSelection,
       useSessionControls,
+      message,
     ],
   );
 

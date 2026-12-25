@@ -8,10 +8,41 @@ import json
 import sqlite3
 from dataclasses import dataclass
 
+# A clear is a record in the log. A copy made before copies kept that record
+# has only the reply of the turn that cleared, which says so. That turn counts
+# from its start: it is hidden too, and its own record always comes later, so
+# the reply never moves the cut of a chat that has the record.
 CLEAR_SEQ = (
-    "SELECT COALESCE(MAX(seq),0) FROM event_log "
+    "SELECT MAX((SELECT COALESCE(MAX(seq),0) FROM event_log "
     "WHERE event_type='runtime.committed' "
-    "AND json_extract(payload_json,'$.reason')='clear'"
+    "AND json_extract(payload_json,'$.reason')='clear'), "
+    # One pass over the replies: as a join, SQLite walks them once per turn.
+    "(SELECT COALESCE(MAX((SELECT MAX(s.seq) FROM event_log s "
+    "WHERE s.turn_id=cm.turn_id AND s.event_type='turn.started')),0) "
+    "FROM transcript_messages cm WHERE cm.role='assistant' "
+    "AND cm.superseded_at IS NULL "
+    "AND json_type(cm.envelope_json,'$.metadata.context_reset')='true' "
+    "AND EXISTS (SELECT 1 FROM transcript_turns ct "
+    "WHERE ct.session_id=cm.session_id AND ct.turn_id=cm.turn_id "
+    "AND ct.status='completed')))"
+)
+
+# Who answered a turn, from the facts of that turn alone (``e`` is its start,
+# ``t`` its row). An older turn names its Harness only in the thread it
+# reported. One imported from a JSON chat has only the mark on the reply saved
+# for the built-in agent: a question alone proves nothing. Otherwise unknown.
+TURN_ORIGIN = (
+    "COALESCE(json_extract(e.payload_json,'$.harness'), "
+    "(SELECT json_extract(b.payload_json,'$.provider') FROM event_log b "
+    "WHERE b.turn_id=t.turn_id AND b.event_type IN "
+    "('provider.turn_boundary','provider.session_bound') "
+    "ORDER BY b.event_type='provider.turn_boundary' DESC,b.seq DESC LIMIT 1), "
+    "CASE WHEN t.turn_id LIKE 'legacy:%' THEN ("
+    "SELECT NULLIF(json_extract(a.envelope_json,"
+    "'$.metadata.metadata.third_party_backend'),'') FROM transcript_messages a "
+    "WHERE a.session_id=t.session_id AND a.turn_id=t.turn_id "
+    "AND a.role='assistant' AND a.superseded_at IS NULL "
+    "ORDER BY a.ordinal DESC LIMIT 1) END)"
 )
 
 
@@ -46,18 +77,17 @@ def read_harness_resume_state(
     storage_id: str,
 ) -> HarnessResumeState:
     cutoff = db.execute(CLEAR_SEQ).fetchone()[0]
-    # Official historical turns may have only a native boundary. Preserve
-    # unknown provenance when neither the turn nor its boundary names a Harness.
     # Only completed turns establish prior use. Dispatched failures also
     # need handoff, while commands without native facts (e.g. /status)
-    # can complete before the user has ever opened a thread.
+    # can complete before the user has ever opened a thread. A turn marked
+    # unread reached no model: the history waiting for its own Harness still
+    # waits, and the turn itself is handed to the others like any reply.
     origins = db.execute(
-        "SELECT origin, MAX(CASE WHEN status='completed' THEN turn_seq END) "
-        "AS last_completed, MAX(turn_seq) AS last_turn FROM ("
-        "SELECT t.turn_seq, t.status, COALESCE(json_extract(e.payload_json,'$.harness'), "
-        "(SELECT json_extract(b.payload_json,'$.provider') FROM event_log b "
-        "WHERE b.turn_id=t.turn_id AND b.event_type='provider.turn_boundary' "
-        "ORDER BY b.seq DESC LIMIT 1)) AS origin "
+        "SELECT origin, MAX(CASE WHEN status='completed' AND NOT unread "
+        "THEN turn_seq END) AS last_completed, MAX(turn_seq) AS last_turn FROM ("
+        "SELECT t.turn_seq, t.status, EXISTS (SELECT 1 FROM event_log u WHERE "
+        "u.idempotency_key='delivery:'||t.turn_id||':unread') AS unread, "
+        f"{TURN_ORIGIN} AS origin "
         "FROM transcript_turns t JOIN event_log e ON t.turn_id=e.turn_id "
         "LEFT JOIN event_log d ON d.idempotency_key='delivery:'||t.turn_id||':dispatch' "
         "WHERE e.event_type='turn.started' AND e.seq>? AND t.session_id=? "
@@ -110,12 +140,19 @@ def read_harness_resume_state(
             "AND i.idempotency_key='delivery:'||e.turn_id||':interrupted' "
             "AND i.seq>e.seq) "
             "AND json_extract(e.payload_json, '$.provider')=? "
-            "AND json_extract(e.payload_json, '$.external_session_id')=? "
+            "AND (json_extract(e.payload_json, '$.external_session_id')=? OR "
+            "(e.event_type='provider.turn_boundary' AND t.status='completed' "
+            "AND json_extract(e.payload_json,'$.boundary_id')=?)) "
             "ORDER BY e.seq",
-            (session_id, cutoff, harness, thread_id),
+            (session_id, cutoff, harness, thread_id, receipt),
         )
         for boundary in boundaries:
             superseded |= bool(boundary["superseded"])
+            fact = json.loads(boundary["payload_json"])
+            if fact.get("external_session_id") != thread_id:
+                # A fork's thread holds the turn it inherited: replacing that
+                # turn diverges it. Its tip is set only by its own boundaries.
+                continue
             interrupted = (
                 boundary["event_type"] == "harness.interrupted"
                 and boundary["status"] == "cancelled"
@@ -124,7 +161,7 @@ def read_harness_resume_state(
                 stopped_through = boundary["turn_seq"]
             else:
                 incomplete |= boundary["status"] != "completed"
-            receipt = json.loads(boundary["payload_json"]).get("boundary_id")
+            receipt = fact.get("boundary_id")
         # Only an acknowledged native boundary can advance this thread's coverage.
         # A fork inherits the parent's prefix through its stored fork receipt.
         covered = db.execute(
@@ -179,9 +216,39 @@ def read_harness_resume_state(
         harness == "codex"
         and thread_id
         and not binding.get("namespace")
-        and set(latest) == {"codex"}
+        and set(latest) <= {"codex"}
         and not diverged
     ):
+        # The receipt answers for the turns up to it. The thread would have
+        # to hold a later turn too if that turn reported a boundary, or if
+        # nothing proves that it added nothing: a command's mark or, for an
+        # older turn, a reply saved after its binding. Upstream Codex reported
+        # a boundary before any ordinary reply. A turn that is being
+        # regenerated still counts until its replacement completes.
+        required = db.execute(
+            "SELECT COALESCE(MAX(t.turn_seq),0) FROM transcript_turns t "
+            "JOIN event_log e ON t.turn_id=e.turn_id "
+            "LEFT JOIN event_log d ON d.idempotency_key='delivery:'||t.turn_id||':dispatch' "
+            "WHERE e.event_type='turn.started' AND e.seq>? AND t.session_id=? "
+            "AND t.turn_seq>? AND t.status='completed' "
+            "AND NOT EXISTS (SELECT 1 FROM event_log u WHERE "
+            "u.idempotency_key='delivery:'||t.turn_id||':unread') "
+            "AND NOT EXISTS (SELECT 1 FROM transcript_turns r "
+            "WHERE r.session_id=t.session_id AND r.replaces_turn_id=t.turn_id "
+            "AND r.status='completed') "
+            "AND (EXISTS (SELECT 1 FROM event_log p WHERE p.turn_id=t.turn_id "
+            "AND p.event_type='provider.turn_boundary') OR ("
+            "json_extract(d.payload_json,'$.managed_command') IS NOT 1 "
+            "AND NOT EXISTS (SELECT 1 FROM event_log c JOIN event_log a "
+            "ON a.turn_id=c.turn_id AND a.seq>c.seq "
+            "WHERE json_extract(e.payload_json,'$.harness') IS NULL "
+            "AND c.turn_id=t.turn_id AND c.event_type='provider.session_bound' "
+            "AND json_extract(c.payload_json,'$.provider')='codex' "
+            "AND json_extract(c.payload_json,'$.external_session_id')=? "
+            "AND a.event_type='message.committed' "
+            "AND json_extract(a.payload_json,'$.role')='assistant')))",
+            (cutoff, session_id, covered, thread_id),
+        ).fetchone()[0]
         # Preview preferences and an aborted admission do not migrate the
         # chat. An actual foreign dispatch does, even if its outcome is unknown.
         old_generation = db.execute(
@@ -208,13 +275,13 @@ def read_harness_resume_state(
                 "AND json_extract(b.payload_json,'$.provider')='codex' "
                 "AND json_extract(b.payload_json,'$.external_session_id')<>? "
                 "ORDER BY b.seq DESC LIMIT 1",
-                (cutoff, session_id, latest["codex"], binding_seq, thread_id),
+                (cutoff, session_id, required, binding_seq, thread_id),
             ).fetchone()
             if fork and fork[0]:
-                receipt, covered = fork[0], latest["codex"]
+                receipt, covered = fork[0], required
                 legacy_fork_parent = fork[1]
         legacy_codex = bool(
-            old_generation and receipt and covered == latest["codex"],
+            old_generation and receipt and covered and required <= covered,
         )
     return HarnessResumeState(
         binding=binding,

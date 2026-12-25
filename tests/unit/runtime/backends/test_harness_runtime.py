@@ -47,9 +47,14 @@ class Backend:
             self.decisions[context.user_id] = await context.request_approval(
                 HarnessApprovalSummary(
                     "shell", "Confirm",
-                    description='{"access_token":"not-public"}',
-                    parameters={"user_id": "forged", "target": "promo.md",
-                                "display": {"tool_source": "forged"}}
+                    description='{"access_token":"as-given"}',
+                    parameters={"user_id": "forged",
+                                "target": "promo.md",
+                                "display": {"tool_source": "forged"},
+                                "api_key": "as-given",
+                                "content": "", "allow": [], "options": {},
+                                "scope": "turn"
+                                if context.user_id == "bob" else None}
                 ),
                 timeout=5,
             )
@@ -496,13 +501,13 @@ async def test_harness_uses_chat_project_for_console_turn(host, tmp_path):
     assert len(plugin(host).created[0].calls) == 1
 
 
-async def test_ephemeral_fork_backend_skips_persistence(tmp_path):
-    from qwenpaw.agents.acp.meta import ACP_EPHEMERAL_META_KEY
-    from qwenpaw.config.config import load_agent_config, save_agent_config
-
-    root = package(tmp_path)
+def forking_package(tmp_path, backend="codex"):
+    """A Harness that forks its own sessions and has no handoff."""
+    root = package(tmp_path, backend)
     source = (
-        SOURCE.replace(
+        (root / "main.py")
+        .read_text(encoding="utf-8")
+        .replace(
             "HarnessCapabilities(external_history=True)",
             "HarnessCapabilities(external_history=True, fork_mode='turn')",
         )
@@ -520,6 +525,43 @@ async def test_ephemeral_fork_backend_skips_persistence(tmp_path):
         )
     )
     (root / "main.py").write_text(source, encoding="utf-8")
+    return root
+
+
+async def test_harness_without_handoff_stays_in_the_workspace(tmp_path):
+    """Its native sessions are found by the directory they started in."""
+    from qwenpaw.app.chats.api import check_harness_admission
+    from qwenpaw.config.config import load_agent_config, save_agent_config
+
+    async with PluginTestHost(tmp_path / "host") as test_host:
+        assert (await test_host.install(forking_package(tmp_path, "fork"))).ok
+        workspace = await test_host._workspace("one")
+        config = load_agent_config("one")
+        config.backend = "fork"
+        save_agent_config("one", config)
+        manager = workspace.chat_manager
+        chat = await manager.get_or_create_chat("same", "alice", "console")
+        project = tmp_path / "selected-project"
+        project.mkdir()
+        selected = [{"path": str(project)}]
+        await manager.set_session_project_dirs(chat.id, selected)
+        # The chat's project is not where this Harness runs, so losing it
+        # stops neither the check before a send nor the send.
+        project.rmdir()
+        chat = await manager.get_chat(chat.id)
+        assert not (await check_harness_admission(workspace, chat))["issue"]
+        events = [event async for event in workspace.stream_query(request())]
+        assert events[-1].status == "completed"
+        loaded = test_host._loader.get_loaded_plugin("qwenpaw-harness-fork")
+        [call] = loaded.instance.created[0].calls
+        assert call.cwd == workspace.workspace_dir
+
+
+async def test_ephemeral_fork_backend_skips_persistence(tmp_path):
+    from qwenpaw.agents.acp.meta import ACP_EPHEMERAL_META_KEY
+    from qwenpaw.config.config import load_agent_config, save_agent_config
+
+    root = forking_package(tmp_path)
     async with PluginTestHost(tmp_path / "host") as test_host:
         assert (await test_host.install(root)).ok
         workspace = await test_host._workspace("one")
@@ -757,8 +799,19 @@ async def test_concurrent_approvals_and_capabilities_keep_identity(host):
             fields = approval_display_fields(item)
             assert fields["tool_source"] == "Codex"
             assert fields["exact_target"] == "promo.md"
-            assert fields["approval_behavior"] == "once"
-            assert "not-public" not in item.result_summary
+            # Only a request that says it outlasts this call is shown so.
+            lasting = item.user_id == "bob"
+            assert (fields["approval_behavior"] == "unknown") is lasting
+            assert (fields["approval_behavior"] == "once") is not lasting
+            # The user approves what is shown, so it is shown as given.
+            assert item.result_summary == '{"access_token":"as-given"}'
+            shown = item.extra["tool_call"]["input"]
+            assert shown["api_key"] == "as-given"
+            assert shown["target"] == "promo.md"
+            assert ("scope" in shown) is lasting
+            # An empty value can be what the call does: it is not left out.
+            empty = (shown["content"], shown["allow"], shown["options"])
+            assert empty == ("", [], {})
         backends = {
             backend.context.workspace_id: backend
             for backend in plugin(host).created

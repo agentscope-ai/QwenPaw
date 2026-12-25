@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import type { InstallPluginResult } from "@/api/modules/plugin";
 import { Alert, Badge, Button, Tabs } from "antd";
@@ -38,6 +38,18 @@ export default function PluginManagerPage() {
   const selectedAgent = useAgentStore((state) => state.selectedAgent);
   const [searchParams, setSearchParams] = useSearchParams();
   const { state } = useLocation();
+  // An install can finish after the user has moved on. Its receipt goes to
+  // the page as it is then, and only while this page is still open. Each
+  // render's setter knows only that render's query, so the latest is kept.
+  const page = useRef({ state, setSearchParams });
+  page.current = { state, setSearchParams };
+  const open = useRef(false);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
   const receipt = state?.installedHarnessPlugin as
     | Pick<InstallPluginResult, "id" | "version">
     | undefined;
@@ -88,13 +100,16 @@ export default function PluginManagerPage() {
   const handleInstalled = useCallback(
     async (result: InstallPluginResult) => {
       if (
-        isHarnessFlow ||
-        harnessRegistry.getSnapshot().some((row) => row.plugin_id === result.id)
+        open.current &&
+        (isHarnessFlow ||
+          harnessRegistry
+            .getSnapshot()
+            .some((row) => row.plugin_id === result.id))
       ) {
-        setSearchParams(searchParams, {
+        page.current.setSearchParams((current) => current, {
           replace: true,
           state: {
-            ...state,
+            ...page.current.state,
             installedHarnessPlugin: { id: result.id, version: result.version },
           },
         });
@@ -105,7 +120,7 @@ export default function PluginManagerPage() {
         await refresh();
       }
     },
-    [refresh, isHarnessFlow, searchParams, setSearchParams, state],
+    [refresh, isHarnessFlow],
   );
 
   useEffect(

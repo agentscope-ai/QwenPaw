@@ -685,6 +685,7 @@ class TranscriptCatalog:
                     "binding": None,
                     "boundaries": {},
                     "has_history": False,
+                    "has_failed_delivery": False,
                 }
             return handle.store.read_provider_state(
                 session_id=identity["session_id"],
@@ -1100,6 +1101,23 @@ class TranscriptCatalog:
             if handle is None:
                 return False
             return handle.store.turn_context_exists(**kwargs)
+
+    def replaced_append(self, *, turn_id, **identity):
+        """Read what the turn replaced by ``turn_id`` added to the context."""
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return None
+            return handle.store.replaced_append(turn_id=turn_id, **identity)
+
+    def replaces_unsaved_harness_turn(self, *, turn_id, **identity):
+        """Whether ``turn_id`` replaces a Harness turn that saved nothing."""
+        with self._lease(create=False, **identity) as handle:
+            if handle is None:
+                return False
+            return handle.store.replaces_unsaved_harness_turn(
+                turn_id=turn_id,
+                **identity,
+            )
 
     def update_runtime_state(
         self,

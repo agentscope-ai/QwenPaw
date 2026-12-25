@@ -15,6 +15,13 @@ import {
   type SessionBackendView,
 } from "./sessionBackend";
 
+function refreshAgents() {
+  void useAgentStore
+    .getState()
+    .refreshAgents()
+    .catch(() => {});
+}
+
 export function useSessionBackend(
   agent: string,
   session: string,
@@ -31,11 +38,22 @@ export function useSessionBackend(
     key: string;
     view: SessionBackendView;
   }>();
-  const [writing, setWriting] = useState("");
+  // The chats with a save in flight, and whether a refresh was asked for
+  // meanwhile. The user can move between chats while one waits, so each is
+  // tracked on its own: the ref answers at once and the state renders it. A
+  // save belongs to its chat, whatever the Agent's default becomes before
+  // it ends.
+  const saving = JSON.stringify([agent, session, chat]);
+  const writes = useRef(new Map<string, boolean>());
+  const [writing, setWriting] = useState<ReadonlySet<string>>(new Set());
   const version = useRef(0);
-  const activeWrite = useRef("");
   const ready = loaded?.key === identity || !chat;
-  const shouldRead = !running || !ready;
+  const readyNow = useRef(ready);
+  readyNow.current = ready;
+  const busy = writing.has(saving);
+  // A chat opened while its own save is out is read when that save ends:
+  // a later save elsewhere may have made its result too old to show.
+  const shouldRead = ready ? !running : !busy;
   const view =
     loaded?.key === identity
       ? loaded.view
@@ -50,36 +68,51 @@ export function useSessionBackend(
         : detail?.message ?? String(error),
     );
   };
+  // Every read of the chat that is shown goes through its effect, so that
+  // the answer to an older one never replaces the answer to a newer one.
+  const sendRead = useRef<(asked?: boolean) => Promise<void> | undefined>();
+  // A read sent while this chat is being saved could be answered after the
+  // save, with what was there before it. So it is not sent: a save that
+  // succeeds returns the view, and one that fails reads the chat then.
   const refreshSelection = useMemoizedFn(async () => {
-    const revision = version.current;
-    void useAgentStore
-      .getState()
-      .refreshAgents()
-      .catch(() => {});
-    const next = await loadBackend(agent, session, chat).catch(() => null);
-    if (next && owner.current === identity && version.current === revision)
-      setLoaded({ key: identity, view: next });
+    refreshAgents();
+    if (writes.current.has(saving)) writes.current.set(saving, true);
+    else await sendRead.current?.(true);
   });
   useEffect(() => {
     let active = true;
     let reads = 0;
-    const refresh = () => {
-      if (activeWrite.current === identity) return;
+    let failures = 0;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    // `asked` is true for a read that the page asked for. A listener passes
+    // its event.
+    const refresh = (asked?: unknown) => {
+      if (writes.current.has(saving)) {
+        // An event during a save is a refresh asked for meanwhile.
+        if (asked) writes.current.set(saving, true);
+        return;
+      }
+      clearTimeout(retry);
       const read = ++reads;
       const revision = version.current;
-      void loadBackend(agent, session, chat)
+      return loadBackend(agent, session, chat)
         .then((view) => {
-          if (active && read === reads && revision === version.current)
+          if (active && read === reads && revision === version.current) {
+            failures = 0;
             setLoaded({ key: identity, view });
+          }
         })
         .catch((error) => {
-          if (active && read === reads && revision === version.current)
-            message.error(String(error));
+          if (!active || read !== reads || revision !== version.current) return;
+          // Such a read fails silently for a chat that is already shown.
+          if (asked === true && readyNow.current) return;
+          // Sending waits for this selection. Report once and keep trying.
+          if (!failures++) message.error(String(error));
+          if (!readyNow.current)
+            retry = setTimeout(refresh, Math.min(30000, 1000 * 2 ** failures));
         });
     };
-    // The first send can create the chat while the response is streaming.
-    // Load its persisted selection before allowing a next-turn choice.
-    if (shouldRead) refresh();
+    sendRead.current = refresh;
     const onDraftReset = (event: Event) => {
       if (
         !chat &&
@@ -96,17 +129,25 @@ export function useSessionBackend(
     window.addEventListener("focus", refresh);
     return () => {
       active = false;
+      sendRead.current = undefined;
+      clearTimeout(retry);
       window.removeEventListener("session-model-changed", onDraftReset);
       window.removeEventListener("online", refresh);
       window.removeEventListener("focus", refresh);
     };
-  }, [agent, session, chat, agentDefault, identity, message, shouldRead]);
+  }, [agent, session, chat, identity, saving, message]);
+  // Starting a stream suppresses an automatic read, but a permission
+  // refresh sent by admission must still reach this chat.
+  useEffect(() => {
+    if (shouldRead) void sendRead.current?.();
+  }, [identity, message, shouldRead]);
   const update = useMemoizedFn(async (change: SessionBackendUpdate) => {
-    if (!ready || activeWrite.current === identity) return;
-    activeWrite.current = identity;
+    if (!ready || writes.current.has(saving)) return;
     // A draft is saved synchronously in sessionStorage. Only a persisted chat
     // needs an intermediate render while waiting for the server.
-    if (chat) setWriting(identity);
+    const render = () => chat && setWriting(new Set(writes.current.keys()));
+    writes.current.set(saving, false);
+    render();
     const revision = ++version.current;
     try {
       const next = await saveBackend(agent, session, chat, view, change);
@@ -115,12 +156,24 @@ export function useSessionBackend(
     } catch (error) {
       if (owner.current === identity && version.current === revision) {
         reportError(error);
-        if (error instanceof ApiError && error.status === 409)
-          await refreshSelection();
+        // The chat stays busy until what the server has is shown again. A
+        // refresh asked for during a read is answered by one more read.
+        const conflict = error instanceof ApiError && error.status === 409;
+        if (conflict) refreshAgents();
+        if (conflict || writes.current.get(saving)) {
+          let next: SessionBackendView | undefined;
+          do {
+            writes.current.set(saving, false);
+            next = await loadBackend(agent, session, chat).catch(() => next);
+            if (owner.current !== identity || version.current !== revision)
+              return;
+          } while (writes.current.get(saving));
+          if (next) setLoaded({ key: identity, view: next });
+        }
       }
     } finally {
-      if (activeWrite.current === identity) activeWrite.current = "";
-      if (owner.current === identity) setWriting("");
+      writes.current.delete(saving);
+      render();
     }
   });
   return {
@@ -128,6 +181,6 @@ export function useSessionBackend(
     update,
     ready,
     refreshSelection,
-    busy: writing === identity,
+    busy,
   };
 }

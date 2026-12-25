@@ -48,9 +48,12 @@ export const chatApi = {
       )}/regeneration-input?${new URLSearchParams({ turn_id: turnId })}`,
       { headers: { "X-Agent-Id": agentId } },
     ),
-  getChatHarness: (chatId: string, agentId: string) =>
+  // With `draft`, the answer also says whether a first choice still applies.
+  getChatHarness: (chatId: string, agentId: string, draft = false) =>
     request<SessionBackendView>(
-      `/chats/${encodeURIComponent(chatId)}/harness`,
+      `/chats/${encodeURIComponent(chatId)}/harness${
+        draft ? "?draft=true" : ""
+      }`,
       { headers: { "X-Agent-Id": agentId } },
     ),
   getHarnessAdmission: (

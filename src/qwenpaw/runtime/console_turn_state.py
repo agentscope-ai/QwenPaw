@@ -86,6 +86,30 @@ def stamp_console_turn(
             return
 
 
+def _remove_handoff(context: list[dict]) -> None:
+    """Remove the hand-off written for the turn just cut off the end."""
+    from ..agents.react_agent import HARNESS_HANDOFF_KEY
+
+    def handoff(message):
+        return (message.get("metadata") or {}).get(HARNESS_HANDOFF_KEY)
+
+    # The turn was handed what other Harnesses had done before it. The
+    # built-in agent is handed that again with the replacement, so the copy
+    # written for this turn goes with the turn. What a plugin put in front of
+    # the turn's input was saved after that copy. It stays.
+    end = len(context)
+    while end and (
+        context[end - 1].get("name") == "system"
+        and context[end - 1].get("role") == "user"
+    ):
+        end -= 1
+    batch = handoff(context[end - 1]) if end else None
+    start = end
+    while batch and start and handoff(context[start - 1]) == batch:
+        start -= 1
+    del context[start:end]
+
+
 def prepare_console_regeneration(data: dict, request: Any) -> None:
     """Rewind only the explicitly requested last user turn, in memory.
 
@@ -103,20 +127,59 @@ def prepare_console_regeneration(data: dict, request: Any) -> None:
     context = state.get("context") or []
     for index in range(len(context) - 1, -1, -1):
         message = context[index]
-        if message.get("role") != "user":
+        metadata = message.get("metadata") or {}
+        # A steer continues the turn of the question before it.
+        if message.get("role") != "user" or (
+            metadata.get("input_kind") == "steer"
+        ):
             continue
         matches = (
             message.get("id") == target.get("message_id")
             if isinstance(target, dict)
-            else (message.get("metadata") or {}).get(CLIENT_ID) == target
+            else metadata.get(CLIENT_ID) == target
         )
         if not matches:
             raise ValueError(
                 "The regeneration target is no longer the last turn",
             )
         state["context"] = context[:index]
+        # Only a turn the built-in agent saved itself was handed history.
+        if not metadata.get("third_party_backend"):
+            _remove_handoff(state["context"])
         # Scroll bookkeeping is derived from the context. Rebuild it rather
         # than retaining removed response IDs or a summary of that response.
         data.pop("scroll", None)
         return
     raise ValueError("The regeneration target was not found")
+
+
+def rewind_legacy_harness_turn(data: dict, turn: list[dict] | None) -> bool:
+    """Take a Harness turn saved before questions kept their ids off the end.
+
+    ``turn`` is what that turn added to the context when it ended. False, with
+    the context unchanged, when it is no such turn or no longer ends it.
+    """
+    if not turn:
+        return False
+
+    def backend(message):
+        return (message.get("metadata") or {}).get("third_party_backend")
+
+    # Such a turn is the question, then only what its Harness answered.
+    asked, *replies = turn
+    legacy = (
+        asked.get("role") == "user"
+        and backend(asked)
+        and not asked["metadata"].get(CLIENT_ID)
+        and all(
+            reply.get("role") != "user" and backend(reply) == backend(asked)
+            for reply in replies
+        )
+    )
+    context = (data.get("state") or {}).get("context") or []
+    if not legacy or context[-len(turn) :] != turn:
+        return False
+    del context[-len(turn) :]
+    # The scroll is rebuilt, as it is when ids find the turn.
+    data.pop("scroll", None)
+    return True

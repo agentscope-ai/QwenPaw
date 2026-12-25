@@ -59,7 +59,7 @@ it("carries a new plugin's settings into its first turn and clears the draft on 
   vi.mocked(request).mockResolvedValue(draft);
   expect(await loadBackend("agent", "allocated", "chat-A")).toEqual(draft);
   expect(pendingBackend("agent", "allocated")).toBeNull();
-  expect(request).toHaveBeenCalledWith("/chats/chat-A/harness", {
+  expect(request).toHaveBeenCalledWith("/chats/chat-A/harness?draft=true", {
     headers: { "X-Agent-Id": "agent" },
   });
 });
@@ -148,12 +148,45 @@ it("retains draft preferences of a following chat for whichever backend answers 
       request_context: { expected_session_backend, session_backend },
     });
   }
-  vi.mocked(request).mockResolvedValueOnce(defaultBackendView);
+  // The first request has allocated the chat and not yet saved the draft.
+  const allocated = { ...defaultBackendView, accepts_draft: true };
+  vi.mocked(request).mockResolvedValueOnce(allocated);
   expect(await loadBackend("agent", "new", "chat")).toEqual(draft);
   expect(pendingBackend("agent", "new")).toEqual(draft);
   vi.mocked(request).mockResolvedValueOnce(draft);
   await loadBackend("agent", "new", "chat");
   expect(pendingBackend("agent", "new")).toBeNull();
+});
+
+it.each<SessionBackendUpdate>([
+  { backend_id: "codex" },
+  preferences("codex", { model: "small" }),
+])("drops the draft %j of a chat that started without it", async (update) => {
+  const draft = await saveDraft(update);
+  const load = () => loadBackend("agent", "new", "chat");
+  // A turn, a choice or saved preferences: the server knows which.
+  const started = { ...defaultBackendView, effective_harness: "qwenpaw" };
+  // A draft stored while the server is asked is newer than its answer.
+  const edit = preferences("codex", { model: "large" });
+  vi.mocked(request).mockImplementationOnce(async () => {
+    await saveDraft(edit, draft);
+    return started;
+  });
+  expect(await load()).toEqual(started);
+  expect(pendingBackend("agent", "new")?.settings.codex).toEqual(edit.settings);
+  vi.mocked(request).mockResolvedValue(started);
+  expect(await load()).toEqual(started);
+  expect(pendingBackend("agent", "new")).toBeNull();
+  // The next message is sent to the chat's own Harness, as it is shown.
+  const body = { request_context: { expected_session_backend: "qwenpaw" } };
+  expect(withPendingBackend(body, "agent", "new")).toBe(body);
+  // Only a browser that holds a draft asks whether it still applies.
+  await load();
+  expect(vi.mocked(request).mock.calls.map(([url]) => url)).toEqual([
+    "/chats/chat/harness?draft=true",
+    "/chats/chat/harness?draft=true",
+    "/chats/chat/harness",
+  ]);
 });
 
 it("keeps each Harness's own draft permission through the first send and reset", async () => {

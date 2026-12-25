@@ -28,6 +28,7 @@ from .context_revisions import (
 )
 from .harness_session import (
     CLEAR_SEQ,
+    TURN_ORIGIN,
     HarnessResumeState,
     read_harness_resume_state,
 )
@@ -277,6 +278,7 @@ class TranscriptStore(SteerStoreMixin):
                     "binding": None,
                     "boundaries": {},
                     "has_history": False,
+                    "has_failed_delivery": False,
                 }
             if user_id is not None and channel is not None:
                 self._assert_identity(
@@ -303,6 +305,18 @@ class TranscriptStore(SteerStoreMixin):
                 connection.execute(
                     "SELECT 1 FROM transcript_turns WHERE session_id = ? "
                     "AND status = 'completed' LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+                is not None
+            )
+            # A turn that was sent and then failed may have reached its
+            # Harness. The next one is told about it like any other turn.
+            has_failed_delivery = (
+                connection.execute(
+                    "SELECT 1 FROM transcript_turns t JOIN event_log d ON "
+                    "d.idempotency_key='delivery:'||t.turn_id||':dispatch' "
+                    "WHERE t.session_id = ? AND t.replaces_turn_id IS NULL "
+                    "AND t.status IN ('failed','cancelled') LIMIT 1",
                     (session_id,),
                 ).fetchone()
                 is not None
@@ -337,6 +351,7 @@ class TranscriptStore(SteerStoreMixin):
             "turn_harnesses": turn_harnesses,
             "boundaries": boundaries,
             "has_history": has_history,
+            "has_failed_delivery": has_failed_delivery,
         }
 
     def harness_resume_state(
@@ -532,8 +547,17 @@ class TranscriptStore(SteerStoreMixin):
         phase: str,
         data: dict,
     ) -> None:
-        """Keep the initial dispatch intent, any fallback and the native receipt."""
-        if phase not in {"dispatch", "fallback", "accepted", "interrupted"}:
+        """Keep the initial dispatch intent, any fallback and the native receipt.
+
+        ``unread`` marks a turn that reached no model, such as a command.
+        """
+        if phase not in {
+            "dispatch",
+            "fallback",
+            "accepted",
+            "interrupted",
+            "unread",
+        }:
             raise ValueError("invalid delivery phase")
         with self._transaction():
             if (
@@ -894,6 +918,78 @@ class TranscriptStore(SteerStoreMixin):
                 turn_id=turn_id,
             )
 
+    def replaced_append(self, *, session_id, user_id, channel, turn_id):
+        """Read what the turn that ``turn_id`` replaces added to the context.
+
+        None when that turn saved no context. Nothing when what it saved is
+        not the context before it with messages added at the end.
+        """
+        with self._read_connection() as db:
+            session = self._session_row(session_id, db)
+            if session is None:
+                return None
+            self._assert_identity(
+                session,
+                user_id=user_id,
+                channel=channel,
+                storage_id=self._storage_id,
+            )
+            row = db.execute(
+                "SELECT r.revision_id, r.parent_revision_id, r.kind "
+                "FROM transcript_turns t JOIN turn_context_revision b "
+                "ON b.session_id = t.session_id "
+                "AND b.turn_id = t.replaces_turn_id "
+                "JOIN context_revisions r ON r.session_id = b.session_id "
+                "AND r.revision_id = b.revision_id "
+                "WHERE t.session_id = ? AND t.turn_id = ?",
+                (session_id, turn_id),
+            ).fetchone()
+            if row is None or row["kind"] != "turn_commit":
+                return None if row is None else []
+
+            def context(revision):
+                state = read_revision_state(
+                    db,
+                    session_id=session_id,
+                    revision_id=revision,
+                )
+                agent = (state.get("agent") or {}).get("state") or {}
+                return agent.get("context") or []
+
+            parent = row["parent_revision_id"]
+            prior = context(parent) if parent else []
+            saved = context(row["revision_id"])
+            return saved[len(prior) :] if saved[: len(prior)] == prior else []
+
+    def replaces_unsaved_harness_turn(
+        self,
+        *,
+        session_id,
+        user_id,
+        channel,
+        turn_id,
+    ):
+        """Only a recorded external attempt can prove no rewind is needed."""
+        if not self.has_session(
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
+        ):
+            return False
+        with self._read_connection() as db:
+            found = db.execute(
+                "SELECT 1 FROM transcript_turns r JOIN transcript_turns t "
+                "ON t.session_id=r.session_id AND t.turn_id=r.replaces_turn_id "
+                "JOIN event_log e ON e.idempotency_key='delivery:'||t.turn_id||':prepared' "
+                "WHERE r.session_id=? AND r.turn_id=? "
+                "AND t.status IN ('failed','cancelled') "
+                "AND json_extract(e.payload_json,'$.harness') NOT IN ('','qwenpaw') "
+                "AND NOT EXISTS (SELECT 1 FROM turn_context_revision b "
+                "WHERE b.session_id=t.session_id AND b.turn_id=t.turn_id)",
+                (session_id, turn_id),
+            ).fetchone()
+        return found is not None
+
     def _ensure_migration_anchor(
         self,
         *,
@@ -1088,7 +1184,8 @@ class TranscriptStore(SteerStoreMixin):
                     if current_usage is not None
                     else None
                 )
-            if reset_context:
+            # A copied clear already carries its generation and usage.
+            if reset_context and context_generation is None:
                 generation += 1
                 previous = json.loads(usage_json) if usage_json else {}
                 previous_context = previous.get("context_usage") or {}
@@ -1555,16 +1652,20 @@ class TranscriptStore(SteerStoreMixin):
                 "AND status != 'running' ORDER BY turn_seq",
                 (source_session_id,),
             ).fetchall()
-            for turn in turns:
-                self._fork_copy_turn(
-                    source,
-                    turn,
-                    source_session_id=source_session_id,
-                    target_session_id=target_session_id,
-                    target_user_id=target_user_id,
-                    target_channel=target_channel,
-                    agent_only=True,
-                )
+            last_seq = source.execute(
+                "SELECT COALESCE(MAX(seq), 0) FROM event_log",
+            ).fetchone()[0]
+            # Clears go first: the runtime written below already follows them.
+            self._fork_copy_turns(
+                source,
+                turns,
+                last_seq,
+                source_session_id=source_session_id,
+                target_session_id=target_session_id,
+                target_user_id=target_user_id,
+                target_channel=target_channel,
+                agent_only=True,
+            )
             runtime = source.execute(
                 "SELECT * FROM session_runtime WHERE session_id = ?",
                 (source_session_id,),
@@ -1596,9 +1697,7 @@ class TranscriptStore(SteerStoreMixin):
                 source,
                 source_session_id=source_session_id,
                 target_session_id=target_session_id,
-                through_event_seq=source.execute(
-                    "SELECT COALESCE(MAX(seq), 0) FROM event_log",
-                ).fetchone()[0],
+                through_event_seq=last_seq,
             )
             self.rebuild_projections()
             return True
@@ -1648,6 +1747,44 @@ class TranscriptStore(SteerStoreMixin):
             )
         return copied
 
+    def _fork_copy_revision(
+        self,
+        source: sqlite3.Connection,
+        revision: sqlite3.Row,
+        *,
+        source_session_id: str,
+        target_session_id: str,
+        target_user_id: str,
+        target_channel: str,
+        turn_id: str | None = None,
+        agent_only: bool = False,
+    ) -> None:
+        """Write one source revision to the copy, a clear still as a clear."""
+        state = read_revision_state(
+            source,
+            session_id=source_session_id,
+            revision_id=str(revision["revision_id"]),
+        )
+        if agent_only:
+            state = {"agent": state["agent"]} if "agent" in state else {}
+        usage_json = revision["current_usage_json"]
+        self.write_runtime_state(
+            session_id=target_session_id,
+            user_id=target_user_id,
+            channel=target_channel,
+            state=self._fork_runtime_state(
+                state,
+                source_session_id=source_session_id,
+                target_session_id=target_session_id,
+            ),
+            current_usage=(json.loads(usage_json) if usage_json else None),
+            turn_id=turn_id,
+            context_generation=int(revision["context_generation"]),
+            exact_current_usage=True,
+            # Earlier turns stay out of the copy's context as well.
+            reset_context=revision["kind"] == "clear",
+        )
+
     def _fork_copy_turn(
         self,
         source: sqlite3.Connection,
@@ -1663,12 +1800,19 @@ class TranscriptStore(SteerStoreMixin):
     ) -> None:
         """Copy one materialized turn as new append-only target facts."""
         source_turn_id = str(turn["turn_id"])
+        # A copy of the whole chat takes no native fact along. It names who
+        # answered an older turn itself, by the rule that every reader uses.
         origin = source.execute(
-            "SELECT json_extract(payload_json, '$.harness') FROM event_log "
-            "WHERE turn_id=? AND event_type='turn.started' ORDER BY seq DESC LIMIT 1",
-            (source_turn_id,),
+            f"SELECT json_extract(e.payload_json,'$.harness'), {TURN_ORIGIN} "
+            "FROM event_log e JOIN transcript_turns t "
+            "ON t.session_id=? AND t.turn_id=e.turn_id "
+            "WHERE e.turn_id=? AND e.event_type='turn.started' "
+            "ORDER BY e.seq DESC LIMIT 1",
+            (source_session_id, source_turn_id),
         ).fetchone()
-        harness = origin[0] if origin else None
+        harness, inferred = origin or (None, None)
+        if agent_only:
+            harness = inferred
         recorded_start = self._conn.execute(
             "SELECT 1 FROM event_log WHERE idempotency_key = ?",
             (f"turn:{source_turn_id}:started",),
@@ -1745,7 +1889,7 @@ class TranscriptStore(SteerStoreMixin):
             )
 
         revision = source.execute(
-            "SELECT r.revision_id, r.context_generation, "
+            "SELECT r.revision_id, r.context_generation, r.kind, "
             "COALESCE(u.usage_json, r.current_usage_json) "
             "AS current_usage_json "
             "FROM turn_context_revision t "
@@ -1756,28 +1900,70 @@ class TranscriptStore(SteerStoreMixin):
             "WHERE t.session_id = ? AND t.turn_id = ?",
             (source_session_id, source_turn_id),
         ).fetchone()
-        if revision is not None and not native_context:
-            state = read_revision_state(
+        # A clear decides which turns the copy shows. It is copied even where
+        # the built-in agent's context is left behind.
+        if revision is not None and (
+            not native_context or revision["kind"] == "clear"
+        ):
+            self._fork_copy_revision(
                 source,
-                session_id=source_session_id,
-                revision_id=str(revision["revision_id"]),
-            )
-            if agent_only:
-                state = {"agent": state["agent"]} if "agent" in state else {}
-            usage_json = revision["current_usage_json"]
-            self.write_runtime_state(
-                session_id=target_session_id,
-                user_id=target_user_id,
-                channel=target_channel,
-                state=self._fork_runtime_state(
-                    state,
-                    source_session_id=source_session_id,
-                    target_session_id=target_session_id,
-                ),
-                current_usage=(json.loads(usage_json) if usage_json else None),
+                revision,
+                source_session_id=source_session_id,
+                target_session_id=target_session_id,
+                target_user_id=target_user_id,
+                target_channel=target_channel,
                 turn_id=source_turn_id,
-                context_generation=int(revision["context_generation"]),
-                exact_current_usage=True,
+                agent_only=agent_only,
+            )
+
+        # The copy keeps that a turn was sent: it may have had effects. The
+        # thread it went to stays with the source. Of a command, the copy
+        # keeps whether it takes part in the handoff: one that reached a
+        # thread does, and is copied as a turn like any other. A turn that
+        # reached no model is unread in the copy as well. It also keeps that
+        # a turn was prepared for sending, so one that ended before it was
+        # sent still says so.
+        select = "SELECT payload_json FROM event_log WHERE idempotency_key = ?"
+        for phase, kept in (
+            ("prepared", None),
+            ("dispatch", ("harness", "managed_command")),
+            ("unread", None),
+        ):
+            key = (f"delivery:{source_turn_id}:{phase}",)
+            fact = source.execute(select, key).fetchone()
+            # An active turn that is restored may already have the fact.
+            if fact is None or self._conn.execute(select, key).fetchone():
+                continue
+            data = json.loads(fact["payload_json"])
+            if phase == "prepared":
+                # Only the start of a turn records this fact, so it is
+                # copied as it is. The caller may hold no transaction.
+                with self._transaction():
+                    self._append_fact(
+                        event_type="harness.prepared",
+                        idempotency_key=key[0],
+                        recorded_at=str(turn["created_at"]),
+                        turn_id=source_turn_id,
+                        payload=data,
+                    )
+                continue
+            if kept:
+                data = {name: data[name] for name in kept if name in data}
+            if (
+                data.get("managed_command")
+                and turn["status"] == "completed"
+                and source.execute(
+                    "SELECT 1 FROM event_log WHERE turn_id = ? AND event_type "
+                    "IN ('provider.session_bound', 'provider.turn_boundary')",
+                    (source_turn_id,),
+                ).fetchone()
+            ):
+                del data["managed_command"]
+            self.record_delivery(
+                session_id=target_session_id,
+                turn_id=source_turn_id,
+                phase=phase,
+                data=data,
             )
 
         if turn["status"] != "running":
@@ -1804,6 +1990,56 @@ class TranscriptStore(SteerStoreMixin):
                 usage=snapshot.get("usage"),
                 context_usage=snapshot.get("context_usage"),
             )
+
+    def _fork_copy_turns(
+        self,
+        source: sqlite3.Connection,
+        turns: list[sqlite3.Row],
+        through_seq: int | None,
+        *,
+        native_context: bool = False,
+        **copy: Any,
+    ) -> None:
+        """Copy turns and, between them, the clears that none of them saved."""
+        # A clear hides the turns started before it. Every one up to
+        # ``through_seq`` is kept, between the same turns. One that a copied
+        # turn ended with is written together with that turn.
+        clears = source.execute(
+            "SELECT e.seq, r.revision_id, r.kind, r.context_generation, "
+            "r.current_usage_json FROM event_log e "
+            "JOIN context_revisions r ON r.session_id = ? AND "
+            "r.revision_id = json_extract(e.payload_json, '$.revision_id') "
+            "WHERE e.event_type = 'runtime.committed' "
+            "AND json_extract(e.payload_json, '$.reason') = 'clear' "
+            "AND e.seq <= ? AND NOT EXISTS ("
+            "SELECT 1 FROM turn_context_revision b "
+            "WHERE b.session_id = r.session_id "
+            "AND b.revision_id = r.revision_id "
+            "AND b.turn_id IN (SELECT value FROM json_each(?))) "
+            "ORDER BY e.seq",
+            (
+                copy["source_session_id"],
+                through_seq,
+                json.dumps([turn["turn_id"] for turn in turns]),
+            ),
+        ).fetchall()
+        started = dict(
+            source.execute(
+                "SELECT turn_id, MAX(seq) FROM event_log "
+                "WHERE event_type = 'turn.started' GROUP BY turn_id",
+            ).fetchall(),
+        )
+        for turn in turns:
+            while clears and clears[0]["seq"] < started[turn["turn_id"]]:
+                self._fork_copy_revision(source, clears.pop(0), **copy)
+            self._fork_copy_turn(
+                source,
+                turn,
+                native_context=native_context,
+                **copy,
+            )
+        for clear in clears:
+            self._fork_copy_revision(source, clear, **copy)
 
     def _fork_copy_recall_events(
         self,
@@ -1951,15 +2187,18 @@ class TranscriptStore(SteerStoreMixin):
                 raise KeyError("fork turn not found")
             if boundary["status"] not in ("completed", "cancelled"):
                 raise ValueError("fork turn must be settled")
-            if not native_context and not steer_fork_boundary(
+            consistent = steer_fork_boundary(
                 source,
                 source_session_id,
                 turn_id,
-            ):
+            )
+            if not native_context and not consistent:
                 raise ValueError("fork turn has no consistent runtime")
             turn_seq = int(boundary["turn_seq"])
             boundary_event = None
-            if not native_context:
+            # A Harness turn commits the chat's runtime too. Its copy lets the
+            # new chat return to the built-in agent.
+            if consistent:
                 boundary_revision = source.execute(
                     "SELECT r.revision_id FROM turn_context_revision t "
                     "JOIN context_revisions r "
@@ -2045,16 +2284,22 @@ class TranscriptStore(SteerStoreMixin):
             if any(row["status"] == "running" for row in turns):
                 raise ValueError("fork history contains a running turn")
 
-            for turn in turns:
-                self._fork_copy_turn(
-                    source,
-                    turn,
-                    source_session_id=source_session_id,
-                    target_session_id=target_session_id,
-                    target_user_id=target_user_id,
-                    target_channel=target_channel,
-                    native_context=native_context,
-                )
+            # Clears count up to the end of the fork turn.
+            ended = source.execute(
+                "SELECT MAX(seq) FROM event_log WHERE turn_id = ? "
+                "AND event_type IN ('turn.completed', 'turn.cancelled')",
+                (turn_id,),
+            ).fetchone()[0]
+            self._fork_copy_turns(
+                source,
+                turns,
+                ended,
+                source_session_id=source_session_id,
+                target_session_id=target_session_id,
+                target_user_id=target_user_id,
+                target_channel=target_channel,
+                native_context=boundary_event is None,
+            )
 
             for turn in turns:
                 anchor = source.execute(
@@ -2651,6 +2896,7 @@ class TranscriptStore(SteerStoreMixin):
         messages: list[tuple[Message, int]],
         runtime: dict[str, Any] | None = None,
         usage: dict[str, Any] | None = None,
+        keep_context_usage: bool = False,
         error: dict[str, Any] | None = None,
         finished_at: str | None = None,
     ) -> None:
@@ -2677,15 +2923,19 @@ class TranscriptStore(SteerStoreMixin):
                     current_usage=usage,
                     **runtime,
                 )
-            elif (
-                usage is not None
-                and self._conn.execute(
-                    "SELECT 1 FROM session_runtime WHERE session_id = ?",
+            elif usage is not None:
+                row = self._conn.execute(
+                    "SELECT current_usage_json FROM session_runtime "
+                    "WHERE session_id = ?",
                     (session_id,),
                 ).fetchone()
-                is not None
-            ):
-                self.set_current_usage(session_id=session_id, **usage)
+                if row is not None:
+                    current = dict(usage)
+                    if keep_context_usage:
+                        # The turn measured a context that was not saved.
+                        kept = json.loads(row[0] or "{}").get("context_usage")
+                        current["context_usage"] = kept
+                    self.set_current_usage(session_id=session_id, **current)
             if usage is not None:
                 self.attach_turn_usage(
                     session_id=session_id,
@@ -3117,6 +3367,15 @@ class TranscriptStore(SteerStoreMixin):
                 channel=channel,
                 storage_id=self._storage_id,
             )
+            # An attempt that failed or was stopped replaced nothing. Asking
+            # again from it asks for the turn it was meant to replace.
+            while failed := db.execute(
+                "SELECT replaces_turn_id FROM transcript_turns "
+                "WHERE session_id=? AND turn_id=? AND replaces_turn_id "
+                "IS NOT NULL AND status IN ('failed','cancelled')",
+                (session_id, turn_id),
+            ).fetchone():
+                turn_id = failed[0]
             last = self._latest_regenerable_user(db, session_id)
             if not last or last["turn_id"] != turn_id:
                 return None
@@ -3129,7 +3388,8 @@ class TranscriptStore(SteerStoreMixin):
                 return None
             message = Message.model_validate_json(row["payload_json"])
             return {
-                "message_id": message.id,
+                # The saved context knows a migrated message by its first id.
+                "message_id": last["original_id"] or message.id,
                 "client_message_id": last["client_message_id"],
                 "content": [
                     part.model_dump(mode="json") for part in message.content
@@ -3341,6 +3601,9 @@ class TranscriptStore(SteerStoreMixin):
             "JOIN event_log e ON e.turn_id=t.turn_id AND e.event_type='turn.started' "
             "WHERE t.session_id=? AND m.role='user' AND m.superseded_at IS NULL "
             "AND json_extract(m.envelope_json,'$.metadata.input_kind') IS NOT 'steer' "
+            # A replacement that failed or was stopped left its turn in place.
+            "AND NOT (t.replaces_turn_id IS NOT NULL "
+            "AND t.status IN ('failed','cancelled')) "
             f"AND e.seq>({CLEAR_SEQ}) "
             "ORDER BY t.turn_seq DESC,m.ordinal DESC LIMIT 1",
             (session_id,),

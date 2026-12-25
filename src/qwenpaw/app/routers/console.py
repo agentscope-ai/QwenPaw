@@ -562,7 +562,11 @@ def _extract_placeholder_name(content_parts: list) -> tuple[str, str]:
 
 
 async def _persist_pending_model_settings(workspace, chat, request_context):
-    """Bind first-turn model and reasoning before building the runtime."""
+    """Bind first-turn model and reasoning before building the runtime.
+
+    Both drafts configure the built-in agent. A chat that starts on a Harness
+    keeps them for its return, so they are checked as built-in settings.
+    """
     pending_model = request_context.pop(f"session_model", None)
     if pending_model is not None and session_model(chat.meta) is None:
         try:
@@ -572,7 +576,7 @@ async def _persist_pending_model_settings(workspace, chat, request_context):
         view = await thinking_view(
             workspace,
             model_override=selected,
-            chat=chat,
+            native_draft=True,
         )
         if view[f"model"] is None:
             raise HTTPException(422, f"Model provider is unavailable")
@@ -593,7 +597,7 @@ async def _persist_pending_model_settings(workspace, chat, request_context):
             workspace,
             preference,
             session_model(chat.meta),
-            chat=chat,
+            native_draft=True,
         )
         if preference.level != f"inherit" and view[f"reason"] is not None:
             raise HTTPException(422, f"Invalid session thinking setting")

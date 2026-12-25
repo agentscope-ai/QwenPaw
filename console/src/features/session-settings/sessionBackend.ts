@@ -49,6 +49,8 @@ export interface SessionBackendView {
   effective_approval?: string | null;
   delivery_notice?: "unknown" | "not_sent" | null;
   needs_handoff?: boolean;
+  /** Asked for with a draft: whether a first choice can still start the chat. */
+  accepts_draft?: boolean;
   settings: Record<string, HarnessPreferences>;
 }
 
@@ -201,7 +203,10 @@ export async function loadBackend(
   chat?: string | null,
 ) {
   const draft = pendingBackend(agent, session);
-  const saved = chat ? await chatApi.getChatHarness(chat, agent) : null;
+  const stored = sessionStorage.getItem(key(agent, session));
+  const saved = chat
+    ? await chatApi.getChatHarness(chat, agent, !!draft)
+    : null;
   // Older clients saved the preset against the Console session, not the
   // backend chat ID. The server only adopts an equal or tighter choice.
   if (chat && !draft && saved?.effective_harness && saved.effective_approval) {
@@ -233,22 +238,23 @@ export async function loadBackend(
       return result;
     }
   }
-  if (draft && saved && saved.backend_id === draft.backend_id) {
-    const confirmed = Object.entries(draft.settings).every(([backend, prefs]) =>
+  if (!draft || !saved) return saved ?? draft ?? defaultBackendView;
+  const confirmed =
+    saved.backend_id === draft.backend_id &&
+    Object.entries(draft.settings).every(([backend, prefs]) =>
       Object.entries(prefs).every(
         ([field, value]) =>
           saved.settings[backend]?.[field as keyof HarnessPreferences] ===
           value,
       ),
     );
-    if (confirmed) {
-      sessionStorage.removeItem(key(agent, session));
-      return saved;
-    }
-  }
-  // The first request can allocate the chat just before its selection is persisted.
-  if (!draft || saved?.backend_id) return saved ?? defaultBackendView;
-  return draft;
+  // The first request can allocate the chat just before its selection is
+  // persisted. A chat that started some other way keeps what it has.
+  if (!confirmed && saved.accepts_draft) return draft;
+  // A draft stored while the server was asked is newer than its answer.
+  if (sessionStorage.getItem(key(agent, session)) === stored)
+    sessionStorage.removeItem(key(agent, session));
+  return saved;
 }
 
 export async function saveBackend(

@@ -83,6 +83,7 @@ from ..providers.error_utils import (
 from ..providers.fallback_chat_model import install_fallback_notice_sink
 from ..providers.model_capability_cache import get_capability_cache
 from ..providers.adapters.request_context import model_session
+from ..runtime.console_turn_state import REGENERATE_FROM
 from ..utils.tool_call_extra import (
     collect_transient_tool_call_extras,
     persist_tool_call_extras,
@@ -1509,8 +1510,8 @@ class QwenPawAgent(Agent):
 
         They go ahead of this turn's input under their original roles, as
         plain text, and are saved with the turn like any other message. The
-        same hand-off is not written twice: a turn that is regenerated, or
-        retried after its state was saved, finds it already in place.
+        same hand-off is not written twice: a turn that is retried after its
+        state was saved finds it already in place.
         """
         digest = hashlib.sha256(
             json.dumps(parts, ensure_ascii=False).encode("utf-8"),
@@ -1520,7 +1521,19 @@ class QwenPawAgent(Agent):
             for msg in self.state.context
         ):
             return
-        self.state.context.extend(
+        # A regenerated turn took its hand-off with it and left the prompt a
+        # plugin put in front of its input. This one goes ahead of that too.
+        context = self.state.context
+        end = len(context)
+        request_context = getattr(self, "_request_context", None) or {}
+        while (
+            request_context.get(REGENERATE_FROM)
+            and end
+            and context[end - 1].name == "system"
+            and context[end - 1].role == "user"
+        ):
+            end -= 1
+        context[end:end] = (
             Msg(
                 name="history",
                 role=role,

@@ -22,7 +22,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ...config.config import agent_backend_settings
 from ...plugins.errors import SDKError
-from ...plugins.harnesses import HarnessApprovalMode, HarnessEvent
+from ...plugins.harnesses import (
+    HarnessApprovalMode,
+    HarnessEvent,
+    HarnessOperationNotSupportedError,
+)
 from ...runtime.backends.approval import (
     NATIVE_PRESETS,
     Approval,
@@ -2246,7 +2250,8 @@ async def preview_chat_approval(
     try:
         if not chat and body.project_dir:
             directory = await run_sync_io(
-                normalize_dir_entry, body.project_dir
+                normalize_dir_entry,
+                body.project_dir,
             )
             if not directory or not directory.exists:
                 return {"mode": None}
@@ -2334,6 +2339,40 @@ def _check_preferred_model(catalog, preferences):
     return model
 
 
+async def _chat_has_started(workspace, chat):
+    """Whether a turn or a native thread already belongs to this chat.
+
+    A turn that was sent and then failed counts: it may have been read.
+    """
+    await workspace.session.ensure_legacy_migrated(**_chat_identity(chat))
+    state = await _chat_fork_state(workspace, chat)
+    return bool(
+        state["has_history"]
+        or state["binding"]
+        or state["has_failed_delivery"],
+    )
+
+
+async def _first_choice_came_late(workspace, chat, target):
+    """A started chat keeps its Harness and settings, whatever a draft says.
+
+    Returns that chat as it is now, or None while it has not started.
+    """
+    if not await _chat_has_started(workspace, chat):
+        return None
+    # The turn that started the chat may have come with another choice.
+    current = await _console_chat(workspace.chat_manager, chat.id)
+    if target and target != await workspace.chat_harness(
+        workspace.config,
+        current,
+    ):
+        raise HTTPException(
+            409,
+            "This chat already has history. Select its Harness again before sending.",
+        )
+    return current
+
+
 async def save_session_backend(workspace, chat, choice, *, if_unset=False):
     from ...config.config import load_agent_config_async
 
@@ -2343,17 +2382,9 @@ async def save_session_backend(workspace, chat, choice, *, if_unset=False):
             "Backend switching is available in console chats",
         )
     target = choice.backend_id
-    if if_unset:
-        await workspace.session.ensure_legacy_migrated(**_chat_identity(chat))
-        state = await _chat_fork_state(workspace, chat)
-        if state["has_history"] or state["binding"]:
-            effective = await workspace.chat_harness(workspace.config, chat)
-            if target and target != effective:
-                raise HTTPException(
-                    409,
-                    "This chat already has history. Select its Harness again before sending.",
-                )
-            return chat
+    late = if_unset and await _first_choice_came_late(workspace, chat, target)
+    if late:
+        return late
     if choice.draft_settings and not if_unset:
         raise HTTPException(
             422,
@@ -2417,6 +2448,14 @@ async def save_session_backend(workspace, chat, choice, *, if_unset=False):
         current = await workspace.chat_manager.get_chat(chat.id)
         if current is None:
             raise HTTPException(404, "Chat not found")
+        # A first turn may have ended while the model catalog was read.
+        late = if_unset and await _first_choice_came_late(
+            workspace,
+            current,
+            target,
+        )
+        if late:
+            return late
         runtime = (current.meta or {}).get("runtime_context") or {}
         source = await workspace.chat_harness(workspace.config, current)
         if choice.preferences_only:
@@ -2439,6 +2478,11 @@ async def save_session_backend(workspace, chat, choice, *, if_unset=False):
                         workspace.backend_runtime.require_session_handoff(
                             effective,
                         )
+                except HarnessOperationNotSupportedError as exc:
+                    # The first choice of a chat without history is no
+                    # switch, whether or not it comes with a message.
+                    if await _chat_has_started(workspace, current):
+                        raise HTTPException(409, str(exc)) from exc
                 except SDKError as exc:
                     raise HTTPException(409, str(exc)) from exc
         if choice.migrate_approval:
@@ -2567,9 +2611,28 @@ async def get_regeneration_input(
 
 
 @router.get("/{chat_id}/harness")
-async def get_chat_harness(chat_id: str, workspace=Depends(get_workspace)):
+async def get_chat_harness(
+    chat_id: str,
+    workspace=Depends(get_workspace),
+    draft: bool = False,
+):
     chat = await _console_chat(workspace.chat_manager, chat_id)
-    return await _chat_harness_view(workspace, chat)
+    if not draft:
+        return await _chat_harness_view(workspace, chat)
+    # The browser holds a first choice that it has not seen saved. Whether
+    # one can still start this chat follows the rule of the first message.
+    started = await _first_choice_came_late(workspace, chat, None)
+    chat = started or chat
+    runtime = (chat.meta or {}).get("runtime_context") or {}
+    return {
+        **await _chat_harness_view(workspace, chat),
+        "accepts_draft": not (
+            started
+            or runtime.get("backend")
+            or runtime.get("backend_initialized")
+            or runtime.get("harness_settings")
+        ),
+    }
 
 
 @router.put("/{chat_id}/harness")
@@ -2647,7 +2710,11 @@ async def check_harness_admission(
     issue = None
     if harness != "qwenpaw":
         try:
-            cwd = await workspace.harness_project(workspace.config, chat)
+            cwd = await workspace.harness_project(
+                workspace.config,
+                chat,
+                harness,
+            )
             await workspace.backend_runtime.resume_binding(
                 harness,
                 _chat_identity(chat),

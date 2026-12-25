@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ...agents.context.scroll.continuation_summary import redact_secrets
 from ...agents.context.scroll.serialize import strip_headline
-from .harness_session import CLEAR_SEQ
+from .harness_session import CLEAR_SEQ, TURN_ORIGIN
 
 
 HISTORY_REFERENCE_UNAVAILABLE = (
@@ -61,49 +61,19 @@ class HistoryReadArguments(BaseModel):
     )
 
 
-_SECRET_FIELD_SUFFIX = (
-    r"(?:authorization|cookie|(?:api|private|access)[_-]?key|"
-    r"(?:access|refresh|auth)[_-]?token|token|pass(?:word|wd)|"
-    r"(?:client[_-]?)?secret|credential)"
-)
-_SECRET_FIELD = re.compile(_SECRET_FIELD_SUFFIX + "$", re.IGNORECASE)
-_JSON_SECRET = re.compile(
-    r'"[\w.-]*?' + _SECRET_FIELD_SUFFIX + r'"\s*:\s*',
-    re.IGNORECASE,
-)
-_JSON_VALUE = json.JSONDecoder()
-
-
-def redact_public_text(text):
-    """Preserve literal formatting around credential values in JSON logs."""
-    parts = []
-    offset = 0
-    for match in _JSON_SECRET.finditer(text):
-        if match.start() < offset:
-            continue
-        start = match.end()
-        try:
-            _, end = _JSON_VALUE.raw_decode(text, start)
-        except (ValueError, RecursionError):
-            # A clipped credential may not have a closing quote or brace.
-            end = len(text)
-        parts.extend((text[offset:start], '"[secret redacted]"'))
-        offset = end
-    parts.append(text[offset:])
-    return redact_secrets("".join(parts))
-
-
-def _public_arguments(value):
+def _without_secrets(value):
+    """Hide what the built-in summary hides, in every string of a record."""
     if isinstance(value, dict):
-        return {
-            key: "[secret redacted]"
-            if _SECRET_FIELD.search(key)
-            else _public_arguments(item)
+        pairs = [
+            (redact_secrets(key), _without_secrets(item))
             for key, item in value.items()
-        }
+        ]
+        cleaned = dict(pairs)
+        # Two keys can become the same text. Then both results are kept, as pairs.
+        return cleaned if len(cleaned) == len(pairs) else pairs
     if isinstance(value, list):
-        return [_public_arguments(item) for item in value]
-    return redact_public_text(value) if isinstance(value, str) else value
+        return [_without_secrets(item) for item in value]
+    return redact_secrets(value) if isinstance(value, str) else value
 
 
 # Handoff, search and expansion must agree on what can leave the chat.
@@ -116,8 +86,10 @@ _VISIBLE_TURN = (
     "AND m.superseded_at IS NULL AND NOT EXISTS "
     "(SELECT 1 FROM transcript_turns r WHERE r.session_id=t.session_id "
     "AND r.replaces_turn_id=t.turn_id AND r.status IN ('running','completed')) "
+    # The position of the last clear. Finding it scans the replies, so a
+    # reader does that once and binds the result.
     "AND EXISTS (SELECT 1 FROM event_log e WHERE e.turn_id=t.turn_id "
-    f"AND e.event_type='turn.started' AND e.seq>({CLEAR_SEQ})) "
+    "AND e.event_type='turn.started' AND e.seq>?) "
 )
 _CALLS = "('plugin_call','function_call','mcp_tool_call')"
 _OUTPUTS = (
@@ -202,13 +174,13 @@ _FIELDS = (
 def _public_value(body, role, kind=None):
     block = json.loads(body) if body else {}
     if role == "user" and (block.get("type") or kind) in _UPLOAD_SOURCE:
-        return {"text": redact_public_text(_upload_text(block))}
+        return {"text": redact_secrets(_upload_text(block))}
     if block.get("type") == "text":
         text = block["text"]
         if role == "assistant":
             # Scroll checkpoints are native memory, hidden in the Console.
             text = strip_headline(text) or ""
-        return {"text": redact_public_text(text)}
+        return {"text": redact_secrets(text)}
     if block.get("type") == "data":
         data = block.get("data")
         if isinstance(data, dict):
@@ -224,7 +196,7 @@ def _public_value(body, role, kind=None):
             ):
                 data["output"] = None
             return {
-                "tool": _public_arguments(
+                "tool": _without_secrets(
                     {
                         key: data[key]
                         for key in (
@@ -264,9 +236,8 @@ _DELIVERABLE = (
 
 
 _FOREIGN_TURNS = (
-    "AND EXISTS (SELECT 1 FROM event_log h WHERE h.turn_id=t.turn_id "
-    "AND ((h.event_type='turn.started' AND json_extract(h.payload_json,'$.harness')!='qwenpaw') "
-    "OR (h.event_type='provider.turn_boundary' AND json_extract(h.payload_json,'$.provider')!='qwenpaw'))) "
+    "AND EXISTS (SELECT 1 FROM event_log e WHERE e.turn_id=t.turn_id "
+    f"AND e.event_type='turn.started' AND {TURN_ORIGIN}!='qwenpaw') "
 )
 
 # How much quoted history one turn may carry. The built-in agent gets at
@@ -463,7 +434,7 @@ def public_handoff(
     # All transports use the same active branch and public record boundary.
     sources = _VISIBLE + (_FOREIGN_TURNS if foreign_only else "") + _OWN_READS
     visible = sources + _DELIVERABLE
-    args = (session_id, after_turn)
+    args = (session_id, after_turn, db.execute(CLEAR_SEQ).fetchone()[0])
     total = db.execute("SELECT COUNT(*) " + visible, args).fetchone()[0]
     unconfirmed = [
         row[0]
@@ -678,7 +649,9 @@ def public_handoff(
     )
     for row in candidates(outputs, args):
         handle = _handle(row)
-        lines, call = result_header(row, dict(row))
+        # The name is shown as the whole record shows it.
+        tool = dict(row, name=_without_secrets(row["name"]))
+        lines, call = result_header(row, tool)
         stub = (
             "[folded] tool result content not shown "
             f"({_size(row['byte_length'])})"
@@ -774,11 +747,11 @@ def read_public_history(
     """Read one public block in parts or search a bounded page of visible history."""
     if offset < 0 or len(query) > 256:
         raise ValueError("Invalid history offset or query")
-    params = (session_id, 0)
-    # The turn event is authoritative. Never infer a speaker from quoted
-    # text, the current selection or the last provider binding.
+    params = (session_id, 0, db.execute(CLEAR_SEQ).fetchone()[0])
+    # The turn's own facts are authoritative, as in the hand-off. Never infer
+    # a speaker from quoted text, the current selection or the last binding.
     attribution = (
-        "(SELECT json_extract(e.payload_json,'$.harness') FROM event_log e "
+        f"(SELECT {TURN_ORIGIN} FROM event_log e "
         "WHERE e.turn_id=t.turn_id AND e.event_type='turn.started' "
         "ORDER BY e.seq LIMIT 1) AS harness,"
         if include_harness

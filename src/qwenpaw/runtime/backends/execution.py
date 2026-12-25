@@ -54,6 +54,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# What a Harness may say about a failed turn. A request its provider declined
+# or would not bill is kept out of the history handed to another Harness.
+_FAILURE_CODES = {
+    "provider_refusal": "harness_provider_refusal",
+    "provider_quota": "harness_provider_quota",
+}
+
 
 class HarnessResumeError(SDKError):
     """A saved native conversation needs attention before another input."""
@@ -318,8 +325,6 @@ class BackendExecution:
                 channel=context.channel,
             )
             binding = context.thread_binding
-            if binding and binding.legacy:
-                context = replace(context, cwd=self._workspace_dir)
             capabilities = self._entry(harness).spec.capabilities
             if capabilities.qwenpaw_mcp_projection:
                 from .recall_mcp import RecallMCP
@@ -343,7 +348,10 @@ class BackendExecution:
             if not prepared.namespace and not (binding and binding.legacy):
                 raise refuse("Missing native account namespace.")
             if binding is not None:
-                if prepared.namespace != binding.namespace:
+                # A regenerated legacy chat moves to a new, attested thread.
+                if prepared.namespace != binding.namespace and not (
+                    regenerating and binding.legacy
+                ):
                     raise refuse("The Harness account changed.")
                 resumed = prepared.thread_id == binding.thread_id
                 if regenerating and resumed:
@@ -617,13 +625,25 @@ class BackendExecution:
                 # history reader is bound separately in _run_prepared.
                 presets = entry.spec.capabilities.approval_presets
                 if running and any(p.mode for p in presets):
-                    if not any(
-                        p.mode
-                        and p.mode != "read-only"
-                        and all(
-                            settings.get(k) == v for k, v in p.settings.items()
-                        )
+                    chosen = {
+                        key: settings[key]
+                        for key in {k for p in presets for k in p.settings}
+                        if settings.get(key) not in (None, "")
+                    }
+                    # Agent settings saved before a preset gained a key leave
+                    # that key unset. They may then mean several presets, and
+                    # every one of them must be writable.
+                    meant = [p for p in presets if p.settings == chosen] or [
+                        p
                         for p in presets
+                        if chosen
+                        and all(
+                            key in p.settings and p.settings[key] == value
+                            for key, value in chosen.items()
+                        )
+                    ]
+                    if not meant or any(
+                        p.mode in (None, "read-only") for p in meant
                     ):
                         capabilities = replace(capabilities, mcp_servers=())
 
@@ -674,7 +694,6 @@ class BackendExecution:
     ):
         from ...app.approvals import get_approval_service
         from ...app.approvals.models import ApprovalRequestSummary
-        from ...app.chats.harness_history import redact_public_text
         from ...app.approvals.service import (
             ApprovalActor,
             ApprovalIdentityPolicy,
@@ -682,12 +701,18 @@ class BackendExecution:
         from ...security.tool_guard.approval import ApprovalDecision
 
         # The host owns the source and scope. Tool arguments must not become
-        # top-level pending fields (e.g. display, reasoning or tool_call).
-        target = summary.parameters.get("target")
+        # top-level pending fields (e.g. display or reasoning). They are only
+        # shown as the parameters of the call, as given: the user decides on
+        # what this card shows.
+        parameters = summary.parameters
+        target = parameters.get("target")
         display = {
             "tool_source": harness_label,
             "exact_target": target if isinstance(target, str) else "",
-            "approval_behavior": "once",
+            # A Harness can only widen the lifetime shown to the user.
+            "approval_behavior": "unknown"
+            if parameters.get("scope")
+            else "once",
         }
         service = get_approval_service()
         pending = await service.create_pending_summary(
@@ -701,10 +726,18 @@ class BackendExecution:
                 "harness",
                 summary.tool_name,
                 severity=summary.severity or "medium",
-                result_summary=redact_public_text(
-                    summary.description or summary.title,
-                ),
-                payload={"display": display},
+                result_summary=summary.description or summary.title,
+                payload={
+                    "display": display,
+                    "tool_call": {
+                        "input": {
+                            key: deepcopy(value)
+                            for key, value in parameters.items()
+                            # An empty value can be what the call does.
+                            if value is not None
+                        },
+                    },
+                },
             ),
             timeout_seconds=timeout,
             identity_policy=ApprovalIdentityPolicy.EXACT_REQUESTER,
@@ -991,7 +1024,9 @@ class BackendExecution:
         user_id = str(getattr(request, "user_id", "") or session_id)
         channel = str(getattr(request, "channel", "") or "")
         identity = dict(
-            session_id=session_id, user_id=user_id, channel=channel
+            session_id=session_id,
+            user_id=user_id,
+            channel=channel,
         )
         async with self._invocation(
             entry,
@@ -1032,7 +1067,11 @@ class BackendExecution:
             event_stream = None
             interrupted = None
             error_text, cancelled = "", False
+            error_code = "harness_error"
             final_items = []
+            # A regenerated turn that was saved before questions kept their
+            # ids. It is taken out of the context when this one is saved.
+            legacy_turn = None
             try:
                 yield tagged(response.model_copy(deep=True))
                 response.status = RunStatus.InProgress
@@ -1055,9 +1094,29 @@ class BackendExecution:
                 after_turn = None
                 state = None
                 regenerating = bool(request_context.get(REGENERATE_FROM))
-                if regenerating and (not managed or command):
+                if regenerating and (
+                    channel != "console" or not managed or command
+                ):
                     raise ValueError(
                         "This Harness cannot regenerate this request",
+                    )
+                if (
+                    regenerating
+                    and session_bridge is not None
+                    and (
+                        legacy_turn := await session_bridge.prepare_rewind(
+                            request,
+                            store.replaced_append,
+                            turn_id=turn_id,
+                            **identity,
+                        )
+                    )
+                    is None
+                ):
+                    # The replaced turn is in the saved context, where it
+                    # cannot be found and so would stay next to the new one.
+                    raise ValueError(
+                        "The regeneration target is no longer the last turn",
                     )
                 if managed:
                     binding = None
@@ -1071,7 +1130,7 @@ class BackendExecution:
                             identity,
                             cwd=context.cwd,
                             state=state,
-                            allow_legacy=not command and not regenerating,
+                            allow_legacy=True,
                         )
                         after_turn = state.handoff_after
                         replacement = state.replacement
@@ -1089,6 +1148,10 @@ class BackendExecution:
                         managed_session=True,
                         thread_binding=binding,
                     )
+                    # A thread from before per-chat projects lives in the
+                    # workspace. Regeneration opens a new one in the project.
+                    if binding and binding.legacy and not regenerating:
+                        context = replace(context, cwd=self._workspace_dir)
                 elif (
                     store is not None
                     and entry.spec.capabilities.fork_mode != "none"
@@ -1131,7 +1194,10 @@ class BackendExecution:
                     and turn_id
                     and request_context.get(TRANSCRIPT_RECORDING_READY_KEY)
                 )
-                if guarded and (command or not managed):
+                # Only this mark tells a command on an older thread apart.
+                if (guarded and (command or not managed)) or (
+                    managed and command and binding and binding.legacy
+                ):
                     await self._record_delivery(
                         identity,
                         turn_id,
@@ -1242,19 +1308,35 @@ class BackendExecution:
                                     and after_turn is not None
                                 ):
                                     data["covered_through"] = after_turn
-                            elif managed and command:
-                                if not data.get("external_session_id"):
+                            elif managed:
+                                thread = data.get("external_session_id")
+                                if command and not thread:
                                     continue
                                 prior = context.thread_binding
-                                if (
-                                    prior
-                                    and data["external_session_id"]
-                                    == prior.thread_id
-                                ):
-                                    data.update(
-                                        namespace=prior.namespace,
-                                        cwd=str(context.cwd),
-                                    )
+                                if prior is None:
+                                    if command:
+                                        # The command opened the chat's first
+                                        # thread. The Harness names its
+                                        # account.
+                                        data["cwd"] = str(context.cwd)
+                                elif thread == prior.thread_id:
+                                    if command:
+                                        # A thread from before attested
+                                        # bindings stays as recorded. The
+                                        # command tells nothing new about its
+                                        # account.
+                                        if prior.legacy:
+                                            continue
+                                        data.update(
+                                            namespace=prior.namespace,
+                                            cwd=str(context.cwd),
+                                        )
+                                    # A forked thread is known by the receipt
+                                    # it inherited until it has a boundary of
+                                    # its own. Binding it again keeps that.
+                                    receipt = state.binding.get("fork_receipt")
+                                    if receipt:
+                                        data["fork_receipt"] = receipt
                             await run_sync_io(
                                 store.record_provider_fact,
                                 **identity,
@@ -1287,6 +1369,10 @@ class BackendExecution:
                         if event.kind == HarnessEventKind.ERROR:
                             error_text = (
                                 event.text or "The Harness reported an error."
+                            )
+                            error_code = _FAILURE_CODES.get(
+                                str(event.data.get("failure")),
+                                error_code,
                             )
                         elif event.kind == HarnessEventKind.CANCELLED:
                             cancelled = True
@@ -1325,7 +1411,7 @@ class BackendExecution:
                 )
                 if error_text:
                     response.error = {
-                        "code": "harness_error",
+                        "code": error_code,
                         "message": error_text,
                     }
                 response.completed_at = datetime.now(timezone.utc).isoformat(
@@ -1348,6 +1434,7 @@ class BackendExecution:
                             request=request,
                             response=response,
                             backend=entry.spec.id,
+                            legacy=legacy_turn,
                         ),
                     )
             if interrupted is not None:

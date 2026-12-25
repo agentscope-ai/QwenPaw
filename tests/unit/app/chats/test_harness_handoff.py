@@ -2,8 +2,11 @@
 """The quoted-history handoff between Harnesses and its recall handles."""
 
 import re
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
+from agentscope.message import Msg
 
 from qwenpaw.agents.utils.message_processing import _format_uploaded_file_hint
 from qwenpaw.app.chats.harness_history import (
@@ -12,12 +15,23 @@ from qwenpaw.app.chats.harness_history import (
     HANDOFF_ITEM_HEAD_LIMIT,
     budget_for_window,
 )
+from qwenpaw.app.chats.session import DatabaseSession
+from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
 from qwenpaw.runtime.backends.handoff import build_handoff
-from qwenpaw.schemas import FileContent, ImageContent, MessageType
+from qwenpaw.runtime.hooks import HookAction, HookResult
+from qwenpaw.runtime.phases import Phase
+from qwenpaw.runtime.runtime import AgentBuilder, Runtime
+from qwenpaw.schemas import (
+    AgentRequest,
+    FileContent,
+    ImageContent,
+    MessageType,
+)
 from tests.unit.app.harness_chat import (
     CHAT,
     HarnessChat,
     called,
+    fork,
     returned,
     said,
 )
@@ -136,7 +150,7 @@ def test_long_chat_keeps_every_question_and_answer_that_fits(chat):
 
 
 def test_long_user_message_keeps_both_ends_and_stays_readable(chat):
-    secret = '{"access_token":"' + "SENSITIVE" * 90 + '"}\n'
+    secret = "access_token=" + "SENSITIVE" * 90 + "\n"
     start, end = "先检查清单。", "末尾更正以蓝色为准。"
     chat.write("paste", "codex", start + secret + "公开日志。\n" * 900 + end)
     for budget in (2048, 4096):
@@ -251,6 +265,11 @@ def test_an_uploaded_file_is_named_the_way_the_built_in_agent_is_told(
 
 
 def test_public_harness_history_excludes_superseded_and_private_content(chat):
+    # A structured result. Its two names differ only in what must be hidden.
+    mirrors = {
+        f"https://reader:hidden-value-{n}@example.com/log": f"mirror-{n}"
+        for n in (2, 3)
+    }
     for turn, replaces, content in (
         ("one", None, "replaced-value"),
         ("two", "one", "current-value"),
@@ -265,9 +284,10 @@ def test_public_harness_history_excludes_superseded_and_private_content(chat):
             thinking,
             returned(
                 "read",
-                '{"access_token":"hidden-value","value":"public-result"}',
+                '{"auth":"Bearer hidden-value-1","value":"public-result"}',
                 "result",
             ),
+            returned("fetch", mirrors, "mirrors"),
             replaces_turn_id=replaces,
         )
 
@@ -302,7 +322,14 @@ def test_public_harness_history_excludes_superseded_and_private_content(chat):
     ref = match["ref"]
     assert match["kind"] == "data" and "attachment" not in match
     assert ref.startswith("#") and f"— seq={ref} " in packet
-    everything = f"{packet}{attributed}{chat.read_public_history(ref=ref)}"
+    # Both results of the structured one are handed on, found and read.
+    [found] = chat.read_public_history(query="mirror-2")["matches"]
+    fetched = chat.read_public_history(ref=found["ref"])["text"]
+    for shown in (packet, found["excerpt"], fetched):
+        assert "mirror-2" in shown and "mirror-3" in shown
+    everything = (
+        f"{packet}{attributed}{chat.read_public_history(ref=ref)}{fetched}"
+    )
     for hidden in (
         "hidden-value",
         "replaced-value",
@@ -313,6 +340,138 @@ def test_public_harness_history_excludes_superseded_and_private_content(chat):
         assert not chat.read_public_history(query=hidden)["matches"]
     with pytest.raises(ValueError):
         chat.public_handoff(user_id="other", budget=2048)
+
+
+@pytest.mark.parametrize(
+    "answered_by",
+    [
+        None,
+        Phase.PRE_DISPATCH,
+        Phase.POST_DISPATCH,
+        Phase.PRE_AGENT_BUILD,
+        Phase.PRE_EXECUTE,
+    ],
+)
+async def test_a_reply_without_the_agent_leaves_missed_turns_waiting(
+    chat,
+    answered_by,
+    monkeypatch,
+):
+    """A command, or a hook that answers for the agent, reads no history."""
+    chat.write("t1", "qwenpaw", "Q1-own", "A1-own")
+    chat.write("t2", "codex", "Q2-missed", "A2-missed")
+    text = {"type": "text", "text": "A3-direct"}
+    reply = Msg(name="QwenPaw", role="assistant", content=[text])
+    answer = HookResult(HookAction.SHORT_CIRCUIT, reply)
+
+    async def hook(phase, _):
+        return answer if phase == answered_by else HookResult()
+
+    command = AsyncMock(return_value=None if answered_by else reply)
+    plugins = SimpleNamespace(
+        hook_registry=SimpleNamespace(run=hook),
+        slash_command_registry=SimpleNamespace(dispatch=command),
+        modes=(),
+    )
+    # The last hook runs once the agent is built. No model is needed for it.
+    monkeypatch.setattr(AgentBuilder, "build", AsyncMock(return_value=None))
+    runtime = Runtime(
+        workspace=SimpleNamespace(
+            transcript_store=chat.catalog,
+            plugins=plugins,
+        ),
+        app_services=None,
+        project_harness_history=True,
+    )
+    request = AgentRequest(**CHAT, input=[said("/status")])
+    recorder = TranscriptRecorder(
+        store=chat.catalog,
+        request=request,
+        harness="qwenpaw",
+    )
+    await recorder.start()
+    # The record closes as soon as it sees the completed reply.
+    async for event in runtime.run(request):
+        await recorder.observe(event)
+    assert recorder.finished
+    state = chat.resume("qwenpaw")
+    assert state.covered == 1 and state.needs_handoff
+    # The Harness that was not asked is handed the question and its reply.
+    missed = chat.resume("codex").handoff_after
+    assert missed == 2
+    handed = chat.public_handoff(budget=4096, after_turn=missed)
+    assert "/status" in handed and "A3-direct" in handed
+    assert "Q2-missed" not in handed
+    # A copy of the chat still has the same turns waiting.
+    chat.write("t4", "codex", "Q4-missed", "A4-missed")
+    copy = fork(chat, "t4")
+    copied = chat.catalog.harness_resume_state(**copy, harness="qwenpaw")
+    assert copied.covered == 1 and copied.needs_handoff
+
+
+@pytest.mark.parametrize("own_turn", [(True, False), (False, True)])
+async def test_a_copy_hides_what_each_clear_of_its_source_hides(
+    chat,
+    tmp_path,
+    own_turn,
+):
+    session = DatabaseSession(
+        catalog=chat.catalog,
+        legacy_save_dir=str(tmp_path / "sessions"),
+    )
+    command = said("/clear")
+    texts = ("private1", "private2", "public3")
+
+    async def clear(in_a_turn):
+        """Clear as the command does: within its own turn, or without one."""
+        if not in_a_turn:
+            await session.reset_session_state(**CHAT)
+            return
+        chat.begin("wipe", "qwenpaw", command)
+        saved = dict(CHAT, turn_id="wipe", reset_context=True)
+        await session.save_turn_session_state(**saved)
+        chat.end("wipe", "completed")
+
+    def shown(who):
+        """What a Harness is handed, which is also all that a search finds."""
+        store = chat.catalog
+        handed = store.public_handoff(**who, budget=4096)
+        found = [
+            text
+            for text in texts
+            if store.read_public_history(**who, query=text)["matches"]
+        ]
+        assert found == [text for text in texts if text in handed]
+        # Only the last question shown can be asked again.
+        again = [
+            text
+            for turn, text in zip(("t1", "t2", "t3"), texts)
+            if store.regeneration_input(**who, turn_id=turn)
+        ]
+        assert again == found[-1:]
+        return found, store.read_runtime_state(**who).context_generation
+
+    chat.write("t1", "qwenpaw", texts[0], "A1")
+    await clear(own_turn[0])
+    chat.write("t2", "codex", texts[1], "A2")
+    await clear(own_turn[1])
+    chat.write("t3", "codex", texts[2], "A3")
+    assert shown(CHAT) == (["public3"], 2)
+    child = fork(chat, "t3", name="child")
+    assert shown(child) == (["public3"], 2)
+    # The copy keeps the earlier clear too, for a copy made of it. The later
+    # one came after the turn that this second copy ends with.
+    assert shown(fork(chat, "t2", child, "grandchild")) == (["private2"], 1)
+    # A copy that ends with the command has nothing left to ask again.
+    ended = fork(chat, "wipe", child, "ended")
+    assert not shown(ended)[0]
+    target = chat.catalog.find_turn_for_message(**ended, message_id=command.id)
+    assert target is None
+    # A copy of the whole chat keeps every clear as well: the one made
+    # between two turns, and one made after the last turn.
+    assert shown(fork(chat, name="whole")) == shown(CHAT)
+    await clear(False)
+    assert shown(fork(chat, name="emptied")) == shown(CHAT) == ([], 3)
 
 
 def test_recall_handles_resolve_only_inside_the_visible_chat(chat):
@@ -378,14 +537,18 @@ def test_budget_follows_the_reader_window():
 
 def test_tool_results_that_do_not_fit_are_folded_in_place(chat):
     lookup = "qwenpaw_history.recall_history"
+    # A tool's name is shown with what looks like a secret left out.
+    tool, name = "Read token=SENSITIVE", "Read [secret redacted]"
+    # So are the names of its arguments. Two that then read alike both stay.
+    mirrors = {f"db://reader:SENSITIVE{n}@host": n for n in (1, 2)}
     for n in range(1, 6):
         path = f"batch-{n}.log"
         chat.write(
             f"t{n}",
             "claude-agent",
             f"读一下 {path}，告诉我校验码。",
-            called("Read", {"file_path": path}, f"k{n}"),
-            returned("Read", "entry\n" * 1000 + f"操作员 op-{n}", f"k{n}"),
+            called(tool, {"file_path": path, **mirrors}, f"k{n}"),
+            returned(tool, "entry\n" * 1000 + f"操作员 op-{n}", f"k{n}"),
             # Reading history is not counted as history at all.
             called(lookup, {"query": "校验码"}, f"h{n}"),
             returned(lookup, "QUOTED-AGAIN", f"h{n}"),
@@ -404,10 +567,19 @@ def test_tool_results_that_do_not_fit_are_folded_in_place(chat):
     texts = {ref: text for ref, _, text in records}
     whole = [ref for ref, text in texts.items() if "操作员 op-" in text]
     assert whole == ["#4.2.0", "#5.2.0"]
+
+    def head(n):
+        """A result opens with its call, whether it is whole or folded."""
+        return (
+            f"[tool_call name={name}]\n"
+            'input=[["[secret redacted]host",1],["[secret redacted]host",2],'
+            f'["file_path","batch-{n}.log"]]\n'
+            f"[tool_result name={name} state=ok]\n"
+        )
+
     for n in (1, 2, 3):
         assert texts[f"#{n}.2.0"] == (
-            f'[tool_call name=Read]\ninput={{"file_path":"batch-{n}.log"}}\n'
-            "[tool_result name=Read state=ok]\n[folded] tool result content "
+            head(n) + "[folded] tool result content "
             f'not shown (7 KB); recover with recall_history(ref="#{n}.2.0")'
         )
         found = chat.read_public_history(ref=f"#{n}.2.0", query=f"op-{n}")
@@ -423,6 +595,8 @@ def test_tool_results_that_do_not_fit_are_folded_in_place(chat):
     # When everything fits, nothing is folded and the note stays as it was.
     everything = chat.public_handoff(budget=64 * 1024)
     assert "[folded]" not in everything and "read it first" not in everything
+    assert head(3) + "entry\n" in everything
+    assert "SENSITIVE" not in packet + everything
     # Without a recall tool there is nothing to point at, and no room to fold
     # leaves the pair listed by handle.
     bare = chat.public_handoff(budget=2048, after_turn=4, recall_tool=None)
