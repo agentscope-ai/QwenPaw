@@ -710,6 +710,28 @@ QwenPaw also supports spawning ephemeral sub-tasks **within the current project*
 | `spawn_subagent(fork=False)` | Same project as parent             | None (blank session) | Clean, independent sub-tasks                       |
 | `spawn_subagent(fork=True)`  | Depends on environment (see below) | Full parent history  | Context-aware side tasks that may modify files     |
 
+### Choose a model for each task
+
+Add named slots to the parent’s `agent.json` using providers and models you have configured. Tell the parent which aliases to use. For example, use `fast` for lookups and `review` for a second opinion.
+
+```json
+{
+  "subagent_model_choices": {
+    "fast": { "provider_id": "local", "model": "small" },
+    "review": { "provider_id": "cloud", "model": "large" }
+  }
+}
+```
+
+```python
+spawn_subagent(task="", batch=[
+    {"task": "List the changed files", "model": "fast"},
+    {"task": "Review the diff", "model": "review"},
+])
+```
+
+For one task, pass `model="fast"` to `spawn_subagent`. For a batch, set `model` on each item. An unknown alias rejects the batch before any task or fork starts. Omitting it keeps the existing `subagent_model` default or normal model selection. The choice applies only to that child.
+
 ### Key Characteristics
 
 - **Ephemeral**: Subagents cannot be resumed. Each call creates a fresh session that is discarded after completion.

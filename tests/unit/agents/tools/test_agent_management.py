@@ -1069,6 +1069,115 @@ async def test_subagent_model_becomes_request_override(monkeypatch):
     }
 
 
+@pytest.fixture
+def subagent_dispatch(monkeypatch):
+    from qwenpaw.app import agent_context
+    from qwenpaw.config.config import ModelSlotConfig
+
+    config = SimpleNamespace(
+        subagent_model=ModelSlotConfig(provider_id="local", model="base"),
+        subagent_model_choices={
+            "fast": ModelSlotConfig(provider_id="local", model="small"),
+            "review": ModelSlotConfig(provider_id="cloud", model="large"),
+            "empty": ModelSlotConfig(),
+        },
+    )
+    calls = {}
+    forks = []
+
+    def submit(_base, payload, *_args):
+        task = payload["input"][0]["content"][0]["text"]
+        calls[task] = payload
+        return {"task_id": task}
+
+    async def collect(*args, **_kwargs):
+        submit(*args)
+        return {"output": [{"content": [{"type": "text", "text": "ok"}]}]}
+
+    async def fork(**kwargs):
+        forks.append(kwargs)
+        return {"fork_session_id": "child"}
+
+    monkeypatch.setattr(agent_context, "get_current_agent_id", lambda: "bot")
+    monkeypatch.setattr(agent_context, "get_current_session_id", lambda: "s")
+    monkeypatch.setattr(
+        agent_management,
+        "load_agent_config",
+        lambda _: config,
+    )
+    monkeypatch.setattr(agent_management, "_call_fork_api", fork)
+    monkeypatch.setattr(agent_management, "submit_agent_chat_task", submit)
+    monkeypatch.setattr(
+        agent_management,
+        "collect_final_agent_chat_response_async",
+        collect,
+    )
+    return calls, forks
+
+
+async def test_spawn_subagent_model_is_request_scoped(subagent_dispatch):
+    from qwenpaw.providers.model_selection import (
+        request_model_override,
+        resolve_model_slot_override,
+    )
+
+    calls, forks = subagent_dispatch
+    await agent_management.spawn_subagent(
+        "",
+        batch=[
+            {"task": "find", "model": "fast"},
+            {"task": "check", "model": "review", "fork": True},
+            {"task": "normal"},
+        ],
+    )
+    await agent_management.spawn_subagent("read", model="fast")
+    await agent_management.spawn_subagent("next")
+    assert len(forks) == 1
+    assert len({p["session_id"] for p in calls.values()}) == 5
+    slots = {
+        task: resolve_model_slot_override(request_model_override(payload))
+        for task, payload in calls.items()
+    }
+    assert slots["find"].model == slots["read"].model == "small"
+    assert slots["check"].model == "large"
+    assert slots["check"].provider_id == "cloud"
+    assert slots["normal"].model == slots["next"].model == "base"
+
+
+@pytest.mark.parametrize("bad", ["cloud:large", "", "empty", {}, 1, False])
+async def test_spawn_model_validated_before_fork_or_submit(
+    subagent_dispatch,
+    bad,
+):
+    response = await agent_management.spawn_subagent(
+        "",
+        batch=[
+            {"task": "first", "fork": True},
+            {"task": "second", "model": bad},
+        ],
+    )
+    assert "batch[1].model" in response.content[0].text
+    assert subagent_dispatch == ({}, [])
+
+
+async def test_named_model_cannot_fall_back_on_load_failure(
+    monkeypatch,
+    subagent_dispatch,
+):
+    def unavailable(_agent_id):
+        raise OSError("private config details")
+
+    monkeypatch.setattr(agent_management, "load_agent_config", unavailable)
+    response = await agent_management.spawn_subagent(
+        "lookup",
+        model="fast",
+        fork=True,
+    )
+    assert "ERROR:" in response.content[0].text
+    assert "private" not in response.content[0].text
+    assert subagent_dispatch == ({}, [])
+
+
 def test_normalize_str_list_accepts_json_array_string():
     assert agent_management._normalize_str_list(
         '["read_file", "write_file"]',
