@@ -34,7 +34,15 @@ from agentscope.event import (
     TextBlockEndEvent,
     TextBlockStartEvent,
 )
-from agentscope.message import HintBlock, Msg, TextBlock
+from agentscope.message import (
+    HintBlock,
+    Msg,
+    TextBlock,
+    ThinkingBlock,
+    ToolCallBlock,
+    ToolResultBlock,
+    ToolResultState,
+)
 from agentscope.model import FinishedReason
 from agentscope.state import AgentState
 from agentscope.tool import Toolkit
@@ -355,6 +363,8 @@ class QwenPawAgent(Agent):
     # into the events it forwards.
     _injected_events: asyncio.Queue[Any] | None = None
     _inbox: ReasoningInbox | None = None
+    # Reply ID, sole completion call ID and text from that model call.
+    _goal_answer: tuple[str, str, str] | None = None
 
     def __init__(
         self,
@@ -2335,6 +2345,7 @@ class QwenPawAgent(Agent):
         if stop_result.action == StopAction.INTERRUPT_AND_CONTINUE and not (
             self._inbox and self._inbox.has_follow_up()
         ):
+            self._goal_answer = None
             logger.info(
                 "Stop handler BLOCKED exit: %s",
                 stop_result.reason,

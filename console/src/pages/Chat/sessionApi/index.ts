@@ -1,3 +1,19 @@
+import { HistoryRanges, type PageResult } from "./historyRanges";
+import {
+  mergeContentFragments,
+  getHistoryContentFragment,
+  needsEarlierContent,
+  type FragmentedMessage,
+} from "./historyFragments";
+import {
+  getPendingHistoryWriter,
+  historyPagingId,
+  responseTurnId,
+  reconcileHistorySnapshot,
+  hasPendingLiveTurn,
+  type PendingHistoryWriter,
+} from "../chatHistoryRefresh";
+import { assembleHistory, stored } from "./historyAssembly";
 import type {
   IAgentScopeRuntimeWebUICreateSessionResult,
   IAgentScopeRuntimeWebUISession,
@@ -600,7 +616,6 @@ const outputIdentity = (message: OutputMessage): string => {
 };
 
 const mergeResponseMessages = (
-  retain: boolean,
   older: IAgentScopeRuntimeWebUIMessage,
   newer: IAgentScopeRuntimeWebUIMessage,
 ): IAgentScopeRuntimeWebUIMessage => {
@@ -692,7 +707,7 @@ export const mergeHistoryMessages = (
       ? last.msgStatus === "generating"
         ? last
         : first
-      : mergeResponseMessages(source === "retain", first, last),
+      : mergeResponseMessages(first, last),
   );
 
 const chatSpecToSession = (chat: ChatSpec): ExtendedSession =>
@@ -1087,15 +1102,30 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         signal,
         include_app_owned: false,
       })
-      .then((result) => readHistoryPage(result, signal))
-      .then(({ page: result, messages }) => {
-        if (!this.isActiveOwner(owner)) {
-          throw new DOMException("Agent changed", "AbortError");
-        }
-        const nextPage: ChatHistoryMetadata = {
+      .then((result) => {
+        signal?.throwIfAborted();
+        if (
+          !this.isActiveOwner(owner) ||
+          this.historyPageRequests.get(backendId)?.request !== request ||
+          this.historyWindows.get(backendId) !== window
+        )
+          throw new DOMException("History target changed", "AbortError");
+        validateCursor(result, beforeMessageId ? undefined : before);
+        const { messages } = readHistoryPage(result, signal);
+        const next = {
           has_more: result.has_more,
           next_before: result.next_before,
           snapshot: result.snapshot,
+        };
+        const ranges =
+          window ?? new HistoryRanges([], page, mergeHistoryMessages);
+        const visible = ranges.prepend(messages, next, accumulate);
+        this.historyWindows.set(backendId, ranges);
+        return {
+          messages: beforeMessageId ? messages : visible,
+          pageMessages: messages,
+          nextBefore: result.next_before,
+          noMore: !result.has_more,
         };
       })
       .finally(() => {
@@ -2224,13 +2254,9 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       ));
     }
     if (this.isActiveOwner(owner)) {
-      const historyWindow = this.historyWindows.get(backendId);
-      if (
-        preserveHistoryWindow &&
-        historyWindow &&
-        (historyWindow.activeIndex > 0 || historyWindow.latestBeforeAnchor)
-      ) {
-        historyWindow.latestBeforeAnchor = {
+      const ranges = this.historyWindows.get(backendId);
+      if (preserveHistoryWindow && ranges) {
+        const latest = ranges.refresh(
           messages,
           historyPage,
           this.historyPageRequests.has(backendId),

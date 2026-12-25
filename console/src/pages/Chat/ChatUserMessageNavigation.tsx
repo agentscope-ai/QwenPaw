@@ -25,7 +25,6 @@ import {
 } from "./userMessageNavigation";
 import { useUserMessageIndex } from "./useUserMessageIndex";
 import { revealCachedMessage } from "./MeasuredMessageWindow";
-import { useSteerStore } from "../../stores/steerStore";
 import styles from "./HistoryMessageWindow.module.less";
 
 const emptyIndex: HistoryUserMessage[] = [];
@@ -39,10 +38,9 @@ export function ChatUserMessageNavigation({
   onNavigate: (item: HistoryUserMessage) => void;
   onCancel: () => void;
 }) {
-  const receipts = useSteerStore((state) => state.receipts);
   // Assistant deltas must not trigger directory renders or network requests.
   const usersKey = useContextSelector(ChatAnywhereMessagesContext, (value) =>
-    JSON.stringify(getNavigationUsers(value.messages, receipts)),
+    JSON.stringify(getNavigationUsers(value.messages)),
   );
   const visible = useMemo<NavigationUser[]>(
     () => JSON.parse(usersKey),
@@ -72,8 +70,8 @@ export function ChatUserMessageNavigation({
       ? directory.items
       : currentWindow?.userMessages ?? emptyIndex;
   const historyUsers = useMemo(
-    () => getNavigationUsers(currentWindow?.turnRows.flat() ?? [], receipts),
-    [currentWindow?.turnRows, receipts],
+    () => getNavigationUsers(currentWindow?.turnRows.flat() ?? []),
+    [currentWindow?.turnRows],
   );
   const model = useMemo(
     () => navigationDirectory(persisted, historyUsers, visible),
@@ -152,7 +150,7 @@ export function ChatUserMessageNavigation({
   useEffect(() => {
     const scroll = getScroll();
     if (pending.current && scroll && currentWindow && !currentWindow.loading) {
-      // Receipts belong to the tail of the restored turn. An older
+      // Follow-ups belong to the tail of the restored turn. An older
       // fragment cannot recover one missing from the returned window.
       if (!pending.current.anchor) {
         if (pending.current.restoreFrom) pending.current = undefined;
@@ -264,7 +262,7 @@ export function ChatUserMessageNavigation({
     };
   }, [host, onCancel, currentWindow, getScroll, usersKey, matchesMessage]);
 
-  const restoreReceipt = async (item: NavigationUser, intent: number) => {
+  const restoreFollowUp = async (item: NavigationUser, intent: number) => {
     const predecessor = item.ownerMessageId;
     if (!predecessor) return;
     let page = directory;
@@ -278,7 +276,7 @@ export function ChatUserMessageNavigation({
         (entry) => entry.anchor && matchesMessage(entry, predecessor),
       );
       if (owner) {
-        // Keep the receipt pending. The owner only supplies the page cursor.
+        // Keep the follow-up pending. The owner only supplies the page cursor.
         pending.current = { ...item, restoreFrom: owner };
         onNavigate(owner);
         return;
@@ -312,7 +310,7 @@ export function ChatUserMessageNavigation({
     )
       return;
     if (!item.anchor) {
-      if (currentWindow?.onReturnToLatest && !item.historyReceipt) {
+      if (currentWindow?.onReturnToLatest && !item.historyFollowUp) {
         currentWindow.onReturnToLatest();
       } else if (
         item.restoreFrom &&
@@ -321,7 +319,7 @@ export function ChatUserMessageNavigation({
       ) {
         onNavigate(item.restoreFrom);
       } else if (item.ownerMessageId) {
-        void restoreReceipt(item, navigationIntent.current);
+        void restoreFollowUp(item, navigationIntent.current);
       } else if (currentWindow?.onReturnToLatest) {
         currentWindow.onReturnToLatest();
       } else {

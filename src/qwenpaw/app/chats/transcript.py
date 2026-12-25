@@ -2220,11 +2220,16 @@ class TranscriptStore:
         """Commit the batch and its Console retry keys in one transaction."""
         with self._transaction():
             for message, ordinal, input_id in messages:
+                # A correction may wait through a tool call before application.
+                accepted_at = (message.metadata or {}).get("received_at")
+                if accepted_at:
+                    message.metadata["timestamp"] = accepted_at
                 self.upsert_message(
                     session_id=session_id,
                     turn_id=turn_id,
                     message=message,
                     ordinal=ordinal,
+                    created_at=accepted_at,
                 )
                 if input_id:
                     self._append_fact(

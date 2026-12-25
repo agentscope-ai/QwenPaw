@@ -30,6 +30,7 @@ from qwenpaw.exceptions import (
 )
 
 from ..visible_output import visible_text
+from ...utils.media_paths import normalize_windows_verbatim_file_url
 from ...config import load_config
 from ...config.timezone import detect_system_timezone
 from ...constant import (

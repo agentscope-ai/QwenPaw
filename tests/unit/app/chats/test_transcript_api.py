@@ -1051,7 +1051,6 @@ async def test_delete_console_preserves_acp(
     index.write_text(json.dumps(raw))
     with closing(TranscriptCatalog(tmp_path)) as store:
         workspace = _workspace(store)
-        workspace.task_tracker = TaskTracker()
         workspace.chat_manager = manager
         workspace.session = DatabaseSession(
             catalog=store,

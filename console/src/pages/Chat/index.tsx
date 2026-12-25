@@ -83,6 +83,8 @@ import {
   hasUncapturedLiveTurn,
   historyPagingId,
   userReceipt,
+  historyAnchorId,
+  responseTurnId,
   reconcileHistorySnapshot,
 } from "./chatHistoryRefresh";
 import { rotatePendingComposer, useChatInputDraft } from "./chatInputDraft";
@@ -1196,7 +1198,6 @@ export default function ChatPage() {
     setRefreshKey((version) => version + 1);
   }, [retryRouteResolution]);
   const chatRef = useRef<IAgentScopeRuntimeWebUIRef>(null);
-  const activeRunSyncRef = useRef(createActiveRunSync("", null));
   const applyRefreshedHistory = useCallback(
     (
       sessionId: string,
@@ -1252,6 +1253,7 @@ export default function ChatPage() {
   // async completions from the first visit must not replace the new timer.
   const queueVisit = useMemo(
     () => ({
+      expansion: createExpansionState(),
       submissions: new Set<string>(),
       withdrawals: new Map<string, "waiting" | "withdrawn" | "unavailable">(),
     }),

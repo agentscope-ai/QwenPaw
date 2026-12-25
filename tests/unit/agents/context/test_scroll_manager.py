@@ -1106,15 +1106,12 @@ async def test_authored_steering_survives_scroll_summary_and_recall(store):
     )
     original = {
         "id": "correction-message",
-        "role": "user",
-        "content": [{"type": "text", "text": "budget six thousand"}],
         "metadata": {"sender_id": "Alice"},
     }
     records = {
         hint.id: original,
         file_hint.id: {
             "id": "file-message",
-            "role": "user",
             "content": [{"type": "file", "file_url": url}],
             "metadata": {"sender_id": "Bob"},
         },

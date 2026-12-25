@@ -232,9 +232,8 @@ class ContextVarsSetupHook(LifecycleHook):
 class MailF1CleanupHook(LifecycleHook):
     """Clear mail F1 exploration mode for the session in FINALLY.
 
-    F1 mode is scoped to one request ("for the remainder of this
-    request"). The session-level registry outlives the request, so the
-    execution releases its mode here before the next request can begin.
+    Clear F1 as soon as the request finishes. The monitor also revokes
+    the entire wake scope when its stream closes.
     """
 
     phase = Phase.FINALLY

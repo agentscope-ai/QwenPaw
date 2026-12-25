@@ -77,15 +77,20 @@ vi.mock("antd", () => ({
 import { MeasuredMessageWindow } from "./MeasuredMessageWindow";
 import { ChatUserMessageNavigation } from "./ChatUserMessageNavigation";
 import { historyMessageWindow } from "./historyMessageWindowStore";
-import { useSteerStore } from "../../stores/steerStore";
 import { preserveReverseMessageViewport } from "./messageScroll";
+
+const followUp = (id: string, clientId = id, timestamp?: number) => ({
+  id,
+  role: "user",
+  metadata: { input_kind: "steer", client_message_id: clientId, timestamp },
+  content: [{ type: "text", text: "correction" }],
+});
 
 afterEach(() => {
   cleanup();
   historyMessageWindow.end();
   state.load.mockReset();
   state.messages = [];
-  useSteerStore.setState({ receipts: {}, retry: {}, historySync: {} });
 });
 
 describe("unified navigation across history and live rendering", () => {
@@ -481,8 +486,8 @@ it.each([
   [true, true, false],
   [true, false, true],
 ])(
-  "keeps previous available at an unindexed tail, receipt=%s, assignId=%s, overlap=%s",
-  async (withReceipt, assignId, overlap) => {
+  "keeps previous available at an unindexed tail, follow-up=%s, assignId=%s, overlap=%s",
+  async (withFollowUp, assignId, overlap) => {
     const entries = [1, 2, 3].map((n) => ({
       messageId: `u-${n}`,
       preview: `input ${n}`,
@@ -507,7 +512,7 @@ it.each([
           {
             code: "AgentScopeRuntimeResponseCard",
             data: {
-              metadata: { turn_id: "t", steer_scope: "scope" },
+              metadata: { turn_id: "t" },
               output: [],
             },
           },
@@ -557,18 +562,11 @@ it.each([
       name: "Previous user message",
     });
     const next = screen.getByRole("button", { name: "Next user message" });
-    const receipt = {
-      turn_id: "t",
-      client_message_id: "client-steer",
-      user_message_id: assignId ? "" : "steer",
-      content: [{ type: "text", text: "correction" }],
-      append_seq: 1,
-      revision: 1,
-      status: assignId ? "submitting" : "accepted",
-      created_at: 1700000000,
-    };
-    if (withReceipt)
-      act(() => useSteerStore.getState().merge("scope", [receipt]));
+    const response = state.messages[3].cards![0].data as { output: unknown[] };
+    if (withFollowUp) {
+      response.output = [followUp(steerId, "client-steer", 1700000000)];
+      rerender(view());
+    }
     const scroll = container.querySelector<HTMLElement>(
       ".qwenpaw-chat-anywhere-message-list-bubble-scroll",
     )!;
@@ -580,7 +578,7 @@ it.each([
     fireEvent.scroll(scroll);
     expect(previous).not.toBeDisabled();
     expect(next).toBeDisabled();
-    if (withReceipt) {
+    if (withFollowUp) {
       expect(screen.getByTestId("directory-ids").textContent).toBe(
         `u-1,u-2,u-3,${steerId}`,
       );
@@ -594,18 +592,13 @@ it.each([
     expect(state.load.mock.calls.length).toBe(calls);
     expect(scroll.scrollTop).toBe(276);
     expect(props.onNavigate).not.toHaveBeenCalled();
-    if (withReceipt) {
+    if (withFollowUp) {
       expect(next).not.toBeDisabled();
       fireEvent.click(next);
       expect(scroll.scrollTop).toBe(376);
       expect(next).toBeDisabled();
       steerId = "steer";
-      receipt.user_message_id = steerId;
-      act(() =>
-        useSteerStore
-          .getState()
-          .merge("scope", [{ ...receipt, status: "accepted", revision: 2 }]),
-      );
+      response.output = [followUp(steerId, "client-steer", 1700000000)];
       rerender(view());
       fractionalOffset = 80;
       fireEvent(
@@ -613,26 +606,10 @@ it.each([
         new Event("chat-message-window-rendered", { bubbles: true }),
       );
       expect(scroll.scrollTop).toBe(456);
-      const response = state.messages[3].cards![0].data as {
-        output: unknown[];
-      };
       response.output = [
-        {
-          id: "steer",
-          role: "user",
-          content: receipt.content,
-          metadata: {
-            input_kind: "steer",
-            client_message_id: "client-steer",
-            timestamp: new Date(receipt.created_at * 1000).toISOString(),
-          },
-        },
+        ...response.output,
+        { id: "answer", role: "assistant" },
       ];
-      act(() =>
-        useSteerStore
-          .getState()
-          .merge("scope", [{ ...receipt, status: "applied", revision: 3 }]),
-      );
       rerender(view());
       await act(async () => {});
       expect(screen.getByTestId("directory-ids").textContent).toBe(
@@ -753,8 +730,8 @@ it.each([
 ])(
   "navigates from $from in direction $direction to $expected across index boundaries",
   async ({ from, direction, expected }) => {
-    const failed = from !== 1;
-    const id = failed ? "failed" : "u-1";
+    const nested = from !== 1;
+    const id = nested ? "nested" : "u-1";
     const entry = (n: number) => ({
       messageId: `u-${n}`,
       preview: "input",
@@ -783,24 +760,8 @@ it.each([
         {
           code: "AgentScopeRuntimeResponseCard",
           data: {
-            output: [],
-            metadata: {
-              turn_id: "t",
-              qwenpaw_history: true,
-              steer_receipts_loaded: true,
-              steer_receipts: [
-                {
-                  turn_id: "t",
-                  client_message_id: "client",
-                  user_message_id: "failed",
-                  append_seq: 1,
-                  revision: 2,
-                  status: "failed",
-                  created_at: 1700000000 + from + 0.5,
-                  content: [{ type: "text", text: "correction" }],
-                },
-              ],
-            },
+            output: [followUp("nested", "client", 1700000000 + from + 0.5)],
+            metadata: { turn_id: "t", qwenpaw_history: true },
           },
         },
       ],
@@ -808,7 +769,7 @@ it.each([
     historyMessageWindow.begin({
       sessionId: "chat",
       turnRows: [
-        failed
+        nested
           ? [response]
           : [
               {
@@ -863,7 +824,7 @@ it.each([
 );
 
 it.each(["order", "reveal"])(
-  "handles an undated nested receipt outside the virtual window (%s)",
+  "handles an undated nested follow-up outside the virtual window (%s)",
   async (check) => {
     const items = Array.from({ length: 20 }, (_, i) => ({
       messageId: "u-" + i,
@@ -883,26 +844,8 @@ it.each(["order", "reveal"])(
               {
                 code: "AgentScopeRuntimeResponseCard",
                 data: {
-                  output: [],
-                  metadata: {
-                    turn_id: "t" + i,
-                    qwenpaw_history: true,
-                    steer_receipts_loaded: true,
-                    steer_receipts:
-                      i === 1
-                        ? [
-                            {
-                              turn_id: "t1",
-                              client_message_id: "c",
-                              user_message_id: "failed",
-                              status: "failed",
-                              revision: 1,
-                              append_seq: 1,
-                              content: [{ type: "text", text: "fix" }],
-                            },
-                          ]
-                        : [],
-                  },
+                  output: i === 1 ? [followUp("nested")] : [],
+                  metadata: { turn_id: "t" + i, qwenpaw_history: true },
                 },
               },
             ],
@@ -979,7 +922,7 @@ it.each(["order", "reveal"])(
                 {cards[i].role === "user" ? (
                   <div id={cards[i].id} data-role="user" />
                 ) : i === 3 ? (
-                  <div id="failed" data-role="user" />
+                  <div id="nested" data-role="user" />
                 ) : null}
               </div>
             )}
@@ -992,10 +935,10 @@ it.each(["order", "reveal"])(
         />
       </div>,
     );
-    const button = await screen.findByRole("button", { name: "select-failed" });
+    const button = await screen.findByRole("button", { name: "select-nested" });
     if (check === "order") {
       expect(screen.getByTestId("directory-ids").textContent).toContain(
-        "u-1,failed,u-2",
+        "u-1,nested,u-2",
       );
       return;
     }
@@ -1015,14 +958,14 @@ it.each(["order", "reveal"])(
       expect(scroll.scrollTop).toBe(index * rowHeight - 24);
       expect(screen.getByTestId("active-user").textContent).toBe(id);
     };
-    expect(document.getElementById("failed")).toBeNull();
+    expect(document.getElementById("nested")).toBeNull();
     fireEvent.click(button);
-    await checkPosition("failed", 3);
+    await checkPosition("nested", 3);
     for (const [direction, id, index] of [
       ["Previous", "u-1", 2],
-      ["Next", "failed", 3],
+      ["Next", "nested", 3],
       ["Next", "u-2", 4],
-      ["Previous", "failed", 3],
+      ["Previous", "nested", 3],
     ] as const) {
       fireEvent.click(
         screen.getByRole("button", { name: direction + " user message" }),
@@ -1045,16 +988,10 @@ describe("steer navigation across history requests", () => {
     role: "user",
     cards: [],
   });
-  const receipt = {
-    turn_id: "t",
-    client_message_id: "c",
-    user_message_id: "",
-    status: "submitting",
-    append_seq: 1,
-    revision: 1,
-    content: [{ type: "text", text: "fix" }],
-  };
-  const response = (metadata: object): IAgentScopeRuntimeWebUIMessage =>
+  const response = (
+    output: ReturnType<typeof followUp>[],
+    metadata: object = {},
+  ): IAgentScopeRuntimeWebUIMessage =>
     ({
       id: "response",
       role: "assistant",
@@ -1062,8 +999,8 @@ describe("steer navigation across history requests", () => {
         {
           code: "AgentScopeRuntimeResponseCard",
           data: {
-            metadata: { turn_id: "t", steer_scope: "scope", ...metadata },
-            output: [],
+            metadata: { turn_id: "t", ...metadata },
+            output,
           },
         },
       ],
@@ -1087,8 +1024,7 @@ describe("steer navigation across history requests", () => {
   it.each(["refresh first", "older first"])(
     "keeps the preceding page through acknowledgement (%s)",
     async (order) => {
-      state.messages = [request(99), response({})];
-      useSteerStore.getState().merge("scope", [receipt]);
+      state.messages = [request(99), response([followUp("c")])];
       const latest = {
         items: [entry(98), entry(99)],
         total: 100,
@@ -1118,21 +1054,13 @@ describe("steer navigation across history requests", () => {
             }),
         );
       const navigate = vi.fn();
-      render(view(navigate, ["u-98"]));
+      const { rerender } = render(view(navigate, ["u-98"]));
       await screen.findByRole("button", { name: "select-u-98" });
       click("Previous user message");
       const [, cursor, signal] = state.load.mock.calls[1];
       expect(cursor).toBe("older");
-      act(() =>
-        useSteerStore.getState().merge("scope", [
-          {
-            ...receipt,
-            status: "accepted",
-            revision: 2,
-            user_message_id: "server",
-          },
-        ]),
-      );
+      state.messages = [request(99), response([followUp("server", "c")])];
+      rerender(view(navigate, ["u-98"]));
       expect(signal.aborted).toBe(false);
       expect(
         screen.getByRole("button", { name: "Previous user message" }),
@@ -1184,22 +1112,11 @@ describe("steer navigation across history requests", () => {
     );
   });
 
-  it("restores the owning turn after eviction and targets the nested receipt", async () => {
-    const failed = { ...receipt, status: "failed", user_message_id: "failed" };
+  it("restores the owning turn after eviction and targets the nested follow-up", async () => {
     const latest = [
       request(99),
-      response({
+      response([followUp("nested"), followUp("retry")], {
         qwenpaw_history: true,
-        steer_receipts_loaded: true,
-        steer_receipts: [
-          failed,
-          {
-            ...failed,
-            client_message_id: "c2",
-            user_message_id: "retry",
-            append_seq: 2,
-          },
-        ],
       }),
     ];
     state.messages = latest;
@@ -1216,7 +1133,7 @@ describe("steer navigation across history requests", () => {
       onFillOlder: fill,
     });
     historyMessageWindow.setLoading("chat", false);
-    const ids = ["u-99", "failed", "retry"];
+    const ids = ["u-99", "nested", "retry"];
     const { rerender } = render(view(navigate, ids));
     await screen.findByRole("button", { name: "select-retry" });
     click("select-u-25");
@@ -1241,7 +1158,7 @@ describe("steer navigation across history requests", () => {
     });
     expect(screen.getByTestId("active-user").textContent).toBe("retry");
     click("Previous user message");
-    expect(screen.getByTestId("active-user").textContent).toBe("failed");
+    expect(screen.getByTestId("active-user").textContent).toBe("nested");
     click("Next user message");
     expect(screen.getByTestId("active-user").textContent).toBe("retry");
     expect(fill).not.toHaveBeenCalled();
@@ -1253,7 +1170,7 @@ it.each([
   { created_at: 123, cancel: false },
   { created_at: 123, cancel: true },
 ])(
-  "restores a failed follow-up from a response-only tail ($created_at, cancel=$cancel)",
+  "restores a follow-up from a response-only tail ($created_at, cancel=$cancel)",
   async ({ created_at, cancel }) => {
     const owner = {
       messageId: "u-99",
@@ -1278,22 +1195,9 @@ it.each([
                   role: "assistant",
                   metadata: { after_user_message_id: "u-99" },
                 },
+                ...[1, 2].map((i) => followUp("s" + i, "c" + i, created_at)),
               ],
-              metadata: {
-                turn_id: "t",
-                qwenpaw_history: true,
-                steer_receipts_loaded: true,
-                steer_receipts: [1, 2].map((i) => ({
-                  turn_id: "t",
-                  client_message_id: "c" + i,
-                  user_message_id: "s" + i,
-                  append_seq: i,
-                  revision: 1,
-                  status: "failed",
-                  created_at,
-                  content: [{ type: "text", text: "failed " + i }],
-                })),
-              },
+              metadata: { turn_id: "t", qwenpaw_history: true },
             },
           },
         ],

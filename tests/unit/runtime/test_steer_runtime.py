@@ -2,8 +2,8 @@
 """Exercise steering through the real agent loop and transcript writer."""
 
 import asyncio
+import json
 from contextlib import aclosing
-from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -20,6 +20,7 @@ from tests.unit.runtime.steering_support import consume_steer_events
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
 from qwenpaw.app.workspace import workspace as workspace_module
 from qwenpaw.app.chats.transcript import TranscriptStore
+from qwenpaw.app.chats.utils import agentscope_msg_to_message
 from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
 from qwenpaw.runtime.envelope import Envelope
 from qwenpaw.agents.react_agent import QwenPawAgent
@@ -173,6 +174,8 @@ async def test_normal_exit_continues_same_run_with_steer_in_model_input(
         == result.output[1].id
     )
     assert model.receipt.status == "applied"
+    metadata = result.output[1].metadata
+    assert metadata["timestamp"] == metadata["received_at"]
     assert store.has_applied_input("correction")
     if attachment:
         assert result.output[1].content[1].file_url == reference
@@ -190,7 +193,21 @@ async def test_normal_exit_continues_same_run_with_steer_in_model_input(
         status="completed",
     )
     assert store.can_fork_turn(session_id="s", turn_id=recorder.turn_id)
-    if attachment:
+    snapshot = store.read_runtime_state(
+        session_id="s",
+        user_id="u",
+        channel="console",
+    )
+    context = snapshot.state["agent"]["state"]["context"]
+    restored = agentscope_msg_to_message(
+        [Msg.model_validate(m) for m in context],
+    )
+    [correction] = [m for m in restored if m.id == result.output[1].id]
+    assert correction.role == "user"
+    assert correction.content == result.output[1].content
+    if not attachment:
+        assert json.dumps(context).count("use green") == 1
+    else:
         child = TranscriptStore(tmp_path / "fork.db")
         try:
             child.fork_completed_turn_from(

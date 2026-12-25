@@ -208,6 +208,7 @@ def test_catalog_preserves_newer_database(tmp_path: Path) -> None:
         assert connection.execute("PRAGMA journal_mode").fetchone() == ("wal",)
 
 
+@pytest.mark.parametrize("legacy", [False, True])
 def test_catalog_recovers_pristine_database_after_interrupted_registration(
     tmp_path: Path,
     legacy: bool,

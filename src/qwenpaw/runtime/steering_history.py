@@ -2,7 +2,21 @@
 """Project AgentScope steering hints back to their original authored messages."""
 
 from ..constant import STEERING_HISTORY
-from ..schemas import ImageContent, Message
+from ..schemas import ImageContent, Message, TextContent
+
+
+def correction_record(message: Message) -> dict:
+    """Keep originals only when the SDK loses block attributes or rewrites media."""
+    record = {"id": message.id, "metadata": message.metadata}
+    if not all(
+        isinstance(part, TextContent) and part == TextContent(text=part.text)
+        for part in message.content
+    ):
+        record["content"] = [
+            part.model_dump(mode="json", exclude_none=True)
+            for part in message.content
+        ]
+    return record
 
 
 def authored_corrections(metadata):
@@ -50,7 +64,15 @@ def authored_user_message(record, hint, created_at):
 
 def restore_authored_correction(record, hint):
     """Restore the original message and reuse any image saved with its hint."""
-    message = Message.model_validate(record)
+    content = record.get("content")
+    if content is None:
+        content = [TextContent(text=block["text"]) for block in hint]
+    message = Message(
+        id=record["id"],
+        role="user",
+        metadata=record.get("metadata"),
+        content=content,
+    )
     frozen = record.get("frozen_image_blocks")
     if not frozen or not isinstance(hint, list):
         return message

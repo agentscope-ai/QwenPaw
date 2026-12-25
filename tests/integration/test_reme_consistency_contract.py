@@ -242,10 +242,8 @@ async def test_memory_extracts_authored_steer_without_rewriting_archive(
         metadata={
             STEERING_HISTORY: {
                 correction.id: {
-                    "role": "user",
                     "id": "correction",
                     "metadata": {"sender_id": "Alice"},
-                    "content": [{"type": "text", "text": "⟦GREEN⟧"}],
                 },
             },
         },

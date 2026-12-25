@@ -4,38 +4,6 @@ export interface TimelineMessage {
   metadata?: Record<string, unknown>;
   content?: unknown[];
 }
-export interface SteerResponseMetadata {
-  turn_id?: string;
-  steer_scope?: string;
-  initial_user_message_id?: string;
-  qwenpaw_history?: boolean;
-  fork_capability_status?: string;
-  steer_receipts?: SteerReceipt[];
-  steer_receipts_loaded?: boolean;
-}
-
-export function selectTurnSteerReceipts(
-  allReceipts: SteerReceipt[],
-  turnId: string,
-  metadata: SteerResponseMetadata | undefined,
-  output: TimelineMessage[],
-): SteerReceipt[] {
-  const live = allReceipts.filter((r) => r.turn_id === turnId);
-  const history =
-    metadata?.qwenpaw_history ||
-    output.some((m) => m.metadata?.qwenpaw_history);
-  if (!history || metadata?.fork_capability_status === "in_progress")
-    return live;
-  // History fragments may recover only the receipts they own.
-  if (!metadata?.steer_receipts_loaded) return [];
-  return (metadata.steer_receipts || []).map((receipt) => {
-    const newer = live.find(
-      (r) => r.client_message_id === receipt.client_message_id,
-    );
-    return newer && newer.revision > receipt.revision ? newer : receipt;
-  });
-}
-
 export interface TimelineRow<T> {
   kind: "assistant" | "user";
   key: string;

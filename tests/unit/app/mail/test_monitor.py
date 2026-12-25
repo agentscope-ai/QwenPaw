@@ -1059,23 +1059,26 @@ async def test_approved_wake_failure_is_visible_as_retryable(
 async def test_cancelling_queued_wake_preserves_running_request_approval(
     tmp_path,
 ):
+    from contextvars import copy_context
+
     from qwenpaw.config.context import (
         activate_f1_for_session,
-        deactivate_f1_for_session,
         is_f1_active_for_session,
+        is_mail_wake,
+        mail_wake_scope,
     )
 
     workspace = FakeWorkspace(tmp_path)
-    waiting = asyncio.Event()
+    waiting = asyncio.get_running_loop().create_future()
 
     async def wait_for_prior_run(_request):
-        waiting.set()
+        waiting.set_result(copy_context())
         await asyncio.Future()
         yield
 
     workspace.stream_query = wait_for_prior_run
-    activate_f1_for_session("main")
-    try:
+    with mail_wake_scope("main"):
+        assert activate_f1_for_session("main")
         wake = asyncio.create_task(
             wake_agent_for_mail(
                 workspace,
@@ -1087,14 +1090,15 @@ async def test_cancelling_queued_wake_preserves_running_request_approval(
             ),
         )
         try:
-            await asyncio.wait_for(waiting.wait(), 1)
+            queued = await asyncio.wait_for(waiting, 1)
+            assert queued.run(is_mail_wake, "main")
+            assert not queued.run(is_f1_active_for_session, "main")
         finally:
             wake.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await wake
         assert is_f1_active_for_session("main")
-    finally:
-        deactivate_f1_for_session("main")
+        assert not queued.run(is_mail_wake, "main")
 
 
 async def test_rules_then_agent_no_wake_when_rule_handles(

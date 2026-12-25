@@ -39,7 +39,7 @@ from ...utils.tool_message_utils import (
 # captured into the index. A headline may itself quote a bracketed example.
 _HEADLINE_MAX = 2000
 _HEADLINE_RE = re.compile(r"[⟦〚](.*)[⟧〛]")
-_SEPARATE_EXPRESSIONS = re.compile(r"[^⟦〚⟧〛]*[⟧〛].*[⟦〚]")
+_SEPARATE_EXPRESSIONS = re.compile(r"[^⟦〚⟧〛]*[⟧〛][^⟦〚⟧〛]+[⟦〚]")
 _LEGACY_START = re.compile(r"<!--[ \t]*[⟦〚]")
 _CODE_FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
 _LEGACY = re.compile(r"<!--[ \t]*[⟦〚].*?(?:[⟧〛][ \t]*-->|$)")
@@ -102,6 +102,18 @@ def extract_headline(text: str | None) -> str | None:
             if headline:
                 return headline
     return None
+
+
+def is_headline_only(text: str) -> bool:
+    """Recognize one nonempty index line, including a missing end fence."""
+    line = text.strip()
+    if not has_headline_marker(line) or "\n" in line or strip_headline(line):
+        return False
+    body = re.fullmatch(
+        r"(?:<!--\s*)?[⟦〚]([^⟦〚⟧〛]*)(?:[⟧〛](?:\s*-->)?)?",
+        line,
+    )
+    return bool(body and body[1].strip())
 
 
 def strip_headline(text: str | None) -> str | None:

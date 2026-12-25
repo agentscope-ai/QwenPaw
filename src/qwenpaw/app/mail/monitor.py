@@ -56,6 +56,7 @@ from ...config.config import (
     AgentMailPushConfig,
     AgentMailPushRule,
 )
+from ...config.context import mail_wake_scope
 from ...utils.io_utils import (
     run_async_to_completion,
     run_sync_io,
@@ -954,11 +955,12 @@ async def wake_agent_for_mail(
         trace = InboxExecutionTrace()
 
     async def _consume() -> None:
-        async with aclosing(
-            stream_inbox_query(workspace, req, trace),
-        ) as stream:
-            async for _ in stream:
-                pass
+        with mail_wake_scope(req["session_id"]):
+            async with aclosing(
+                stream_inbox_query(workspace, req, trace),
+            ) as stream:
+                async for _ in stream:
+                    pass
 
     payload = {
         "uid": uid,

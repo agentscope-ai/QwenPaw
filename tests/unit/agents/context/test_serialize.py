@@ -231,3 +231,34 @@ def test_incomplete_marker_does_not_consume_the_next_line():
     text = "answer\n⟦ cut off\nnext line"
     first, state = strip_headline_delta(text)
     assert "next line" in first + flush_headline_delta(state)
+
+
+@pytest.mark.parametrize(
+    f"text",
+    [
+        f"⟦ fixed </div> tag ⟧",
+        f"<!-- ⟦ handles <a href=x></a> ⟧ -->",
+        f"〚 Docs | A --> B flow 〛",
+        f"⟦ unfinished </item>",
+    ],
+)
+def test_headline_only_accepts_technical_text(text: str) -> None:
+    assert is_headline_only(text)
+    assert not strip_headline(text)
+
+
+@pytest.mark.parametrize(
+    f"text",
+    [
+        f" ",
+        f"⟦",
+        f"⟦  ⟧",
+        f"answer\n⟦ title ⟧",
+        f"⟦ title ⟧ answer",
+        f"⟦ one ⟧〚 two 〛",
+        f"⟦ one\ntwo ⟧",
+        f"⟦ one 〚 two",
+    ],
+)
+def test_headline_only_requires_one_nonempty_line(text: str) -> None:
+    assert not is_headline_only(text)

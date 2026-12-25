@@ -972,6 +972,11 @@ class QwenPawACPAgent(Agent):
                                     )
                                 elif status == RunStatus.Cancelled:
                                     outcome = (f"cancelled", None)
+                                elif status == RunStatus.Completed:
+                                    outcome = (
+                                        "end",
+                                        _response_stop_reason(event),
+                                    )
                             for upd in tracker.process(event):
                                 await queue.put(("update", upd))
                             events_since_yield += 1

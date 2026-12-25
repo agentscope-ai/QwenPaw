@@ -45,7 +45,7 @@ import {
   type IAgentScopeRuntimeResponse,
 } from "@agentscope-ai/chat";
 import { useChatAnywhereOptions } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereOptionsContext";
-import { Avatar, Flex } from "antd";
+import { Avatar, Flex, Spin } from "antd";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle } from "lucide-react";
 import { hasTruncatedModelOutput } from "./completionNotice";
@@ -236,7 +236,16 @@ const HostMessage = React.memo(function HostMessage({
                     }
                   >
                     <AssistantMarkdown
-                      messageId={`${data.id}:${index}`}
+                      // Commit a restored prefix before the history window measures its anchor.
+                      key={
+                        history &&
+                        fragment &&
+                        fragment.text_content_index ===
+                          fragment.content_start + index
+                          ? fragment.text_start
+                          : 0
+                      }
+                      messageId={contentId(index)}
                       content={item.text}
                       cursor={
                         !history &&

@@ -27,7 +27,7 @@ import {
 } from "../historyMessageWindowStore";
 import { partialPageOwner, retainReadingWindow } from "../retainReadingWindow";
 import { getNavigationUsers } from "../userMessageNavigation";
-import { projectTurnTimeline, selectTurnSteerReceipts } from "../steerTimeline";
+import { projectTurnTimeline } from "../steerTimeline";
 import api, { type ChatHistory, type ChatSpec } from "../../../api";
 import { chatApi } from "../../../api/modules/chat";
 import { createSdkSessionAdapter } from "../sdkSessionAdapter";
@@ -3884,7 +3884,7 @@ describe("issue 9071 phase2: handoff identity regression", () => {
   });
 });
 
-it("owns the failed receipt on the retained historical suffix", () => {
+it("keeps the full response and user identity on a retained historical suffix", () => {
   const make = (role: string, text: string, frag = false) =>
     msg({
       role,
@@ -3909,52 +3909,19 @@ it("owns the failed receipt on the retained historical suffix", () => {
           : undefined,
       },
     });
-  const r = {
-    turn_id: "t",
-    client_message_id: "c",
-    user_message_id: "s",
-    append_seq: 1,
-    revision: 2,
-    status: "failed" as const,
-    content: [{ type: "text" as const, text: "followup" }],
-  };
   const prev = T.convertMessages(
     [make("user", "question"), make("assistant", "abcd")],
     false,
-    "scope",
   ).map((m, i) => ({ ...m, id: i ? "sdk-a" : "sdk-u" }));
-  const live = {
-    scope: [r, { ...r, client_message_id: "stale", user_message_id: "stale" }],
-  };
-  for (const receipts of [[r], [], undefined]) {
-    const tail = T.convertMessages(
-      [make("assistant", "cd", true)],
-      true,
-      "scope",
-      {},
-      receipts
-        ? {
-            active_turn_id: null,
-            needs_sync: false,
-            receipts_by_turn: { t: receipts },
-          }
-        : undefined,
-    );
-    const latest = reconcileHistorySnapshot(prev, tail);
-    const merged = retainReadingWindow(prev, latest, {
-      id: "sdk-a",
-      offsetTop: -80,
-    })!.turnRows.flat();
-    const { metadata, output } = merged[1].cards![0].data;
-    expect(output[0].content[0].text).toBe("abcd");
-    expect(selectTurnSteerReceipts(live.scope, "t", metadata, output)).toEqual(
-      receipts ?? [],
-    );
-    expect(getNavigationUsers(merged, live).map((u) => u.messageId)).toEqual([
-      "sdk-u",
-      ...(receipts ?? []).map((x) => x.user_message_id),
-    ]);
-  }
+  const tail = T.convertMessages([make("assistant", "cd", true)], true);
+  const latest = reconcileHistorySnapshot(prev, tail);
+  const merged = retainReadingWindow(prev, latest, {
+    id: "sdk-a",
+    offsetTop: -80,
+  })!.turnRows.flat();
+  const { output } = merged[1].cards![0].data;
+  expect(output[0].content[0].text).toBe("abcd");
+  expect(getNavigationUsers(merged).map((u) => u.messageId)).toEqual(["sdk-u"]);
 });
 
 it.each([false, true])(

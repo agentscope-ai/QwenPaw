@@ -2,8 +2,6 @@
 """Steer ownership, atomic application and replay contracts."""
 
 from contextlib import closing
-from datetime import datetime, timezone
-from unittest.mock import patch
 
 import pytest
 
@@ -108,12 +106,17 @@ def test_applied_steer_survives_reopen_and_replays_once(tmp_path):
             content=[TextContent(text="ordinary input")],
         ).completed(),
     )
+    accepted_iso = "2026-01-02T03:04:05+00:00"
     msg = Message(
         id="correction",
         role="user",
         content=[TextContent(text="fix")],
         sequence_number=7,
-        metadata={"input_kind": "steer", "client_message_id": "c"},
+        metadata={
+            "input_kind": "steer",
+            "client_message_id": "c",
+            "received_at": accepted_iso,
+        },
     ).completed()
     store.apply_steers(
         session_id="s",
@@ -159,6 +162,7 @@ def test_applied_steer_survives_reopen_and_replays_once(tmp_path):
     assert history[1].content[0].text == "fix"
     assert len(page) == 1
     assert '"fix"' in page[0][1]
+    assert accepted_iso in page[0][1]
     store.upsert_message(
         session_id="s",
         turn_id="t",

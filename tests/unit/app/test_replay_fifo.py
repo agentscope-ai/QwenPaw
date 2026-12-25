@@ -16,6 +16,7 @@ from qwenpaw.app.replay_snapshot import ReplayPrefix, materialize_replay
 from qwenpaw.app.replay_store import ReplayStore
 from qwenpaw.app.sessions import SessionRegistry
 from qwenpaw.app.sessions.runtime import RunRequest
+from qwenpaw.runtime.envelope import Envelope
 from qwenpaw.schemas import AgentRequest, Message, RunStatus, TextContent
 
 
@@ -297,7 +298,7 @@ async def test_bound_turn_metadata_still_enables_fifo(tmp_path):
     store, recorder, _ = setup(tmp_path)
     replay = ReplayStore(max_bytes=64 * 1024)
     envelope = Envelope(session_id=str(uuid4()))
-    envelope.bind_turn(str(uuid4()), str(uuid4()), f"scope:{uuid4()}")
+    envelope.bind_turn(f"turn:{uuid4()}", str(uuid4()))
     try:
         await recorder.start()
         async for event in envelope.emit_response_created():

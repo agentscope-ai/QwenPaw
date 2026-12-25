@@ -351,7 +351,7 @@ export function useChatInputDraft(
     // Read once, before the input listener, so a session switch cannot save
     // the previous conversation's text into this session's slot (#8351).
     const storedDraft = parseDraft(localStorage.getItem(storageKey));
-    const existingTextarea = getTextarea();
+    const existingTextarea = getActiveSenderTextarea();
     const prefillKey = `${PREFILL_CONSUMED_PREFIX}_${storageKey}`;
     const sessionChanged = lastEffectStorageKey.current !== storageKey;
     lastEffectStorageKey.current = storageKey;
@@ -372,12 +372,12 @@ export function useChatInputDraft(
       localStorage.setItem(prefillKey, "1");
     }
     const applyStoredDraft = (textarea: HTMLTextAreaElement) => {
-      if (storedDraft) {
+      if (draftToRestore) {
         submitScope.current = {
           ...submitScope.current,
-          draftId: storedDraft.draftId,
+          draftId: draftToRestore.draftId,
         };
-        setTextareaValue(textarea, storedDraft.value);
+        setTextareaValue(textarea, draftToRestore.value);
         requestAnimationFrame(() => {
           textarea.selectionStart = draftToRestore.selectionStart;
           textarea.selectionEnd = draftToRestore.selectionEnd;
@@ -393,7 +393,6 @@ export function useChatInputDraft(
     // Replace its value before the browser handles another keystroke.
     // setTextareaValue dispatches input only after the new value is in place,
     // so this save records the session's own draft (or clears an empty one).
-    const existingTextarea = getActiveSenderTextarea();
     if (existingTextarea) applyStoredDraft(existingTextarea);
 
     // Restore draft on mount with polling for textarea readiness.
