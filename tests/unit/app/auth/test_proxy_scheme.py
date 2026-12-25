@@ -29,6 +29,8 @@ def proxy_config(monkeypatch):
 def proxy_app(monkeypatch, proxy_config):
     """Use production middleware registration without agent startup."""
     monkeypatch.delenv("QWENPAW_RUNTIME_INTERNAL_TOKEN", raising=False)
+    monkeypatch.delenv("QWENPAW_CORS_ORIGINS", raising=False)
+    monkeypatch.delenv("QWENPAW_DESKTOP_APP", raising=False)
     monkeypatch.setattr(auth, "is_auth_enabled", lambda: True)
     monkeypatch.setattr(auth, "has_registered_users", lambda: True)
     monkeypatch.setattr(
@@ -38,7 +40,6 @@ def proxy_app(monkeypatch, proxy_config):
     )
     monkeypatch.setattr(terminal, "is_auth_enabled", lambda: True)
     monkeypatch.setattr(terminal, "terminal_unavailable_reason", lambda: None)
-    monkeypatch.setattr(terminal, "CORS_ORIGINS", "")
     monkeypatch.setattr(
         terminal,
         "get_agent_for_request",
