@@ -262,3 +262,33 @@ def test_float_literal_preserved_when_sibling_coerced() -> None:
     assert parsed == {"id": "7", "count": 240.5}
     assert isinstance(parsed["count"], float)
     assert isinstance(parsed["id"], str)
+
+
+def test_allof_constrained_string_is_coerced() -> None:
+    """allOf combining type=string with constraints should permit coercion."""
+    schema = {
+        "type": "object",
+        "properties": {
+            "token": {
+                "allOf": [
+                    {"type": "string"},
+                    {"minLength": 1},
+                ],
+            },
+            "count": {
+                "allOf": [
+                    {"type": "integer"},
+                    {"minimum": 0},
+                ],
+            },
+            "contradictory": {
+                "allOf": [
+                    {"type": "string"},
+                    {"type": "integer"},
+                ],
+            },
+        },
+    }
+    raw = '{"token": 12345, "count": 7, "contradictory": 9}'
+    parsed = json.loads(_coerce_tool_input(raw, schema))
+    assert parsed == {"token": "12345", "count": 7, "contradictory": 9}
