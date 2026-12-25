@@ -62,6 +62,15 @@ export function createLiveProjection(
     needsReconcile: false,
   };
   const listeners = new Set<() => void>();
+  // Scoped to this conversation. Never expose a ticking clock while offline.
+  let interrupted:
+    | {
+        key: string;
+        responseId: string;
+        createdAt: string;
+        timing: ExecutionTiming;
+      }
+    | undefined;
   let epoch = 0;
   const publish = (patch: Partial<LiveSnapshot>) => {
     snapshot = { ...snapshot, ...patch };
@@ -81,7 +90,10 @@ export function createLiveProjection(
       initialUsage?: TurnUsageSnapshot,
     ) {
       const visit = ++epoch;
-      if (!materializedReplay) publish({ rateLimit: undefined });
+      if (!materializedReplay) {
+        interrupted = undefined;
+        publish({ rateLimit: undefined });
+      }
       let replaying = materializedReplay;
       let responseId: string | undefined;
       let responseEnvelope: ConversationStreamEvent | undefined;
@@ -114,14 +126,29 @@ export function createLiveProjection(
       let responseTiming: ExecutionTiming | undefined;
       let timedTurn: string | undefined;
       let multipleResponses = false;
-      const syncTurnTiming = () => {
+      const syncTurnTiming = (allowResume = false) => {
         if (timedTurn) {
           turnTimings = { ...turnTimings };
           delete turnTimings[timedTurn];
           timedTurn = undefined;
         }
-        if (multipleResponses || !responseTiming || turnIds.size !== 1) return;
-        timedTurn = turnTimingKey(target, [...turnIds][0]);
+        if (multipleResponses || turnIds.size !== 1) return;
+        if (!responseTiming && !interrupted) return;
+        const key = turnTimingKey(target, [...turnIds][0]);
+        if (allowResume && interrupted && responseId) {
+          if (
+            !uncertain &&
+            !responseEnded &&
+            interrupted.key === key &&
+            interrupted.responseId === responseId &&
+            interrupted.createdAt === responseEnvelope?.created_at
+          ) {
+            responseTiming = interrupted.timing;
+          }
+          interrupted = undefined;
+        }
+        if (!responseTiming) return;
+        timedTurn = key;
         turnTimings = { ...turnTimings, [timedTurn]: responseTiming };
       };
       const clearObservations = (owners?: Map<string, string>) => {
@@ -164,7 +191,7 @@ export function createLiveProjection(
             if (completedAt) completedAtByRecord[record.key] = completedAt;
           }
         }
-        syncTurnTiming();
+        syncTurnTiming(materializedReplay);
         publish({
           endedRecordKeys: new Set(endedRecordKeys),
           completedAtByRecord: { ...completedAtByRecord },
@@ -384,6 +411,7 @@ export function createLiveProjection(
               )
             ) {
               responseEnded = true;
+              interrupted = undefined;
               // A repeated terminal can supply server timestamps, never extra observation time.
               const start = responseTiming?.observingSinceMs;
               const measured = responseDuration(responseEnvelope);
@@ -463,8 +491,23 @@ export function createLiveProjection(
         finish() {
           if (visit !== epoch) return;
           clearObservations();
-          if (responseTiming?.observingSinceMs !== undefined)
+          if (responseTiming?.observingSinceMs !== undefined) {
+            const createdAt = responseEnvelope?.created_at;
+            if (
+              timedTurn &&
+              responseId &&
+              typeof createdAt === "string" &&
+              messageTimestamp(createdAt)
+            ) {
+              interrupted = {
+                key: timedTurn,
+                responseId,
+                createdAt,
+                timing: responseTiming,
+              };
+            }
             responseTiming = undefined;
+          }
           syncTurnTiming();
           publish({
             timingByTurn: turnTimings,
@@ -475,6 +518,7 @@ export function createLiveProjection(
       };
     },
     dispose() {
+      interrupted = undefined;
       epoch++;
       listeners.clear();
     },

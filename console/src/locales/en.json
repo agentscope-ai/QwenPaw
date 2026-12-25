@@ -4509,6 +4509,7 @@
     "scrollableFormula": "Scrollable formula. Use the left and right arrow keys to scroll.",
     "scrollableTable": "Scrollable table. Use the left and right arrow keys to scroll.",
     "executionStepFailed": "Some steps failed",
+    "executionSummary": { "completed": "Completed", "cancelled": "Cancelled", "unknown": "Unknown status" },
     "executionProcess": "Execution",
     "executionReasoning": "Reasoning",
     "executionTool": "Tool",

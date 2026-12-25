@@ -2047,6 +2047,98 @@ it("shows the reason for a rejected offload and allows retry while the tool is r
   expect(offload).toHaveBeenCalledTimes(2);
 });
 
+it("does not treat an offload receipt as a successful tool result", async () => {
+  const { owner } = toolControlFixture();
+  const records = (source: "live" | "history") =>
+    readHistoryRecords(
+      { agentId: "agent", chatId: "chat" },
+      [["detached", "completed"], ["finished", "completed"], ["foreground", "in_progress"]].flatMap(
+        ([id, status]) => {
+          const position = { qwenpaw_transcript_position: { turn_id: "turn" } };
+          const tool = { call_id: id, name: "execute_shell_command" };
+          return [
+            {
+              id: `${id}-call`,
+              role: "assistant" as const,
+              type: "plugin_call",
+              status: "completed",
+              metadata: position,
+              content: [{ type: "data", data: { ...tool, arguments: { title: id } } }],
+            },
+            {
+              id: `${id}-result`,
+              role: "tool" as const,
+              type: "plugin_call_output",
+              status,
+              metadata: id === "detached"
+                ? { ...position, qwenpaw_offload_instance_id: "offloaded-instance" }
+                : position,
+              content: [{ type: "data", data: { ...tool, state: "success" } }],
+            },
+          ];
+        },
+      ),
+      source,
+    );
+  let task: ReturnType<NonNullable<typeof owner.background>["getTask"]>;
+  const listeners = new Set<() => void>();
+  owner.background = {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    getTask: (id) => id === "detached" ? task : undefined,
+    openOutput: async () => {},
+  };
+  const timeline = (source: "live" | "history") => (
+    <ToolCallControlContext.Provider value={owner}>
+      <ConversationTimeline key={source} records={records(source)} />
+    </ToolCallControlContext.Provider>
+  );
+  const view = render(timeline("live"));
+  const summaries = () => [...view.container.querySelectorAll("details > summary")];
+  const detached = () => summaries().find((node) => node.textContent?.includes("detached"));
+  const info: ToolCallInfo = {
+    tool_call_id: "detached",
+    tool_name: "execute_shell_command",
+    agent_id: "agent",
+    session_id: "runtime",
+    chat_id: "chat",
+    instance_id: "offloaded-instance",
+    status: "offloaded",
+    elapsed: 2,
+    offload_remaining: null,
+    kill_remaining: 80,
+    offload_reason: "user",
+  };
+  const publish = (value: ToolCallInfo) => act(() => {
+    task = { info: value, available: true };
+    listeners.forEach((listener) => listener());
+  });
+
+  expect(summaries()).toHaveLength(3);
+  expect(detached()).toHaveAttribute("data-status", "unknown");
+  expect(summaries().find((node) => node.textContent?.includes("foreground")))
+    .toHaveAttribute("data-status", "running");
+  publish({ ...info, instance_id: "another-instance", status: "completed", end_state: "success" });
+  view.rerender(timeline("history"));
+  expect(detached()).toHaveAttribute("data-status", "unknown");
+  expect(screen.queryByRole("button", { name: /background task completed/i })).toBeNull();
+  publish(info);
+  expect(detached()).toHaveAttribute("data-status", "running");
+  expect(await screen.findByRole("button", { name: /running in background/i })).toBeVisible();
+
+  for (const [end_state, expected] of [
+    ["error", "failed"],
+    ["interrupted", "cancelled"],
+    ["success", "completed"],
+  ] as const) {
+    publish({ ...info, status: "completed", end_state });
+    expect(detached()).toHaveAttribute("data-status", expected);
+    expect(summaries()).toHaveLength(3);
+  }
+});
+
 it("locates only the verified background instance in the existing panel and keeps its real terminal status", async () => {
   const records = runningToolRecords();
   const session = {
@@ -2257,7 +2349,7 @@ it("locates both same-tool instances from a collapsed success group using their 
   try {
     const group = view.container.querySelector("details")!;
     expect(group.open).toBe(false);
-    expect(group.querySelector("summary")).toHaveTextContent("· 3");
+    expect(group.querySelector("summary")).toHaveTextContent(/^Completed$/);
     for (const [id, title] of [
       ["alpha", "First report"],
       ["beta", "Second report"],

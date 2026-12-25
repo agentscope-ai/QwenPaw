@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  ChevronRight,
   FilePenLine,
   Lightbulb,
   Search,
@@ -7,6 +8,7 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
+import { ExecutionSummary } from "./ExecutionSummary";
 import { SelectableText } from "./SelectableAnswer";
 import { ExecutionTimingLabel } from "./ExecutionTimingLabel";
 import { ExecutionNotices } from "./ExecutionNotices";
@@ -23,6 +25,7 @@ import {
   toolData,
   toolDisplayTitle,
   toolExecutionStatus,
+  toolOffloadInstance,
   toolParameters,
   toolResultTiming,
   type ExecutionEntry,
@@ -34,6 +37,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import {
@@ -49,7 +53,24 @@ import {
 import { ConversationReadonlyMarkdown } from "./plugins/ConversationMarkdown";
 import { stripScrollHeadlines } from "../../../pages/Chat/headlineFilter";
 import type { HistoryRecord } from "../domain/history";
+import type { ToolCallControlOwner } from "../../../components/Chat/ToolCards/shared/ToolCallControlContext";
 import styles from "./ExecutionViewer.module.less";
+
+type ToolBackground = Pick<
+  NonNullable<ToolCallControlOwner["background"]>,
+  "subscribe" | "getTask"
+>;
+const noBackgroundSubscription = () => () => {};
+
+function offloadStatus(task: ReturnType<ToolBackground["getTask"]>) {
+  if (!task?.available) return "unknown";
+  const { status, end_state, force_cancelled } = task.info;
+  if (status === "offloaded") return "running";
+  if (status !== "completed") return "unknown";
+  if (force_cancelled || end_state === "interrupted") return "cancelled";
+  if (end_state === "error") return "failed";
+  return end_state === "success" ? "completed" : "unknown";
+}
 
 export interface ExecutionViewerProps<
   R extends ExecutionRecord = HistoryRecord,
@@ -61,6 +82,7 @@ export interface ExecutionViewerProps<
     openFile?: OpenConversationFile,
   ): ReactNode;
   renderToolControls?(entry: ExecutionEntry<R>, showTitle: boolean): ReactNode;
+  toolBackground?: ToolBackground;
   renderContent?(record: R, fallback: ReactNode): ReactNode;
   /** Optional presentation supplied by the main chat; read-only consumers omit it. */
   renderText?: (record: R, text: string, index: number) => ReactNode;
@@ -376,7 +398,8 @@ function ToolTrace<R extends ExecutionRecord>({
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(initiallyExpanded);
   const tool = entry.tool!;
-  const status = toolExecutionStatus(tool);
+  const receipt = toolOffloadInstance(tool.result);
+  const status = receipt ? undefined : toolExecutionStatus(tool);
   const parser = useMemo(
     () => (status === "completed" ? createToolMarkdownParser() : undefined),
     [status],
@@ -442,7 +465,7 @@ function ToolTrace<R extends ExecutionRecord>({
         name={label}
         label={heading}
         status={status}
-        timing={timing}
+        timing={receipt ? undefined : timing}
       />
       {expanded &&
         (renderTool ? renderTool(entry, fallback, onOpenFile) : fallback)}
@@ -455,9 +478,11 @@ function ProcessSummary<R extends ExecutionRecord>({
   timing,
   renderEntry,
   renderToolControls,
+  toolBackground,
 }: {
   group: ProcessGroup<R>;
   timing?: ExecutionTiming;
+  toolBackground?: ToolBackground;
   renderEntry: (
     entry: ProcessEntry<R>,
     size: number,
@@ -471,11 +496,26 @@ function ProcessSummary<R extends ExecutionRecord>({
   const steps = group.entries;
   const first = steps[0];
   const tool = first.tool;
-  const status = tool
-    ? toolExecutionStatus(tool)
-    : traceStatus(first.records[0]);
+  const instance = toolOffloadInstance(tool?.result ?? first.records[0]);
+  const id = tool?.callData?.call_id;
+  const name = tool?.callData?.name;
+  const task = useSyncExternalStore(
+    (instance && toolBackground?.subscribe) || noBackgroundSubscription,
+    () => {
+      if (!instance || typeof id !== "string" || typeof name !== "string") return;
+      const candidate = toolBackground?.getTask(id, name);
+      if (candidate?.info.instance_id === instance) return candidate;
+    },
+  );
+  const status = instance
+    ? offloadStatus(task)
+    : tool
+      ? toolExecutionStatus(tool)
+      : traceStatus(first.records[0]);
   const inbox = "runId" in first.records[0].scope;
-  const attention = !inbox && status !== "completed" ? status : undefined;
+  const attention = !inbox && (instance || status !== "completed")
+    ? status
+    : undefined;
   const inboxStatuses = inbox
     ? new Set(
         steps.map((entry) =>
@@ -516,13 +556,23 @@ function ProcessSummary<R extends ExecutionRecord>({
     >
       <summary data-status={attention}>
         {attention ? (
-          <StepSummaryContent
-            icon={icon}
-            label={heading}
-            name={label}
-            status={attention}
-            timing={timing}
-          />
+          <>
+            <StepSummaryContent icon={icon} label={heading} name={label} />
+            <ExecutionSummary
+              status={
+                attention === "interrupted" &&
+                ["cancelled", "canceled"].includes(String(
+                  tool?.resultData?.state ?? tool?.resultData?.status ??
+                    (tool?.result ?? first.records[0]).message.status,
+                ))
+                  ? "cancelled"
+                  : attention
+              }
+              timing={instance ? undefined : timing}
+            />
+          </>
+        ) : !inbox ? (
+          <ExecutionSummary status={status ?? "unknown"} timing={timing} />
         ) : (
           <span className={styles.processLabel}>
             {hasDuration(timing) && (
@@ -544,6 +594,13 @@ function ProcessSummary<R extends ExecutionRecord>({
               </span>
             ))}
           </span>
+        )}
+        {!inbox && (
+          <ChevronRight
+            className={styles.executionChevron}
+            size={14}
+            aria-hidden="true"
+          />
         )}
       </summary>
       {mounted && (
@@ -578,6 +635,7 @@ export function ExecutionViewer<R extends ExecutionRecord = HistoryRecord>({
   renderText,
   renderTool,
   renderToolControls,
+  toolBackground,
   renderContent,
   turnOutcomes,
 }: ExecutionViewerProps<R>) {
@@ -701,9 +759,14 @@ export function ExecutionViewer<R extends ExecutionRecord = HistoryRecord>({
             {group.process ? (
               <ProcessSummary
                 group={group}
-                timing={turnTiming(group)}
+                timing={
+                  toolOffloadInstance(first.tool?.result ?? first.records[0])
+                    ? undefined
+                    : turnTiming(group)
+                }
                 renderEntry={renderEntry}
                 renderToolControls={renderToolControls}
+                toolBackground={toolBackground}
               />
             ) : (
               renderEntry(first)

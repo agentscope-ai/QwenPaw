@@ -367,6 +367,27 @@
   text-overflow: ellipsis;
 }
 
+.executionSummary {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 30px;
+  gap: 6px;
+  font-size: 14px;
+  color: color-mix(in srgb, var(--app-text-secondary) 88%, var(--app-text));
+  white-space: nowrap;
+  > svg, img { flex: none; }
+  img { border-radius: 50%; }
+  > [title] { max-width: 12ch; overflow: hidden; text-overflow: ellipsis; }
+  > [aria-live] { font-size: 13px; font-variant-numeric: tabular-nums; }
+  &[data-state="completed"] svg { color: #539872; }
+  &[data-state="failed"] { color: var(--app-error-text); }
+  &[data-state="running"] svg { color: var(--app-accent-text); }
+  @media (prefers-reduced-motion: no-preference) {
+    &[data-state="running"] svg { animation: summarySpin 1s linear infinite; }
+  }
+}
+@keyframes summarySpin { to { transform: rotate(360deg); } }
 .process > summary {
   padding-inline: var(--app-space-1);
 
@@ -374,7 +395,7 @@
     outline-offset: calc(-1 * var(--app-focus-ring-width));
   }
 
-  &::after {
+  &:not(:has(> .executionChevron))::after {
     content: "";
     width: 6px;
     height: 6px;
@@ -387,6 +408,16 @@
 }
 .process[open] > summary::after {
   transform: rotate(45deg);
+}
+.executionChevron {
+  flex: none;
+
+  @media (prefers-reduced-motion: no-preference) {
+    transition: transform var(--app-motion-fast) var(--app-easing-standard);
+  }
+}
+[open] > summary > .executionChevron {
+  transform: rotate(90deg);
 }
 .trace > summary {
   width: min(100%, 36rem);

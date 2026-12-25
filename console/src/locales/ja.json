@@ -3721,6 +3721,7 @@
       "error": "候補を取得できません。検索語を変更するか閉じてください。"
     },
     "executionStepFailed": "一部のステップが失敗しました",
+    "executionSummary": { "completed": "実行完了", "cancelled": "キャンセル済み", "unknown": "状態不明" },
     "executionProcess": "実行過程",
     "executionElapsed": "所要時間",
     "executionReasoning": "思考過程",

@@ -109,6 +109,13 @@ export function createConversationRuntime(
     target,
     dependencies.execution ?? executionTransport,
     async (response, signal, kind) => {
+      // A resumed stream may run for minutes before the terminal refresh.
+      // Retry the failed latest window without replacing a reading position.
+      if (kind === "resume") {
+        const window = history.getSnapshot();
+        if (window.phase === "error" && window.operation === "latest")
+          void refresh();
+      }
       if (kind === "submit") {
         retained = reconcileConversationRecords(
           history.getSnapshot().records,

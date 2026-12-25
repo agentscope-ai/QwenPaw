@@ -2,6 +2,7 @@ import {
   isToolMessage,
   projectExecutionEntries,
   toolExecutionStatus,
+  toolOffloadInstance,
   type ExecutionEntry,
 } from "./executionEntries";
 import { getTranscriptTurnId } from "./historyFragments";
@@ -33,6 +34,7 @@ export function projectProcessGroups<R extends ExecutionRecord>(
     const success =
       turnId &&
       entry.tool &&
+      !toolOffloadInstance(entry.tool.result) &&
       toolExecutionStatus(entry.tool) === "completed" &&
       entry.records.every(
         (record) => getTranscriptTurnId(record.message) === turnId,

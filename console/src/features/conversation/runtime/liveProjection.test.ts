@@ -804,6 +804,63 @@ it.each(["completed", "failed", "canceled", "cancelled"])(
     expect(projection.getSnapshot().timingByTurn[key].durationMs).toBe(5000);
   },
 );
+it.each([
+  ["same execution", "run", "turn", "00", true],
+  ["different response", "other", "turn", "00", false],
+  ["different turn", "run", "other", "00", false],
+  ["different start", "run", "turn", "01", false],
+] as const)(
+  "resumes observation only for the %s",
+  (_, id, turn, second, resume) => {
+    let now = 100;
+    const projection = createLiveProjection(scope, () => now);
+    const response = { ...header, created_at: "2026-12-10T00:00:00Z" };
+    const output = (turn_id: string) => ({
+      ...message,
+      metadata: { qwenpaw_transcript_position: { turn_id, ordinal: 1 } },
+    });
+    const first = projection.begin(false);
+    first.accept(response);
+    first.accept(output("turn"));
+    first.finish();
+    expect(projection.getSnapshot().timingByTurn).toEqual({});
+    for (const at of [4000, 7000]) {
+      now = at;
+      const replay = projection.begin(true);
+      replay.accept({
+        ...response,
+        id,
+        created_at: `2026-12-10T00:00:${second}Z`,
+        output: [output(turn)],
+      });
+      expect(projection.getSnapshot().timingByTurn).toEqual({});
+      replay.accept({ type: "replay_end" });
+      expect(Object.values(projection.getSnapshot().timingByTurn)).toEqual(
+        resume
+          ? [
+              {
+                durationMs: 0,
+                observingSinceMs: 100,
+                source: "local-observation",
+              },
+            ]
+          : [],
+      );
+      if (at === 7000 && resume) {
+        replay.accept({
+          ...response,
+          status: "completed",
+          completed_at: "2026-12-10T00:00:08Z",
+        });
+        expect(Object.values(projection.getSnapshot().timingByTurn)).toEqual([
+          { durationMs: 8000, source: "server" },
+        ]);
+      }
+      replay.finish();
+    }
+  },
+);
+
 it("drops interrupted turn observations and does not restart their clocks during replay", () => {
   const projection = createLiveProjection(scope, () => 100);
   const connection = projection.begin(false);

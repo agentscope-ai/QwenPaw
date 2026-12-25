@@ -14,6 +14,7 @@ from typing import Any, AsyncGenerator, Awaitable, Callable
 from agentscope.message import TextBlock, ToolResultState
 from agentscope.tool import ToolChunk, ToolResponse
 
+from ..constant import QWENPAW_OFFLOAD_INSTANCE_ID_KEY
 from ._context import (
     CancelReason,
     OffloadReason,
@@ -341,6 +342,7 @@ class ToolCoordinator:
             state=ToolResultState.SUCCESS,
             metadata={
                 "offloaded": True,
+                QWENPAW_OFFLOAD_INSTANCE_ID_KEY: entry.instance_id,
                 "background_task_id": bg_task_name,
                 "offload_reason": reason,
                 "tool_name": ctx.tool_name,

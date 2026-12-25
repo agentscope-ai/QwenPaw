@@ -593,6 +593,38 @@ it("refreshes an unchanged reply when only the request carries a new turn outcom
   expect(answer).toHaveTextContent("reply");
 });
 
+it("restores the duration from a reply-only history page", () => {
+  const records = readHistoryRecords(
+    scope,
+    [
+      {
+        id: "reason",
+        role: "assistant",
+        type: "reasoning",
+        status: "completed",
+        content: [{ type: "text", text: "thinking" }],
+        metadata: { ...position("run", 1), qwenpaw_turn_duration_ms: 2875 },
+      },
+    ],
+    "page",
+  );
+  const view = render(<ConversationTimeline records={records} />);
+  expect(screen.getByText("2.9 s")).toBeVisible();
+  view.rerender(
+    <ConversationTimeline
+      records={records}
+      timingByTurn={{
+        [executionTurnTimingKey(scope, "run")]: {
+          source: "server",
+          durationMs: 3100,
+        },
+      }}
+    />,
+  );
+  expect(screen.getByText("3.1 s")).toBeVisible();
+  expect(screen.queryByText("2.9 s")).toBeNull();
+});
+
 it("refreshes turn and tool timers independently without replacing the open detail", async () => {
   const records = readHistoryRecords(
     scope,

@@ -1546,6 +1546,12 @@ class TranscriptStore(SteerStoreMixin):
             )
 
         if turn["status"] != "running":
+            terminal = source.execute(
+                "SELECT payload_json FROM event_log "
+                "WHERE idempotency_key = ?",
+                (f"turn:{source_turn_id}:terminal",),
+            ).fetchone()
+            payload = json.loads(terminal[0]) if terminal else {}
             error = (
                 json.loads(turn["error_json"]) if turn["error_json"] else None
             )
@@ -1555,6 +1561,8 @@ class TranscriptStore(SteerStoreMixin):
                 status=cast(TurnStatus, str(turn["status"])),
                 error=error,
                 finished_at=turn["finished_at"],
+                duration_ms=payload.get("duration_ms"),
+                legacy_timing="duration_ms" not in payload,
             )
         usage = source.execute(
             "SELECT usage_json FROM projection_turn_usage "
@@ -2377,6 +2385,7 @@ class TranscriptStore(SteerStoreMixin):
         usage: dict[str, Any] | None = None,
         error: dict[str, Any] | None = None,
         finished_at: str | None = None,
+        duration_ms: int | None = None,
     ) -> None:
         """Commit final projections and their facts as one transaction."""
         del user_id, channel
@@ -2422,6 +2431,7 @@ class TranscriptStore(SteerStoreMixin):
                 status=status,
                 error=error,
                 finished_at=finished_at,
+                duration_ms=duration_ms,
             )
 
     def fail_turn(
@@ -2463,6 +2473,8 @@ class TranscriptStore(SteerStoreMixin):
         status: TurnStatus,
         error: dict[str, Any] | None = None,
         finished_at: str | None = None,
+        duration_ms: int | None = None,
+        legacy_timing: bool = False,
     ) -> None:
         """Set a terminal turn status and activate successful replacements."""
         del user_id, channel
@@ -2501,6 +2513,7 @@ class TranscriptStore(SteerStoreMixin):
             self._append_fact(
                 event_type=f"turn.{status}",
                 payload={
+                    **({} if legacy_timing else {"duration_ms": duration_ms}),
                     "error": error,
                     "finished_at": timestamp,
                     "status": status,
@@ -2814,6 +2827,8 @@ class TranscriptStore(SteerStoreMixin):
             message_filter = (
                 "FROM transcript_turns t CROSS JOIN transcript_messages m "
                 "ON m.session_id = t.session_id AND m.turn_id = t.turn_id "
+                "LEFT JOIN event_log timing ON timing.idempotency_key = "
+                "('turn:' || t.turn_id || ':terminal') "
                 "WHERE t.session_id = ? AND "
                 + _VISIBLE_TURN_AT_SNAPSHOT
                 + "AND "
@@ -2856,6 +2871,11 @@ class TranscriptStore(SteerStoreMixin):
                 "m.created_at AS message_created_at, "
                 "m.finished_at AS message_finished_at, m.ordinal, "
                 f"t.turn_id, t.turn_seq, {status} AS turn_status, "
+                "t.created_at AS turn_created_at, "
+                "json_type(timing.payload_json, '$.duration_ms') "
+                "AS duration_type, "
+                "json_extract(timing.payload_json, '$.duration_ms') "
+                "AS duration_ms, "
                 "t.error_json, t.finished_at AS turn_finished_at "
                 + message_filter
                 + "ORDER BY t.turn_seq DESC, m.ordinal DESC"

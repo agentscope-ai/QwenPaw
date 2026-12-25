@@ -58,7 +58,16 @@ export function useConversationLoop({
     if (modes) owner?.setModes(modes);
   }, [owner, modes]);
   useEffect(() => {
-    if (!connection || connection === "disconnected") void owner?.refresh();
+    if (!connection || connection === "disconnected") {
+      void owner?.refresh();
+    } else if (
+      connection === "connected" &&
+      tracking === "active" &&
+      owner?.getSnapshot().state === "unknown"
+    ) {
+      // Retry once on connection, not on every failed status read.
+      void owner.refresh();
+    }
   }, [owner, chatId, connection, tracking]);
   return { owner, snapshot };
 }

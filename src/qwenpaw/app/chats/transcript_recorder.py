@@ -22,6 +22,7 @@ from ...schemas import (
     RunStatus,
 )
 from .transcript import TranscriptStore, TurnStatus
+from .transcript_paging import response_duration_ms
 from ..replay_persistence import ReplayReceipt, replay_receipt
 
 if TYPE_CHECKING:
@@ -221,6 +222,10 @@ class TranscriptRecorder:
                     getattr(value, "error", None),
                 ),
                 finished_at=value.completed_at,
+                duration_ms=response_duration_ms(
+                    value.created_at,
+                    value.completed_at,
+                ),
             )
             if not self._degraded:
                 for message in value.output:
@@ -240,6 +245,7 @@ class TranscriptRecorder:
         *,
         error: dict[str, Any] | None = None,
         finished_at: str | None = None,
+        duration_ms: int | None = None,
         messages: list[tuple[Message, int]] | None = None,
     ) -> None:
         """Persist a terminal turn state idempotently."""
@@ -260,6 +266,7 @@ class TranscriptRecorder:
             status=status,
             error=error,
             finished_at=finished_at,
+            duration_ms=duration_ms,
             messages=messages or [],
             runtime=pending.get("runtime"),
             usage=pending.get("usage"),

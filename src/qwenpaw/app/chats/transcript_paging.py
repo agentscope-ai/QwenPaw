@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timedelta
 from typing import Any, Iterator
 
 from ...runtime.console_turn_state import TURN_STATE
@@ -12,6 +13,39 @@ from ...schemas import Message, RunStatus, TextContent
 from .transcript_models import TranscriptCursor, PageSelection
 
 _PAGE_ENVELOPE_RESERVE_BYTES = 1024
+
+
+def response_duration_ms(start: str | None, end: str | None) -> int | None:
+    """Subtract zoned timestamps at the same precision as Date.parse."""
+    if not start or not end or "T" not in start or "T" not in end:
+        return None
+    try:
+        first = datetime.fromisoformat(start.replace("Z", "+00:00"))
+        last = datetime.fromisoformat(end.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if first.tzinfo is None or last.tzinfo is None or last < first:
+        return None
+    first = first.replace(microsecond=first.microsecond // 1000 * 1000)
+    last = last.replace(microsecond=last.microsecond // 1000 * 1000)
+    return (last - first) // timedelta(milliseconds=1)
+
+
+def _turn_duration(row: sqlite3.Row) -> int | None:
+    if row["turn_status"] != "completed":
+        return None
+    if row["duration_type"] is not None:
+        value = row["duration_ms"]
+        if row["duration_type"] == "integer" and value >= 0:
+            return value
+        return None
+    if str(row["turn_id"]).startswith("legacy:"):
+        return None
+    duration = response_duration_ms(
+        row["turn_created_at"],
+        row["turn_finished_at"],
+    )
+    return duration or None
 
 
 class TranscriptPageBudgetError(ValueError):
@@ -463,6 +497,10 @@ class TranscriptPageBuilder:
         }
 
         turn_status = str(row["turn_status"])
+        metadata.pop("qwenpaw_turn_duration_ms", None)
+        duration = _turn_duration(row)
+        if duration is not None:
+            metadata["qwenpaw_turn_duration_ms"] = duration
         terminal = turn_status != "running"
         if terminal and _enum_value(message.role) != "user":
             finished_at = row["message_finished_at"] or row["turn_finished_at"]

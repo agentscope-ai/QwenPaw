@@ -4004,6 +4004,7 @@
       "error": "Sugestões indisponíveis. Altere a busca ou feche a lista."
     },
     "executionStepFailed": "Houve falhas em algumas etapas",
+    "executionSummary": { "completed": "Concluído", "cancelled": "Cancelado", "unknown": "Estado desconhecido" },
     "executionProcess": "Execução",
     "executionElapsed": "Duração",
     "executionReasoning": "Raciocínio",

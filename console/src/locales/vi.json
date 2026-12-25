@@ -1557,6 +1557,7 @@
       "error": "Không tải được gợi ý. Hãy sửa từ khóa hoặc đóng danh sách."
     },
     "executionStepFailed": "Có bước không thành công",
+    "executionSummary": { "completed": "Đã hoàn thành", "cancelled": "Đã hủy", "unknown": "Chưa rõ trạng thái" },
     "executionProcess": "Quá trình thực thi",
     "executionElapsed": "Thời gian",
     "executionReasoning": "Suy luận",

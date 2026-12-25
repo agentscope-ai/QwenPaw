@@ -1665,18 +1665,18 @@ it.each(["main", "readonly"])(
     const prose = screen.getByText("Progress is readable");
     expect(prose).toBeVisible();
     expect(prose.closest("details")).toBeNull();
-    expect(screen.getByText("running").closest("summary")).toHaveAttribute(
-      "data-status",
-      "running",
-    );
-    expect(screen.getByText("failed").closest("summary")).toHaveAttribute(
-      "data-status",
-      "failed",
-    );
+    for (const state of ["running", "failed"]) {
+      const summary = screen.getByText(state).closest("summary");
+      expect(summary).toHaveAttribute("data-status", state);
+      const marker = summary?.querySelector("svg.lucide-chevron-right");
+      expect(marker).toHaveAttribute("aria-hidden", "true");
+    }
     const success = view.container.querySelector("details")!;
     expect(success.open).toBe(false);
-    expect(success.querySelector("summary")).toHaveTextContent("· 2");
-    expect(success.querySelector("summary")).toHaveTextContent("4.2 s");
+    const successSummary = success.querySelector("summary");
+    expect(successSummary).toHaveTextContent(/^执行完成 · 4\.2 s$/);
+    const marker = successSummary?.querySelector("svg.lucide-chevron-right");
+    expect(marker).toHaveAttribute("aria-hidden", "true");
     success.open = true;
     fireEvent(success, new Event("toggle"));
     await screen.findByText("first");
@@ -2729,7 +2729,7 @@ it.each([
   {
     language: "zh",
     reasoning: "思考过程",
-    failure: "已中断",
+    failure: "已取消",
     observed: "已观察 1.3 s",
     title: "本次连接观察耗时",
     cancelled: true,
@@ -2737,7 +2737,7 @@ it.each([
   {
     language: "en",
     reasoning: "Reasoning",
-    failure: "Interrupted",
+    failure: "Cancelled",
     observed: "Observed 1.3 s",
     title: "Duration observed during this connection",
     cancelled: true,
@@ -3375,7 +3375,7 @@ it.each(["main", "readonly"])(
     );
     const [reasoning, outer] = view.container.querySelectorAll("details");
     expect(reasoning.querySelector("summary")).toHaveTextContent(
-      "执行过程 · 1",
+      /^执行完成$/,
     );
     expect(outer.open).toBe(false);
     expect(outer.querySelector("summary")).toHaveTextContent("执行 检查目录");
@@ -3422,7 +3422,7 @@ it.each(["main", "readonly"])(
 );
 
 it.each(["main", "readonly"])(
-  "shows safe tool labels and falls back to step count for invalid timing in %s",
+  "shows safe tool labels and omits duration and step count for invalid timing in %s",
   async (surface) => {
     const i18n = createInstance();
     await i18n.init({ lng: "zh", resources: { zh: { translation: zh } } });
@@ -3477,7 +3477,7 @@ it.each(["main", "readonly"])(
       </I18nextProvider>,
     );
     const process = view.container.querySelector("details")!;
-    expect(process.querySelector("summary")).toHaveTextContent("执行过程 · 5");
+    expect(process.querySelector("summary")).toHaveTextContent(/^执行完成$/);
     expect(process).not.toHaveTextContent("用时");
     process.open = true;
     fireEvent(process, new Event("toggle"));
@@ -3542,7 +3542,7 @@ it.each([
         </I18nextProvider>,
       );
       expect(view.container.querySelector("summary")?.textContent).toMatch(
-        new RegExp(`^${prefix} [0-9]`),
+        new RegExp(`^${lng === "zh" ? "执行完成" : "Completed"}${prefix === observing ? "$" : ` · ${prefix === elapsed ? "" : prefix + " "}[0-9]`}`),
       );
       view.unmount();
     }
@@ -3597,7 +3597,7 @@ it.each(["main", "readonly"])(
     expect(summaries).toHaveLength(2);
     expect(summaries[0]).toHaveTextContent("5.2 s");
     expect(summaries[1]).not.toHaveTextContent("5.2 s");
-    expect(summaries[1]).toHaveTextContent("· 1");
+    expect(summaries[1]).toHaveTextContent(/^执行完成$/);
     expect(view.container.querySelector("img")).toBeVisible();
     expect(screen.getByText("Final answer")).toBeVisible();
   },
@@ -4321,7 +4321,7 @@ it.each([ConversationTimeline, ExecutionViewer])(
     expect(failure.querySelector("summary")).toHaveTextContent(
       zh.chat.toolStatus.failed,
     );
-    expect(summary).toHaveTextContent(zh.chat.toolStatus.unknown);
+    expect(summary).toHaveTextContent(zh.chat.executionSummary.unknown);
     view.rerender(page("completed"));
     expect(retry.open).toBe(true);
     expect(summary).toHaveFocus();

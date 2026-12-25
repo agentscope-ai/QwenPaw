@@ -908,6 +908,10 @@ async def test_offload_does_not_set_cancel_event_background_keeps_running():
         _wait_for_hint(coordinator, "session-offload-alive"),
         timeout=2,
     )
+    assert (
+        events[-1].metadata.get("qwenpaw_offload_instance_id")
+        == entry.instance_id
+    )
 
 
 @pytest.mark.asyncio

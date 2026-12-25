@@ -9,6 +9,7 @@ import {
   ConversationToolRenderer,
 } from "./plugins/ConversationToolRenderer";
 import { ToolFilePreviewContext } from "../../../components/Chat/ToolCards/shared/ToolDetailContext";
+import { ToolCallControlContext } from "../../../components/Chat/ToolCards/shared/ToolCallControlContext";
 import { Button } from "antd";
 import { SelectableAnswer } from "./SelectableAnswer";
 import { MessageContent } from "./MessageContent";
@@ -26,6 +27,7 @@ import type { ConversationRow } from "../domain/conversationRows";
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -636,6 +638,20 @@ function sameRow(a: RowProps, b: RowProps) {
   });
 }
 
+function historicalTiming(row: ConversationRow): ExecutionTiming | undefined {
+  if (row.kind !== "response" || !row.turnId) return;
+  for (const { message } of row.records) {
+    const metadata = message.metadata as Record<string, unknown> | undefined;
+    const durationMs = metadata?.qwenpaw_turn_duration_ms;
+    if (
+      typeof durationMs === "number" &&
+      Number.isSafeInteger(durationMs) &&
+      durationMs >= 0
+    )
+      return { durationMs, source: "server" };
+  }
+}
+
 const TimelineRow = memo(function TimelineRow({
   row,
   isLast,
@@ -647,8 +663,9 @@ const TimelineRow = memo(function TimelineRow({
   loadCopyText,
   historyHasNewer,
   steps,
-  turnTiming,
+  turnTiming = historicalTiming(row),
 }: RowProps) {
+  const toolBackground = useContext(ToolCallControlContext)?.background;
   const record = row.records[0];
   const timingByTurn =
     row.turnId && turnTiming
@@ -690,6 +707,7 @@ const TimelineRow = memo(function TimelineRow({
       >
         <ExecutionViewer
           records={row.records}
+          toolBackground={toolBackground}
           renderContent={
             row.kind === "request"
               ? (record, fallback) => (

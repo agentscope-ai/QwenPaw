@@ -13,6 +13,7 @@ import { useChatListSnapshot } from "../../../../plugins/registry/useChatExtensi
 import type { HistoryRecord } from "../../domain/history";
 import {
   toolExecutionStatus,
+  toolOffloadInstance,
   toolRendererName,
   type ExecutionEntry,
 } from "../../domain/executionEntries";
@@ -53,12 +54,14 @@ export function ConversationToolControls({
       callBlock?.delta !== true,
   );
   const background = owner?.background;
+  const instance = toolOffloadInstance(tool?.result);
   const task = useSyncExternalStore(
     background?.subscribe ?? noBackgroundSubscription,
-    () =>
-      typeof id === "string" && name
-        ? background?.getTask(id, name)
-        : undefined,
+    () => {
+      if (typeof id !== "string" || !name) return;
+      const candidate = background?.getTask(id, name);
+      if (!instance || candidate?.info.instance_id === instance) return candidate;
+    },
   );
   const [startedId, setStartedId] = useState<string>();
   useEffect(() => {
@@ -108,7 +111,7 @@ export function ConversationToolRenderer({
   const registration = [...lists.customToolRender]
     .reverse()
     .find((item) => item.item.toolName === name);
-  if (!registration && !owner) return fallback;
+  if (!registration && (!owner || toolOffloadInstance(tool.result))) return fallback;
   // An ended turn does not prove interruption when its result is off-window.
   if (!registration && historyHasNewer && !tool.result) return fallback;
   const status = toolExecutionStatus(tool);

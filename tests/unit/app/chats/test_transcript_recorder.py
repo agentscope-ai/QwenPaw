@@ -8,9 +8,11 @@ import gc
 import threading
 import weakref
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from agentscope.event import EventType
 
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_recorder import (
@@ -19,6 +21,7 @@ from qwenpaw.app.chats.transcript_recorder import (
 )
 from qwenpaw.constant import QWENPAW_CLIENT_MESSAGE_ID_KEY
 from qwenpaw.runtime.console_turn_state import REGENERATE_FROM
+from qwenpaw.runtime.envelope import Envelope
 from qwenpaw.schemas import (
     AgentRequest,
     AgentResponse,
@@ -84,6 +87,7 @@ async def test_records_request_and_terminal_response(
         AgentResponse(
             output=[assistant],
             status=RunStatus.Completed,
+            created_at="2026-09-20T11:59:57.125+00:00",
             completed_at="2026-09-20T12:00:00+00:00",
         ),
     )
@@ -100,6 +104,8 @@ async def test_records_request_and_terminal_response(
     ]
     assert page.messages[-1].content[0].text == "hi"
     assert page.messages[-1].metadata is not None
+    for message in page.messages:
+        assert message.metadata["qwenpaw_turn_duration_ms"] == 2875
     assert page.messages[-1].metadata["finished_at"] == (
         "2026-09-20T12:00:00+00:00"
     )
@@ -113,6 +119,51 @@ async def test_records_request_and_terminal_response(
         request.request_context[TRANSCRIPT_TURN_ID_CONTEXT_KEY]
         == "client:client-1"
     )
+
+
+@pytest.mark.asyncio
+async def test_offload_receipt_survives_terminal_transcript_commit(
+    tmp_path: Path,
+) -> None:
+    store = TranscriptStore(tmp_path / "session.db")
+    recorder = TranscriptRecorder(store=store, request=_request())
+    await recorder.start()
+    envelope = Envelope(session_id="session-1")
+    events = [
+        SimpleNamespace(
+            type=EventType.TOOL_RESULT_START.value,
+            tool_call_id="call",
+            tool_call_name="lookup",
+        ),
+        SimpleNamespace(
+            type=EventType.TOOL_RESULT_END.value,
+            tool_call_id="call",
+            state="success",
+            metadata={
+                "offloaded": True,
+                "qwenpaw_offload_instance_id": "offloaded-instance",
+                "transient_extension": "live only",
+            },
+        ),
+    ]
+    for event in events:
+        async for output in envelope.translate_event(event):
+            await recorder.observe(output)
+    async for output in envelope.finalize():
+        await recorder.observe(output)
+
+    page = store.get_page(
+        session_id="session-1", user_id="user-1", channel="console",
+    )
+    assert page is not None
+    result = page.messages[-1]
+    assert result.type == MessageType.PLUGIN_CALL_OUTPUT
+    assert result.status == RunStatus.Completed
+    assert result.content[0].data["state"] == "success"
+    assert (result.metadata or {}).get("qwenpaw_offload_instance_id") == (
+        "offloaded-instance"
+    )
+    assert "transient_extension" not in result.metadata
 
 
 @pytest.mark.asyncio

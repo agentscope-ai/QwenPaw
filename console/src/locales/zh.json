@@ -4335,6 +4335,7 @@
     "scrollableFormula": "可用左右方向键滚动公式",
     "scrollableTable": "可用左右方向键滚动表格",
     "executionStepFailed": "有步骤失败",
+    "executionSummary": { "completed": "执行完成", "cancelled": "已取消", "unknown": "状态未知" },
     "executionProcess": "执行过程",
     "executionReasoning": "思考过程",
     "executionTool": "工具",

@@ -4062,6 +4062,75 @@ it("keeps plugin stop controls on the host execution path and retires their call
   }
 });
 
+it.each([
+  [true, true],
+  [true, false],
+  [false, true],
+  [false, false],
+])(
+  "rechecks failed reads during replay (history %s, mode %s)",
+  async (historyReady, modeReady) => {
+    let online = false;
+    const mode = vi.fn(async () => {
+      if (!online || !modeReady) throw new TypeError("offline");
+      return Response.json({ state: "idle", mode: null });
+    });
+    const fetchState = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (url) =>
+        String(url).includes("/loops/status") ? mode() : Response.json({}),
+      );
+    const { transport, steer } = setup();
+    vi.mocked(transport.status).mockResolvedValue({ status: "running" });
+    vi.mocked(transport.resume)
+      .mockRejectedValueOnce(new TypeError("offline"))
+      .mockResolvedValueOnce(new Response(new ReadableStream()));
+    const readPage = vi.fn(async () => {
+      if (!online || !historyReady) throw new TypeError("offline");
+      return { messages: [], has_more: false };
+    });
+    const runtime = createConversationRuntime(session, {
+      execution: transport,
+      steer,
+      history: { readPage },
+    });
+    const view = await renderWithComposer(
+      <ChatNext
+        target={{ kind: "chat", session }}
+        createRuntime={() => runtime}
+      />,
+    );
+    try {
+      const reconnect = await screen.findByRole("button", {
+        name: i18n.t("chat.reconnect"),
+      });
+      await screen.findByText(i18n.t("chat.historyLoadFailed"));
+      await screen.findByText(i18n.t("chat.loopUnknown"));
+      readPage.mockClear();
+      mode.mockClear();
+      online = true;
+      fireEvent.click(reconnect);
+      await waitFor(() => {
+        expect(readPage).toHaveBeenCalledOnce();
+        expect(mode).toHaveBeenCalledOnce();
+        expect(runtime.read.getSnapshot().execution.connection).toBe(
+          "connected",
+        );
+        expect(!!screen.queryByText(i18n.t("chat.historyLoadFailed"))).toBe(
+          !historyReady,
+        );
+        expect(!!screen.queryByText(i18n.t("chat.loopUnknown"))).toBe(
+          !modeReady,
+        );
+      });
+      expect(transport.send).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      fetchState.mockRestore();
+    }
+  },
+);
+
 it.each([false, true])("reconnect, moved focus: %s", async (moved) => {
   const { factory, transport } = setup([
     {

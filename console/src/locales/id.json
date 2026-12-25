@@ -1539,6 +1539,7 @@
       "error": "Saran tidak tersedia. Ubah pencarian atau tutup."
     },
     "executionStepFailed": "Ada langkah yang gagal",
+    "executionSummary": { "completed": "Selesai", "cancelled": "Dibatalkan", "unknown": "Status tidak diketahui" },
     "executionProcess": "Proses eksekusi",
     "executionElapsed": "Durasi",
     "executionReasoning": "Penalaran",
