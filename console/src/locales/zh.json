@@ -1763,7 +1763,14 @@
     },
     "local": "本地",
     "remote": "远程",
-    "invalidJson": "请输入有效的 JSON，且至少包含一个 MCP 服务。"
+    "invalidJson": "请输入有效的 JSON，且至少包含一个 MCP 服务。",
+    "qichacha": {
+      "name": "企查查 · 企业数据",
+      "description": "通过 OAuth 连接一个远程 MCP 入口。可用工具和数据以企查查账号权限为准。",
+      "add": "添加并配置 OAuth",
+      "manage": "管理已有连接",
+      "authorizationHint": "点击下方授权按钮，在系统浏览器完成登录，无需填写 API Key。授权后请在连接卡片中查看可用工具和访问权限。"
+    }
   },
   "heartbeat": {
     "customInterval": "自定义间隔",
