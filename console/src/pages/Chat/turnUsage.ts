@@ -8,6 +8,20 @@ import type { TurnUsageToken } from "./turnUsageStore";
 
 export const TURN_USAGE_META_KEY = "qwenpaw_turn_usage";
 
+export interface ReplyTimingStep {
+  kind: "model" | "tool";
+  name: string;
+  duration_ms: number;
+}
+
+/** Latency of one reply, measured by the server. */
+export interface ReplyTiming {
+  total_ms: number;
+  model_calls: number;
+  tool_calls: number;
+  steps: ReplyTimingStep[];
+}
+
 export interface TurnUsage {
   provider_id?: string;
   model_name?: string;
@@ -24,6 +38,7 @@ export interface TurnUsage {
   session_cache_observed?: boolean;
   session_cache_hit_rate?: number | null;
   estimated?: boolean;
+  timing?: ReplyTiming;
 }
 
 export interface ContextUsage {
@@ -191,7 +206,10 @@ export function patchLastResponseCardUsage(
     readNumber(prev.usage, "session_cache_eligible_input_tokens") ===
       readNumber(snapshot.usage, "session_cache_eligible_input_tokens") &&
     readNumber(prev.context_usage, "estimated_tokens") ===
-      readNumber(snapshot.context_usage, "estimated_tokens")
+      readNumber(snapshot.context_usage, "estimated_tokens") &&
+    // Timing arrives with the final event, after live usage of equal size.
+    readNumber(prev.usage?.timing, "total_ms") ===
+      readNumber(snapshot.usage?.timing, "total_ms")
   ) {
     return true;
   }

@@ -21,6 +21,7 @@ export const SETTINGS_SEARCH_KEYS: Record<string, string[]> = {
     "settingsCenter.contentWidth",
     "settingsCenter.assistantDisplay",
     "settingsCenter.thinkingDisplay",
+    "settingsCenter.replyTimeDisplay",
     "settingsCenter.toolDisplay",
   ],
   "cron-jobs": [

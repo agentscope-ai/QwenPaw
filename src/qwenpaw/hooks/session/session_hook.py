@@ -23,6 +23,7 @@ from ...runtime.console_turn_state import (
 from ...runtime.hooks import HookContext, HookResult
 from ...runtime.phases import Phase
 from ..._session_signals import (
+    REPLY_TIMING_CONTEXT_KEY,
     SESSION_SAVE_SUCCEEDED_KEY,
     TRANSCRIPT_RECORDING_READY_KEY,
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
@@ -114,6 +115,9 @@ class SessionSaveHook(LifecycleHook):
                     agent_id=ctx.workspace.agent_id,
                     agent_state=getattr(ctx.agent, "state", None),
                     archived_messages=archived_cron_messages(ctx),
+                    timing=(
+                        getattr(request, "request_context", None) or {}
+                    ).get(REPLY_TIMING_CONTEXT_KEY),
                 )
             restore_cron_context(ctx)
             proxy = StateProxy()

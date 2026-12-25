@@ -691,6 +691,8 @@
     "chatDisplay": "消息展示",
     "thinkingDisplay": "思考过程展示",
     "thinkingDisplayHint": "在对话中展示模型思考过程，不影响模型实际推理。",
+    "replyTimeDisplay": "显示回复耗时",
+    "replyTimeDisplayHint": "显示每条回复所用的时间，悬停可查看耗时明细。",
     "toolDisplay": "工具展示",
     "toolDisplayHint": "选择点击工具卡片后展示的内容。",
     "toolDisplayCurrent": "卡片视图",
@@ -4424,6 +4426,14 @@
     "rateLimitHit": "当前模型已触发限流，请尝试切换其他免费模型。",
     "modelFallbackNotice": "模型已从 {{from}} 切换到 {{to}}（{{reason}}）。",
     "mediaOmittedNotice": "有 {{count}} 个媒体未发送给模型{{reason}}，原文件仍在。",
+    "replyTiming": {
+      "modelCalls": "{{count}} 次模型调用",
+      "toolCalls": "{{count}} 次工具调用",
+      "model": "模型",
+      "tool": "工具",
+      "total": "总计",
+      "omitted": "未列出的步骤：{{count}}"
+    },
     "turnUsagePopover": {
       "ariaLabel": "上下文占用 {{contextRate}}，缓存命中 {{cacheRate}}，查看用量详情",
       "turn": "本轮",

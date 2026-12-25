@@ -154,6 +154,14 @@ The composer supports **voice input** (browser and OS microphone permission
 required). Behavior matches **Voice transcription** settings (e.g. transcribe
 first, then send text to the model).
 
+**Reply time:**
+Turn on **Settings → General → Show reply time** to see how long each reply
+took, with the number of model calls and tool calls. Hover over the time to see
+each step. The server measures the time and saves it with the conversation. The
+total includes time spent waiting for your approval. The setting is off by
+default, and replies from before this feature show no time. Agents that run on
+a third-party backend do not report it.
+
 **Attachments:**
 You can attach **files** such as documents, images, and audio/video (follow
 on-screen limits; per-file size caps apply).

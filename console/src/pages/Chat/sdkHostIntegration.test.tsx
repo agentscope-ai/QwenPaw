@@ -10,6 +10,7 @@ vi.mock("./chatFeatures", () => ({ MESSAGE_QUEUE_ENABLED: true }));
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
+  render,
   screen,
   waitFor,
   act,
@@ -30,6 +31,7 @@ import { LongTextPasteInput } from "./LongTextPaste";
 import { chatExtensions } from "@/plugins/registry/chatExtensions";
 import { composer } from "@/plugins/hostSdk/composer";
 import { ApiError } from "@/api/request";
+import { setShowReplyTimePreference } from "@/utils/chatDisplayPreference";
 import i18n from "../../i18n";
 import type { ChatSpec } from "@/api";
 import type { IAgentScopeRuntimeWebUIMessage } from "@agentscope-ai/chat";
@@ -2101,6 +2103,29 @@ describe("ChatPage coverage", () => {
         },
       });
       expect(element).toBeTruthy();
+    }
+  });
+
+  it("actions list shows the server-measured reply time", async () => {
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+
+    const data = {
+      usage: {
+        total_tokens: 42,
+        timing: { total_ms: 12_400, model_calls: 0, tool_calls: 0, steps: [] },
+      },
+    };
+    const actions: Array<{ render?: (props: unknown) => React.ReactNode }> =
+      capturedOptions?.actions?.list ?? [];
+    setShowReplyTimePreference(true);
+    try {
+      render(<>{actions.map((action) => action.render?.({ data }))}</>);
+      expect(screen.getByText("12.4s")).toBeInTheDocument();
+    } finally {
+      setShowReplyTimePreference(false);
     }
   });
 

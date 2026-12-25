@@ -23,6 +23,7 @@ import {
   Moon,
   Check,
   SlidersHorizontal,
+  Timer,
 } from "lucide-react";
 import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
@@ -54,9 +55,11 @@ import {
 } from "@/utils/uiFontSizePreference";
 import {
   getAssistantMessageDisplayPreference,
+  getShowReplyTimePreference,
   getShowThinkingPreference,
   getToolDisplayPreference,
   setAssistantMessageDisplayPreference,
+  setShowReplyTimePreference,
   setShowThinkingPreference,
   setToolDisplayPreference,
   type AssistantMessageDisplayPreference,
@@ -156,6 +159,9 @@ export default function GeneralSettings() {
     getAssistantMessageDisplayPreference,
   );
   const [showThinking, setShowThinking] = useState(getShowThinkingPreference);
+  const [showReplyTime, setShowReplyTime] = useState(
+    getShowReplyTimePreference,
+  );
   const uiFontSize = useSyncExternalStore(subscribeUiFontSize, getUiFontSize);
   const rawLanguage = i18n.resolvedLanguage || i18n.language || "en";
   const currentLanguage = LANGUAGES.some(
@@ -255,6 +261,11 @@ export default function GeneralSettings() {
   ) => {
     setAssistantMessageDisplayPreference(mode);
     setAssistantDisplayMode(mode);
+  };
+
+  const changeShowReplyTime = (show: boolean) => {
+    setShowReplyTimePreference(show);
+    setShowReplyTime(show);
   };
 
   const changeShowThinking = (show: boolean) => {
@@ -694,6 +705,30 @@ export default function GeneralSettings() {
                   )}
                   checked={showThinking}
                   onChange={changeShowThinking}
+                />
+              </div>
+              <div className={styles.settingRow} data-setting-block>
+                <span className={styles.settingIcon}>
+                  <Timer size={18} />
+                </span>
+                <span className={styles.settingCopy}>
+                  <strong>
+                    {t("settingsCenter.replyTimeDisplay", "Show reply time")}
+                  </strong>
+                  <small>
+                    {t(
+                      "settingsCenter.replyTimeDisplayHint",
+                      "Show how long each reply took. Hover over the time for a breakdown.",
+                    )}
+                  </small>
+                </span>
+                <Switch
+                  aria-label={t(
+                    "settingsCenter.replyTimeDisplay",
+                    "Show reply time",
+                  )}
+                  checked={showReplyTime}
+                  onChange={changeShowReplyTime}
                 />
               </div>
               <div className={styles.settingRow} data-setting-block>

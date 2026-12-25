@@ -692,6 +692,8 @@
     "chatDisplay": "Message display",
     "thinkingDisplay": "Show thinking",
     "thinkingDisplayHint": "Show model reasoning in conversations without changing model behavior.",
+    "replyTimeDisplay": "Show reply time",
+    "replyTimeDisplayHint": "Show how long each reply took. Hover over the time for a breakdown.",
     "toolDisplay": "Tool display",
     "toolDisplayHint": "Choose what appears after opening a tool card.",
     "toolDisplayCurrent": "Card view",
@@ -4599,6 +4601,16 @@
     "rateLimitHit": "The current model is rate-limited. Try switching to another free model.",
     "modelFallbackNotice": "Switched model from {{from}} to {{to}} ({{reason}}).",
     "mediaOmittedNotice": "{{count}} media item(s) did not reach the model{{reason}}. The original files are still available.",
+    "replyTiming": {
+      "modelCalls_one": "{{count}} model call",
+      "modelCalls_other": "{{count}} model calls",
+      "toolCalls_one": "{{count}} tool call",
+      "toolCalls_other": "{{count}} tool calls",
+      "model": "Model",
+      "tool": "Tool",
+      "total": "Total",
+      "omitted": "Steps not listed: {{count}}"
+    },
     "turnUsagePopover": {
       "ariaLabel": "Context usage {{contextRate}}, cache hit rate {{cacheRate}}. View usage details",
       "turn": "This turn",

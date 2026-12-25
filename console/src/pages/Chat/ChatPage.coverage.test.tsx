@@ -4668,7 +4668,7 @@ describe("ChatPage coverage", () => {
 
     expect(capturedOptions?.actions?.replace).toBe(false);
     expect(capturedOptions?.actions?.right).toBe(false);
-    expect(capturedOptions?.actions?.list).toHaveLength(3);
+    expect(capturedOptions?.actions?.list).toHaveLength(4);
   });
 
   // ── customToolRenderConfig ─────────────────────────────────────────────

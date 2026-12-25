@@ -3742,6 +3742,8 @@
     "chatDisplay": "Exibição de mensagens",
     "thinkingDisplay": "Mostrar raciocínio",
     "thinkingDisplayHint": "Mostra o raciocínio do modelo nas conversas sem alterar seu comportamento.",
+    "replyTimeDisplay": "Mostrar tempo de resposta",
+    "replyTimeDisplayHint": "Mostra quanto tempo cada resposta levou. Passe o cursor sobre o tempo para ver os detalhes.",
     "toolDisplay": "Exibição de ferramentas",
     "toolDisplayHint": "Escolha o que será exibido ao abrir um cartão de ferramenta.",
     "toolDisplayCurrent": "Visualização em cartão",
@@ -3884,6 +3886,18 @@
       "imageOnlyWarning": "Current model only supports images, non-image files like videos may not be processed correctly"
     },
     "rateLimitHit": "O modelo atual está com limite de taxa. Tente mudar para outro modelo gratuito.",
+    "replyTiming": {
+      "modelCalls_one": "{{count}} chamada de modelo",
+      "modelCalls_many": "{{count}} chamadas de modelo",
+      "modelCalls_other": "{{count}} chamadas de modelo",
+      "toolCalls_one": "{{count}} chamada de ferramenta",
+      "toolCalls_many": "{{count}} chamadas de ferramenta",
+      "toolCalls_other": "{{count}} chamadas de ferramenta",
+      "model": "Modelo",
+      "tool": "Ferramenta",
+      "total": "Total",
+      "omitted": "Etapas não listadas: {{count}}"
+    },
     "turnUsagePopover": {
       "ariaLabel": "Ver uso de tokens e contexto desta rodada",
       "turn": "Esta rodada",

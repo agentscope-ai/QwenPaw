@@ -13,7 +13,9 @@ import time
 from datetime import datetime
 from typing import Any, AsyncGenerator
 
+from .._session_signals import REPLY_TIMING_CONTEXT_KEY
 from .envelope import Envelope
+from .reply_timing import ReplyTimer
 from .steer import SteerOutput
 from .heartbeat import (
     _iter_with_heartbeat,
@@ -33,9 +35,15 @@ class AgentExecutor:
     ``HookContext``).
     """
 
-    def __init__(self, agent: Any, envelope: Envelope) -> None:
+    def __init__(
+        self,
+        agent: Any,
+        envelope: Envelope,
+        request_context: dict[str, Any] | None = None,
+    ) -> None:
         self._agent = agent
         self._envelope = envelope
+        self._request_context = request_context
 
     async def run(
         self,
@@ -46,7 +54,12 @@ class AgentExecutor:
         Wraps the raw event stream with ``_iter_with_heartbeat`` so long
         idle periods (e.g. tool-guard approval waits) emit keep-alive
         envelopes instead of letting the connection drop.
+
+        The latency of the reply is left in the request context when the
+        stream ends, also when it ends early. The turn-usage finalizer picks
+        it up from there.
         """
+        timer = ReplyTimer()
         agent_iter = self._agent.reply_stream(inputs=msgs).__aiter__()
         last_activity = time.monotonic()
         events = _iter_with_heartbeat(
@@ -72,6 +85,7 @@ class AgentExecutor:
                     yield event.output
                     continue
                 last_activity = time.monotonic()
+                timer.observe(event)
                 self._maybe_stamp_finished_at(event)
 
                 async for obj in self._envelope.translate_event(event):
@@ -80,6 +94,10 @@ class AgentExecutor:
             failure = exc
             raise
         finally:
+            if self._request_context is not None:
+                self._request_context[
+                    REPLY_TIMING_CONTEXT_KEY
+                ] = timer.finish()
             try:
                 await events.aclose()
             except BaseException:

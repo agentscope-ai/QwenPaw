@@ -1,0 +1,39 @@
+.trigger {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--app-text-quaternary);
+  font: inherit;
+  font-size: 12px;
+  text-align: start;
+  cursor: default;
+}
+
+.steps {
+  max-width: min(320px, 80vw);
+  max-height: 280px;
+  overflow-y: auto;
+  font-size: 12px;
+}
+
+.step {
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  line-height: 22px;
+
+  > span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  > span:last-child {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.total {
+  font-weight: 600;
+}

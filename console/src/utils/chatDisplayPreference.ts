@@ -3,6 +3,7 @@ const LEGACY_TOOL_EXPANDED_STORAGE_KEY = "qwenpaw_tool_calls_default_expanded";
 const ASSISTANT_DISPLAY_MODE_STORAGE_KEY =
   "qwenpaw_assistant_message_display_mode";
 const SHOW_THINKING_STORAGE_KEY = "qwenpaw_show_thinking";
+const SHOW_REPLY_TIME_STORAGE_KEY = "qwenpaw_show_reply_time";
 const CHAT_DISPLAY_PREFERENCE_CHANGE_EVENT =
   "qwenpaw:chat-display-preference-change";
 
@@ -46,6 +47,27 @@ export function setShowThinkingPreference(show: boolean): void {
       localStorage.removeItem(SHOW_THINKING_STORAGE_KEY);
     } else {
       localStorage.setItem(SHOW_THINKING_STORAGE_KEY, "false");
+    }
+  } catch {
+    // storage unavailable
+  }
+  notifyChatDisplayPreferenceChange();
+}
+
+export function getShowReplyTimePreference(): boolean {
+  try {
+    return localStorage.getItem(SHOW_REPLY_TIME_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function setShowReplyTimePreference(show: boolean): void {
+  try {
+    if (show) {
+      localStorage.setItem(SHOW_REPLY_TIME_STORAGE_KEY, "true");
+    } else {
+      localStorage.removeItem(SHOW_REPLY_TIME_STORAGE_KEY);
     }
   } catch {
     // storage unavailable

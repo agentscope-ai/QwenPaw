@@ -131,7 +131,7 @@ async def test_completed_close_does_not_run_cancel_save(monkeypatch) -> None:
             return Agent()
 
     class Executor:
-        def __init__(self, _agent, _envelope) -> None:
+        def __init__(self, _agent, _envelope, _context) -> None:
             pass
 
         async def run(self, _inputs):

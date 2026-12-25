@@ -185,7 +185,11 @@ class Runtime:
                 # --- [fixed 3] execute agent ---
                 async for ev in envelope.emit_response_created():
                     yield ev
-                executor = AgentExecutor(ctx.agent, envelope)
+                executor = AgentExecutor(
+                    ctx.agent,
+                    envelope,
+                    getattr(request, "request_context", None),
+                )
                 logger.debug(
                     "Agent input: %s",
                     _get_last_user_text(

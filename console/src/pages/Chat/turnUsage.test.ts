@@ -206,6 +206,19 @@ describe("patchLastResponseCardUsage", () => {
     expect(updateMessage).not.toHaveBeenCalled();
   });
 
+  it("patches timing onto a card that already has the same usage", () => {
+    const timing = { total_ms: 1200, model_calls: 1, tool_calls: 0, steps: [] };
+    const { ref, updateMessage } = makeRef([
+      cardMessage({ usage, context_usage: ctx }),
+    ]);
+    const snapshot = { usage: { ...usage, timing }, context_usage: ctx };
+    expect(patchLastResponseCardUsage(ref, snapshot)).toBe(true);
+    expect(updateMessage).toHaveBeenCalledTimes(1);
+    expect(updateMessage.mock.calls[0][0].cards[0].data.usage.timing).toEqual(
+      timing,
+    );
+  });
+
   it("does not mutate the original message object", () => {
     const original = cardMessage({});
     const { ref } = makeRef([original]);

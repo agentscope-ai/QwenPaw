@@ -100,6 +100,7 @@ describe("SettingsCenter", () => {
     localStorage.removeItem("qwenpaw_tool_display_mode");
     localStorage.removeItem("qwenpaw_assistant_message_display_mode");
     localStorage.removeItem("qwenpaw_show_thinking");
+    localStorage.removeItem("qwenpaw_show_reply_time");
     localStorage.removeItem("qwenpaw-theme");
     useSidebarStore.setState({
       focusItemIds: DEFAULT_FOCUS_ITEM_IDS,
@@ -436,6 +437,11 @@ describe("SettingsCenter", () => {
     });
     expect(thinkingSwitch).toBeChecked();
     await userEvent.click(thinkingSwitch);
+    const replyTimeSwitch = screen.getByRole("switch", {
+      name: "Show reply time",
+    });
+    expect(replyTimeSwitch).not.toBeChecked();
+    await userEvent.click(replyTimeSwitch);
     await userEvent.click(screen.getByText("Raw parameters"));
 
     await userEvent.click(screen.getByText("Collapse process"));
@@ -444,6 +450,7 @@ describe("SettingsCenter", () => {
       "raw-input-output",
     );
     expect(localStorage.getItem("qwenpaw_show_thinking")).toBe("false");
+    expect(localStorage.getItem("qwenpaw_show_reply_time")).toBe("true");
     const storedMode = localStorage.getItem(
       "qwenpaw_assistant_message_display_mode",
     );

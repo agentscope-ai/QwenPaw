@@ -12,11 +12,31 @@ from .model_wrapper import TokenRecordingModelWrapper
 logger = logging.getLogger(__name__)
 
 TURN_USAGE_META_KEY = "qwenpaw_turn_usage"
+TURN_TIMING_KEY = "timing"
 
 
 def fmt_tokens(n: int) -> str:
     """Format token count for terminal output."""
     return f"{n / 1000:.1f}K" if n >= 1000 else str(n)
+
+
+def with_turn_timing(
+    turn: dict[str, Any] | None,
+    timing: Any,
+) -> dict[str, Any] | None:
+    """Return the usage of a turn with its measured latency."""
+    if turn is None or not isinstance(timing, dict):
+        return turn
+    return {**turn, TURN_TIMING_KEY: timing}
+
+
+def without_turn_timing(
+    turn: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Drop the latency when usage is carried over to another turn."""
+    if turn is None:
+        return None
+    return {k: v for k, v in turn.items() if k != TURN_TIMING_KEY}
 
 
 def reconcile_turn_completion_from_stats(
@@ -294,6 +314,7 @@ async def attach_turn_usage(
     agent_id: str,
     agent_state: Any,
     archived_messages: list[Any],
+    timing: dict[str, Any] | None = None,
 ) -> None:
     """Attach usage to the current turn before its state is saved."""
     turn = TokenRecordingModelWrapper.pop_usage_for_session(session_id)
@@ -308,6 +329,7 @@ async def attach_turn_usage(
         messages = agent_state.context
         msg = find_turn_closing_assistant_in_context(messages)
         turn = add_session_cache_usage(turn, [*archived_messages, *messages])
+        turn = with_turn_timing(turn, timing)
         _write_turn_usage_meta(msg, turn, ctx)
     except Exception:
         logger.warning("turn usage attachment skipped", exc_info=True)

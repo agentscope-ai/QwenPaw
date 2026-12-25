@@ -141,7 +141,8 @@ import {
 import { toChatThemeHex } from "@/utils/chatThemeColor";
 import ChatActionGroup from "./components/ChatActionGroup";
 import ContextUsageIndicator from "./components/ContextUsageIndicator";
-import { wrapChatResponseUsageStream } from "./turnUsage";
+import { wrapChatResponseUsageStream, type TurnUsage } from "./turnUsage";
+import ReplyTime from "./components/ReplyTime";
 import { batchLiveChatDeltas } from "./liveDeltaBatch";
 import { SESSION_LIST_REFRESH_EVENT } from "../../stores/sessionListStore";
 import { wrapReplayFastForward } from "./replayFastForward";
@@ -6240,6 +6241,11 @@ export default function ChatPage() {
                 </span>
               );
             },
+          },
+          {
+            render: ({ data }: { data: { usage?: TurnUsage | null } }) => (
+              <ReplyTime timing={data?.usage?.timing} />
+            ),
           },
           ...pluginActions,
         ],

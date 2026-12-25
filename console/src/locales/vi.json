@@ -593,6 +593,8 @@
     "chatDisplay": "Hiển thị tin nhắn",
     "thinkingDisplay": "Hiển thị quá trình suy nghĩ",
     "thinkingDisplayHint": "Hiển thị suy luận của mô hình trong cuộc trò chuyện mà không thay đổi hành vi của mô hình.",
+    "replyTimeDisplay": "Hiển thị thời gian trả lời",
+    "replyTimeDisplayHint": "Hiển thị thời gian của mỗi câu trả lời. Di chuột vào thời gian để xem chi tiết.",
     "toolDisplay": "Hiển thị công cụ",
     "toolDisplayHint": "Chọn nội dung hiển thị sau khi mở thẻ công cụ.",
     "toolDisplayCurrent": "Chế độ thẻ",
@@ -1415,6 +1417,14 @@
       "status": {
         "description": "Hiển thị tài khoản tác nhân, mô hình và không gian làm việc hiện tại"
       }
+    },
+    "replyTiming": {
+      "modelCalls": "{{count}} lần gọi mô hình",
+      "toolCalls": "{{count}} lần gọi công cụ",
+      "model": "Mô hình",
+      "tool": "Công cụ",
+      "total": "Tổng",
+      "omitted": "Số bước không hiển thị: {{count}}"
     },
     "turnUsagePopover": {
       "ariaLabel": "Xem token lượt và mức dùng ngữ cảnh",

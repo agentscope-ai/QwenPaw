@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from qwenpaw._session_signals import REPLY_TIMING_CONTEXT_KEY
 from qwenpaw.app.chats.transcript import TranscriptStore
 from qwenpaw.app.chats.transcript_recorder import (
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
@@ -131,3 +132,47 @@ async def test_workspace_persists_and_caches_turn_usage(has_previous) -> None:
         usage=expected,
         context_usage=context_usage,
     )
+
+
+@pytest.mark.asyncio
+async def test_timing_stays_with_the_turn_that_was_measured() -> None:
+    old = {"total_ms": 9000, "model_calls": 1, "tool_calls": 0, "steps": []}
+    new = {**old, "total_ms": 1200}
+    session = SimpleNamespace(
+        get_current_usage=AsyncMock(
+            return_value=(0, {"usage": {"total_tokens": 42, "timing": old}}),
+        ),
+        set_current_usage=AsyncMock(),
+    )
+    workspace = object.__new__(Workspace)
+    workspace.agent_id = "agent-1"
+    workspace._service_manager = (  # pylint: disable=protected-access
+        SimpleNamespace(
+            services={"session": session, "transcript_store": None},
+        )
+    )
+    context_usage = {"estimated_tokens": 21}
+
+    async def finalize(turn, **request_context):
+        with patch(
+            "qwenpaw.app.workspace.workspace.resolve_turn_usage",
+            AsyncMock(return_value=(turn, context_usage, None)),
+        ):
+            result = await workspace.finalize_turn_usage(
+                AgentRequest(
+                    session_id="session-1",
+                    request_context=request_context,
+                ),
+            )
+        return result, session.set_current_usage.await_args.kwargs["usage"]
+
+    (turn, _), saved = await finalize(
+        {"total_tokens": 7},
+        **{REPLY_TIMING_CONTEXT_KEY: new},
+    )
+    assert turn["timing"] == saved["timing"] == new
+
+    # A command carries over the usage of the last turn, not its latency.
+    (turn, _), saved = await finalize(None, conversation_command="compact")
+    assert turn is None
+    assert saved == {"total_tokens": 42}

@@ -3459,6 +3459,8 @@
     "chatDisplay": "メッセージ表示",
     "thinkingDisplay": "思考過程を表示",
     "thinkingDisplayHint": "モデルの動作を変えずに、会話内の推論過程を表示します。",
+    "replyTimeDisplay": "応答時間を表示",
+    "replyTimeDisplayHint": "各応答にかかった時間を表示します。時間にカーソルを合わせると内訳を確認できます。",
     "toolDisplay": "ツール表示",
     "toolDisplayHint": "ツールカードを開いたときに表示する内容を選択します。",
     "toolDisplayCurrent": "カード表示",
@@ -3601,6 +3603,14 @@
       "imageOnlyWarning": "現在のモデルは画像のみ対応しています。動画などの非画像ファイルは正しく処理されない場合があります"
     },
     "rateLimitHit": "現在のモデルがレート制限されています。他の無料モデルに切り替えてみてください。",
+    "replyTiming": {
+      "modelCalls": "モデル呼び出し {{count}} 回",
+      "toolCalls": "ツール呼び出し {{count}} 回",
+      "model": "モデル",
+      "tool": "ツール",
+      "total": "合計",
+      "omitted": "表示されていないステップ: {{count}}"
+    },
     "turnUsagePopover": {
       "ariaLabel": "このターンのトークンとコンテキスト使用量を表示",
       "turn": "このターン",

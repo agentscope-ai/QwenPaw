@@ -622,6 +622,8 @@
     "chatDisplay": "Tampilan pesan",
     "thinkingDisplay": "Tampilkan proses berpikir",
     "thinkingDisplayHint": "Tampilkan penalaran model dalam percakapan tanpa mengubah perilaku model.",
+    "replyTimeDisplay": "Tampilkan waktu balasan",
+    "replyTimeDisplayHint": "Tampilkan lama setiap balasan. Arahkan kursor ke waktu untuk melihat rinciannya.",
     "toolDisplay": "Tampilan alat",
     "toolDisplayHint": "Pilih konten yang ditampilkan setelah membuka kartu alat.",
     "toolDisplayCurrent": "Tampilan kartu",
@@ -1409,6 +1411,14 @@
       "imageOnlyWarning": "Model saat ini hanya mendukung gambar, file non-gambar seperti video mungkin tidak diproses dengan benar"
     },
     "rateLimitHit": "Model saat ini terkena batas laju. Coba beralih ke model gratis lainnya.",
+    "replyTiming": {
+      "modelCalls": "{{count}} panggilan model",
+      "toolCalls": "{{count}} panggilan alat",
+      "model": "Model",
+      "tool": "Alat",
+      "total": "Total",
+      "omitted": "Langkah yang tidak ditampilkan: {{count}}"
+    },
     "turnUsagePopover": {
       "ariaLabel": "Lihat token giliran dan penggunaan konteks",
       "turn": "Giliran ini",

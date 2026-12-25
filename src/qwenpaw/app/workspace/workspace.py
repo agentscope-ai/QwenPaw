@@ -25,7 +25,7 @@ from typing import (
 
 from ..._session_request import is_ephemeral_request
 from ...config.timezone import normalize_tz
-from ..._session_signals import TURN_COMMIT_KEY
+from ..._session_signals import REPLY_TIMING_CONTEXT_KEY, TURN_COMMIT_KEY
 from ...schemas import AgentResponse, RunStatus
 from ...runtime import Runtime
 from ...runtime.steer import current_steer, SteerControl
@@ -36,6 +36,8 @@ from ...constant import WORKING_DIR
 from ...token_usage.turn_usage import (
     add_session_cache_usage,
     resolve_turn_usage,
+    with_turn_timing,
+    without_turn_timing,
 )
 from ...utils.io_utils import run_async_to_completion, run_sync_io
 
@@ -813,13 +815,19 @@ class Workspace:  # pylint: disable=too-many-public-methods
                 user_id=user_id,
                 channel=channel,
             )
-            previous_usage = (previous or {}).get(f"usage")
+            previous_usage = without_turn_timing(
+                (previous or {}).get(f"usage"),
+            )
             if isinstance(previous_usage, dict) and turn is not None:
                 turn = add_session_cache_usage(
                     turn,
                     None,
                     previous_usage=previous_usage,
                 )
+        turn = with_turn_timing(
+            turn,
+            request_context.pop(REPLY_TIMING_CONTEXT_KEY, None),
+        )
         request_context[_TURN_USAGE_SNAPSHOT_CONTEXT_KEY] = {
             "resolved": True,
             "usage": turn,

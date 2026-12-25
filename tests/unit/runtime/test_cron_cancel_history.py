@@ -89,7 +89,7 @@ async def test_runtime_keeps_old_history_on_disk(
             return Agent(AgentState.model_validate(ctx.session_state["state"]))
 
     class Executor:
-        def __init__(self, agent, _envelope):
+        def __init__(self, agent, _envelope, _context):
             self.agent = agent
 
         async def run(self, inputs):

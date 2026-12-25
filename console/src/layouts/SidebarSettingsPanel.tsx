@@ -18,6 +18,7 @@ import {
   Palette,
   Settings,
   Sun,
+  Timer,
   UnfoldHorizontal,
   UserRound,
   Wrench,
@@ -44,9 +45,11 @@ import {
 } from "../utils/chatLayoutPreference";
 import {
   getAssistantMessageDisplayPreference,
+  getShowReplyTimePreference,
   getShowThinkingPreference,
   getToolDisplayPreference,
   setAssistantMessageDisplayPreference,
+  setShowReplyTimePreference,
   setShowThinkingPreference,
   setToolDisplayPreference,
   type AssistantMessageDisplayPreference,
@@ -213,6 +216,9 @@ export default function SidebarSettingsPanel({
   const { themeMode, setThemeMode } = useTheme();
   const [wideMode, setWideMode] = useState(getChatWideModePreference);
   const [showThinking, setShowThinking] = useState(getShowThinkingPreference);
+  const [showReplyTime, setShowReplyTime] = useState(
+    getShowReplyTimePreference,
+  );
   const [toolDisplayMode, setToolDisplayMode] = useState(
     getToolDisplayPreference,
   );
@@ -257,6 +263,14 @@ export default function SidebarSettingsPanel({
     finishAction(() => {
       setShowThinkingPreference(show);
       setShowThinking(show);
+    });
+  };
+
+  const toggleReplyTimeDisplay = () => {
+    const show = !showReplyTime;
+    finishAction(() => {
+      setShowReplyTimePreference(show);
+      setShowReplyTime(show);
     });
   };
 
@@ -415,6 +429,16 @@ export default function SidebarSettingsPanel({
         <BrainCircuit size={16} />
         <span>{t("settingsCenter.thinkingDisplay", "Show thinking")}</span>
         {showThinking && <Check className={styles.check} size={16} />}
+      </button>
+      <button
+        type="button"
+        className={styles.menuItem}
+        aria-pressed={showReplyTime}
+        onClick={toggleReplyTimeDisplay}
+      >
+        <Timer size={16} />
+        <span>{t("settingsCenter.replyTimeDisplay", "Show reply time")}</span>
+        {showReplyTime && <Check className={styles.check} size={16} />}
       </button>
       <FlyoutItem
         icon={<Wrench size={16} />}

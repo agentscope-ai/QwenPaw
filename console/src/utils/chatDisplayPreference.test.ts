@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   getAssistantMessageDisplayPreference,
+  getShowReplyTimePreference,
   getShowThinkingPreference,
   getToolDisplayPreference,
   setAssistantMessageDisplayPreference,
+  setShowReplyTimePreference,
   setShowThinkingPreference,
   setToolDisplayPreference,
   subscribeChatDisplayPreference,
@@ -16,6 +18,7 @@ describe("chatDisplayPreference", () => {
     localStorage.removeItem("qwenpaw_tool_display_mode");
     localStorage.removeItem("qwenpaw_assistant_message_display_mode");
     localStorage.removeItem("qwenpaw_show_thinking");
+    localStorage.removeItem("qwenpaw_show_reply_time");
     vi.restoreAllMocks();
   });
 
@@ -33,6 +36,17 @@ describe("chatDisplayPreference", () => {
     setShowThinkingPreference(true);
     expect(getShowThinkingPreference()).toBe(true);
     expect(localStorage.getItem("qwenpaw_show_thinking")).toBeNull();
+  });
+
+  it("hides the reply time until it is turned on", () => {
+    expect(getShowReplyTimePreference()).toBe(false);
+
+    setShowReplyTimePreference(true);
+    expect(getShowReplyTimePreference()).toBe(true);
+
+    setShowReplyTimePreference(false);
+    expect(getShowReplyTimePreference()).toBe(false);
+    expect(localStorage.getItem("qwenpaw_show_reply_time")).toBeNull();
   });
 
   it("notifies subscribers when a display preference changes", () => {
