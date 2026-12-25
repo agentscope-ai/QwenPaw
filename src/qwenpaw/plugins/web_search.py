@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Public web search provider contracts."""
 
 from dataclasses import dataclass, field

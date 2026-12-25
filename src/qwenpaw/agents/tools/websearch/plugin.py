@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Translate host search calls to the public plugin contract."""
 
 from ....config.context import get_current_session_id
@@ -25,7 +26,8 @@ class PluginSearchProvider(SearchProvider):
         try:
             path = await run_sync_io(search_credential_path, self.workspace)
             settings = await plugin_settings(
-                AsyncCredentialStore(path), self.adapter
+                AsyncCredentialStore(path),
+                self.adapter,
             )
         except SettingsConflict:
             raise StaleContextError("Search provider unavailable") from None

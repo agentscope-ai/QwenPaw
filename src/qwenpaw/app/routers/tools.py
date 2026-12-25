@@ -163,7 +163,9 @@ def _persist_browser_experimental(config: dict[str, Any]) -> None:
 
 
 def _build_tool_info(
-    tool_config: Any, tool_name: str, loader=None
+    tool_config: Any,
+    tool_name: str,
+    loader=None,
 ) -> ToolInfo:
     """Build a complete ToolInfo from a tool config, including plugin metadata.
 
@@ -290,7 +292,7 @@ async def _search_context(request):
     from ..agent_context import get_agent_for_request
 
     agent_id = getattr(request.state, "agent_id", None) or request.headers.get(
-        "X-Agent-Id"
+        "X-Agent-Id",
     )
     try:
         profile, directory = await run_sync_io(search.read_profile, agent_id)
@@ -494,7 +496,8 @@ async def _save_search_plugin(workspace, data, target, saved):
         except Exception:
             try:
                 profile, _ = await run_sync_io(
-                    search.read_profile, workspace.agent_id
+                    search.read_profile,
+                    workspace.agent_id,
                 )
                 current = search.selection(profile)
             except Exception:
@@ -560,7 +563,7 @@ async def get_tool_config(
                     dict(
                         provider=provider,
                         provider_plugin_id=provider_plugin_id,
-                    )
+                    ),
                 )
             result = {"provider": name}
             if owner:
@@ -576,7 +579,7 @@ async def get_tool_config(
                             name,
                             owner,
                             loader,
-                        )
+                        ),
                     )
                     return result
                 service = await _search_credentials(workspace)
@@ -585,7 +588,7 @@ async def get_tool_config(
                         service.credential_store,
                         adapter,
                         form=True,
-                    )
+                    ),
                 )
                 return result
             service = await _search_credentials(workspace)
@@ -600,7 +603,8 @@ async def get_tool_config(
             raise
         except Exception:
             raise HTTPException(
-                503, "Search configuration unavailable"
+                503,
+                "Search configuration unavailable",
             ) from None
 
     config = (
@@ -678,7 +682,8 @@ async def update_tool_config(
     requested_config = dict(body.config)
     if tool_name == "web_search":
         saved = _saved_search_for_edit(
-            profile, requested_config.get("provider")
+            profile,
+            requested_config.get("provider"),
         )
         try:
             target = search.identity(requested_config)
@@ -754,13 +759,14 @@ async def update_tool_config(
             if ref:
                 try:
                     credential_service = await _search_credentials(workspace)
-                    old_record = await (
-                        credential_service.load_optional_credential(ref)
+                    old_record = (
+                        await credential_service.load_optional_credential(ref)
                     )
                     old_key = builtin_api_key(old_record)
                 except Exception:
                     raise HTTPException(
-                        503, "Search credential unavailable"
+                        503,
+                        "Search credential unavailable",
                     ) from None
                 new_key = restore_masked_secret_value(incoming, old_key)
                 if new_key:

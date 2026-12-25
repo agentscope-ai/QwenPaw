@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Production loader and public search contract."""
 
 import json
@@ -111,7 +112,7 @@ async def test_search_agent_errors(tmp_path):
             app=SimpleNamespace(
                 state=SimpleNamespace(
                     multi_agent_manager=host._workspace_manager,
-                )
+                ),
             ),
         )
 
@@ -176,7 +177,7 @@ async def test_install_switch_disable_and_resume(tmp_path, monkeypatch):
         request = SimpleNamespace(
             state=SimpleNamespace(agent_id="alpha"),
             app=SimpleNamespace(
-                state=SimpleNamespace(plugin_loader=host._loader)
+                state=SimpleNamespace(plugin_loader=host._loader),
             ),
         )
 
@@ -201,7 +202,7 @@ async def test_install_switch_disable_and_resume(tmp_path, monkeypatch):
                     **data,
                     values={"language": "zh"},
                     secret_changes={},
-                )
+                ),
             )
 
             async def fail(*_args):
@@ -220,10 +221,12 @@ async def test_install_switch_disable_and_resume(tmp_path, monkeypatch):
                     **data,
                     values={},
                     secret_changes={},
-                )
+                ),
             )
             saved = await tools.update_tool_config(
-                "web_search", retry, request
+                "web_search",
+                retry,
+                request,
             )
             assert saved["status"] == "success"
             assert "revision" not in saved and "revision" not in form
@@ -267,7 +270,8 @@ def test_invalid_selection(value):
 
 
 async def test_missing_file_never_recreates_or_dispatches(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
 ):
     from unittest.mock import AsyncMock
     from qwenpaw.agents.tools.web_search import web_search
@@ -319,7 +323,8 @@ async def test_search_contract_and_cancel(tmp_path):
 
     source = _search_source(tmp_path)
     path = source / "plugin.py"
-    path.write_text("""
+    path.write_text(
+        """
 import asyncio
 from qwenpaw.plugins.web_search import WebSearchSpec, WebSearchResult
 
@@ -335,7 +340,8 @@ class Plugin:
         await asyncio.sleep(10)
 
 plugin=Plugin()
-""")
+""",
+    )
     async with PluginTestHost(tmp_path / "host") as host:
         await host.load(source)
         with pytest.raises(InvalidSearchResult):
@@ -434,7 +440,8 @@ async def test_concurrent_agents(tmp_path, monkeypatch):
     monkeypatch.setattr(secret_store, "_cached_master_key", None)
     source = _search_source(tmp_path)
     path = source / "plugin.py"
-    path.write_text("""
+    path.write_text(
+        """
 import asyncio
 from qwenpaw.plugins.web_search import WebSearchSpec,WebSearchResult
 
@@ -455,13 +462,14 @@ class Plugin:
         return [WebSearchResult(ctx.workspace_id,str(i)) for i in range(7)]
 
 plugin=Plugin()
-""")
+""",
+    )
     async with PluginTestHost(tmp_path / "host") as host:
         await host.install(source)
         for name in ("alpha", "beta"):
             workspace = await host._workspace(name)
             store = AsyncCredentialStore(
-                workspace.workspace_dir / "credentials.yaml"
+                workspace.workspace_dir / "credentials.yaml",
             )
             await plugin_settings(
                 store,
@@ -514,7 +522,6 @@ plugin=Plugin()
 
 
 async def test_multi_backend_and_owner_replacement(tmp_path):
-
     from qwenpaw.agents.tools.websearch.factory import bind
     from qwenpaw.plugins.errors import StaleContextError
 
@@ -526,7 +533,8 @@ async def test_multi_backend_and_owner_replacement(tmp_path):
         {"id": "other"},
     ]
     manifest.write_text(json.dumps(data))
-    (source / "plugin.py").write_text("""
+    (source / "plugin.py").write_text(
+        """
 from qwenpaw.plugins.web_search import WebSearchSpec
 
 class Plugin:
@@ -537,7 +545,8 @@ class Plugin:
             ))
 
 plugin=Plugin()
-""")
+""",
+    )
     second = shutil.copytree(source, tmp_path / "two")
     data["id"] = "replacement"
     (second / "plugin.json").write_text(json.dumps(data))
@@ -635,7 +644,9 @@ async def test_search_errors_stay_on_search_card(tmp_path, monkeypatch):
     profile = SimpleNamespace(tools=SimpleNamespace(builtin_tools=builtin))
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
     monkeypatch.setattr(
-        tools, "_search_context", AsyncMock(return_value=(None, profile))
+        tools,
+        "_search_context",
+        AsyncMock(return_value=(None, profile)),
     )
     monkeypatch.setattr(factory, "get_plugins_dir", lambda: tmp_path)
 
@@ -683,13 +694,13 @@ async def test_repair_invalid_selection(tmp_path, provider):
                 state=SimpleNamespace(
                     plugin_loader=host._loader,
                     multi_agent_manager=host._workspace_manager,
-                )
+                ),
             ),
         )
 
         def invalidate(profile):
             profile.tools.builtin_tools["web_search"].config = {
-                "provider": "retired"
+                "provider": "retired",
             }
 
         await tools.update_agent_config_async("default", invalidate)
@@ -705,7 +716,9 @@ async def test_repair_invalid_selection(tmp_path, provider):
         for bad in ({}, {"provider": " "}, {"provider": "unknown"}):
             with pytest.raises(tools.HTTPException):
                 await tools.update_tool_config(
-                    "web_search", tools.ToolConfigUpdate(config=bad), request
+                    "web_search",
+                    tools.ToolConfigUpdate(config=bad),
+                    request,
                 )
         target = dict(provider=provider)
         payload = {}
@@ -721,7 +734,7 @@ async def test_repair_invalid_selection(tmp_path, provider):
         saved = await tools.get_tool_config("web_search", request)
         assert saved["provider"] == provider
         assert saved.get("provider_plugin_id") == target.get(
-            "provider_plugin_id"
+            "provider_plugin_id",
         )
 
 
@@ -748,7 +761,7 @@ async def test_profile_without_tools(tmp_path, provider, monkeypatch):
                 state=SimpleNamespace(
                     plugin_loader=host._loader,
                     multi_agent_manager=host._workspace_manager,
-                )
+                ),
             ),
         )
 
@@ -776,7 +789,7 @@ async def test_profile_without_tools(tmp_path, provider, monkeypatch):
         saved = await tools.get_tool_config("web_search", request)
         assert saved["provider"] == provider
         assert saved.get("provider_plugin_id") == target.get(
-            "provider_plugin_id"
+            "provider_plugin_id",
         )
         persisted = load_agent_config("default").tools.builtin_tools
         assert persisted["browser"] == inherited["browser"]
@@ -803,7 +816,7 @@ async def test_optional_config_does_not_hide_tools(tmp_path, extra):
                 name="Default",
                 tools=dict(builtin_tools={"web_search": search}),
                 **extra,
-            )
+            ),
         )
         path.write_text(raw, encoding="utf-8")
         request = SimpleNamespace(
@@ -812,7 +825,7 @@ async def test_optional_config_does_not_hide_tools(tmp_path, extra):
                 state=SimpleNamespace(
                     plugin_loader=host._loader,
                     multi_agent_manager=host._workspace_manager,
-                )
+                ),
             ),
         )
         rows = await tools.list_tools(request)
@@ -847,7 +860,9 @@ async def test_clear_optional_numbers(tmp_path):
 
     async def save(**values):
         return await plugin_settings(
-            store, adapter, changes=dict(values=values, secret_changes={})
+            store,
+            adapter,
+            changes=dict(values=values, secret_changes={}),
         )
 
     await save(limit=8, offset=1, count=2)
@@ -887,7 +902,10 @@ async def test_invalid_optional_plugin_secret(tmp_path, bad, monkeypatch):
         config_fields=(dict(name="token", type="password"),),
     )
     adapter = SimpleNamespace(
-        active=True, plugin_id="owner", spec=spec, search=AsyncMock()
+        active=True,
+        plugin_id="owner",
+        spec=spec,
+        search=AsyncMock(),
     )
     path = tmp_path / "credentials.yaml"
     provider = PluginSearchProvider(adapter, "default", tmp_path)

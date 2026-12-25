@@ -33,7 +33,8 @@ def search_credential_path(workspace: Path) -> Path:
     with path.open("rb") as stream:
         for event in yaml.parse(stream, Loader=yaml.SafeLoader):
             if isinstance(
-                event, (yaml.StreamStartEvent, yaml.DocumentStartEvent)
+                event,
+                (yaml.StreamStartEvent, yaml.DocumentStartEvent),
             ):
                 continue
             if isinstance(event, yaml.MappingStartEvent):

@@ -32,7 +32,8 @@ from qwenpaw.security.secret_store import mask_secret_value
 
 def _workspace(agent_id: str = "default") -> SimpleNamespace:
     return SimpleNamespace(
-        agent_id=agent_id, workspace_dir=Path(__file__).parent / "unused"
+        agent_id=agent_id,
+        workspace_dir=Path(__file__).parent / "unused",
     )
 
 
@@ -45,7 +46,7 @@ def _registry_mock(*, tool_config: dict | None = None) -> MagicMock:
             builtin_tools={
                 "web_search": SimpleNamespace(config=tool_config or {}),
             },
-        )
+        ),
     )
     return registry
 
@@ -568,12 +569,22 @@ def test_builtin_credential_ref_tavily_returns_slot() -> None:
 @pytest.mark.parametrize(
     "value",
     [
-        "[42]", "false", "null", "[broken-marker", "directory", "dangling",
-        "empty-file", "null-root", "comment-only",
+        "[42]",
+        "false",
+        "null",
+        "[broken-marker",
+        "directory",
+        "dangling",
+        "empty-file",
+        "null-root",
+        "comment-only",
     ],
 )
 async def test_corrupt_builtin_credentials_fail_closed(
-    value, tmp_path, monkeypatch, caplog
+    value,
+    tmp_path,
+    monkeypatch,
+    caplog,
 ):
     from qwenpaw.agents.tools.web_search import web_search
     from qwenpaw.agents.tools.websearch import credentials, factory, tavily
@@ -601,11 +612,15 @@ async def test_corrupt_builtin_credentials_fail_closed(
     profile = _registry_mock(tool_config={"provider": "tavily"}).profile
     workspace = SimpleNamespace(agent_id="default", workspace_dir=tmp_path)
     monkeypatch.setattr(
-        tools, "_search_context", AsyncMock(return_value=(workspace, profile))
+        tools,
+        "_search_context",
+        AsyncMock(return_value=(workspace, profile)),
     )
     monkeypatch.setattr(factory, "load_agent_config", lambda _: profile)
     monkeypatch.setattr(
-        credentials, "get_current_workspace_dir", lambda: tmp_path
+        credentials,
+        "get_current_workspace_dir",
+        lambda: tmp_path,
     )
     post = AsyncMock(return_value={"results": []})
     monkeypatch.setattr(tavily, "_post", post)
@@ -622,9 +637,9 @@ async def test_corrupt_builtin_credentials_fail_closed(
         await get_tool_config("web_search", None)
     with pytest.raises(HTTPException) as write:
         await update_tool_config("web_search", body, None)
-    for exc in (read, write):
-        assert exc.value.status_code == 503
-        assert "broken-marker" not in str(exc.value.detail)
+    for error in (read, write):
+        assert error.value.status_code == 503
+        assert "broken-marker" not in str(error.value.detail)
     update.assert_not_awaited()
     if value == "directory":
         assert path.is_dir()

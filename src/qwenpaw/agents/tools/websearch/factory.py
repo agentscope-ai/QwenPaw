@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Resolve a single search provider without cross-provider fallback."""
 
 import json
@@ -141,7 +142,7 @@ def list_search_providers():
                     plugin_id=item.plugin_id,
                     description=item.spec.description,
                     status="available",
-                )
+                ),
             )
     return result
 
@@ -179,7 +180,7 @@ def inactive_descriptor(name, owner, loader):
         label if isinstance(label, str) and label else manifest.name or name
     )
     enabled = is_plugin_enabled(
-        (read_config_strict().plugins or {}).get(owner)
+        (read_config_strict().plugins or {}).get(owner),
     )
     if not enabled:
         result["status"] = "disabled"

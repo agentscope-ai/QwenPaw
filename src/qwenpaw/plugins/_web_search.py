@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """Validate and bind lifecycle-owned search contributions."""
 
 import asyncio
@@ -27,7 +28,8 @@ def check_id(name):
 
 def declarations(manifest):
     enabled = "web_search" in (manifest.get("sdk") or {}).get(
-        "capabilities", []
+        "capabilities",
+        [],
     )
     meta = manifest.get("meta") or {}
     if not enabled and "web_search" not in meta:
@@ -71,7 +73,8 @@ def valid(field, value):
     kind = field["type"]
     if kind == "number":
         return number(value) and field.get("min", value) <= value <= field.get(
-            "max", value
+            "max",
+            value,
         )
     if kind == "boolean":
         return type(value) is bool
