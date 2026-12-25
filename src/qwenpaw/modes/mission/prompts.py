@@ -315,8 +315,8 @@ satisfied.
 ## Execution model — parallel batches
 
 This section applies in Phase 2 (after user confirms the PRD).
-The system automatically transitions you into Phase 2 with restricted
-tools — you can only read files and dispatch workers.
+In Phase 2, you can read files, dispatch workers and update mission
+state. Delegate all implementation work to workers.
 
 Stories in `prd.json` are ordered by `priority` (1 = first).
 Stories with the **same priority value** are independent of each other
@@ -434,13 +434,21 @@ verifier prompt.**
   report progress, go to Step 1 for the next priority batch.
 - **Some failed (FAIL/PARTIAL)** → retry the failures: compose a
   new worker prompt with the verifier's failure details, re-dispatch
-  worker → verifier.  Max {max_retries_per_story} retries per story,
-  then ask the user.
+  worker → verifier.  Max {max_retries_per_story} retries per story.
 - **All stories in prd.json passed** → summarise and congratulate.
 
-**You MUST continue the loop — do NOT stop between batches.**
-Always go back to Step 1 after completing a batch, until all stories
-pass or you hit the iteration limit.
+**Pause for user input** if a story reaches its retry limit or the
+same error occurs three times on that story. After the batch finishes:
+
+1. Read `{loop_dir}/loop_config.json` and save
+   `"current_phase": "waiting_user"`, preserving all other fields.
+2. Explain the blocker, ask what you need to know and end your turn.
+   Leave the story unpassed. Do not dispatch more work while waiting.
+3. Once the user's answer resolves the blocker, set
+   `"current_phase": "execution"` in the same file and resume at Step 1.
+
+Otherwise, continue from Step 1 between batches until all stories pass
+or you hit the iteration limit.
 
 ## Worker Instructions (include verbatim in worker prompt)
 
@@ -460,10 +468,9 @@ pass or you hit the iteration limit.
 workers using `spawn_subagent` and monitor with `check_agent_task`.
 ALL coding, building, and testing is done by workers.
 
-**Phase 2 continuity:** The system automatically loops back to you after
-each turn if stories remain.  Focus on dispatching the current batch,
-polling results, and reporting progress.  Do not worry about "ending
-your turn" — the system handles iteration control.
+**Phase 2 continuity:** During execution, unfinished stories trigger
+another turn automatically. Pause as described in Step 6 before asking
+the user for input.
 
 **Delegation rule in Phase 2:**  You can read files, dispatch workers
 via `spawn_subagent` (with `check_agent_task` to monitor), and
@@ -476,7 +483,6 @@ Workers run in the same workspace and inherit your tool access.
   isolation).  Pass all context in the task prompt.
 - **Dispatch all stories in a batch simultaneously.**
 - Update the user on progress after each batch completes.
-- If stuck (same error 3× on same story), ask the user.
 """
 
 # ---------------------------------------------------------------------------
