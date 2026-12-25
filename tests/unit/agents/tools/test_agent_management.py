@@ -1069,6 +1069,139 @@ async def test_subagent_model_becomes_request_override(monkeypatch):
     }
 
 
+_SELECTED = {"provider_id": "switched", "model": "new-model"}
+
+
+@pytest.fixture
+def spawned_contexts(monkeypatch):
+    """Capture request contexts from every dispatch path."""
+    from qwenpaw.app import agent_context
+    from qwenpaw.config.config import ModelSlotConfig
+
+    config = SimpleNamespace(subagent_model=None)
+    contexts = []
+
+    def submit(_base_url, payload, *_args):
+        contexts.append(payload["request_context"])
+        return {"task_id": f"task-{len(contexts)}"}
+
+    async def collect(_base_url, payload, *_args):
+        contexts.append(payload["request_context"])
+        return {"output": [{"content": [{"type": "text", "text": "ok"}]}]}
+
+    async def fork(**_kwargs):
+        return {"fork_session_id": "sub-fork"}
+
+    monkeypatch.setattr(agent_context, "get_current_agent_id", lambda: "bot")
+    monkeypatch.setattr(agent_context, "get_current_session_id", lambda: "s")
+    monkeypatch.setattr(agent_management, "submit_agent_chat_task", submit)
+    monkeypatch.setattr(
+        agent_management,
+        "collect_final_agent_chat_response_async",
+        collect,
+    )
+    monkeypatch.setattr(agent_management, "_call_fork_api", fork)
+    monkeypatch.setattr(
+        agent_management,
+        "load_agent_config",
+        lambda _agent_id: config,
+    )
+
+    def select(override, *, session_id="s", subagent_model=None):
+        if subagent_model is not None:
+            config.subagent_model = ModelSlotConfig(**subagent_model)
+        source = {"session_id": session_id, "override": override}
+        monkeypatch.setattr(
+            agent_context,
+            "get_current_model_source",
+            lambda: source,
+        )
+
+    return select, contexts
+
+
+@pytest.mark.parametrize("override", [_SELECTED, "switched:new-model"])
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"task": "a"},
+        {"task": "a", "background": True},
+        {"task": "a", "fork": True},
+        {"task": "a", "fork": True, "background": True},
+        {"task": "", "batch": [{"task": "a"}, {"task": "b", "fork": True}]},
+    ],
+    ids=["foreground", "background", "fork", "fork-background", "batch"],
+)
+async def test_spawn_hands_down_request_model(
+    spawned_contexts,
+    arguments,
+    override,
+):
+    select, contexts = spawned_contexts
+    select(override)
+
+    await agent_management.spawn_subagent(**arguments)
+
+    assert len(contexts) == len(arguments.get("batch", [None]))
+    for context in contexts:
+        assert context["model_slot_override"] == _SELECTED
+        assert "model_session_id" not in context
+
+
+async def test_configured_subagent_model_wins_over_request_model(
+    spawned_contexts,
+):
+    select, contexts = spawned_contexts
+    configured = {"provider_id": "cheap", "model": "small"}
+    select(_SELECTED, subagent_model=configured)
+
+    await agent_management.spawn_subagent("a")
+
+    assert contexts[0]["model_slot_override"] == configured
+
+
+async def test_blank_subagent_model_keeps_request_model(spawned_contexts):
+    select, contexts = spawned_contexts
+    select(_SELECTED, subagent_model={})
+
+    await agent_management.spawn_subagent("a")
+
+    assert contexts[0]["model_slot_override"] == _SELECTED
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        None,
+        {"provider_id": "", "model": "incomplete"},
+        # Registered in the ACP process only; the app server cannot use it.
+        {"provider_id": "runtime-openai", "model": "ephemeral"},
+    ],
+)
+async def test_spawn_leaves_unusable_request_model_out(
+    spawned_contexts,
+    override,
+):
+    select, contexts = spawned_contexts
+    select(override)
+
+    await agent_management.spawn_subagent("a")
+
+    assert "model_slot_override" not in contexts[0]
+
+
+async def test_nested_spawn_names_conversation_that_owns_model(
+    spawned_contexts,
+):
+    select, contexts = spawned_contexts
+    select(None, session_id="conversation")
+
+    await agent_management.spawn_subagent("a")
+
+    assert contexts[0]["parent_session_id"] == "s"
+    assert contexts[0]["model_session_id"] == "conversation"
+
+
 def test_normalize_str_list_accepts_json_array_string():
     assert agent_management._normalize_str_list(
         '["read_file", "write_file"]',

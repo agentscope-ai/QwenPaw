@@ -1721,6 +1721,34 @@ def _normalize_batch(
     return coerced  # type: ignore[return-value]
 
 
+def _inherit_parent_model(context: dict[str, Any]) -> None:
+    """Make a child follow the model selection of the current turn.
+
+    A model stored on the chat is read by the child itself, so a switch made
+    during a long run reaches workers that start later. A model named by the
+    request is stored nowhere, so it must be handed down here.
+    """
+    from ...app.agent_context import get_current_model_source
+    from ...providers.model_selection import (
+        is_complete_model_slot,
+        resolve_model_slot_override,
+    )
+    from ..acp.runtime_provider import RUNTIME_OPENAI_PROVIDER_ID
+
+    source = get_current_model_source() or {}
+    session_id = source.get("session_id")
+    if session_id and session_id != context.get("parent_session_id"):
+        context["model_session_id"] = session_id
+    slot = resolve_model_slot_override(source.get("override"))
+    # The ACP runtime provider exists only in the ACP process. The server
+    # that runs the child cannot resolve it.
+    if (
+        is_complete_model_slot(slot)
+        and slot.provider_id != RUNTIME_OPENAI_PROVIDER_ID
+    ):
+        context["model_slot_override"] = slot.model_dump()
+
+
 async def _build_subagent_request_context(
     current_agent_id: str,
     allowed_tools: Optional[list[str]] = None,
@@ -1729,14 +1757,18 @@ async def _build_subagent_request_context(
 ) -> dict[str, Any]:
     """Build request_context with approval routing + tool/skill filters."""
     rc = _build_spawn_request_context(current_agent_id)
+    _inherit_parent_model(rc)
     try:
         agent_config = await asyncio.to_thread(
             load_agent_config,
             current_agent_id,
         )
         subagent_model = agent_config.subagent_model
-        if subagent_model is not None:
-            rc["model_slot_override"] = subagent_model.model_dump()
+        slot = subagent_model.model_dump() if subagent_model else {}
+        # An explicit subagent model wins over the parent's selection. A
+        # blank saved slot selects nothing and must not hide it.
+        if slot.get("provider_id") and slot.get("model"):
+            rc["model_slot_override"] = slot
     except Exception:  # pylint: disable=broad-exception-caught
         # Subagents must remain usable when an optional per-agent model
         # override cannot be loaded from a stale or synthetic test identity.
