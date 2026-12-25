@@ -15,6 +15,7 @@ from copy import deepcopy
 from typing import Any
 
 from agentscope.message import Msg, TextBlock
+from pydantic import ValidationError
 
 from ...constant import (
     MEDIA_UNSUPPORTED_PLACEHOLDER,
@@ -22,6 +23,7 @@ from ...constant import (
     SCROLL_MEMORY_MESSAGE_TAG,
     SYNTHETIC_USER_MESSAGE_TAGS,
 )
+from ...exceptions import InvalidSessionMessageError
 from ...providers.capping_formatter import (
     MAX_IMAGE_SIDE,
     MAX_INLINE_MEDIA_BYTES,
@@ -416,7 +418,10 @@ def _clone_msg(msg: Msg) -> Msg:
         for block in blocks:
             if _is_media_block(block) and block.get("id") is None:
                 block.pop("id", None)
-    return Msg.model_validate(payload)
+    try:
+        return Msg.model_validate(payload)
+    except ValidationError as exc:
+        raise InvalidSessionMessageError() from exc
 
 
 def _clone_messages(msgs: list[Msg]) -> list[Msg]:
