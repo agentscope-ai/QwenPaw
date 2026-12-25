@@ -883,10 +883,90 @@ def _extract_win_env_and_home_tokens(text: str) -> list[str]:
     return out
 
 
-def _extract_recursive_rm_targets(command: str) -> list[str]:
+_SHELL_WRAPPER_NAMES = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
+_RE_SHELL_C_OPT = re.compile(r"^-[a-zA-Z]*c[a-zA-Z]*$")
+_MAX_SHELL_UNWRAP_DEPTH = 3
+
+
+def _strip_matching_quotes(token: str) -> str:
+    """Strip one pair of matching single/double quotes (Windows shlex)."""
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"'):
+        return token[1:-1]
+    return token
+
+
+def _split_command_segments(command: str) -> list[str]:
+    """Split *command* on shell separators outside single/double quotes."""
+    segments: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for ch in command:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if quote == '"':
+            if ch == "\\":
+                buf.append(ch)
+                escaped = True
+            elif ch == '"':
+                buf.append(ch)
+                quote = None
+            else:
+                buf.append(ch)
+            continue
+        if quote == "'":
+            buf.append(ch)
+            if ch == "'":
+                quote = None
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+        elif ch in "|&;\r\n":
+            segments.append("".join(buf))
+            buf.clear()
+        else:
+            buf.append(ch)
+    if buf:
+        segments.append("".join(buf))
+    return segments
+
+
+def _extract_shell_c_commands(tokens: list[str]) -> list[str]:
+    """Return inner command strings from ``sh/bash -c ...`` invocations."""
+    commands: list[str] = []
+    for idx, raw_tok in enumerate(tokens):
+        name = PurePosixPath(
+            _strip_matching_quotes(raw_tok).replace("\\", "/"),
+        ).name.lower()
+        if name not in _SHELL_WRAPPER_NAMES:
+            continue
+        j = idx + 1
+        while j < len(tokens):
+            opt = _strip_matching_quotes(tokens[j])
+            if opt == "--":
+                break
+            if _RE_SHELL_C_OPT.fullmatch(opt):
+                if j + 1 < len(tokens):
+                    commands.append(_strip_matching_quotes(tokens[j + 1]))
+                break
+            if opt.startswith(("-", "+")):
+                j += 2 if opt in ("-o", "+o") else 1
+                continue
+            break
+    return commands
+
+
+def _extract_recursive_rm_targets(
+    command: str,
+    *,
+    _depth: int = 0,
+) -> list[str]:
     """Best-effort path tokens from recursive ``rm`` command segments."""
     targets: list[str] = []
-    for segment in re.split(r"[|&;]", command):
+    for segment in _split_command_segments(command):
         if not _RE_RECURSIVE_RM.search(segment):
             continue
         # Raw Windows paths before POSIX shlex eats ``\\`` (``C:\\Users`` →
@@ -901,14 +981,26 @@ def _extract_recursive_rm_targets(command: str) -> list[str]:
             (
                 i
                 for i, tok in enumerate(tokens)
-                if tok == "rm" or tok.endswith("/rm")
+                if (clean := _strip_matching_quotes(tok)) == "rm"
+                or clean.endswith("/rm")
             ),
             None,
         )
         if rm_idx is None:
+            if _depth < _MAX_SHELL_UNWRAP_DEPTH:
+                for inner in _extract_shell_c_commands(tokens):
+                    targets.extend(
+                        _extract_recursive_rm_targets(
+                            inner,
+                            _depth=_depth + 1,
+                        ),
+                    )
             continue
         end_of_opts = False
-        for tok in tokens[rm_idx + 1 :]:
+        for raw_tok in tokens[rm_idx + 1 :]:
+            tok = _strip_matching_quotes(raw_tok)
+            if not tok:
+                continue
             if tok == "--" and not end_of_opts:
                 end_of_opts = True
                 continue
@@ -921,7 +1013,7 @@ def _extract_recursive_rm_targets(command: str) -> list[str]:
 def _extract_windows_destructive_targets(command: str) -> list[str]:
     """Path tokens from recursive Remove-Item / del / rd / rm -Recurse."""
     targets: list[str] = []
-    for segment in re.split(r"[|&;]", command):
+    for segment in _split_command_segments(command):
         if not _RE_WIN_RECURSIVE_CMD.search(segment):
             continue
         targets.extend(_extract_win_path_tokens(segment))
