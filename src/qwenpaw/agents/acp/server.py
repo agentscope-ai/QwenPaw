@@ -12,6 +12,7 @@ sub-agent delegation, etc.).
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import json
 import logging
 import os
@@ -823,6 +824,70 @@ class QwenPawACPAgent(Agent):
             ),
         )
 
+    async def _ensure_acp_chat(
+        self,
+        workspace: Any,
+        *,
+        session_id: str,
+        user_id: str,
+        prompt_text: str,
+        is_ephemeral: bool,
+    ) -> Any | None:
+        """Register or refresh an ACP session in the workspace chat index."""
+        if is_ephemeral:
+            return None
+        chat_manager = getattr(workspace, "chat_manager", None)
+        if chat_manager is None:
+            return None
+        chat_name = prompt_text.strip() or "New Chat"
+        try:
+            chat = await chat_manager.get_or_create_chat(
+                session_id,
+                user_id,
+                channel="",
+                name=chat_name,
+            )
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning(
+                f"Failed to register ACP chat in chats.json: "
+                f"session={session_id} ({type(exc).__name__})",
+            )
+            return None
+        if chat is not None and hasattr(chat_manager, "touch_chat"):
+            try:
+                await chat_manager.touch_chat(chat.id)
+            except Exception as exc:  # pylint: disable=broad-except
+                logger.debug(
+                    f"Failed to touch ACP chat updated_at: "
+                    f"chat_id={chat.id} ({type(exc).__name__})",
+                )
+        return chat
+
+    async def _mark_acp_chat_finished(
+        self,
+        workspace: Any,
+        chat: Any | None,
+    ) -> None:
+        """Record completion timestamp for a registered ACP chat."""
+        if chat is None:
+            return
+        chat_manager = getattr(workspace, "chat_manager", None)
+        if chat_manager is None or not hasattr(
+            chat_manager,
+            "mark_chat_finished",
+        ):
+            return
+        try:
+            await chat_manager.mark_chat_finished(
+                chat.id,
+                datetime.now(timezone.utc),
+            )
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.debug(
+                f"Failed to mark ACP chat finished: "
+                f"chat_id={chat.id} ({type(exc).__name__})",
+            )
+
     async def new_session(  # pylint: disable=unused-argument
         self,
         cwd: str,
@@ -961,6 +1026,17 @@ class QwenPawACPAgent(Agent):
                     workspace,
                 )
                 request_context = self._build_request_context(session_info)
+                is_ephemeral = bool(
+                    session_info.get(ACP_EPHEMERAL_META_KEY) is True
+                    or self._runtime_provider is not None,
+                )
+                registered_chat = await self._ensure_acp_chat(
+                    workspace,
+                    session_id=session_id,
+                    user_id=user_id,
+                    prompt_text=text,
+                    is_ephemeral=is_ephemeral,
+                )
 
                 request = AgentRequest(
                     input=[
@@ -1002,6 +1078,11 @@ class QwenPawACPAgent(Agent):
                         # Ready, unmapped events need explicit fairness too.
                         events_since_yield = 0
                         await asyncio.sleep(0)
+                if outcome[0] == f"end":
+                    await self._mark_acp_chat_finished(
+                        workspace,
+                        registered_chat,
+                    )
             except asyncio.CancelledError:
                 if consumer_stopped:
                     raise
