@@ -7,7 +7,15 @@ vi.mock("./chatFeatures", () => queueFeature);
  * Goal: cover as many statements in Chat/index.tsx as possible.
  * Strategy: render ChatPage with comprehensive mocks, exercise callbacks.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import {
+  describe,
+  it,
+  expect,
+  vi,
+  beforeEach,
+  afterEach,
+  onTestFinished,
+} from "vitest";
 import { forwardRef, useImperativeHandle, useEffect } from "react";
 import { screen, waitFor, act, fireEvent } from "@testing-library/react";
 import { useNavigate, useLocation } from "react-router-dom";
@@ -27,6 +35,21 @@ import { useSessionFilesDrawer } from "@/stores/filesSurfaceStore";
 import { useStoppedTurnsStore } from "./stoppedTurns";
 import { sessionSwitch } from "@/stores/sessionSwitchStore";
 import { getDraftStorageKey } from "./chatInputDraft";
+import {
+  clearPendingModel,
+  readPendingModel,
+  saveSessionModel,
+} from "../../features/session-settings/sessionModel";
+import {
+  getPendingProjectDirs,
+  setPendingProjectDirectory,
+} from "../../features/project-directory/pendingProjectDirectory";
+import {
+  readPendingThinking,
+  sessionThinkingApi,
+  setPendingThinking,
+} from "../../features/thinking/sessionThinkingApi";
+import { chatProjectDirectoryApi } from "../../api/modules/chatProjectDirectory";
 
 // ---------------------------------------------------------------------------
 // Hoisted mocks
@@ -208,7 +231,9 @@ vi.mock(
 
 vi.mock("../../features/session-settings/sessionModel", () => ({
   loadSessionModel: (...args: unknown[]) => mockGetActiveModels(...args),
-  readPendingModel: () => null,
+  readPendingModel: vi.fn(() => null),
+  saveSessionModel: vi.fn(),
+  clearPendingModel: vi.fn(),
   migratePendingModel: vi.fn(),
   withPendingModel: (body: unknown) => body,
 }));
@@ -551,6 +576,7 @@ vi.mock("./approvalPayload", () => ({
 vi.mock("../../api/modules/chatProjectDirectory", () => ({
   chatProjectDirectoryApi: {
     get: vi.fn(() => Promise.resolve({ project_dir: "/project" })),
+    setProjectDirs: vi.fn(),
   },
 }));
 
@@ -1041,6 +1067,149 @@ describe("ChatPage coverage", () => {
     });
     return mounted;
   }
+
+  // A panel's first turn sends no typed request that could carry the picks.
+  async function openDraftWithPicks() {
+    const model = { provider_id: "openai", model: "gpt-4" };
+    const dirs = [
+      { path: "/work", label: null },
+      { path: "/lib", label: "lib" },
+    ];
+    const step = () => {
+      let resolve!: () => void;
+      let reject!: (error: Error) => void;
+      const promise = new Promise<void>((...settle) => {
+        [resolve, reject] = settle;
+      });
+      return { promise: promise as Promise<never>, resolve, reject };
+    };
+    const steps = { dirs: step(), model: step(), thinking: step() };
+    setPendingProjectDirectory("default", "new", dirs);
+    setPendingThinking("default", "new", { level: "high" }, "openai:gpt-4");
+    setPendingThinking("default", "new", { level: "low" }, "openai:other");
+    vi.mocked(readPendingModel).mockReturnValue(model);
+    vi.mocked(chatProjectDirectoryApi.setProjectDirs).mockReturnValue(
+      steps.dirs.promise,
+    );
+    vi.mocked(saveSessionModel).mockReturnValue(steps.model.promise);
+    const setThinking = vi
+      .spyOn(sessionThinkingApi, "set")
+      .mockReturnValue(steps.thinking.promise);
+    vi.mocked(sessionApi.createSession).mockImplementationOnce(
+      async (_session, initialize) => {
+        await initialize?.("created-chat");
+        return { session: { id: "created-chat" }, sessions: [] } as never;
+      },
+    );
+    onTestFinished(() => {
+      vi.mocked(readPendingModel).mockReturnValue(null);
+      setThinking.mockRestore();
+      sessionStorage.clear();
+    });
+    const mounted = mountVoicePanel();
+    function ChatHarness() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button onClick={() => navigate("/chat/another-chat")}>Leave</button>
+          <ChatPage />
+        </>
+      );
+    }
+    const view = renderWithProviders(<ChatHarness />, {
+      initialEntries: ["/chat"],
+    });
+    await screen.findByTestId("plugin-panel");
+    await act(async () => {});
+    vi.mocked(sessionApi.activateCreatedSession).mockClear();
+    const created = mounted.panel!.createChat("Voice chat");
+    created.catch(() => undefined);
+    return { created, steps, setThinking, model, dirs, view, ChatHarness };
+  }
+  const draftDirs = () => getPendingProjectDirs("default", "new")?.dirs;
+  const draftThinking = (model: string) =>
+    readPendingThinking("default", "new", `openai:${model}`);
+
+  it("stores a draft's picks before a panel's chat opens", async () => {
+    const { created, steps, setThinking, model, dirs } =
+      await openDraftWithPicks();
+    const setDirs = vi.mocked(chatProjectDirectoryApi.setProjectDirs);
+    await waitFor(() =>
+      expect(setDirs).toHaveBeenCalledWith("created-chat", dirs, "default"),
+    );
+    expect(saveSessionModel).not.toHaveBeenCalled();
+    steps.dirs.resolve();
+    await waitFor(() =>
+      expect(saveSessionModel).toHaveBeenCalledWith(
+        "default",
+        { sessionId: "created-chat", chatId: "created-chat" },
+        model,
+      ),
+    );
+    expect(setThinking).not.toHaveBeenCalled();
+    steps.model.resolve();
+    // The level picked for this model, not the one edited last.
+    await waitFor(() =>
+      expect(setThinking).toHaveBeenCalledWith(
+        "default",
+        "created-chat",
+        { level: "high" },
+        "openai:gpt-4",
+      ),
+    );
+    expect(sessionApi.activateCreatedSession).not.toHaveBeenCalled();
+    steps.thinking.resolve();
+    await expect(created).resolves.toBe("created-chat");
+    expect(sessionApi.activateCreatedSession).toHaveBeenCalledExactlyOnceWith(
+      "created-chat",
+    );
+    expect(draftDirs()).toBeUndefined();
+    expect(draftThinking("gpt-4")).toBeNull();
+    expect(draftThinking("other")).toEqual({ level: "low" });
+    expect(clearPendingModel).toHaveBeenCalledExactlyOnceWith("default", "new");
+  });
+
+  it.each(["a failed save", "another chat", "another agent"])(
+    "keeps a draft's picks and opens no chat after %s",
+    async (event) => {
+      const { created, steps, setThinking, dirs, view, ChatHarness } =
+        await openDraftWithPicks();
+      steps.dirs.resolve();
+      await waitFor(() => expect(saveSessionModel).toHaveBeenCalled());
+      if (event === "another chat")
+        fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+      if (event === "another agent") {
+        mockSelectedAgent.mockReturnValue("agent-b");
+        view.rerender(<ChatHarness />);
+      }
+      if (event === "a failed save") steps.model.reject(new Error("offline"));
+      else steps.model.resolve();
+      steps.thinking.resolve();
+      await expect(created).rejects.toMatchObject(
+        event === "a failed save"
+          ? { message: "offline" }
+          : { name: "AbortError" },
+      );
+      expect(setThinking).toHaveBeenCalledTimes(
+        event === "a failed save" ? 0 : 1,
+      );
+      expect(sessionApi.activateCreatedSession).not.toHaveBeenCalled();
+      expect(draftDirs()).toEqual(dirs);
+      expect(draftThinking("gpt-4")).toEqual({ level: "high" });
+      expect(clearPendingModel).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a pick that changed while the others were stored", async () => {
+    const { created, steps } = await openDraftWithPicks();
+    const changed = [{ path: "/elsewhere", label: null }];
+    setPendingProjectDirectory("default", "new", changed);
+    for (const step of Object.values(steps)) step.resolve();
+    await expect(created).resolves.toBe("created-chat");
+    expect(draftDirs()).toEqual(changed);
+    expect(draftThinking("gpt-4")).toBeNull();
+    expect(clearPendingModel).toHaveBeenCalledWith("default", "new");
+  });
 
   it("sends composer text through the chat beside a panel", async () => {
     queueFeature.MESSAGE_QUEUE_ENABLED = false;

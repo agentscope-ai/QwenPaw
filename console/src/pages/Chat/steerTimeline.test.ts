@@ -181,3 +181,55 @@ it("keeps an unbound segment anchored while its input body is still missing", ()
   expect(restored[2].key).toBe(gap[2].key);
   expect(restored.filter((r) => r.kind === "user")).toHaveLength(1);
 });
+
+// Speech has a row as soon as it is heard. Typed input gets one when applied.
+it("shows what became of speech from its receipt, in its own row", () => {
+  const receipt = (id: string, status: string, reason?: string) => ({
+    turn_id: "t",
+    client_message_id: `c-${id}`,
+    user_message_id: id,
+    content: [{ type: "text", text: id }],
+    append_seq: 1,
+    revision: 2,
+    status,
+    reason,
+  });
+  const said = (id: string, ordinal: number) => {
+    const heard = msg(id, "user", ordinal);
+    Object.assign(heard.metadata, { display_only: true });
+    return heard;
+  };
+  const answer = msg("a", "assistant", 0, "u1");
+  const users = (
+    messages: ReturnType<typeof msg>[],
+    receipts: ReturnType<typeof receipt>[],
+  ) =>
+    projectTurnTimeline(messages, receipts, "t")
+      .filter((row) => row.kind === "user")
+      .map((row) => [row.messageId, row.status, row.reason]);
+  const failed = receipt("lost", "failed", "cancelled");
+  const output = [answer, said("lost", 1), said("waits", 2), said("heard", 3)];
+  // One page with the rows and the receipts, and the same turn in two pages.
+  expect(users(output, [failed, receipt("waits", "accepted")])).toEqual([
+    ["lost", "failed", "cancelled"],
+    ["waits", "accepted", undefined],
+    ["heard", "applied", undefined],
+  ]);
+  expect(users(output.slice(0, 2), [failed])).toEqual([
+    ["lost", "failed", "cancelled"],
+  ]);
+  expect(users(output.slice(2), [])).toEqual([
+    ["waits", "applied", undefined],
+    ["heard", "applied", undefined],
+  ]);
+  // A typed input has no row unless it was applied, whatever a receipt says.
+  expect(
+    users(
+      [answer, msg("s1", "user", 1)],
+      [receipt("s1", "accepted"), receipt("s2", "failed", "cancelled")],
+    ),
+  ).toEqual([
+    ["s1", "applied", undefined],
+    ["s2", "failed", "cancelled"],
+  ]);
+});

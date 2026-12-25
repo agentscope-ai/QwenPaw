@@ -73,7 +73,13 @@ export function VoicePanel(props: ChatPanelProps) {
         agentId,
         capabilities,
         approvalLevel,
-        chat: () => chatId ?? props.createChat(t("title")),
+        // The microphone prompt can outlast the chat it was answered for.
+        chat: async () => {
+          const now = latest.current;
+          if (now.chatId !== chatId || now.agentId !== agentId)
+            throw new DOMException("Chat changed", "AbortError");
+          return chatId ?? props.createChat(t("title"));
+        },
         onHistoryChanged: (id) => {
           if (latest.current.chatId === id) latest.current.refreshHistory();
         },

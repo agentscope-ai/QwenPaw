@@ -328,6 +328,54 @@ def test_display_rows_are_stored_together_or_not_at_all(tmp_path):
         assert owner is None
 
 
+def test_a_receipt_comes_with_the_page_that_has_its_row(tmp_path):
+    """Speech has a row before a run takes it, and may never be taken."""
+    identity = {"session_id": "s", "user_id": "u", "channel": "console"}
+
+    def row(ident, role="user", **metadata):
+        content = [TextContent(text=ident)]
+        message = Message(id=ident, role=role, content=content)
+        message.metadata = metadata
+        return message.completed()
+
+    with closing(TranscriptStore(tmp_path / "s.db")) as store:
+        store.start_turn(**identity, turn_id="t")
+        said = row("said", input_kind="steer", display_only=True)
+        store.record_rows(**identity, turn_id="t", messages=[(said, 0)])
+        for client, shown in (("spoken", "said"), ("typed", "")):
+            store.accept_steer(
+                session_id="s",
+                turn_id="t",
+                client_message_id=client,
+                content=[{"type": "text", "text": client}],
+                user_message_id=shown,
+            )
+        store.upsert_message(
+            session_id="s",
+            turn_id="t",
+            ordinal=1,
+            message=row("answer", "assistant"),
+        )
+        store.fail_steers(session_id="s", turn_id="t", reason="cancelled")
+        store.finish_turn(session_id="s", turn_id="t", status="cancelled")
+        head, tail = store.get_page(**identity).messages
+
+        def receipts(*messages):
+            found = store.history_steers(session_id="s", messages=messages)
+            return [
+                (r["client_message_id"], r["status"], r["reason"])
+                for r in found["t"]
+            ]
+
+        failed = [
+            (name, "failed", "cancelled") for name in ("spoken", "typed")
+        ]
+        assert receipts(head) == failed[:1]
+        # What has no row is shown where the turn ends, and only that.
+        assert receipts(tail) == failed[1:]
+        assert receipts(head, tail) == failed
+
+
 @pytest.mark.parametrize("with_marker", [False, True])
 def test_an_applied_input_is_checked_whatever_its_metadata_says(
     tmp_path,

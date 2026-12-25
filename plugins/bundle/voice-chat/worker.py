@@ -782,6 +782,7 @@ class VoiceWorker:
         self._out: asyncio.Queue = asyncio.Queue()
         self._queued_audio = 0
         self._tasks: set[asyncio.Task] = set()
+        self._reader: asyncio.Task | None = None  # of the provider's events
         self._muted = False
         self._generation = 0  # mutes so far, counted by the host as well
         # Input: the conversation since the last delegation.
@@ -865,6 +866,7 @@ class VoiceWorker:
             "feedback",
             "run",
             "played",
+            "finish",
         ):
             ctx.peer.register_method("voice." + name, getattr(self, name))
 
@@ -908,7 +910,7 @@ class VoiceWorker:
                 self._safe(exc) or "voice open failed",
             ) from None
         self._spawn(self._sender())
-        self._spawn(self._read())
+        self._reader = self._spawn(self._read())
         if params.get("test_recording"):
             self._start_recording(params["test_recording"])
         return {
@@ -916,6 +918,7 @@ class VoiceWorker:
             "text": self._model.supports_text_input,
             "standalone": True,  # feedback without a delegation
             "run_events": True,  # voice.run and voice.played
+            "finish": True,  # voice.finish
         }
 
     async def audio(self, params: dict, _request: Any = None) -> dict:
@@ -1039,6 +1042,20 @@ class VoiceWorker:
     async def played(self, params: dict, _request: Any = None) -> dict:
         """The browser has finished a segment, or stopped it."""
         self._playing.pop(params["id"], None)
+        return {}
+
+    async def finish(self, _params: dict, _request: Any = None) -> dict:
+        """Give the host what was heard, before it hangs up.
+
+        A reply to this request could overtake the events, so it waits until
+        the host has acknowledged every one of them.
+        """
+        if self._reader is not None:
+            # The end of reading hands on the words that GPT-Live still has.
+            self._reader.cancel()
+            await asyncio.gather(self._reader, return_exceptions=True)
+        self._drop_audio()  # nobody plays it any more
+        await self._drain()
         return {}
 
     async def interrupt(self, _params: dict, _request: Any = None) -> dict:
@@ -1314,12 +1331,15 @@ class VoiceWorker:
             message=self._text("实时语音连接已断开", "Voice connection lost"),
         )
         # The host hangs up on "failed". Let it receive the last words first.
+        await self._drain()
+        # With a muted microphone there may be no next upload to fail.
+        await self.ctx.set_state("failed")
+
+    async def _drain(self) -> None:
         try:
             await asyncio.wait_for(self._out.join(), DRAIN_SECONDS)
         except asyncio.TimeoutError:
             logger.warning("voice: the host did not take every event")
-        # With a muted microphone there may be no next upload to fail.
-        await self.ctx.set_state("failed")
 
     def _announce(self, reply: str, event: str) -> None:
         """Tell which delegation is active now. It starts no work.
@@ -1669,10 +1689,11 @@ class VoiceWorker:
 
     # Helpers
 
-    def _spawn(self, coro: Any) -> None:
+    def _spawn(self, coro: Any) -> asyncio.Task:
         task = asyncio.create_task(coro)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     def _text(self, zh: str, en: str) -> str:
         return zh if self._zh else en

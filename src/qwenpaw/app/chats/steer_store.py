@@ -92,17 +92,30 @@ class SteerStoreMixin:
                     ):
                         tail = True
                 present = {message.id for message in fragment}
+                stored = {
+                    row[0]
+                    for row in self._conn.execute(
+                        "SELECT message_id FROM transcript_messages "
+                        "WHERE session_id = ? AND turn_id = ? "
+                        "AND superseded_at IS NULL",
+                        (session_id, turn_id),
+                    )
+                }
                 result[turn_id] = [
                     receipt
                     for receipt in self.list_steers(
                         session_id=session_id,
                         turn_id=turn_id,
                     )
-                    if (
-                        receipt["status"] == "applied"
-                        and receipt["user_message_id"] in present
+                    # A receipt goes with its row, whatever became of the
+                    # input. Speech has a row before a run takes it. Without
+                    # a row, what was not applied is shown where a turn ends.
+                    if receipt["user_message_id"] in present
+                    or (
+                        receipt["status"] != "applied"
+                        and tail
+                        and receipt["user_message_id"] not in stored
                     )
-                    or (receipt["status"] != "applied" and tail)
                 ]
         return result
 

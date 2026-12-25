@@ -27,7 +27,14 @@ from qwenpaw.runtime.steer import (
     SteerMiddleware,
     current_steer,
 )
-from qwenpaw.schemas import AgentRequest, Message, RunStatus, TextContent
+from qwenpaw._session_signals import RECORDED_INPUT_KEY
+from qwenpaw.schemas import (
+    AgentRequest,
+    AgentResponse,
+    Message,
+    RunStatus,
+    TextContent,
+)
 
 
 class ControlledModel(ChatModelBase):
@@ -1356,3 +1363,61 @@ async def test_stop_drains_accepted_attachment_before_settling(tmp_path):
     finally:
         release.set()
         store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "end",
+    ["response", "exception", "completed", "cancelled", "output", "typed"],
+)
+async def test_a_turn_that_fails_after_speech_is_in_the_history(tmp_path, end):
+    """Speech is a turn of its own, and a turn without a message is in no
+    history. So one that fails before any output gets an empty message."""
+    store = TranscriptStore(tmp_path / "s.db")
+    identity = {"session_id": "s", "user_id": "u", "channel": "console"}
+
+    def text(ident, role):
+        content = [TextContent(text=ident)]
+        return Message(id=ident, role=role, content=content).completed()
+
+    store.start_turn(**identity, turn_id="voice:said")
+    store.commit_turn(
+        **identity,
+        turn_id="voice:said",
+        status="completed",
+        messages=[(text("said", "user"), 0)],
+    )
+    typed = end == "typed"
+    request = SimpleNamespace(
+        **identity,
+        request_context={} if typed else {RECORDED_INPUT_KEY: "said"},
+        input=[text("typed" if typed else "said", "user")],
+    )
+    recorder = TranscriptRecorder(store=store, request=request)
+    await recorder.start()
+    error = {"code": "RuntimeError", "message": ""}
+    if end == "output":
+        await recorder.observe(text("so far", "assistant"))
+    if end == "response":
+        failed = AgentResponse(status=RunStatus.Failed, error=error)
+        await recorder.observe(failed)
+    elif end in ("completed", "cancelled"):
+        await recorder.finish(end)
+    await recorder.finish_failed(error)  # it only settles an open turn
+    store.close()
+    store = TranscriptStore(tmp_path / "s.db")
+    store.rebuild_projections()
+    said, *rest = store.get_page(**identity).messages
+    assert said.metadata["qwenpaw_turn_state"] == {"status": "completed"}
+    carrier = f"msg_{recorder.turn_id}_failed"
+    assert [message.id for message in rest] == {
+        "response": [carrier],
+        "exception": [carrier],
+        "output": ["so far"],
+        "typed": ["typed"],
+    }.get(end, [])
+    for message in rest:
+        state = message.metadata["qwenpaw_turn_state"]
+        assert (state["status"], state["error"]) == ("failed", error)
+        assert bool(message.content) == (message.id != carrier)
+    store.close()

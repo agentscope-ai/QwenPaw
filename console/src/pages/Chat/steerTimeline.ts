@@ -114,19 +114,25 @@ export function projectTurnTimeline<T extends TimelineMessage>(
   for (const msg of ordered) {
     if (msg.role === "user") {
       seen.add(msg.id);
+      const receipt = receipts.find((r) => r.user_message_id === msg.id);
       const row: TimelineRow<T> = {
         kind: "user",
         key: String(msg.metadata?.client_message_id || msg.id),
         messageId: msg.id,
         messages: [msg],
         status: "applied",
-        createdAt:
-          messageCreatedAt(msg) ??
-          receipts.find((r) => r.user_message_id === msg.id)?.created_at,
+        createdAt: messageCreatedAt(msg) ?? receipt?.created_at,
         content: msg.content || [],
       };
-      if (isDisplayOnly(msg)) addDisplayOnly(row);
-      else rows.push(row);
+      if (!isDisplayOnly(msg)) {
+        rows.push(row);
+        continue;
+      }
+      // Speech is shown before a run takes it as input, so only its receipt
+      // tells whether the run did. Any other row is stored when applied.
+      if (receipt && receipt.status !== "applied")
+        Object.assign(row, { status: receipt.status, reason: receipt.reason });
+      addDisplayOnly(row);
       continue;
     }
     if (isDisplayOnly(msg)) {

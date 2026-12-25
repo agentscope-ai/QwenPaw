@@ -24,6 +24,7 @@ from qwenpaw.app.chats.transcript_recorder import TranscriptRecorder
 from qwenpaw.app.realtime_voice import VoiceCall
 from qwenpaw.app.routers import console as console_routes
 from qwenpaw.app.routers import realtime_voice as voice_routes
+from qwenpaw.app.task_notification_delivery import _build_request
 from qwenpaw.app.task_tracker import TaskTracker
 from qwenpaw.app.voice_dialogue import (
     ChatTurn,
@@ -510,6 +511,35 @@ async def test_undelegated_speech_reaches_the_next_typed_input_once(console):
     assert message.get_text_content() == "build it"
     (message,) = await before_run(console, typed("again"))
     assert message.get_text_content() == "again" and not said(dialogue)
+
+
+async def test_speech_waits_for_an_input_that_the_user_typed(console):
+    dialogue = new_dialogue(console, CHAT, True)
+    dialogue.note(["1"], "user", "Which one is better?")
+
+    def request(**context):
+        made = typed("go on")
+        made.request_context = context
+        return made
+
+    notice = _build_request([{"task_id": "t"}], **CHAT.identity)
+    level = notice.request_context["approval_level"]
+    for made in (
+        notice,
+        request(source="cron"),
+        request(source="heartbeat"),
+        request(source="mail_monitor"),
+        request(_background_task_id="task"),
+        request(root_agent_id="another agent"),
+        request(_spawn_subagent=True),
+    ):
+        assert len(await before_run(console, made)) == 1
+        assert said(dialogue) == ["Which one is better?"]
+    # Neither a source nor running without approval makes a request one.
+    first = request(source="a plugin", approval_level=level)
+    injected, _ = await before_run(console, first)
+    assert "Which one is better?" in injected.get_text_content()
+    assert len(await before_run(console, typed("again"))) == 1
 
 
 async def test_background_never_joins_a_split_credential(console):
@@ -1826,7 +1856,7 @@ async def test_a_typed_run_is_answered_once_without_a_delegation(
     speaker,
     type_text,
 ):
-    speaker.dialogue.mirror_typed()
+    await speaker.dialogue.mirror_typed()
     speaker.console.model.release.set()
     try:
         await speaker.say("disk", handoff=True)
@@ -1855,7 +1885,7 @@ async def test_a_plugin_learns_which_input_a_run_took(
 ):
     """In order, instead of the answers, and only if it asks for that."""
     speaker.dialogue.wants_events = wanted
-    speaker.dialogue.mirror_typed()
+    await speaker.dialogue.mirror_typed()
     speaker.console.model.release.set()
     try:
         await speaker.say("disk", handoff=True)
@@ -1973,7 +2003,7 @@ async def test_a_plugin_gets_public_messages_and_the_end_of_a_run(status):
 async def test_every_run_is_followed_without_a_tick(speaker, type_text):
     """The runs report by themselves, also one that is not the current."""
     call = speaker.call
-    speaker.dialogue.mirror_typed()
+    await speaker.dialogue.mirror_typed()
     await speaker.say("disk", handoff=True)
     speaker.console.model.release.set()
     for text in ("tasks", "mail"):
@@ -2020,7 +2050,7 @@ async def test_a_delegation_that_joins_a_typed_run_takes_its_answer(
     speaker,
     type_text,
 ):
-    speaker.dialogue.mirror_typed()
+    await speaker.dialogue.mirror_typed()
     try:
         await type_text("tasks")
         await asyncio.wait_for(speaker.console.model.started.wait(), 5)
@@ -2040,7 +2070,7 @@ async def test_hanging_up_ends_the_mirror_but_not_the_typed_run(
     speaker,
     type_text,
 ):
-    speaker.dialogue.mirror_typed()
+    await speaker.dialogue.mirror_typed()
     await type_text("tasks")
     await asyncio.wait_for(speaker.console.model.started.wait(), 5)
     await speaker.call.close()
@@ -2064,7 +2094,7 @@ async def test_only_new_typed_runs_of_the_same_chat_are_followed(
         yield f"data: {json.dumps(message('1', 'completed', 'x'))}\n\n"
         await release.wait()
 
-    dialogue.mirror_typed()
+    await dialogue.mirror_typed()
     try:
         # A run of another source, another chat and another workspace.
         for number, (chat_id, fields) in enumerate(
@@ -2116,12 +2146,12 @@ async def test_a_failing_observer_does_not_reach_the_typed_run(
         queues.append(queue)
         raise error("broken")
 
-    stop = console.task_tracker.observe_starts(
+    stop = await console.task_tracker.observe_starts(
         CHAT.chat_id,
         broken,
         owner=console,
     )
-    speaker.dialogue.mirror_typed()
+    await speaker.dialogue.mirror_typed()
     console.model.release.set()
     try:
         await type_text("tasks")
@@ -2376,7 +2406,7 @@ async def test_an_announced_delegation_outlives_the_run_before_it(
         )
 
     console.model.uses_tool = True
-    dialogue.mirror_typed()
+    await dialogue.mirror_typed()
     try:
         await announce("disk")
         await speaker.say("disk", handoff=True)
@@ -2428,4 +2458,62 @@ async def test_a_typed_steer_is_reported_before_it_is_applied(
     assert reported.count("typed") == 1
     receipts = console.transcript_store.list_steers(**CHAT.identity)
     assert [r["status"] for r in receipts] == ["applied"] * 2
+    await dialogue.close()
+
+
+@pytest.mark.parametrize("started_by", ["typing", "a call", "a notice"])
+async def test_a_call_follows_the_turn_that_runs_when_it_opens(
+    console,
+    started_by,
+):
+    """What is typed to that turn has to silence the voice as well."""
+    tracker, model = console.task_tracker, console.model
+    model.uses_tool = True
+    if started_by == "a call":
+        earlier = new_dialogue(console, CHAT, False)
+        await earlier.submit(spoken("long work", "0", "0"))
+        await earlier.close()
+    else:
+        channel = await console.channel_manager.get_channel("console")
+        kind = "chat_input" if started_by == "typing" else "preemptible"
+        queue, _ = await tracker.attach_or_start(
+            CHAT.chat_id,
+            typed("long work"),
+            channel.stream_one,
+            owner=console,
+            **{kind: True},
+        )
+        await tracker.detach_subscriber(CHAT.chat_id, queue)
+    await asyncio.wait_for(model.started.wait(), 5)  # the tool is running
+
+    async def opened():
+        dialogue = new_dialogue(console, CHAT, False)
+        dialogue.wants_events = True
+        await dialogue.mirror_typed()
+        await asyncio.sleep(0.02)
+        # Nothing is repeated, and opening a call is no input.
+        assert not dialogue.run_events
+        return dialogue
+
+    await (await opened()).close()
+    # Hanging up lets go of the run, and the run goes on.
+    assert not tracker._runs[CHAT.chat_id].queues
+    assert await tracker.list_active_tasks() == [CHAT.chat_id]
+    dialogue = await opened()
+    if started_by == "a notice":
+        # A request has to replace that run, so it is not followed.
+        assert dialogue.turn is None
+    else:
+        (control,) = console.steer_runs.values()
+        typed_to = {"event": "typed", "run": dialogue.turn.key}
+        for _ in range(2):
+            await control.accept("mine", [{"type": "text", "text": "typed"}])
+            assert list(dialogue.run_events) == [typed_to]
+    await dialogue.submit(spoken("spoken", "1", "1"))
+    model.release.set()
+    await settle(dialogue)
+    assert len(console.requests) == 1 + (started_by == "a notice")
+    events = [event["event"] for event in dialogue.run_events]
+    assert events.count("typed") == (started_by != "a notice")
+    assert events.count("delegation") == events.count("ended") == 1
     await dialogue.close()

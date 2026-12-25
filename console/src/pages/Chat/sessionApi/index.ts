@@ -1278,13 +1278,13 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       const range = window.restore();
       return { messages: range.messages, noMore: !range.page?.has_more };
     }
-    const continuation =
+    const fragment =
       mode === "append-newer" &&
-      window.forwardFragment &&
-      window.forwardFragment.boundary === targetMessageId
-        ? window.forwardFragment.before
+      window.forwardFragment?.boundary === targetMessageId
+        ? window.forwardFragment
         : undefined;
-    const result = await api.getChatMessages(backendId, {
+    const continuation = fragment?.before;
+    const fetched = await api.getChatMessages(backendId, {
       ...(continuation
         ? { before: continuation }
         : mode === "append-newer"
@@ -1299,7 +1299,18 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       throw new DOMException("Agent changed", "AbortError");
     if (this.historyWindows.get(backendId) !== previous)
       throw new DOMException("History target changed", "AbortError");
-    validateCursor(result, continuation);
+    validateCursor(fetched, continuation);
+    // Reading a turn backwards past its first stored message returns the
+    // turn before it. That one is no part of the turn being read.
+    const result = fragment?.turnId
+      ? {
+          ...fetched,
+          messages: fetched.messages.filter((item) => {
+            const turnId = getTranscriptPosition(item)?.turn_id;
+            return !turnId || turnId === fragment.turnId;
+          }),
+        }
+      : fetched;
     let { messages } = readHistoryPage(result, signal);
     let historyPage: ChatHistoryMetadata = {
       has_more: result.has_more,
@@ -1330,9 +1341,36 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       return { messages: range.messages, noMore: !range.page?.has_more };
     }
     const first = messages[0];
+    const firstRaw = result.messages[0];
+    const last = result.messages[result.messages.length - 1];
+    const lastId = last && historyMessageId(last);
+    if (fragment?.after && !firstRaw) {
+      // Nothing earlier is stored: an ordinal can be reserved and never
+      // written. The turn is complete, unless a message of it is not.
+      if (fragment.open) throw new Error("Missing history prefix");
+      window.append([], historyPage, continuation);
+      if (targetMessageId)
+        window.forwardTurn = {
+          boundary: targetMessageId,
+          after: fragment.after,
+        };
+      this.historyWindows.set(backendId, window);
+      // The caller reads an empty result as the end, so go on after the turn.
+      return this.loadHistoryAtAnchor(
+        sessionId,
+        anchor,
+        targetMessageId,
+        signal,
+        mode,
+      );
+    }
+    // A turn that a voice handoff started has no user message of its own,
+    // so its stored position tells where it begins, not the role.
+    const position = getTranscriptPosition(firstRaw);
+    const open = needsEarlierContent(firstRaw);
     const incomplete =
       first &&
-      (first.role !== ROLE_USER || needsEarlierContent(result.messages[0]));
+      (open || (position ? position.ordinal > 0 : first.role !== ROLE_USER));
     window.append(
       messages,
       historyPage,
@@ -1341,13 +1379,15 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         ? {
             boundary: historyPagingId(first) ?? targetMessageId,
             before: result.next_before,
+            open,
+            // From the first page: a later one may have nothing of the turn.
+            turnId: fragment ? fragment.turnId : position?.turn_id,
+            after: fragment ? fragment.after : position && lastId,
           }
         : undefined,
     );
     // The caller pages on from its last user message. A turn without one
     // leaves that where it was, so go on after the turn itself.
-    const last = result.messages[result.messages.length - 1];
-    const lastId = last && historyMessageId(last);
     if (
       !window.forwardFragment &&
       targetMessageId &&
@@ -1360,9 +1400,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       messages,
       noMore: !result.has_more,
       pendingForwardFill: Boolean(
-        window.forwardFragment &&
-          (needsEarlierContent(result.messages[0]) ||
-            getHistoryContentFragment(result.messages[0])),
+        window.forwardFragment && (open || getHistoryContentFragment(firstRaw)),
       ),
     };
   }
@@ -1566,6 +1604,8 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     owner: SessionOwnerToken;
     switchVersion: number;
     promise: Promise<IAgentScopeRuntimeWebUICreateSessionResult>;
+    /** Run on the saved Chat before the creation resolves. They never reject. */
+    initializers: ((chatId: string) => Promise<unknown>)[];
   } | null = null;
 
   /**
@@ -2499,8 +2539,14 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     return [...this.sessionList];
   }
 
+  /**
+   * `initialize` prepares the saved Chat while its creation is still shared,
+   * so that a message typed meanwhile joins it and starts no second Chat.
+   * Only its own caller is told when it fails. The Chat stays.
+   */
   async createSession(
     session: Partial<IAgentScopeRuntimeWebUISession>,
+    initialize?: (chatId: string) => Promise<void>,
   ): Promise<IAgentScopeRuntimeWebUICreateSessionResult> {
     const owner = this.getActiveOwner();
     const visit = this.creationVisit;
@@ -2513,7 +2559,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       this.sessionCreationRequest.switchVersion === switchVersion &&
       this.isActiveOwner(this.sessionCreationRequest.owner)
     ) {
-      return this.sessionCreationRequest.promise;
+      return this.joinSessionCreation(this.sessionCreationRequest, initialize);
     }
     // Idempotency: reuse an unresolved local session. The explicit SDK result
     // identifies the reused session without mutating the caller's draft or
@@ -2526,9 +2572,13 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
       return { sessions: [...this.sessionList], session: existing };
     }
 
+    const superseded = () =>
+      !this.isActiveOwner(owner) || visit !== this.creationVisit;
+    const initializers: ((chatId: string) => Promise<unknown>)[] = [];
     const entry = {
       owner,
       switchVersion,
+      initializers,
       promise:
         (async (): Promise<IAgentScopeRuntimeWebUICreateSessionResult> => {
           const runtimeSessionId = `${Date.now()}-${randomBase36(7)}`;
@@ -2542,7 +2592,11 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
             name: placeholderName,
             meta: { console_placeholder_name: placeholderName },
           });
-          if (!this.isActiveOwner(owner) || visit !== this.creationVisit) {
+          // The list can grow while an initializer runs: a caller joined.
+          for (let i = 0; i < initializers.length && !superseded(); i++) {
+            await initializers[i](chat.id);
+          }
+          if (superseded()) {
             throw new DOMException("Session creation superseded", "AbortError");
           }
           // Publish the same metadata as a list refresh on the first render;
@@ -2567,7 +2621,7 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     };
     this.sessionCreationRequest = entry;
     try {
-      return await entry.promise;
+      return await this.joinSessionCreation(entry, initialize);
     } finally {
       // Both success and failure permit another creation. An old epoch must
       // not clear the request installed by a newer A -> B -> A cycle.
@@ -2575,6 +2629,21 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         this.sessionCreationRequest = null;
       }
     }
+  }
+
+  private async joinSessionCreation(
+    entry: NonNullable<SessionApi["sessionCreationRequest"]>,
+    initialize?: (chatId: string) => Promise<void>,
+  ): Promise<IAgentScopeRuntimeWebUICreateSessionResult> {
+    if (!initialize) return entry.promise;
+    let outcome: Promise<void> | undefined;
+    entry.initializers.push((chatId) =>
+      (outcome = initialize(chatId)).catch(() => undefined),
+    );
+    const result = await entry.promise;
+    // A caller that joined after the last initializer still gets its own.
+    await (outcome ?? initialize(result.session.id));
+    return result;
   }
 
   async removeSession(session: Partial<IAgentScopeRuntimeWebUISession>) {

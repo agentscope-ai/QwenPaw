@@ -22,7 +22,11 @@ from qwenpaw.app.realtime_voice import VoiceCall, history_text
 from qwenpaw.app.routers import realtime_voice as routes
 from qwenpaw.app.task_tracker import TaskTracker
 from qwenpaw.app.voice_dialogue import Conversation, VoiceDialogue
-from qwenpaw.constant import QWENPAW_USER_CONTENT_KEY
+from qwenpaw.constant import (
+    QWENPAW_MESSAGE_TAG_KEY,
+    QWENPAW_USER_CONTENT_KEY,
+    SYNTHETIC_USER_MESSAGE_TAGS,
+)
 from qwenpaw.plugins.voice import VoiceSpec
 from qwenpaw.providers.model_info import ModelInfo
 from qwenpaw.providers.openai_provider import OpenAIProvider
@@ -98,6 +102,27 @@ def test_history_is_bounded_dialogue_text():
     assert history_text(snapshot)[-1]["content"] == "spoken"
     context.extend([{"role": "user", "content": "x" * 9000}] * 50)
     assert sum(len(x["content"]) for x in history_text(snapshot)) <= 8000
+
+
+def test_history_leaves_out_what_the_runtime_wrote_as_the_user():
+    def tagged(role, tag):
+        metadata = {QWENPAW_MESSAGE_TAG_KEY: tag}
+        return {"role": role, "content": tag, "metadata": metadata}
+
+    tags = sorted(SYNTHETIC_USER_MESSAGE_TAGS)
+    made = [tagged("user", tag) for tag in tags]
+    made.append({"role": "user", "name": "visual_history", "content": "p"})
+    said = [
+        {"role": "user", "content": "question"},
+        tagged("user", "another tag"),
+        tagged("assistant", tags[0]),
+    ]
+    # Stored messages come alone and in groups.
+    context = [*made[:2], said[0], [*made[2:], *said[1:]]]
+    snapshot = {"agent": {"state": {"context": context}}}
+    assert history_text(snapshot) == [
+        {"role": msg["role"], "content": msg["content"]} for msg in said
+    ]
 
 
 # Provider selection and grants
@@ -359,6 +384,55 @@ def connect(voice_app, monkeypatch, tmp_path):
     return run
 
 
+@pytest.mark.parametrize("speech", ["short", "long", "credential"])
+async def test_a_call_opens_with_one_limit_for_all_history(
+    voice_app,
+    connect,
+    speech,
+):
+    """Another provider may take over later, with a smaller window."""
+    ws = voice_app.ws
+    summary = {
+        "covered_seq": [1, 7],
+        "active_task": "Review release notes",
+        "status": "in_progress",
+    }
+    typed = [{"role": "user", "content": f"typed {i}"} for i in range(30)]
+    ws.session.get_session_state_dict.return_value = {
+        "agent": {
+            "scroll": {"continuation_summary": summary},
+            "state": {"context": typed},
+        },
+    }
+    chat = Conversation("agent", voice_app.chat.id, "s", "default", 0)
+    earlier = VoiceDialogue(ws, chat, False, Mock())
+    words = "盘" * (2000 if speech == "long" else 1)
+    for i in range(40):
+        earlier.note([str(i)], "user", f"{i} {words}")
+    if speech == "credential":
+        earlier.note(["a"], "user", "password=")
+        earlier.note(["b"], "user", "hunter2hunter2")
+    await earlier.close()
+
+    browser, task = await connect()
+    history = connect.worker.call.await_args.args[1]["history"]
+    first, *rest = [entry["content"] for entry in history]
+    size = len(first) + sum(map(len, rest))
+    assert "Review release notes" in first
+    if speech == "short":
+        assert rest == [f"{i} 盘" for i in range(21, 40)]
+    elif speech == "long":
+        assert size == 8000 and len(rest) == 5
+        assert rest[1:] == [f"{i} {words}"[:1600] for i in range(36, 40)]
+    else:
+        # None of the speech that hides one is sent. It stays unseen.
+        assert rest == [f"typed {i}" for i in range(11, 30)]
+    assert len(history) <= 20 and size <= 8000
+    assert len(earlier._unseen().rows) == 40  # the next input gets them
+    browser.frames.put_nowait('{"type": "stop"}')
+    await asyncio.wait_for(task, 2)
+
+
 @pytest.mark.parametrize("frame", ['{"type": "stop"}', None, "{"])
 async def test_hanging_up_before_ready_never_reaches_the_provider(
     connect,
@@ -366,6 +440,7 @@ async def test_hanging_up_before_ready_never_reaches_the_provider(
     frame,
 ):
     worker = connect.worker
+    worker.call.return_value = {"protocol": 3, "finish": True}
     worker.health = {"state": "starting", "component_state": "starting"}
     request = SimpleNamespace(app=voice_app.app, state=SimpleNamespace())
     row = await routes.create(routes.StartCall(**voice_app.body), request)
@@ -404,6 +479,55 @@ async def test_stop_waits_for_every_accepted_audio_frame(connect):
     assert received == [{"pcm": "YWI="}, {"discard": True}, {"pcm": "Y2Q="}]
     assert browser.code == 1000
     connect.worker.stop.assert_awaited_once()
+
+
+@pytest.mark.parametrize("end", ["stop", "offline", "timeout", "older"])
+async def test_hanging_up_takes_the_last_words_of_the_worker(
+    connect,
+    monkeypatch,
+    end,
+):
+    """GPT-Live keeps words for 0.6 s, to join them into one utterance."""
+    rows, worker, submit = [], connect.worker, AsyncMock()
+
+    async def save(_self, _workspace, new, _key):
+        rows.extend(new)
+        return True
+
+    monkeypatch.setattr(Conversation, "save", save)
+    monkeypatch.setattr(VoiceDialogue, "submit", submit)
+    worker.call.return_value = {"protocol": 3, "finish": end != "older"}
+    browser, task = await connect()
+    event = worker.register_method.call_args.args[1]
+    words = {"turn": "t", "text": "goodbye", "generation": 0}
+    entry = {"role": "user", "text": "goodbye", "sources": ["t"]}
+    handoff = {
+        "event_id": "e",
+        "reply": "r",
+        "generation": 0,
+        "missing": False,
+    }
+
+    async def finish(method, _params, timeout):
+        if method == "voice.finish":
+            # The reply comes once every event of it was acknowledged.
+            await event({"type": "input.final", **words})
+            await event({"type": "handoff", **handoff, "entries": [entry]})
+            if end == "timeout":
+                assert timeout == realtime_voice.FINISH_SECONDS == 1
+                raise TimeoutError
+        return {}
+
+    worker.call.side_effect = finish
+    browser.frames.put_nowait(None if end == "offline" else '{"type": "stop"}')
+    await asyncio.wait_for(task, 2)
+    asked = [c.args[0] for c in worker.call.await_args_list]
+    assert asked.count("voice.finish") == (end != "older")
+    assert rows == [("user", "goodbye", False)] * (end != "older")
+    # Only the chat gets them, and they start no work.
+    submit.assert_not_awaited()
+    assert browser.sent.empty() and browser.code == 1000
+    worker.stop.assert_awaited_once()
 
 
 @pytest.fixture

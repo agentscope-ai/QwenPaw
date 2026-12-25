@@ -525,7 +525,7 @@ async def _serve(socket: WebSocket, grant: Grant) -> None:
                 "protocol": PROTOCOL,
                 "api_key": provider.api_key,
                 "model": grant.ref.spec.model,
-                "history": history_text(snapshot) + dialogue.history(),
+                "history": history_text(snapshot, dialogue.history()),
                 "language": "zh" if zh else "en",
                 "transcript_chunks": True,  # plugins before 0.16.6 ignore it
                 "run_events": True,  # and those before 0.16.7 this
@@ -538,10 +538,11 @@ async def _serve(socket: WebSocket, grant: Grant) -> None:
         if opened.get("protocol") != PROTOCOL:
             raise RuntimeError("Voice Chat 0.15.3 or newer is required")
         call.accepts_text = opened.get("text") is True
+        call.finishes = opened.get("finish") is True
         # Only such a plugin has voice.run and voice.played.
         dialogue.wants_events = opened.get("run_events") is True
         if opened.get("standalone") is True:  # not before plugin 0.16.2
-            dialogue.mirror_typed()
+            await dialogue.mirror_typed()
         await call.send("ready", text=call.accepts_text)
         await _attached(call, grant.endpoint.input_rate)
     finally:

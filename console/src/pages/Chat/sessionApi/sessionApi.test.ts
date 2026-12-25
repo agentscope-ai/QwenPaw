@@ -270,6 +270,77 @@ describe("createSession owner-epoch singleflight", () => {
     });
   });
 
+  it("keeps the creation shared while callers prepare the saved Chat", async () => {
+    const pending = deferred<ChatSpec>();
+    const create = vi.spyOn(api, "createChat").mockReturnValue(pending.promise);
+    const stored = deferred<void>();
+    const failure = new Error("not stored");
+    const first = vi.fn(() => stored.promise);
+    const panel = sessionApi.createSession({ name: "voice" }, first);
+    pending.resolve(createdChat("chat-one"));
+    await vi.waitFor(() => expect(first).toHaveBeenCalledWith("chat-one"));
+    // A typed message and another panel join while the first one stores.
+    const typed = sessionApi.createSession({ name: "typed" });
+    const joined = vi.fn(async () => {});
+    const failing = vi.fn(() => Promise.reject(failure));
+    const others = Promise.allSettled([
+      sessionApi.createSession({ name: "second" }, joined),
+      sessionApi.createSession({ name: "third" }, failing),
+    ]);
+    let published = false;
+    void typed.then(() => (published = true));
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(published).toBe(false);
+    expect(joined).not.toHaveBeenCalled();
+
+    stored.resolve();
+    const result = await panel;
+    expect(await typed).toBe(result);
+    expect(await others).toEqual([
+      { status: "fulfilled", value: result },
+      { status: "rejected", reason: failure },
+    ]);
+    expect(create).toHaveBeenCalledTimes(1);
+    for (const initialize of [first, joined, failing])
+      expect(initialize).toHaveBeenCalledExactlyOnceWith("chat-one");
+    // The Chat of a failed initializer stays for those who joined.
+    expect(result.sessions.map((session) => session.id)).toEqual(["chat-one"]);
+  });
+
+  it("runs an initializer that joined as the creation resolved", async () => {
+    const pending = deferred<ChatSpec>();
+    vi.spyOn(api, "createChat").mockReturnValue(pending.promise);
+    const typed = sessionApi.createSession({ name: "typed" });
+    const initialize = vi.fn(async () => {});
+    const late = pending.promise.then(() =>
+      sessionApi.createSession({ name: "voice" }, initialize),
+    );
+    pending.resolve(createdChat("chat-one"));
+    expect(await late).toBe(await typed);
+    expect(initialize).toHaveBeenCalledExactlyOnceWith("chat-one");
+  });
+
+  it("stops preparing a Chat that its draft has left", async () => {
+    vi.spyOn(api, "createChat").mockResolvedValue(createdChat("chat-one"));
+    const selected = vi.fn();
+    sessionApi.onSessionCreated = selected;
+    const stored = deferred<void>();
+    const first = vi.fn(() => stored.promise);
+    const second = vi.fn(async () => {});
+    const results = Promise.allSettled([
+      sessionApi.createSession({ name: "voice" }, first),
+      sessionApi.createSession({ name: "other" }, second),
+    ]);
+    await vi.waitFor(() => expect(first).toHaveBeenCalled());
+    sessionApi.invalidateSessionCreation();
+    stored.resolve();
+    for (const result of await results)
+      expect(result).toMatchObject({ reason: { name: "AbortError" } });
+    expect(second).not.toHaveBeenCalled();
+    sessionApi.activateCreatedSession("chat-one");
+    expect(selected).not.toHaveBeenCalled();
+  });
+
   it("creates another Chat after the previous creation has completed", async () => {
     const create = vi
       .spyOn(api, "createChat")
@@ -1708,6 +1779,127 @@ describe("durable transcript pagination", () => {
       getMessages.mock.calls.map(([, query]) => query?.after_message_id),
     ).toEqual(["user-1", "said-1", "said-2", "user-2"]);
   });
+
+  // A voice handoff starts a turn whose input was stored before it. The
+  // store reads one turn here, newest messages first, two to a page.
+  it.each([
+    ["stored from ordinal 0", [0, 1, 2, 3, 4]],
+    ["whose ordinal 0 was reserved and never stored", [1, 2, 3, 4, 5]],
+    ["whose first message is split", ["head", "tail", 1, 2, 3]],
+  ])(
+    "pages forward through a long turn without a user message, %s",
+    async (_name, second) => {
+      const chatId = "77777777-7777-4777-8777-777777777777";
+      const stored = (turn: number, part: number | string, role: string) => {
+        const ordinal = typeof part === "number" ? part : 0;
+        const slice = { head: 0, tail: 1 }[part];
+        return msg({
+          id: `${role}-${turn}-${ordinal}`,
+          role,
+          content: [{ type: "text", text: `${part}` }],
+          metadata: {
+            qwenpaw_transcript_position: {
+              turn_id: `turn-${turn}`,
+              turn_seq: turn,
+              ordinal,
+            },
+            ...(slice === undefined
+              ? {}
+              : {
+                  qwenpaw_history_fragment: {
+                    content_start: slice,
+                    content_end: slice + 1,
+                    content_total: 2,
+                  },
+                }),
+          },
+        });
+      };
+      type Raw = ReturnType<typeof stored>;
+      const turns = [
+        [stored(0, 0, "user"), stored(0, 1, "assistant")],
+        second.map((part) => stored(1, part, "assistant")),
+        [stored(2, 0, "user"), stored(2, 1, "assistant")],
+      ];
+      const place = (item: Raw) => {
+        const { qwenpaw_transcript_position: at, qwenpaw_history_fragment } =
+          item.metadata as unknown as Record<string, Record<string, number>>;
+        return [at.ordinal, qwenpaw_history_fragment?.content_start ?? 0];
+      };
+      const page = (turn: number, items: Raw[], older: boolean) => {
+        const messages = items.slice(-2);
+        const has_more = older || messages.length < items.length;
+        const next_before = has_more
+          ? [turn, ...place(messages[0])].join(":")
+          : null;
+        return { messages, has_more, next_before };
+      };
+      const empty = { messages: [], has_more: false, next_before: null };
+      const request = vi
+        .spyOn(api, "getChatMessages")
+        .mockImplementation(async (_id, query = {}) => {
+          const { before, after_message_id: after } = query;
+          if (after) {
+            const turn =
+              turns.findIndex((items) => items.some((m) => m.id === after)) + 1;
+            return turns[turn] ? page(turn, turns[turn], false) : empty;
+          }
+          if (before === "anchor") return page(0, turns[0], false);
+          const [turn, ordinal, slice] = before!.split(":").map(Number);
+          // At the first position of a turn the store reads the turn
+          // before it. It picks the turn before it filters its messages.
+          if (!ordinal && !slice)
+            return turn ? page(turn - 1, turns[turn - 1], turn > 1) : empty;
+          const items = turns[turn].filter((item) => {
+            const [at, start] = place(item);
+            return at < ordinal || (at === ordinal && start < slice);
+          });
+          return items.length ? page(turn, items, turn > 0) : empty;
+        });
+
+      let rows = (await sessionApi.loadHistoryAtAnchor(chatId, "anchor", "x"))
+        .messages;
+      let steps = 0;
+      for (; steps < 10; steps++) {
+        const user = [...rows].reverse().find((item) => item.role === "user");
+        const { messages } = await sessionApi.loadHistoryAtAnchor(
+          chatId,
+          "",
+          historyPagingId(user),
+          undefined,
+          "append-newer",
+        );
+        if (!messages.length) break;
+        rows = T.mergeHistoryMessages(rows, messages);
+      }
+
+      const parts = rows.flatMap((row) => {
+        const { input, output } = row.cards![0].data as Record<
+          "input" | "output",
+          { id: string; content: { text: string }[] }[] | undefined
+        >;
+        return (input ?? output ?? []).map(({ id, content }) => ({
+          id,
+          text: content.map((block) => block.text).join(""),
+        }));
+      });
+      const split = typeof second[0] === "string";
+      expect(parts.map((part) => part.id)).toEqual([
+        "user-0-0",
+        "assistant-0-1",
+        ...new Set(turns[1].map((item) => item.id)),
+        "user-2-0",
+        "assistant-2-1",
+      ]);
+      if (split) expect(parts[2].text).toBe("headtail");
+      // Three pages of the long turn, the turn after it, and the end.
+      expect(steps).toBe(4);
+      const asked = request.mock.calls.map(
+        ([, query]) => query?.before ?? query?.after_message_id,
+      );
+      expect(new Set(asked).size).toBe(asked.length);
+    },
+  );
 
   it("continues a split user message and stops at its beginning", async () => {
     const chatId = "44444444-4444-4444-8444-444444444444";

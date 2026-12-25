@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Iterable
 
 from ..agents.context.scroll.continuation_summary import (
     ContinuationSummary,
@@ -17,6 +17,7 @@ from ..plugins.voice import VoiceState, VoiceUpdate, tell
 from ..security.tool_guard.execution_level import ToolExecutionLevel
 from ..utils.io_utils import run_async_to_completion
 from .approvals import get_approval_service
+from .chats.utils import is_synthetic_user
 from .voice_dialogue import (
     Handoff,
     Row,
@@ -29,10 +30,19 @@ logger = logging.getLogger(__name__)
 
 MAX_REQUEST_CHARS = 2000
 OMITTED = "[omitted]"
+FINISH_SECONDS = 1  # that hanging up waits for the worker's last words
 
 
-def history_text(snapshot: dict | None) -> list[dict[str, str]]:
-    """Return recent dialogue without tool calls or file attachments."""
+def history_text(
+    snapshot: dict | None,
+    unseen: Iterable[dict[str, str]] = (),
+) -> list[dict[str, str]]:
+    """Return recent dialogue without tool calls or file attachments.
+
+    ``unseen`` is the speech after it that the chat context does not have.
+    One limit holds for all of it and the summary: 20 entries, and 8000
+    characters. The newest entries are kept.
+    """
     agent = (snapshot or {}).get("agent") or {}
     scroll = agent.get("scroll") or {}
     context = (agent.get("state") or {}).get("context") or []
@@ -55,8 +65,16 @@ def history_text(snapshot: dict | None) -> list[dict[str, str]]:
         # Injected context and Scroll's eviction index are not dialogue.
         and msg.get("name") not in ("memory", "system")
         and msg.get("id") not in synthetic
+        # Nor is what the runtime wrote in the user's place.
+        and not is_synthetic_user(
+            msg["role"],
+            msg.get("name"),
+            msg.get("metadata"),
+        )
     ]
-    for msg in reversed(messages):
+    for msg in reversed([*messages, *unseen]):
+        if not budget or len(prefix) + len(result) == 20:
+            break
         # What the model read for a voice handoff is not what the chat shows.
         original = (msg.get("metadata") or {}).get(QWENPAW_USER_CONTENT_KEY)
         content = original or msg.get("content")
@@ -75,8 +93,6 @@ def history_text(snapshot: dict | None) -> list[dict[str, str]]:
         text = content.strip()[: min(budget, 1600)]
         result.append({"role": msg["role"], "content": text})
         budget -= len(text)
-        if not budget or len(result) == 20:
-            break
     return prefix + result[::-1]
 
 
@@ -233,8 +249,10 @@ class VoiceCall:
         self._heard_turns: set[str] = set()
         self._handoffs: set[str] = set()
         self._closed = False
+        self._ending = False  # hung up, and taking the worker's last words
         self._announced: set[str] = set()
         self.accepts_text = False  # the worker says so once it is open
+        self.finishes = False  # and so that it has voice.finish
 
     def admits(self, text: Any) -> bool:
         """Whether typed text may go to Live. Otherwise the chat takes it."""
@@ -273,8 +291,9 @@ class VoiceCall:
         if kind in ("delegation", "delegation.dropped"):
             self._delegation(kind, data)  # must not wait for a submission
             return {}
+        late = self._ending  # it came after the hang-up, so it starts no work
         async with self.order:
-            if self._closed:
+            if self._closed or late and kind == "handoff":
                 return {}
             if kind == "input.final":
                 await self._heard(data)
@@ -579,8 +598,23 @@ class VoiceCall:
             first=turn.replies.first,
         )
 
+    async def _finish(self) -> None:
+        """Take what the worker still has of what was said, if it can tell.
+
+        Only the chat gets it. The worker's events need the order, so this
+        must not hold it.
+        """
+        self._ending = True
+        self.socket = _Closed()
+        try:
+            await self.worker.call("voice.finish", {}, timeout=FINISH_SECONDS)
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning("Voice finish failed (%s)", type(exc).__name__)
+
     async def close(self) -> None:
         """Store what is left. A running chat turn continues in Console."""
+        if self.finishes:
+            await self._finish()
         async with self.order:
             self._closed = True
             self.socket = _Closed()

@@ -23,6 +23,17 @@ export type PageResult = {
   pendingForwardFill?: boolean;
 };
 
+/** Where to read on backwards in a turn that forward paging has begun. */
+type ForwardCursor = {
+  boundary: string;
+  before: string;
+  /** Its first message here is a slice that lacks its beginning. */
+  open?: boolean;
+  /** The turn, and a stored message of it to page forward from. */
+  turnId?: string;
+  after?: string;
+};
+
 function turn(m: Bubble) {
   return positionOf(m)?.turn_id ?? responseTurnId(m);
 }
@@ -44,7 +55,7 @@ export class HistoryRanges {
   private latest: Range;
 
   private readonly join: Join;
-  forwardFragment?: { boundary: string; before: string; messages: Bubble[] };
+  forwardFragment?: ForwardCursor & { messages: Bubble[] };
   /** The last turn read forward, while `boundary` is the last user message. */
   forwardTurn?: { boundary: string; after: string };
   constructor(
@@ -189,7 +200,7 @@ export class HistoryRanges {
     messages: Bubble[],
     page: ChatHistoryMetadata,
     continuation: string | undefined,
-    next?: { boundary: string; before: string },
+    next?: ForwardCursor,
   ) {
     const suffix =
       continuation && this.forwardFragment?.before === continuation

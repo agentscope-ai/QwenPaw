@@ -75,6 +75,10 @@ class TranscriptRecorder:
         self._finished = False
         self._degraded = False
         self._rows: set[str] = set()  # display rows, see record_row
+        # Whether another turn has the input, and whether this one has any
+        # message. A turn without one is not in the history.
+        self._input_recorded = False
+        self._stored = False
         # Tool calls of an unfinished response that may still be cut off.
         # None stores each call at once, which is the default.
         self._held_calls: list[Message] | None = None
@@ -102,8 +106,35 @@ class TranscriptRecorder:
         # Catalog routing needs the full identity; a store owns one session.
         if not isinstance(self._store, TranscriptStore):
             identity.update(user_id=self._user_id, channel=self._channel)
+        for message, ordinal in self._failure_row():
+            try:
+                await run_sync_io(
+                    self._store.upsert_message,
+                    session_id=self._session_id,
+                    user_id=self._user_id,
+                    channel=self._channel,
+                    turn_id=self._turn_id,
+                    message=message,
+                    ordinal=ordinal,
+                )
+            except Exception:  # pylint: disable=broad-except
+                logger.warning("Failure row not stored", exc_info=True)
         await run_sync_io(self._store.fail_turn, **identity, error=error)
         self._finished = True
+
+    def _failure_row(self) -> list[tuple[Message, int]]:
+        """An empty assistant message for a failed turn that has no other.
+
+        The history has only turns with a message. One whose input is in
+        another turn, as after speech, would fail without showing anything.
+        """
+        if self._stored or not self._input_recorded:
+            return []
+        message = Message(
+            id=f"msg_{self._turn_id}_failed",
+            role="assistant",
+        ).completed()
+        return [(message, self._position(message))]
 
     async def steer_io(self, method: str, **kwargs: Any) -> Any:
         """Use strict writes and wait out database cancellation."""
@@ -164,6 +195,7 @@ class TranscriptRecorder:
         self._rows.add(message.id)
         if message.content:
             await self.steer_io("record_rows", messages=[(message, ordinal)])
+            self._stored = True
 
     async def apply_steers(self, messages: list, step_index: int) -> None:
         """Commit input text and its receipt atomically before publication."""
@@ -173,6 +205,7 @@ class TranscriptRecorder:
             messages=batch,
             step_index=step_index,
         )
+        self._stored = True
 
     async def start(self) -> None:
         """Create the turn and persist its incoming display messages."""
@@ -206,7 +239,11 @@ class TranscriptRecorder:
             return
         recorded = self._request.request_context.get(RECORDED_INPUT_KEY)
         for message in getattr(self._request, "input", None) or []:
-            if isinstance(message, Message) and message.id != recorded:
+            if not isinstance(message, Message):
+                continue
+            if message.id == recorded:
+                self._input_recorded = True
+            else:
                 await self._record_message(message)
         self._request.request_context[
             TRANSCRIPT_RECORDING_READY_KEY
@@ -296,6 +333,9 @@ class TranscriptRecorder:
             or self._degraded
         ):
             return
+        messages = messages or []
+        if status == "failed" and not messages:
+            messages = self._failure_row()
         pending = self._request.request_context.get(TURN_COMMIT_KEY, {})
         await self._write(
             self._store.commit_turn,
@@ -306,7 +346,7 @@ class TranscriptRecorder:
             status=status,
             error=error,
             finished_at=finished_at,
-            messages=messages or [],
+            messages=messages,
             runtime=pending.get("runtime"),
             usage=pending.get("usage"),
         )
@@ -336,6 +376,7 @@ class TranscriptRecorder:
             ordinal=ordinal,
             finished_at=finished_at,
         )
+        self._stored = True
         sequence = getattr(message, "sequence_number", None)
         if (
             not self._degraded

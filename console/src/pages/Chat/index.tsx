@@ -27,7 +27,10 @@ import { useChatRouteResolution } from "./hooks/useChatRouteResolution";
 import { useAdvisorDecisionAvailability } from "./hooks/useAdvisorDecisionAvailability";
 import { loadSessionModel } from "../../features/session-settings/sessionModel";
 import {
+  clearSavedSessionSettings,
   migratePendingSessionSettings,
+  readPendingSessionSettings,
+  savePendingSessionSettings,
   withPendingSessionSettings,
 } from "@/features/session-settings/pendingSessionSettings";
 import { setPendingThinking } from "@/features/thinking/sessionThinkingApi";
@@ -2243,17 +2246,23 @@ export default function ChatPage() {
   }, [backendChatId, message, queueSessionId, queueVisit, selectedAgent, t]);
   const createPanelChat = useCallback(
     async (name: string) => {
-      const created = await sessionApi.createSession({ name });
+      // The draft's picks ride on the first typed request. A panel sends
+      // none, so they are stored before anything can run in the chat.
+      const picks = readPendingSessionSettings(selectedAgent, queueSessionId);
+      const created = await sessionApi.createSession({ name }, (id) =>
+        savePendingSessionSettings(selectedAgent, id, picks),
+      );
       if (Array.isArray(created) || isLocalTimestampId(created.session.id))
         throw new Error("Chat was not created");
       // The chat stays, as it does after a superseded creation in sessionApi.
       // A message typed meanwhile may have joined that creation.
       if (!isChatActiveRef.current || queueVisitRef.current !== queueVisit)
         throw new DOMException("Chat changed", "AbortError");
+      clearSavedSessionSettings(selectedAgent, queueSessionId, picks);
       sessionApi.activateCreatedSession(created.session.id);
       return created.session.id;
     },
-    [queueVisit],
+    [queueSessionId, queueVisit, selectedAgent],
   );
   const refreshPanelHistory = useCallback(async () => {
     if (queueVisitRef.current !== queueVisit) return;

@@ -1309,6 +1309,37 @@ async def test_gpt_live_startup_has_one_timeout(gpt, monkeypatch, stuck):
     socket.close.assert_awaited_once()
 
 
+async def test_gpt_live_hands_on_its_last_words_before_a_hang_up(
+    gpt,
+    monkeypatch,
+):
+    """It waits 0.6 s for more words, and a hang-up comes sooner."""
+    provider, peer, worker = Provider(), Peer(), gpt.worker
+    connect = AsyncMock(return_value=provider)
+    monkeypatch.setattr("websockets.asyncio.client.connect", connect)
+    provider.push("started")
+    worker.bind(peer)
+    params = {"protocol": 3, "api_key": KEY, "model": "gpt-live-1.2"}
+    assert (await worker.open(params))["finish"] is True
+    release = asyncio.Event()
+    peer.host = lambda _event: release.wait()
+    for delta in ("good", "bye"):
+        provider.push("input_transcript.delta", delta=delta)
+    provider.push("output_audio.delta", delta=SOUND)
+    await flush()
+    assert peer.of("output.audio") and not peer.of("input.final")
+    finish = asyncio.create_task(peer.handlers["voice.finish"]({}))
+    await flush()
+    assert [e["text"] for e in peer.of("input.final")] == ["goodbye"]
+    assert not finish.done()  # a reply could overtake the events
+    release.set()
+    assert await finish == {} == await peer.handlers["voice.finish"]({})
+    assert len(peer.of("input.final")) == 1 and not peer.of("error")
+    assert not peer.states  # as it was, and not "failed"
+    provider.push("closed")
+    await worker.stop()
+
+
 async def test_gpt_live_stops_speaking_when_told(gpt):
     await gpt.worker.interrupt({})
     (sent,) = gpt.sent()
@@ -2795,6 +2826,7 @@ OPENED = {
     "text": True,
     "standalone": True,
     "run_events": True,
+    "finish": True,
 }
 
 
@@ -3047,5 +3079,12 @@ async def test_gpt_live_runs_in_its_process_on_the_host_agentscope(tmp_path):
                     "sources": [typed["turn"]],
                 },
             ]
+            # Hanging up does not wait 0.6 s for more words either.
+            await process.call("voice.audio", {"discard": True})
+            await receive(commands, "session.input_audio.mute")
+            await asyncio.sleep(0.1)
+            assert events.empty()
+            await process.call("voice.finish", {}, timeout=1)
+            assert events.get_nowait()["text"] == "late"
         # Hanging up lets the service settle the usage.
         await receive(commands, "session.close")

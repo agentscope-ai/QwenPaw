@@ -157,6 +157,7 @@ class _RunState:
     preemptible: bool = False
     preempted: bool = False
     finishing: bool = False
+    user_input: bool = False  # typed or spoken in the chat by its user
 
 
 class TaskTracker:
@@ -615,14 +616,7 @@ class TaskTracker:
             durable = state.replay.capture()
             materialized = state.replay.is_materialized
             replay = [] if durable else list(state.replay.replay())
-            queue: asyncio.Queue = _SubscriberQueue(
-                maxsize=self._subscriber_queue_max,
-            )
-            queue.run_task = state.task
-            if self._is_running(state):
-                state.queues.append(queue)
-            else:
-                queue.put_nowait(_SENTINEL)
+            queue = self._future_queue(state)
 
         try:
             snapshot: list[str] | ReplayPrefix
@@ -637,12 +631,25 @@ class TaskTracker:
             raise
         return snapshot, queue
 
-    def observe_starts(
+    def _future_queue(self, state: _RunState) -> asyncio.Queue:
+        """Subscribe to the events from now on, under _lock."""
+        queue: asyncio.Queue = _SubscriberQueue(
+            maxsize=self._subscriber_queue_max,
+        )
+        queue.run_task = state.task
+        if self._is_running(state):
+            state.queues.append(queue)
+        else:
+            queue.put_nowait(_SENTINEL)
+        return queue
+
+    async def observe_starts(
         self,
         run_key: str,
         observer: Callable[[asyncio.Queue], None],
         *,
         owner: object,
+        running: Callable[[asyncio.Queue], None] | None = None,
     ) -> Callable[[], None]:
         """Subscribe *observer* to each later ``chat_input`` run of *owner*.
 
@@ -650,11 +657,34 @@ class TaskTracker:
         gets every event. It has to detach that queue itself, later.
         Returns an idempotent function that ends the observation.
 
+        *running* is called now, in the same way, if a run of *owner* that
+        its user started is going on and can still take input. Its queue has
+        nothing of what the run sent so far. No run can start in between.
+
         For small host functions only: the call is synchronous and holds the
         tracker lock, so it must not block, do I/O or wait for the tracker.
         """
         token = object()
-        self._start_observers.setdefault(run_key, {})[token] = owner, observer
+        async with self._lock:
+            state = self._runs.get(run_key)
+            if (
+                running is not None
+                and state is not None
+                and state.owner is owner
+                and state.user_input
+                and self._is_running(state)
+                and not state.finishing
+            ):
+                queue = self._future_queue(state)
+                try:
+                    running(queue)
+                except BaseException:
+                    state.queues.remove(queue)
+                    raise
+            self._start_observers.setdefault(run_key, {})[token] = (
+                owner,
+                observer,
+            )
 
         def stop() -> None:
             observers = self._start_observers.get(run_key, {})
@@ -759,6 +789,7 @@ class TaskTracker:
         preemptible: bool = False,
         preempt_notification: bool = False,
         chat_input: bool = False,
+        voice_input: bool = False,
     ) -> tuple[asyncio.Queue, bool]:
         """Attach to an existing run or start a new one.
 
@@ -772,7 +803,8 @@ class TaskTracker:
         subscriber queues are marked ``preempted``.
 
         ``chat_input=True`` marks ordinary input of the chat. Only a new run
-        started with it is announced to ``observe_starts``.
+        started with it is announced to ``observe_starts``. A call that hands
+        over speech follows that run itself, and marks it ``voice_input``.
         """
         while True:
             cancel_task: asyncio.Future | None = None
@@ -823,6 +855,7 @@ class TaskTracker:
                         channel_id=channel_id,
                         channel_handoff_safe=channel_handoff_safe,
                         preemptible=preemptible,
+                        user_input=chat_input or voice_input,
                     )
 
                     tracker_ref = weakref.ref(self)

@@ -189,8 +189,8 @@ def _is_scroll_memory_placeholder(msg: Msg) -> bool:
     )
 
 
-def _is_synthetic_user_message(msg: Msg) -> bool:
-    """Return whether *msg* is a runtime-injected user-role message.
+def is_synthetic_user(role: object, name: object, metadata: object) -> bool:
+    """Return whether a message is a runtime-injected user-role message.
 
     Loop gates, stop handlers, and rubric evaluation append tagged
     ``role="user"`` stubs to keep a turn going; visual compression
@@ -198,17 +198,23 @@ def _is_synthetic_user_message(msg: Msg) -> bool:
     user messages. None of them is user transcript — rendering them as
     user cards made the original instruction appear rewritten after a
     session switch.
+
+    Takes the fields, so that a ``Msg`` and its stored dict share the rule.
     """
-    if msg.role != "user":
+    if role != "user":
         return False
-    if msg.name == "visual_history":
+    if name == "visual_history":
         return True
-    metadata = getattr(msg, "metadata", None)
     return (
         isinstance(metadata, dict)
         and metadata.get(QWENPAW_MESSAGE_TAG_KEY)
         in SYNTHETIC_USER_MESSAGE_TAGS
     )
+
+
+def _is_synthetic_user_message(msg: Msg) -> bool:
+    metadata = getattr(msg, "metadata", None)
+    return is_synthetic_user(msg.role, msg.name, metadata)
 
 
 def parse_legacy_memory_state(

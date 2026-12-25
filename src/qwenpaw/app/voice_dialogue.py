@@ -20,8 +20,10 @@ from .._session_request import session_storage_identity
 from .._session_signals import RECORDED_INPUT_KEY, VOICE_INPUT_KEY
 from ..agents.context.scroll.continuation_summary import contains_secret
 from ..agents.context.scroll.serialize import strip_headline
+from ..agents.middlewares import _MEMORY_SKIP_SOURCES
 from ..agents.tools.agent_management import extract_agent_text_content
 from ..config.config import load_agent_config
+from ..hooks.request_setup.contextvars_hook import _background_task_id
 from ..plugins.voice import VoiceReplies, tell
 from ..runtime.hooks import HookBase, HookContext, HookResult
 from ..runtime.message_convert import set_model_text
@@ -30,10 +32,14 @@ from ..schemas import AgentRequest, Message, TextContent
 from ..security.tool_guard.execution_level import ToolExecutionLevel
 from ..services.session_thinking import decision_model_configured
 from ..utils.io_utils import run_async_to_completion, run_sync_io
+from .channels.console.channel import _started_by_agent
 
 logger = logging.getLogger(__name__)
 
 VOICE_SOURCE = "realtime_voice"
+# What the task notifier and the mail monitor call their own requests,
+# beside the sources that the memory middleware treats as automation.
+_RUNTIME_SOURCES = {"task_notification", "mail_monitor", *_MEMORY_SKIP_SOURCES}
 VOICE_METADATA_KEY = "qwenpaw_voice"
 _CONTEXT_CHARS = 4000
 _ANSWER_CHARS = 2000
@@ -259,6 +265,20 @@ def splits_secret(rows: Iterable[tuple[str, str]]) -> bool:
     return False
 
 
+def _made_by_runtime(request: Any, context: dict) -> bool:
+    """Whether the runtime made this request, and nobody typed it.
+
+    No single mark tells. These are the ones that their makers set.
+    """
+    source = str(context.get("source") or "").strip().lower()
+    return bool(
+        getattr(request, "_trusted_tag", None)
+        or source in _RUNTIME_SOURCES
+        or _background_task_id(context)
+        or _started_by_agent(request),
+    )
+
+
 class VoiceContextHook(HookBase):
     """Give the model a voice handoff, or speech that was not handed over.
 
@@ -308,7 +328,9 @@ class VoiceContextHook(HookBase):
             # The handoff was frozen with its background. Speech that came
             # in while this turn was starting belongs to the next one.
             set_model_text(ctx.input_msgs[-1], context[VOICE_INPUT_KEY])
-        elif self.unseen:
+        elif self.unseen and not _made_by_runtime(request, context):
+            # The speech waits for the user's next input, not for a run
+            # that the system starts in between.
             text = await self._take(ctx.workspace, identity)
             if text:
                 ctx.inject_context(text, source=self.name)
@@ -821,14 +843,23 @@ class VoiceDialogue:
 
     # Typed runs
 
-    def mirror_typed(self) -> None:
-        """From now until ``close``, follow what is started by typing."""
+    async def mirror_typed(self) -> None:
+        """From now until ``close``, follow what is started by typing.
+
+        A plugin that wants events also has to learn of what is typed to the
+        turn that is running now. Following it tells nothing by itself.
+        """
         self._stop_mirror()
-        self._stop_mirror = self.workspace.task_tracker.observe_starts(
+        follows = self.wants_events and self.turn is None
+        self._stop_mirror = await self.workspace.task_tracker.observe_starts(
             self.chat.chat_id,
             self._follow_typed,
             owner=self.workspace,
+            running=self._follow_running if follows else None,
         )
+
+    def _follow_running(self, queue: Any) -> None:
+        self.turn = self._follow(queue)
 
     def _follow_typed(self, queue: Any) -> None:
         turn = self._follow(queue, typed=True)
@@ -920,6 +951,7 @@ class VoiceDialogue:
                 on_finished=ws.chat_manager.mark_chat_finished,
                 can_start=lambda: ws.chat_manager.can_start_run(chat_id),
                 preempt_notification=True,
+                voice_input=True,
             )
             if started:
                 break

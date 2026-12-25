@@ -46,3 +46,58 @@ it.each([
 
   expect(socket.json().map(({ type }) => type)).not.toContain("input.text");
 });
+
+// The call belongs to the chat that was open at the click.
+it.each([
+  { name: "another chat", from: "a", to: "b", connects: false },
+  { name: "a chat opened from a new one", to: "b", connects: false },
+  { name: "the chat it created", to: "new", connects: true },
+])(
+  "answers the microphone prompt after the chat became $name",
+  async ({ from, to, connects }) => {
+    const { sockets, track, getUserMedia } = fakeBrowser();
+    let grant = () => {};
+    getUserMedia.mockReturnValue(
+      new Promise((resolve) => {
+        grant = () => resolve({ getAudioTracks: () => [track] });
+      }),
+    );
+    const { host, fetch } = fakeHost();
+    vi.stubGlobal("QwenPaw", { host, fetch });
+    const createChat = vi.fn(async () => "new");
+    const panel = (chatId?: string) => (
+      <App>
+        <VoiceEntry />
+        <VoicePanel
+          agentId="agent"
+          chatId={chatId}
+          createChat={createChat}
+          refreshHistory={() => {}}
+        />
+      </App>
+    );
+    const { rerender } = render(panel(from));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Start voice chat" }),
+    );
+    const sessions = () =>
+      fetch.mock.calls.filter(([path]) => path.endsWith("/sessions"));
+    if (connects) {
+      grant();
+      await vi.waitFor(() => expect(createChat).toHaveBeenCalledOnce());
+      rerender(panel(to));
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      expect(JSON.parse(sessions()[0][1]!.body as string).chat_id).toBe(to);
+      expect(track.stop).not.toHaveBeenCalled();
+      return;
+    }
+    rerender(panel(to));
+    grant();
+    await vi.waitFor(() => expect(track.stop).toHaveBeenCalledOnce());
+    await act(async () => {});
+    expect(createChat).not.toHaveBeenCalled();
+    expect(sessions()).toEqual([]);
+    expect(sockets).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Hang up" })).toBeNull();
+  },
+);
