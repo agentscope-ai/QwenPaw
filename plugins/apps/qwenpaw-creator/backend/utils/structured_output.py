@@ -15,22 +15,18 @@ def _strip_fenced_block(text: str) -> str | None:
     return None
 
 
-def _find_balanced_json(text: str) -> str:
-    start = next(
-        (index for index, char in enumerate(text) if char in "[{"),
-        -1,
-    )
-    if start < 0:
-        raise json.JSONDecodeError("No JSON object or array found", text, 0)
+def _depth_zero_starts(text: str) -> list[int]:
+    """Return indices of "["/"{" that open at nesting depth zero.
 
-    stack: list[str] = []
+    Only a top-level bracket can start the real payload. Scanning inner
+    brackets too would turn a truncated response (an unterminated outer
+    object) into a silently accepted inner fragment.
+    """
+    starts: list[int] = []
+    depth = 0
     in_string = False
     escaped = False
-    pairs = {"{": "}", "[": "]"}
-
-    for index in range(start, len(text)):
-        char = text[index]
-
+    for index, char in enumerate(text):
         if in_string:
             if escaped:
                 escaped = False
@@ -39,21 +35,72 @@ def _find_balanced_json(text: str) -> str:
             elif char == '"':
                 in_string = False
             continue
-
         if char == '"':
             in_string = True
-        elif char in pairs:
-            stack.append(pairs[char])
-        elif stack and char == stack[-1]:
-            stack.pop()
-            if not stack:
-                return text[start : index + 1]
+        elif char in "[{":
+            if depth == 0:
+                starts.append(index)
+            depth += 1
+        elif char in "]}" and depth:
+            depth -= 1
+    return starts
 
-    raise json.JSONDecodeError(
-        "Unterminated JSON object or array",
-        text,
-        start,
-    )
+
+def _find_balanced_json(text: str) -> str:
+    pairs = {"{": "}", "[": "]"}
+    best = ""
+    best_rank = (-1, -1)
+    for start in _depth_zero_starts(text):
+        stack: list[str] = []
+        in_string = False
+        escaped = False
+
+        for index in range(start, len(text)):
+            char = text[index]
+
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+
+            if char == '"':
+                in_string = True
+            elif char in pairs:
+                stack.append(pairs[char])
+            elif char in "]}" and stack:
+                if char != stack[-1]:
+                    # A closer of the wrong type can never parse as JSON,
+                    # so this start's candidate is dead. Stop here instead
+                    # of rescanning to end-of-text for every depth-zero
+                    # start, which is O(n^2) on prose like "[1} [1} ...".
+                    break
+                stack.pop()
+                if not stack:
+                    candidate = text[start : index + 1]
+                    try:
+                        parsed = json.loads(candidate)
+                    except (json.JSONDecodeError, RecursionError):
+                        # Balanced prose brackets such as "[note]" are not
+                        # JSON; try the next opening bracket.
+                        break
+                    # Prefer objects over prose lists such as a "[1]"
+                    # citation, then the longest candidate.
+                    rank = (
+                        1 if isinstance(parsed, dict) else 0,
+                        len(candidate),
+                    )
+                    if rank > best_rank:
+                        best_rank = rank
+                        best = candidate
+                    break
+
+    if best:
+        return best
+    raise json.JSONDecodeError("No valid JSON object or array found", text, 0)
 
 
 def extract_json_payload(response_text: str) -> Any:

@@ -4049,6 +4049,64 @@ def test_prompt_sync_deadlock_notification_states_the_next_step_once(
     assert "提示词待同步" in text
     assert "第 1 镜头 · 视频" in text
     assert "保留现有内容并继续" in text
+    # Nodes without a locator keep the plain textual instructions.
+    assert "](#/" not in text
+
+
+def test_prompt_sync_deadlock_notification_embeds_workbench_links(
+    tmp_path,
+) -> None:
+    """Gated shots with a plan/element locator must come with clickable
+    Markdown deep links the Agent can relay verbatim into the chat."""
+
+    from types import SimpleNamespace
+
+    async def scenario():
+        services, _snapshot = _create_project(tmp_path, initial_goal=None)
+        driver = _driver(services, lambda *_: AgentModelTurn(content="收到。"))
+        nodes = [
+            SimpleNamespace(
+                node_id="storyboard:e1",
+                label="第 1 镜头 · 分镜",
+                dispatch_fingerprint="fp-1",
+                timeline_id="tl-main",
+                locator={"page": "plan", "elementId": "e1"},
+            ),
+            SimpleNamespace(
+                node_id="script:tl-main",
+                label="剧本",
+                dispatch_fingerprint="fp-2",
+                timeline_id="tl-main",
+                locator={"page": "blueprint", "timelineId": "tl-main"},
+            ),
+        ]
+        before = services.sessions.list_messages(
+            PROJECT_ID,
+            SESSION_ID,
+            after_seq=0,
+            limit=None,
+        )
+        await driver._notify_prompt_sync_deadlock(PROJECT_ID, nodes)
+        after = services.sessions.list_messages(
+            PROJECT_ID,
+            SESSION_ID,
+            after_seq=0,
+            limit=None,
+        )
+        await driver.stop()
+        return before, after
+
+    before, after = asyncio.run(scenario())
+    fresh = after[len(before) :]
+    assert len(fresh) == 1
+    text = "".join(part.text for part in fresh[0].content_parts)
+    # The element gate links straight to its workbench; the blueprint-level
+    # script node has no element route and stays in the plain label list.
+    assert "[第 1 镜头 · 分镜](#/project/" in text
+    assert "/t/tl-main/plan/element/e1)" in text
+    assert "[剧本](#/" not in text
+    assert "原样保留 Markdown 链接" in text
+    assert "保留现有内容并继续" in text
 
 
 def test_mainline_resume_message_carries_quiet_digest_prefix(

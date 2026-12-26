@@ -863,7 +863,7 @@ def recover_interrupted_source_observations(services: Any) -> int:
     service = source_observation_service(services)
     recovered = 0
     for project_id in services.projects.discover_project_ids():
-        for task in service.executions.list_tasks(project_id):
+        for task in service.executions.list_active_tasks(project_id):
             if task.kind is not TaskKind.OBSERVE_SOURCE_CLIP:
                 continue
             if task.status not in {TaskStatus.QUEUED, TaskStatus.RUNNING}:

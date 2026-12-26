@@ -291,6 +291,37 @@ describe("R2V Workbench page", () => {
     ).toBeInTheDocument();
   });
 
+  it("offers the script-sync entry beside a stale hint while the script node is stale", async () => {
+    // Field-report dead end: the stale-result hint carried no button, the
+    // regeneration click was rejected by the stale script dependency, and
+    // the only sync entry lives in the blueprint script panel.
+    const project = cloneProject();
+    project.assets.artifact_versions_by_id["r2v-window-v1"].stale = true;
+    seedProject(project);
+    const scriptNode: WorkGraphNode = {
+      id: "script:timeline:main",
+      kind: "script",
+      label: "剧本",
+      status: "stale",
+      deps: [],
+      lane: "main",
+      taskId: null,
+      progress: null,
+      error: null,
+      missing: [],
+      locator: {},
+      dispatchable: false,
+    };
+    seedWorkGraph(syncNode("storyboard", false), scriptNode);
+    const { container } = renderWorkbench();
+    fireEvent.click(container.querySelector('[data-stage-tab="vd"]')!);
+
+    const hint = await screen.findByText("该结果基于旧版方案，需要重新生成。");
+    expect(
+      hint.parentElement?.querySelector("[data-stale-script-sync]"),
+    ).toHaveTextContent("去更新剧本");
+  });
+
   it("surfaces the prompt-sync gate and clears it through the explicit confirm button", async () => {
     // Problem 4 (deadlock): the workbench used to show no sync state at all
     // and only the later regenerate call was rejected. The gate must be

@@ -23,6 +23,7 @@ from models.video_capabilities import (
     effective_video_model_name,
     validate_video_mode,
     video_backend_key,
+    video_generation_max_duration_seconds,
     video_model_capability_payload,
     video_model_duration_guidance,
     video_model_prompt_guidance,
@@ -713,15 +714,151 @@ def test_duration_guidance_has_no_global_creator_default() -> None:
     assert "4–30 秒整数" in seedance_25
     assert "30 秒长段" in seedance_25
     assert "不套用 8–10 秒默认值" in seedance_25
+    assert "30 秒上限内尽量用一个生成单元完整呈现" in seedance_25
+    # Seedance 2.5 rejects 3s; the short-unit floor must follow the model.
+    assert "4–6 秒短段" in seedance_25
+    assert "3–6 秒短段" not in seedance_25
+    # The -1 contract lives in prompt guidance, not duration guidance.
+    assert "不使用 -1 自动时长" not in seedance_25
+    assert "向上取整" in seedance_25
+    assert "按项目实际目标时长计算" in seedance_25
+    assert "自然等分也成立" in seedance_25
+    # Story-first ordering: hard cuts justify segments, camera moves don't.
+    assert "转场进入新空间不算拆段理由" in seedance_25
+    assert "不等长是常态" in seedance_25
+
+    happywan = video_model_duration_guidance("happywan-prime")
+    assert "2–45 秒整数" in happywan
+    assert "45 秒上限内尽量用一个生成单元完整呈现" in happywan
+    assert "10 秒左右切断" in happywan
+    # Equal-split arithmetic (60/3=20) must not drive unit durations.
+    assert "均分反推单段时长" in happywan
+    assert "向上取整" in happywan
+    assert "按项目实际目标时长计算" in happywan
+    assert "3–6 秒短段" in happywan
+    # Equal beats are allowed; only arithmetic-derived splits are banned.
+    assert "可以合并成接近上限的长单元" in happywan
+    assert "自然等分也成立" in happywan
+    assert "才算硬切点" in happywan
+    assert "二次拆分" in happywan
+    assert "相邻段之间没有硬切点时也应合并" in happywan
+    happywan_prompt = video_model_prompt_guidance("happywan")
+    assert "超过 45 秒时上游自动只取前 45 秒" in happywan_prompt
+    assert "超过 15 秒时上游自动只取前 15 秒" not in happywan_prompt
+
+    wan3 = video_model_duration_guidance("wan3.0-video")
+    assert "2–30 秒整数" in wan3
+    assert "30 秒上限内尽量用一个生成单元完整呈现" in wan3
+    assert "均分反推单段时长" in wan3
+    assert "向上取整" in wan3
+    assert "按项目实际目标时长计算" in wan3
+    assert "3–6 秒短段" in wan3
+    assert "可以合并成接近上限的长单元" in wan3
+    assert "自然等分也成立" in wan3
+    assert "转场进入新空间不算拆段理由" in wan3
+    assert "不等长是常态" in wan3
+
+    seedance_20 = video_model_duration_guidance(
+        "doubao-seedance-2-0-260128",
+    )
+    assert "上限内尽量" not in seedance_20
+    # Low-ceiling families inherit the one-line short-unit cadence instead.
+    assert "上限较低（15 秒）" in seedance_20
+    assert "才在内部动作闭环处二次拆分" in seedance_20
+    assert "不得为了凑满单段而把连续动作切碎" in seedance_20
 
     veo = video_model_duration_guidance("veo-3.1-generate-preview")
     assert "只支持 4、6 或 8 秒" in veo
     assert "r2v 或 1080p/4k 时必须为 8 秒" in veo
     assert "。 不得" not in veo
+    # Short-capability families must not inherit the long-unit cadence.
+    assert "上限内尽量" not in veo
+    assert "均分反推" not in veo
 
     vidu = video_model_duration_guidance("VIDUQ2-PRO")
     assert "1–10 秒整数" in vidu
     assert "报告阻塞" not in vidu
+    assert "上限内尽量" not in vidu
+
+
+def test_generation_max_duration_mirrors_duration_guidance_tables() -> None:
+    # The render-review cut audit computes ceil(target / cap) from this
+    # helper, so it must agree with the guidance tables the planner sees.
+    assert video_generation_max_duration_seconds("happywan") == 45.0
+    assert video_generation_max_duration_seconds("wan3.0-video") == 30.0
+    assert (
+        video_generation_max_duration_seconds("doubao-seedance-2-0-260128")
+        == 15.0
+    )
+    assert (
+        video_generation_max_duration_seconds("doubao-seedance-2-5-260628")
+        == 30.0
+    )
+    assert (
+        video_generation_max_duration_seconds("veo-3.1-generate-preview")
+        == 8.0
+    )
+    assert (
+        video_generation_max_duration_seconds(
+            "kling/kling-v3-omni-video-generation",
+        )
+        == 15.0
+    )
+    # Unknown models have no deterministic table: callers must not guess.
+    assert video_generation_max_duration_seconds("mystery-model-9000") is None
+
+
+def test_generation_max_duration_resolves_minimax_per_model() -> None:
+    # MiniMax families differ (the submit-side matrix validates each
+    # separately); a flat 10s misprices T2V-01 and the H3 generation.
+    assert video_generation_max_duration_seconds("T2V-01") == 6.0
+    assert video_generation_max_duration_seconds("I2V-01-Director") == 6.0
+    assert video_generation_max_duration_seconds("S2V-01") == 6.0
+    assert video_generation_max_duration_seconds("MiniMax-H3") == 15.0
+    assert video_generation_max_duration_seconds("MiniMax-H3-Max") == 15.0
+    assert video_generation_max_duration_seconds("MiniMax-Hailuo-2.3") == 10.0
+    assert video_generation_max_duration_seconds("MiniMax-Hailuo-02") == 10.0
+    # An explicit SGLang protocol keeps the same family ceilings.
+    assert (
+        video_generation_max_duration_seconds("MiniMax-H3", "minimax_sglang")
+        == 15.0
+    )
+
+
+def test_minimax_duration_guidance_names_the_h3_range() -> None:
+    h3 = video_model_duration_guidance("MiniMax-H3")
+    assert "4–15" in h3
+    h3_max = video_model_duration_guidance("MiniMax-H3-Max")
+    assert "5–15" in h3_max
+
+
+def test_minimax_sglang_h3_variants_keep_the_h3_contract() -> None:
+    # Self-hosted H3-Base variants render 768P at 4-15s; planning must get
+    # the same range the audit ceiling (15s) assumes instead of "no table".
+    for name in ("MiniMax-H3-fl2va", "MiniMax-H3-ref2va"):
+        guidance = video_model_duration_guidance(name, "minimax_sglang")
+        assert "4–15" in guidance, name
+        assert "没有可注入" not in guidance, name
+        assert (
+            video_generation_max_duration_seconds(name, "minimax_sglang")
+            == 15.0
+        )
+
+
+def test_happywan_prompt_guidance_keeps_timeline_durations_integer() -> None:
+    guidance = video_model_prompt_guidance("happywan")
+    assert "时间线规划不使用" in guidance
+    assert "-1 仅由 Runtime 在 video_edit 入口内部使用" in guidance
+    assert "（或 -1 智能时长）" not in guidance
+
+
+def test_seedance_prompt_guidance_keeps_timeline_durations_integer() -> None:
+    guidance = video_model_prompt_guidance(
+        "doubao-seedance-2-5-260628",
+    )
+    assert "时间线规划必须写整数秒" in guidance
+    assert "不使用 -1 自动时长" in guidance
+    assert "或 -1 表示模型自动规划时长" not in guidance
 
 
 @pytest.mark.parametrize(

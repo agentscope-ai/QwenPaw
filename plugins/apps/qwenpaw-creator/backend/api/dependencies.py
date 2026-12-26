@@ -21,11 +21,15 @@ from domain.errors import (
     ConflictError,
     CreatorError,
     RuntimeBusyError,
+    RuntimePreparingError,
+    RuntimeRecoveryFailedError,
     ValidationError,
 )
 from services.project_files.facade import (
     CreatorFileServices,
     creator_file_services,
+    recovery_failure,
+    runtime_is_preparing,
 )
 from services.project_files.store import InvalidProjectId
 from services.observability import (
@@ -41,10 +45,31 @@ from services.runtime_files.errors import LockTimeoutError
 logger = logging.getLogger("qwenpaw.creator.api.errors")
 
 
-def project_file_services() -> CreatorFileServices:
-    """Return the process-shared filesystem Project authority and poll cache."""
+def project_file_services(request: Request) -> CreatorFileServices:
+    """Return the process-shared filesystem Project authority and poll cache.
 
-    return creator_file_services(require_creator_data_root())
+    While boot-time recovery is still scanning the tree, the registry lock is
+    held by the recovery thread; queueing a request behind it produced minutes
+    of dead socket, so the honest answer is a retryable 503.
+    """
+
+    if runtime_is_preparing():
+        raise RuntimePreparingError(
+            "Creator runtime is still recovering its Projects; retry shortly",
+        )
+    failure = recovery_failure()
+    if failure is not None:
+        raise RuntimeRecoveryFailedError(
+            "Creator 启动恢复失败，运行时处于降级状态；请查看 creator.log 后重启",
+            details={"errorType": type(failure).__name__},
+        )
+    services = creator_file_services(require_creator_data_root())
+    project_id = request.path_params.get("project_id")
+    if project_id:
+        # Progressive recovery: a Project no boot has scanned converges here,
+        # synchronously, so the response never sees crash leftovers.
+        services.ensure_project_recovered(project_id)
+    return services
 
 
 ProjectFileServicesDep = Depends(project_file_services)

@@ -1287,10 +1287,12 @@ def _mode_guidance(model_name: str, protocol_backend: str = "") -> str:
             "可用已选定的 storyboard 版本）；画幅跟随首帧。",
         )
     if "video_edit" in supported:
+        edit_max = video_edit_max_input_seconds(model_name)
         lines.append(
             "- video_edit：按 prompt 指令编辑已有视频，必须传 videoRef（exact "
-            "视频 version id）；输入需 3–60 秒，超过 15 秒时上游自动只取前 "
-            "15 秒，输出时长跟随输入。",
+            "视频 version id）；输入需 3–60 秒，超过 "
+            f"{edit_max:g} 秒时上游自动只取前 {edit_max:g} 秒，输出时长"
+            "跟随输入。",
         )
     rejected = [item for item in VIDEO_MODES if item not in supported]
     if rejected:
@@ -1373,7 +1375,9 @@ def _family_constraint_guidance(
                 "- HappyWan 是 All-in-One 模型，t2v/i2v/r2v/video_edit/video_extend "
                 "均提交同一个模型名，不派生模式后缀。",
                 f"- 时长 duration 为 {HAPPYWAN_MIN_DURATION_SECONDS}–"
-                f"{HAPPYWAN_MAX_DURATION_SECONDS} 秒的整数（或 -1 智能时长）；"
+                f"{HAPPYWAN_MAX_DURATION_SECONDS} 秒的整数；时间线规划不使用"
+                " -1 智能时长（成片长度不可预测，无法对齐 span），"
+                "-1 仅由 Runtime 在 video_edit 入口内部使用；"
                 "分辨率仅支持 480P/720P/1080P；画幅支持 "
                 + "/".join(sorted(HAPPYWAN_RATIOS))
                 + "。",
@@ -1477,7 +1481,7 @@ def _family_constraint_guidance(
         if spec is None:
             return ""
         resolutions, low, high, allows_auto = spec
-        auto_note = "，或 -1 表示模型自动规划时长" if allows_auto else ""
+        auto_note = "；时间线规划必须写整数秒，不使用 -1 自动时长" if allows_auto else ""
         return (
             f"- 时长 duration 为 [{low}, {high}] 秒的整数{auto_note}；"
             f"分辨率仅支持 {'/'.join(sorted(resolutions))}；画幅支持 "
@@ -1880,6 +1884,95 @@ def video_model_prompt_guidance(
     )
 
 
+def _long_unit_cadence(cap: int, short_low: int) -> str:
+    """Planning posture for models that synthesize long units.
+
+    Narrative structure, cut points and the active model capability decide
+    segment count and unit length; the ceiling is a boundary, not a quota.
+    Only hard cuts justify extra segments; continuous camera moves into new
+    spaces do not, and over-cap segments split at inner closures.
+    """
+
+    return (
+        f"连续动作、同一机位内的连续对话和长镜头调度在 {cap} 秒上限内尽量"
+        "用一个生成单元完整呈现，不要仅因习惯在 10 秒左右切断；时长仍由"
+        "叙事闭环决定，不为凑上限注水。规划顺序：先按剧情硬切点确定各段"
+        "自然时长——换机位、对白正反打、硬切到新时空、需要切镜的情绪转"
+        "折、动作闭环结束或用户明确要求才算硬切点；连续运镜、遮挡或门户"
+        "转场进入新空间不算拆段理由，切点落位后各段不等长是常态。目标总"
+        f"时长超过单段上限时，段数至少为「目标总时长 ÷ {cap} 秒」向上取"
+        "整，具体按项目实际目标时长计算，但不得据此均分反推单段时长；只"
+        "有切点落位后超过上限的段才在内部动作闭环处二次拆分。连续运镜、"
+        "纯氛围或无对白的段落可以合并成接近上限的长单元，相邻段之间没有"
+        "硬切点时也应合并。如果故事本身由体量相当的段落组成，按时长自然"
+        f"等分也成立，且 {short_low}–6 秒短段更适合单个微动作或快速剪辑点。"
+    )
+
+
+def _short_unit_cadence(cap: int) -> str:
+    """One-line planning posture for models with a low ceiling."""
+
+    return (
+        f"上限较低（{cap} 秒）时段数同样先由硬切点决定，"
+        "只有超过上限的段才在内部动作闭环处二次拆分；"
+        "不得为了凑满单段而把连续动作切碎。"
+    )
+
+
+def video_generation_max_duration_seconds(
+    model_name: str,
+    protocol_backend: str = "",
+) -> float | None:
+    """Largest legal single-generation duration for the configured model.
+
+    Mirrors the family tables ``video_model_duration_guidance`` plans
+    against, so the render-review cut audit computes the same lower bound
+    ``ceil(target / cap)`` the planner was given. None when the model has
+    no deterministic duration table — callers must then skip count audits
+    instead of guessing a ceiling.
+    """
+
+    normalized = model_name.strip() or "未配置"
+    backend = video_backend_key(normalized, protocol_backend)
+    if is_happywan_model(normalized):
+        return float(HAPPYWAN_MAX_DURATION_SECONDS)
+    if is_wan3_video_model(normalized):
+        return float(WAN_30_MAX_DURATION_SECONDS)
+    if backend == "happyhorse":
+        return float(HAPPYHORSE_MAX_DURATION_SECONDS)
+    if backend == "seedance2":
+        spec = SEEDANCE_FAMILY_SPECS.get(
+            seedance_video_generation(normalized) or "",
+        )
+        if spec is not None:
+            return float(spec[2])
+        return None
+    if backend == "veo":
+        return 8.0
+    if backend == "kling":
+        return 15.0 if is_kling_omni_model(normalized) else 10.0
+    if backend in {"minimax", "minimax_sglang"}:
+        # Per-model family table, mirroring the submit-side matrix
+        # (models/video_backends/minimax.py): T2V-01/I2V-01/S2V-01 render
+        # 6s, H3/H3-Max accept up to 15s, and Hailuo tops out at 10s on
+        # 768P. Planning does not know the resolution yet, so the family
+        # maximum is the ceiling.
+        lowered = normalized.casefold()
+        if lowered.startswith(("t2v-01", "i2v-01", "s2v-01")):
+            return 6.0
+        if "h3" in lowered:
+            return 15.0
+        return 10.0
+    if backend == "vidu":
+        lookup_name = normalized.casefold()
+        spec = VIDU_MODEL_SPECS.get(lookup_name) or VIDU_DIRECT_SPECS.get(
+            lookup_name,
+        )
+        if spec is not None:
+            return float(spec["durations"][1])
+    return None
+
+
 # Duration guidance mirrors the provider capability families above.
 # pylint: disable-next=too-many-return-statements
 def video_model_duration_guidance(
@@ -1888,10 +1981,10 @@ def video_model_duration_guidance(
 ) -> str:
     """Concise duration planning contract for the Creator main agent.
 
-    Duration is a provider capability, never a global Creator default.  Keep
-    this surface beside the submit-time capability tables so planning can
-    accept a 3-second beat or a 30-second generation unit when the configured
-    model actually supports it, while still rejecting an invalid pairing.
+    Provider capability bounds the legal range; narrative structure, cut
+    points and that range jointly decide segment count and unit length, so
+    planning can accept a short beat or a long unit when the configured
+    model actually supports it, while still rejecting invalid pairings.
     """
 
     normalized = model_name.strip() or "未配置"
@@ -1902,12 +1995,21 @@ def video_model_duration_guidance(
             f"{HAPPYWAN_MIN_DURATION_SECONDS}–{HAPPYWAN_MAX_DURATION_SECONDS} "
             "秒整数；video_edit 参考视频单段可到 45 秒，分段规划按 45 秒上"
             "限切分（不要套用 wan3 的 15 秒），t2v/i2v/r2v 保持同一模型 ID。"
+            + _long_unit_cadence(
+                HAPPYWAN_MAX_DURATION_SECONDS,
+                max(3, HAPPYWAN_MIN_DURATION_SECONDS),
+            )
         )
     if is_wan3_video_model(normalized):
         return (
             f"当前视频模型 `{normalized}`（Wan3.0 All-in-One）支持 "
-            "2–30 秒整数。可按内容直接规划 2 秒短段或 30 秒长段，不套用"
-            "固定 8–10 秒；t2v/i2v/r2v 均保持同一模型 ID。"
+            f"{WAN_30_MIN_DURATION_SECONDS}–{WAN_30_MAX_DURATION_SECONDS} "
+            "秒整数，不套用固定 8–10 秒；t2v/i2v/r2v 均保持同一"
+            "模型 ID。"
+            + _long_unit_cadence(
+                WAN_30_MAX_DURATION_SECONDS,
+                max(3, WAN_30_MIN_DURATION_SECONDS),
+            )
         )
     if backend == "happyhorse":
         return (
@@ -1920,13 +2022,17 @@ def video_model_duration_guidance(
         family = seedance_video_generation(normalized)
         spec = SEEDANCE_FAMILY_SPECS.get(family or "")
         if spec is not None:
-            _resolutions, low, high, allows_auto = spec
-            auto = "，也可用 -1 让模型自动规划" if allows_auto else ""
-            return (
+            _resolutions, low, high, _allows_auto = spec
+            guidance = (
                 f"当前视频模型 `{normalized}`（Seedance {family}）支持 "
-                f"{low}–{high} 秒整数{auto}。只要叙事适合，允许直接规划为"
+                f"{low}–{high} 秒整数。只要叙事适合，允许直接规划为"
                 f" {low} 秒短段或 {high} 秒长段，不套用 8–10 秒默认值。"
             )
+            if high >= 30:
+                guidance += _long_unit_cadence(high, max(3, low))
+            else:
+                guidance += _short_unit_cadence(high)
+            return guidance
     if backend == "veo":
         if "lite" in normalized.casefold():
             reference_note = "该 Lite 型号不支持 r2v 参考图。"
@@ -1941,7 +2047,15 @@ def video_model_duration_guidance(
         if is_kling_omni_model(normalized):
             return f"当前视频模型 `{normalized}` 支持 3–15 秒整数；携带特征" "参考视频时上限降为 10 秒。"
         return f"当前视频模型 `{normalized}` 只支持 5 或 10 秒。"
-    if backend == "minimax":
+    if backend in {"minimax", "minimax_sglang"}:
+        # minimax_sglang serves the self-hosted H3 variants (fl2va/ref2va;
+        # 768P renders 4-15s per MINIMAX_H3_SGLANG_RESOLUTIONS), so they
+        # share the H3 range instead of falling through to "no table".
+        lowered = normalized.casefold()
+        if "h3-max" in lowered:
+            return f"当前视频模型 `{normalized}` 支持 5–15 秒整数。"
+        if "h3" in lowered:
+            return f"当前视频模型 `{normalized}` 支持 4–15 秒整数。"
         return (
             f"当前视频模型 `{normalized}` 的时长是离散能力：Hailuo 768P"
             " 支持 6/10 秒，1080P 仅 6 秒；T2V-01/I2V-01 为 6 秒。"
@@ -1997,7 +2111,6 @@ def video_model_delegator_guidance(
     rejected_note = (
         " 不得创建这些视频类型：" + "、".join(rejected) + "。" if rejected else ""
     )
-    constraints = _family_constraint_guidance(normalized, protocol_backend)
     creation_types = [
         mode for mode in supported if mode in {"r2v", "t2v", "i2v"}
     ]
@@ -2014,7 +2127,7 @@ def video_model_delegator_guidance(
         " r2v 可由工作图在依赖就绪后自动生成；t2v/i2v 并不因此自动"
         "调度，只有用户目标确实需要且模型支持时才创建对应 Element。"
     )
-    return f"{guidance}\n{constraints}" if constraints else guidance
+    return guidance
 
 
 def video_model_capability_payload(
@@ -2106,6 +2219,7 @@ __all__ = [
     "supports_video_continuation",
     "validate_video_mode",
     "video_backend_key",
+    "video_generation_max_duration_seconds",
     "video_model_capability",
     "video_model_capability_payload",
     "video_model_delegator_guidance",

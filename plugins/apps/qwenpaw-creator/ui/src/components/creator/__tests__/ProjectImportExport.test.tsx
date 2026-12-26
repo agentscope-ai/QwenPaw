@@ -84,10 +84,16 @@ describe("episode film downloads", () => {
       name: "第1集 · 晨光出发.mp4",
     });
 
+    // The menu stays open after a download so several episodes can be fetched
+    // without reopening it (the dropdown used to collapse after each click).
+    expect(
+      screen.getByRole("menuitem", { name: "第2集 · 星夜归途" }),
+    ).toBeInTheDocument();
+
     const stale = structuredClone(project);
     stale.assets.artifact_versions_by_id["final-v1"].stale = true;
+    // Still open across the rerender, so the stale cut is asserted directly.
     rerender(<ProjectExportActions project={stale} />);
-    fireEvent.click(screen.getByRole("button", { name: "下载 / 导出" }));
     await waitFor(() =>
       expect(
         screen.getByRole("menuitem", { name: "第1集 · 晨光出发" }),

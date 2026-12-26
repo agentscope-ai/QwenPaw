@@ -236,7 +236,26 @@ def test_storyboard_keeps_the_users_stage_specific_medium() -> None:
                 "图片与视频合计最多 5 个",
             ),
         ),
-        ("wan3.0-video", "wan", ("Wan3.0", "支持 2–30 秒整数。")),
+        (
+            "wan3.0-video",
+            "wan",
+            (
+                "Wan3.0",
+                "支持 2–30 秒整数",
+                "30 秒上限内尽量用一个生成单元完整呈现",
+                "均分反推单段时长",
+            ),
+        ),
+        (
+            "happywan-prime",
+            "wan",
+            (
+                "HappyWan",
+                "支持 2–45 秒整数",
+                "45 秒上限内尽量用一个生成单元完整呈现",
+                "均分反推单段时长",
+            ),
+        ),
         (
             "veo-3.1-generate-preview",
             "veo",
@@ -244,7 +263,15 @@ def test_storyboard_keeps_the_users_stage_specific_medium() -> None:
         ),
         ("VIDUQ2-PRO", "vidu", ("支持 1–10 秒整数。",)),
     ],
-    ids=["happyhorse", "seedance-2.5", "wan-2.7", "wan-3.0", "veo", "vidu-q2"],
+    ids=[
+        "happyhorse",
+        "seedance-2.5",
+        "wan-2.7",
+        "wan-3.0",
+        "happywan",
+        "veo",
+        "vidu-q2",
+    ],
 )
 def test_creator_prompt_includes_configured_video_model_rules(
     monkeypatch,
@@ -260,6 +287,43 @@ def test_creator_prompt_includes_configured_video_model_rules(
     )
     for rule in rules:
         assert rule in prompt
+
+
+def test_long_unit_cadence_is_injected_once(monkeypatch) -> None:
+    monkeypatch.setattr(
+        model_config,
+        "get_video_model_name",
+        lambda: "happywan-prime",
+    )
+    prompt = render_creator_system_prompt(
+        project_id=_PROJECT_ID,
+        external_skills="",
+    )
+    assert prompt.count("均分反推") == 1
+    assert prompt.count("10 秒左右切断") == 1
+    assert prompt.count("时间线规划不使用") == 1
+    # Story-first splitting: hard-cut justification appears exactly once.
+    assert prompt.count("硬切点理由") == 1
+    assert prompt.count("转场进入新空间不算拆段理由") == 1
+    assert prompt.count("说明最少段数") == 1
+
+
+def test_seedance_minus_one_rule_is_injected_once(monkeypatch) -> None:
+    monkeypatch.setattr(
+        model_config,
+        "get_video_model_name",
+        lambda: "doubao-seedance-2-5-260628",
+    )
+    monkeypatch.setattr(
+        model_config,
+        "get_video_backend",
+        lambda: "seedance2",
+    )
+    prompt = render_creator_system_prompt(
+        project_id=_PROJECT_ID,
+        external_skills="",
+    )
+    assert prompt.count("不使用 -1 自动时长") == 1
 
 
 @pytest.mark.parametrize(

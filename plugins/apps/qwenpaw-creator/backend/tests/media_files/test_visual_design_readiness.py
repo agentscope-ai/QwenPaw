@@ -394,11 +394,21 @@ def test_four_person_lineup_reuses_existing_group_within_reference_budget(
     if case in {"stale", "unrelated_image"}:
         # An unrelated scene/prop image or stale nested group cannot replace
         # the missing individual identities, even if it has similar lineage.
-        with pytest.raises(
-            ValidationError,
-            match="IMAGE_REFERENCE_BUDGET_EXCEEDED",
-        ):
-            resolve()
+        # The over-budget authored chain now degrades instead of blocking:
+        # the lowest-priority tail identity is dropped and recorded.
+        resolved = resolve()
+        assert resolved.reference_version_ids == (
+            "art:abc",
+            "art:d",
+            "art:a",
+        )
+        # A stale nested group still covers its lineage for admission of
+        # the explicit refs, so one individual board stays; an unrelated
+        # image covers nobody and every individual board enters the list.
+        assert resolved.budget_dropped_version_ids == (
+            ("art:b",) if case == "stale" else ("art:b", "art:c")
+        )
+        assert len(resolved.reference_image_urls) == 3
     else:
         expected = ("art:abc", "art:d")
         if case == "changed_identity":

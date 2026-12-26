@@ -17,6 +17,7 @@ from vendor.media_toolkit.renderers import (
     renderer_module_name,
 )
 from vendor.media_toolkit.video_memory.embeddings import EmbeddingIndex
+from vendor.media_toolkit.video_memory.json_utils import extract_json
 from vendor.media_toolkit.video_memory.schema import HierarchicalGraphMemory
 from vendor.media_toolkit.video_memory.segmentation import (
     compute_cut_scores,
@@ -251,6 +252,33 @@ def test_plan_segments_covers_range_min_scene_and_max_split() -> None:
     assert len(splits) >= 4
 
 
+def test_plan_segments_short_tail_fold_respects_max_scene_sec() -> None:
+    # A trailing remainder < min_scene_sec folded into a segment near
+    # max_scene_sec must be split rather than exceeding max_scene_sec.
+    # The third case forces min > max*0.7, so splitting for the max cap
+    # necessarily yields parts below min_scene_sec; the max cap wins.
+    cases = (
+        (0.0, 310.0, [290.0], 30.0, 300.0, 0.0),
+        (0.0, 320.0, [300.0], 30.0, 300.0, 5.0),
+        (0.0, 188.0, [99.0], 90.0, 100.0, 5.0),
+    )
+    for start, end, cuts, mn, mx, thr in cases:
+        segs = plan_segments(
+            cuts,
+            [10.0],
+            start_sec=start,
+            end_sec=end,
+            min_scene_sec=mn,
+            max_scene_sec=mx,
+            threshold=thr,
+        )
+        assert segs[0][0] == start and segs[-1][1] == end
+        for left, right in zip(segs, segs[1:]):
+            assert left[1] == right[0]
+        for seg_start, seg_end in segs:
+            assert seg_end - seg_start <= mx + 1e-6
+
+
 def test_find_optimal_threshold_targets_median_duration() -> None:
     cut_times = [float(t) for t in range(10, 1200, 10)]
     cut_scores = [30.0 if t % 120 == 0 else 5.0 for t in cut_times]
@@ -326,3 +354,154 @@ def test_model3d_renders_canonical_views(tmp_path) -> None:
     assert grouped["meta"][0]["format"] == "model3d"
     assert len(grouped["image"]) == 3, "one image per canonical view"
     assert "8 vertices" in grouped["full_text"][0]["text"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            '{"mode": "fast", "n": 3} -- compare with } from prose',
+            {"mode": "fast", "n": 3},
+        ),
+        (
+            'Based on [1], the config is {"mode": "fast", "n": 3}',
+            {"mode": "fast", "n": 3},
+        ),
+        ("[1, 2, 3] -- see ] note", [1, 2, 3]),
+        (
+            '<think>check [1]</think>\n```json\n{"ok": true}\n```',
+            {"ok": True},
+        ),
+    ],
+)
+def test_extract_json_tolerates_stray_brackets_in_prose(
+    raw: str,
+    expected: object,
+) -> None:
+    assert extract_json(raw) == expected
+
+
+def test_extract_json_raises_on_unparseable_text() -> None:
+    with pytest.raises(json.JSONDecodeError):
+        extract_json("no valid json {here]")
+
+
+def test_extract_json_rejects_truncated_outer_json() -> None:
+    # A truncated outer object must not silently yield a complete inner
+    # fragment; callers rely on the error to retry or degrade.
+    truncated = '{"macro_events": [{"macro_id": "m1"}], "root": {"title": "t"'
+    with pytest.raises(json.JSONDecodeError):
+        extract_json(truncated)
+
+
+def test_merged_graph_payload_tolerates_bad_root_fields() -> None:
+    from vendor.media_toolkit.video_memory.merge import merged_graph_payload
+
+    def _src(prefix: str, root: dict) -> tuple[str, dict]:
+        return (
+            prefix,
+            {
+                "root": root,
+                "super_events": [],
+                "macro_events": [],
+                "macro_relations": [],
+                "super_relations": [],
+            },
+        )
+
+    merged = merged_graph_payload(
+        [
+            _src(
+                "s1",
+                {"title": "A", "themes": None, "key_entities": ["Alice"]},
+            ),
+            _src(
+                "s2",
+                {
+                    "title": "B",
+                    "themes": [{"name": "journey"}, 42, "hope"],
+                    "key_entities": None,
+                },
+            ),
+        ],
+    )
+    assert merged["root"]["themes"] == ["42", "hope", "{'name': 'journey'}"]
+    assert merged["root"]["key_entities"] == ["Alice"]
+
+
+def test_merged_graph_payload_tolerates_scalar_and_null_root() -> None:
+    from vendor.media_toolkit.video_memory.merge import merged_graph_payload
+
+    merged = merged_graph_payload(
+        [
+            (
+                "s1",
+                {
+                    "root": {
+                        "title": "A",
+                        "themes": "hope",
+                        "key_entities": 42,
+                    },
+                },
+            ),
+            ("s2", {"root": None}),
+        ],
+    )
+    assert merged["root"]["themes"] == ["hope"]
+    assert merged["root"]["key_entities"] == ["42"]
+
+
+def test_aggregate_hierarchy_tolerates_null_root() -> None:
+    import asyncio
+
+    from vendor.media_toolkit.video_memory.aggregation import (
+        aggregate_hierarchy,
+    )
+    from vendor.media_toolkit.video_memory.schema import MacroEvent
+
+    macros = [
+        MacroEvent(
+            macro_id="macro_0000",
+            label="scene",
+            time_range=[0.0, 10.0],
+        ),
+    ]
+
+    async def call_llm(prompt: str) -> str:
+        return (
+            '{"root": null, "super_events": [], '
+            '"macro_relations": [], "super_relations": []}'
+        )
+
+    root, supers, macro_rels, super_rels = asyncio.run(
+        aggregate_hierarchy(macros, call_llm),
+    )
+    assert root.title == ""
+    assert root.themes == []
+    assert root.key_entities == []
+    assert supers == []
+
+
+def test_synthesize_root_tolerates_null_root() -> None:
+    import asyncio
+
+    from vendor.media_toolkit.video_memory.aggregation import (
+        _synthesize_root,
+    )
+
+    async def call_llm(prompt: str) -> str:
+        return '{"root": null, "super_relations": []}'
+
+    root, super_rels = asyncio.run(_synthesize_root([], call_llm))
+    assert root.title == ""
+    assert root.themes == []
+    assert super_rels == []
+
+
+def test_hierarchical_graph_memory_from_payload_tolerates_null_root() -> None:
+    mem = HierarchicalGraphMemory.from_payload(
+        {"video_key": "k", "root": None},
+    )
+    assert mem.root.title == ""
+    assert mem.root.themes == []
+    assert mem.root.key_entities == []

@@ -8,7 +8,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 import json
-import logging
 import os
 from pathlib import Path
 import shutil
@@ -44,9 +43,9 @@ from .review import (
     render_rejection_feedback_message,
 )
 from .store import ProjectSnapshot, ProjectStore
+from utils.logger import setup_logger
 
-
-logger = logging.getLogger(__name__)
+logger = setup_logger("facade")
 
 # Export zips are per-request scratch; anything this old is an orphan from a
 # crashed download.
@@ -97,6 +96,8 @@ def _startup_disk_gc(root: Path) -> None:
     using them at startup.
     """
 
+    started = time.monotonic()
+    logger.info("startup GC: scanning %s for crash leftovers", root)
     for entry in list(root.glob(".deleted-*")):
         if _remove_tree(entry):
             logger.info("startup GC removed deletion tombstone: %s", entry)
@@ -119,6 +120,10 @@ def _startup_disk_gc(root: Path) -> None:
             if stale and _remove_file(entry):
                 logger.info("startup GC removed stale export: %s", entry)
     _sweep_legacy_lock_artifacts(root)
+    logger.info(
+        "startup GC complete: %.1fs elapsed",
+        time.monotonic() - started,
+    )
 
 
 def _legacy_lock_scopes(root: Path) -> list[tuple[Path, bool]]:
@@ -140,7 +145,13 @@ def _legacy_lock_scopes(root: Path) -> list[tuple[Path, bool]]:
         children = []
     for child in children:
         if child.is_dir() and not child.name.startswith("."):
-            scopes.append((child / "runtime", True))
+            # Only the locks subdirectory ever held flock-era coordination
+            # files.  Recursing the whole runtime tree walked tens of
+            # thousands of small journal/snapshot files per Project on network
+            # storage, which stalled boot recovery for minutes before it even
+            # started; a stray legacy lock outside locks/ is harmless dead
+            # weight the new lock implementation never reads.
+            scopes.append((child / "runtime" / "locks", True))
     return scopes
 
 
@@ -267,7 +278,10 @@ class CreatorFileServices:
             startup_recovery=startup_recovery,
             startup_review_recovery=startup_review_recovery,
         )
-        services.recover_review_followup_messages()
+        # Review follow-up replay moved off the boot path: it scanned every
+        # FINALIZED decision journal of every Project (~minutes) although the
+        # messages only matter once someone opens the Project.  The session
+        # route now replays a single Project on first visit instead.
         return services
 
     def recover_project(
@@ -283,6 +297,26 @@ class CreatorFileServices:
 
     def recover_all(self) -> CreatorRecoveryReport:
         return self.recovery.recover_all()
+
+    def ensure_project_recovered(self, project_id: str) -> None:
+        """Converge one deferred Project on first open (progressive recovery).
+
+        Boot skips Projects no earlier boot ever scanned so readiness no
+        longer scales with Project count; the first open pays that Project's
+        one-time convergence (commit journal, reviews, terminal-run align)
+        synchronously so the response always sees converged state.
+        """
+
+        if project_id not in self.recovery.unrecovered_projects():
+            return
+        self.recover_project(project_id)
+        self.reviews.recover_one(project_id)
+        from services.runtime_files.reconciliation import (
+            reconcile_terminal_task_runs,
+        )
+
+        reconcile_terminal_task_runs(self.root, [project_id])
+        self.recovery.mark_recovered(project_id)
 
     def blocks(self, project_id: str) -> FieldBlockStore:
         return FieldBlockStore(
@@ -585,11 +619,6 @@ class CreatorFileServices:
                         journal.decision_id,
                         scoped_project_id,
                     )
-
-    def recover_review_rejection_feedback_messages(self) -> None:
-        """Backward-compatible alias for follow-up outbox replay."""
-
-        self.recover_review_followup_messages()
 
     def _followup_conversation_id(
         self,
@@ -988,6 +1017,36 @@ def mark_runtime_preparing(preparing: bool) -> None:
 
 def runtime_is_preparing() -> bool:
     return _runtime_preparing
+
+
+# Set when the deferred boot-time recovery fails.  The plugin stays active so
+# the readiness probe keeps answering 200; business routes read this to fail
+# loudly instead of serving a half-converged runtime.
+_recovery_error: BaseException | None = None
+
+
+def mark_recovery_failed(exc: BaseException | None) -> None:
+    """Publish whether deferred boot recovery failed; ``None`` clears it."""
+
+    global _recovery_error
+    _recovery_error = exc
+
+
+def recovery_failure() -> BaseException | None:
+    return _recovery_error
+
+
+@contextmanager
+def preparing_file_services(root: Path) -> Iterator[None]:
+    """Discard this root's registration if startup recovery is interrupted."""
+    try:
+        yield
+    except BaseException:
+        with _registry_lock:
+            services = _registry.pop(root.expanduser().resolve(), None)
+            if services is not None:
+                services.poller.stop()
+        raise
 
 
 def clear_creator_file_service_registry() -> None:

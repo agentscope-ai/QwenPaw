@@ -148,7 +148,9 @@ class HierarchicalGraphMemory:
         mem.video_key = data.get("video_key", "")
         mem.video_path = data.get("video_path", "")
 
-        r = data.get("root", {})
+        r = data.get("root")
+        if not isinstance(r, dict):
+            r = {}
         mem.root = VideoRoot(
             title=r.get("title", ""),
             description=r.get("description", ""),
