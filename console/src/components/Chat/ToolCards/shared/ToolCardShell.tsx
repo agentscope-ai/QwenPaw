@@ -21,6 +21,7 @@ import React, {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { Settings } from "lucide-react";
+import { ResponseExpansionId, useExpansion } from "../../expansionState";
 import type { ToolCallContent } from "./types";
 import { ToolDetailContext } from "./ToolDetailContext";
 import DefaultBlock from "./DefaultBlock";
@@ -86,14 +87,19 @@ const ToolCardShell: React.FC<ToolCardShellProps> = ({
   // Lazy-mount the expandable body: children stay unmounted until the
   // <details> is first opened, so collapsed cards never pay the render
   // cost of heavy result blocks.
-  const [expanded, setExpanded] = useState(initiallyExpanded);
-  const [bodyMounted, setBodyMounted] = useState(initiallyExpanded);
+  const responseId = React.useContext(ResponseExpansionId);
+  const key =
+    responseId && content.id
+      ? JSON.stringify(["tool", responseId, content.id])
+      : undefined;
+  const [expanded, setExpanded] = useExpansion(key, initiallyExpanded);
+  const [bodyMounted, setBodyMounted] = useState(expanded);
   const handleToggle = useCallback(
     (e: React.SyntheticEvent<HTMLDetailsElement>) => {
-      setExpanded(e.currentTarget.open);
+      if (e.currentTarget.open !== expanded) setExpanded(e.currentTarget.open);
       if (e.currentTarget.open) setBodyMounted(true);
     },
-    [],
+    [expanded, setExpanded],
   );
   const isLoading = content.status === "calling" && isStreaming;
   const isError = content.status === "error";
@@ -103,11 +109,8 @@ const ToolCardShell: React.FC<ToolCardShellProps> = ({
     ? `${inputProgress.truncated ? "…\n" : ""}${inputProgress.preview}`
     : "";
   useEffect(() => {
-    if (initiallyExpanded) {
-      setExpanded(true);
-      setBodyMounted(true);
-    }
-  }, [initiallyExpanded]);
+    if (expanded) setBodyMounted(true);
+  }, [expanded]);
 
   // Before executionStarted the backend has no coordinator entry yet,
   // so lifecycle queries and offload controls must stay off.

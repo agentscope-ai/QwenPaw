@@ -301,7 +301,10 @@ vi.mock("@/contexts/ThemeContext", () => ({
   })),
 }));
 
-vi.mock("./sessionApi", () => ({
+vi.mock("./sessionApi", async () => ({
+  mergeHistoryMessages: (
+    await vi.importActual<typeof import("./sessionApi")>("./sessionApi")
+  ).mergeHistoryMessages,
   default: {
     loadUserMessageIndexPage: vi.fn(async () => ({ items: [], total: 0 })),
     loadHistoryAtAnchor: vi.fn(async () => ({ messages: [], noMore: true })),
@@ -341,6 +344,7 @@ vi.mock("./sessionApi", () => ({
     })),
     showLatestHistory: vi.fn(() => null),
     syncVisibleHistory: vi.fn(),
+    confirmDisconnectedHistory: vi.fn(),
     setVisibleSession: vi.fn(),
     getSession: vi.fn(async (id: string) => ({ id, messages: [] })),
     lastActiveChatId: "last-chat-1",
@@ -781,6 +785,168 @@ describe("ChatPage coverage", () => {
     chatExtensions.__resetForTests();
     vi.clearAllMocks();
   });
+
+  it.each([false, true])(
+    "checks the latest server turn after a second idle poll (newer=%s)",
+    async (newer) => {
+      const { historyMessageWindow: win } = await import(
+        "./historyMessageWindowStore"
+      );
+      const { captureLiveTurn, hasPendingLiveTurn } = await import(
+        "./chatHistoryRefresh"
+      );
+      const id = "test-session";
+      const user = (i: number) => ({
+        ...storedUser("q" + i),
+        cards: [
+          {
+            code: "AgentScopeRuntimeRequestCard",
+            data: {
+              input: [
+                {
+                  id: "q" + i,
+                  metadata: {
+                    qwenpaw_client_message_id: "r" + i,
+                    qwenpaw_transcript_position: {
+                      turn_id: "t" + i,
+                      turn_seq: i,
+                      ordinal: 0,
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      });
+      const answer = (i: number) => ({
+        id: "history-turn:t" + i,
+        role: "assistant" as const,
+        history: true,
+        msgStatus: "finished" as const,
+        cards: [
+          {
+            code: "AgentScopeRuntimeResponseCard",
+            data: {
+              status: "completed",
+              metadata: { turn_id: "t" + i },
+              output: [],
+            },
+          },
+        ],
+      });
+      const intervals = vi.spyOn(window, "setInterval");
+      const source = sessionApi.bindToOwner();
+      vi.mocked(sessionApi.bindToOwner).mockReturnValueOnce({
+        ...source,
+        getSession: vi.fn(async () => ({
+          id,
+          name: "test",
+          messages: [user(1), answer(1)],
+          generating: false,
+        })) as typeof source.getSession,
+      });
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      await screen.findByTestId("chat-ui");
+      await waitFor(() => expect(win.getSnapshot()?.liveVisit).toBeDefined());
+      const q = { ...storedUser("sdk-q"), history: false };
+      const a = {
+        role: "assistant" as const,
+        id: "sdk-a",
+        msgStatus: "generating" as const,
+        cards: [],
+      };
+      let current: ReturnType<typeof mockGetSessionMessages> = [
+        user(1),
+        answer(1),
+        q,
+        a,
+      ];
+      mockGetSessionMessages.mockImplementation(() => current);
+      mockSetSessionMessages.mockImplementation((_id, messages) => {
+        current = messages;
+      });
+      const event = mockRuntimeSubscribe.mock.calls.slice(-1)[0][0];
+      act(() => event({ sessionId: id, state: "disconnected" }));
+      mockRuntimeGetActiveRun.mockResolvedValue({
+        getState: () => "disconnected",
+      });
+      const idle = (turn: number) => ({
+        id,
+        name: "test",
+        messages: turn === 2 ? [answer(2)] : [answer(2), user(3), answer(3)],
+        historyPage: { has_more: true, next_before: "question" },
+        generating: false,
+      });
+      vi.mocked(sessionApi.refreshSession)
+        .mockResolvedValueOnce(idle(2))
+        .mockResolvedValueOnce(idle(newer ? 3 : 2));
+      const poll = intervals.mock.calls.find(
+        ([, delay]) => delay === 5000,
+      )![0] as () => void;
+      const visit = win.getSnapshot()!.liveVisit!;
+      expect(
+        captureLiveTurn(current, q.cards[0].data.input[0], "r2", visit),
+      ).toBeDefined();
+      await act(async () => poll());
+      await act(async () => poll());
+      expect(win.getSnapshot()?.canLoadNewer).toBe(true);
+      vi.mocked(sessionApi.loadOlderHistory).mockResolvedValueOnce({
+        messages: [user(1), answer(1), user(2)],
+        noMore: true,
+      });
+      vi.mocked(sessionApi.confirmDisconnectedHistory).mockReturnValueOnce(
+        true,
+      );
+      await act(async () =>
+        win.getSnapshot()!.onLoadOlder(document.createElement("div")),
+      );
+      expect(sessionApi.confirmDisconnectedHistory).toHaveBeenCalledTimes(1);
+      expect(hasPendingLiveTurn(current)).toBe(false);
+      if (newer) {
+        const recent = [user(3), answer(3)];
+        const confirmed = win.getSnapshot()!.turnRows.flat();
+        expect(
+          vi
+            .mocked(sessionApi.confirmDisconnectedHistory)
+            .mock.calls[0][1].filter(
+              (m) =>
+                m.id === "history-turn:t2" ||
+                m.id === "q3" ||
+                m.id === "history-turn:t3",
+            )
+            .map((m) => m.id),
+        ).toEqual(["history-turn:t2", "q3", "history-turn:t3"]);
+        vi.mocked(sessionApi.showLatestHistory).mockReturnValueOnce([
+          ...confirmed,
+          ...recent,
+        ]);
+        expect(win.getSnapshot()?.onReturnToLatest).toBeDefined();
+        await act(async () => win.getSnapshot()!.onReturnToLatest!());
+        expect(current.map((m) => m.id)).toEqual([
+          "q1",
+          "history-turn:t1",
+          "sdk-q",
+          "sdk-a",
+          "q3",
+          "history-turn:t3",
+        ]);
+        expect(hasPendingLiveTurn(current)).toBe(false);
+        return;
+      }
+      expect(
+        win
+          .getSnapshot()
+          ?.turnRows.flat()
+          .map((m) => m.id),
+      ).toEqual(["q1", "history-turn:t1", "sdk-q", "sdk-a"]);
+      expect(win.getSnapshot()?.onReturnToLatest).toBeUndefined();
+      expect(win.getSnapshot()?.canLoadNewer).toBe(false);
+      expect(hasPendingLiveTurn(current)).toBe(false);
+    },
+  );
 
   it("does not remount the chat SDK after delayed ownership acquisition", async () => {
     vi.mocked(fetch).mockResolvedValue({
@@ -3129,6 +3295,184 @@ describe("ChatPage coverage", () => {
     },
   );
 
+  it.each([
+    ["paged out", true, -580, "old-reply", true],
+    ["split question", true, -580, "old-reply", true],
+    ["completed overlap", true, -580, "old-reply", true],
+    ["completed gap", true, -580, "old-reply", true],
+    ["no overlap", true, -580, "old-reply", true],
+    ["deleted", false, -580, "old-reply", false],
+    ["still visible", true, -580, "next", false],
+    ["following", true, 0, "old-reply", false],
+    ["inside bottom tolerance", true, -24, "old-reply", false],
+    ["outside bottom tolerance", true, -25, "old-reply", true],
+    ["directory target", true, -580, "old-reply", false],
+  ] as const)(
+    "handles a snapshot with a %s reading anchor",
+    async (scenario, has_more, scrollTop, id, preserve) => {
+      const { historyMessageWindow } = await import(
+        "./historyMessageWindowStore"
+      );
+      const source = sessionApi.bindToOwner();
+      const getSession = vi.fn<typeof source.getSession>(async (id) => ({
+        id,
+        name: id,
+        messages: [],
+      }));
+      vi.mocked(sessionApi.bindToOwner).mockReturnValueOnce({
+        ...source,
+        getSession,
+      });
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      const host = await screen.findByTestId("chat-ui");
+      await act(async () => {});
+
+      const scroller = document.createElement("div");
+      scroller.className =
+        "qwenpaw-chat-anywhere-message-list-bubble-scroll " +
+        "bubble-list-order-desc";
+      Object.defineProperties(scroller, {
+        clientHeight: { value: 500 },
+        scrollHeight: { value: 2000 },
+      });
+      scroller.getBoundingClientRect = () => new DOMRect(0, 0, 600, 500);
+      const anchor = document.createElement("div");
+      anchor.id = id;
+      anchor.dataset.role = id === "next" ? "user" : "assistant";
+      anchor.getBoundingClientRect = () => new DOMRect(0, -86, 600, 300);
+      scroller.append(anchor);
+      host.append(scroller);
+      await act(async () => {});
+      if (scrollTop) fireEvent.wheel(scroller, { deltaY: scrollTop });
+      scroller.scrollTop = scrollTop;
+      fireEvent.scroll(scroller);
+      const old = [storedUser("old"), { id: "old-reply", role: "assistant" }];
+      const next = storedUser("next");
+      mockGetSessionMessages.mockReturnValue([...old, next]);
+      const disjoint =
+        scenario === "no overlap" || scenario === "completed gap";
+      const split = scenario === "split question";
+      const page = split
+        ? [
+            {
+              ...next,
+              cards: [
+                {
+                  code: "AgentScopeRuntimeRequestCard",
+                  data: {
+                    input: [
+                      {
+                        id: "next",
+                        content: [{ type: "text", text: "efgh" }],
+                        metadata: {
+                          qwenpaw_history_fragment: {
+                            content_start: 0,
+                            content_end: 1,
+                            content_total: 1,
+                            text_content_index: 0,
+                            text_start: 4,
+                            text_end: 8,
+                            text_total: 8,
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ]
+        : [...(disjoint ? [] : [next]), storedUser("latest")];
+      getSession.mockResolvedValue({
+        id: "test-session",
+        name: "test-session",
+        messages: page,
+        generating: !scenario.startsWith("completed"),
+        historyPage: {
+          has_more,
+          next_before: split ? "next-prefix" : undefined,
+        },
+      } as Awaited<ReturnType<typeof source.getSession>>);
+      if (scenario === "directory target")
+        vi.mocked(sessionApi.isBrowsingHistory).mockReturnValueOnce(true);
+      const loaded = await act(async () =>
+        capturedOptions.session.api.getSession("test-session"),
+      );
+      const window = historyMessageWindow.getSnapshot();
+      if (!preserve) {
+        expect(window).toBeNull();
+        expect(loaded.messages).toEqual(page);
+        return;
+      }
+      expect(window?.initialScrollAnchor).toEqual({ id, offsetTop: -86 });
+      expect(window?.turnRows.flat()).toEqual(
+        disjoint ? [...old, next] : [...old, ...page],
+      );
+      if (scenario === "completed overlap") {
+        expect(window?.canLoadNewer).toBe(false);
+        expect(window?.onReturnToLatest).toBeUndefined();
+      } else {
+        expect(window?.onReturnToLatest).toBeTypeOf("function");
+      }
+      expect(loaded.messages.slice(1)).toEqual(page);
+      expect(loaded.messages[0].id).toBe("qwenpaw-history-window-test-session");
+
+      // A hidden SDK mutation must not reset the retained reading position.
+      anchor.remove();
+      await act(async () => {});
+      expect(scroller.scrollTop).toBe(scrollTop);
+      if (scenario === "completed overlap") {
+        getSession.mockResolvedValue({
+          id: "test-session",
+          name: "test-session",
+          generating: false,
+          messages: [storedUser("background")],
+        });
+        await act(async () => {
+          await capturedOptions.session.api.getSession("test-session");
+        });
+        const refreshed = historyMessageWindow.getSnapshot();
+        expect(refreshed?.turnRows).toBe(window?.turnRows);
+        expect(refreshed?.initialScrollAnchor).toBe(
+          window?.initialScrollAnchor,
+        );
+        expect(refreshed?.onReturnToLatest).toBeTypeOf("function");
+      }
+      if (split) {
+        const load = vi.mocked(sessionApi.loadOlderHistory);
+        load.mockResolvedValueOnce({ messages: [], noMore: true });
+        await act(async () => window?.onLoadOlder(scroller));
+        expect(load).toHaveBeenLastCalledWith(
+          "test-session",
+          expect.any(AbortSignal),
+          false,
+          undefined,
+          "next-prefix",
+        );
+      }
+      if (scenario === "paged out") {
+        const load = vi.mocked(sessionApi.loadOlderHistory);
+        load.mockRejectedValueOnce(new Error("Older page unavailable"));
+        await act(async () => window?.onLoadOlder(scroller));
+        expect(load).toHaveBeenLastCalledWith(
+          "test-session",
+          expect.any(AbortSignal),
+          false,
+          "old",
+        );
+        expect(historyMessageWindow.getSnapshot()?.turnRows).toEqual(
+          window?.turnRows,
+        );
+        expect(historyMessageWindow.getSnapshot()?.loading).toBe(false);
+        await act(async () => window?.onReturnToLatest?.());
+        expect(historyMessageWindow.getSnapshot()).toBeNull();
+        expect(scroller.scrollTop).toBe(0);
+      }
+    },
+  );
+
   it("carries a detached live viewport into completed history", async () => {
     const { historyMessageWindow } = await import(
       "./historyMessageWindowStore"
@@ -3192,6 +3536,7 @@ describe("ChatPage coverage", () => {
     ["older-bottom", "completed"],
     ["pending-page", "completed"],
     ["latest", "completed"],
+    ["latest-after-fill", "completed"],
     ["gate-scroll", "completed"],
     ["gate-return", "completed"],
   ])(
@@ -3229,6 +3574,10 @@ describe("ChatPage coverage", () => {
       scroll.scrollTop =
         mode === "reading" || mode === "gate-return" ? 400 : 1000;
       screen.getByTestId("chat-ui").append(scroll);
+      if (mode === "latest-after-fill") {
+        act(() => historyMessageWindow.setCanLoadNewer("test-session", false));
+        vi.mocked(sessionApi.isBrowsingHistory).mockReturnValue(true);
+      }
       if (mode === "older-bottom")
         act(() => historyMessageWindow.setCanLoadNewer("test-session", true));
       if (mode === "pending-page")
@@ -3261,6 +3610,8 @@ describe("ChatPage coverage", () => {
         release({ active_llm: { provider_id: "openai", model: "gpt-4" } });
         await pending;
       });
+      if (mode === "latest-after-fill")
+        vi.mocked(sessionApi.isBrowsingHistory).mockReturnValue(false);
       const reading = [
         "reading",
         "older-bottom",
@@ -3450,6 +3801,98 @@ describe("ChatPage coverage", () => {
         generating,
         ids: loaded.messages.map((m: any) => m.id),
       });
+    },
+  );
+
+  it.each(["tool", "text", "block", "sdk-full", "sdk-text"])(
+    "continues a retained %s suffix before paging past its question",
+    async (kind) => {
+      const { historyMessageWindow } = await import(
+        "./historyMessageWindowStore"
+      );
+      const source = sessionApi.bindToOwner();
+      const response = {
+        id: "reply",
+        role: "assistant",
+        history: true,
+        cards: [
+          {
+            code: "AgentScopeRuntimeResponseCard",
+            data: {
+              output: [
+                {
+                  id: "tool",
+                  content:
+                    kind === "tool"
+                      ? []
+                      : [
+                          {
+                            type: "text",
+                            text: kind === "sdk-full" ? "1234567" : "67",
+                          },
+                        ],
+                  metadata: {
+                    qwenpaw_history_fragment:
+                      kind === "sdk-full"
+                        ? undefined
+                        : kind === "block"
+                        ? { content_start: 1, content_end: 2, content_total: 2 }
+                        : kind !== "tool"
+                        ? {
+                            content_start: 0,
+                            content_end: 1,
+                            content_total: 1,
+                            text_start: 5,
+                            text_end: 7,
+                            text_total: 7,
+                            text_content_index: 0,
+                          }
+                        : {
+                            content_start: 0,
+                            content_end: 1,
+                            content_total: 1,
+                            serialized_start: 5,
+                            serialized_end: 7,
+                            serialized_total: 7,
+                            serialized_fragment: "1}",
+                          },
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      };
+      vi.mocked(sessionApi.bindToOwner).mockReturnValueOnce({
+        ...source,
+        getSession: vi.fn(async (id: string) => ({
+          id,
+          name: id,
+          messages: [
+            { ...storedUser("question"), history: !kind.startsWith("sdk") },
+            response,
+          ],
+          historyPage: { has_more: true, next_before: "tool-prefix" },
+        })) as typeof source.getSession,
+      });
+      const load = vi.mocked(sessionApi.loadOlderHistory);
+      load.mockResolvedValueOnce({ messages: [], noMore: true });
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      await screen.findByTestId("chat-ui");
+      await act(async () => {});
+      await act(async () =>
+        historyMessageWindow
+          .getSnapshot()!
+          .onLoadOlder(document.createElement("div")),
+      );
+      expect(load).toHaveBeenLastCalledWith(
+        "test-session",
+        expect.any(AbortSignal),
+        false,
+        undefined,
+      );
     },
   );
 

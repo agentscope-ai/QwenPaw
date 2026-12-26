@@ -63,8 +63,11 @@ def resolve_agent_api_base_url(base_url: Optional[str] = None) -> str:
     record = read_last_api_record()
     if record is None:
         return f"{DEFAULT_AGENT_API_BASE_URL}{get_runtime_base_path()}"
+    host = record.host
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
     base_path = get_runtime_base_path(record.base_path)
-    return f"http://{record.host}:{record.port}{base_path}"
+    return f"http://{host}:{record.port}{base_path}"
 
 
 def resolve_agent_api_endpoint(base_url: Optional[str] = None) -> str:

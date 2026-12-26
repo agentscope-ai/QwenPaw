@@ -1560,7 +1560,7 @@ async def execute_shell_command(
     # (``~/.local/bin`` etc.) are added first so that daemon subprocesses can
     # locate user-installed CLIs — see ``_ensure_user_bins_on_path``.
     env = _ensure_user_bins_on_path(os.environ.copy())
-    env["PATH"] = shell_execution_path(env.get("PATH"))
+    env["PATH"] = await run_sync_io(shell_execution_path, env.get("PATH"))
 
     if sandbox_config is not None and not isinstance(
         sandbox_config,

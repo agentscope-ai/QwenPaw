@@ -14,6 +14,7 @@ from qwenpaw.providers.capability_baseline import (
     ExpectedCapabilityRegistry,
     compare_probe_result,
 )
+from qwenpaw.providers.provider_manager import ProviderManager
 
 # ---------------------------------------------------------------------------
 # ExpectedCapabilityRegistry
@@ -89,6 +90,85 @@ def test_registry_get_all_for_provider_filters() -> None:
 # ---------------------------------------------------------------------------
 # compare_probe_result
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    f"provider_id",
+    [f"aliyun-tokenplan", f"aliyun-tokenplan-intl"],
+)
+def test_token_plan_kimi_media_matches_catalog(provider_id, tmp_path):
+    """Use the exact Team model, not a provider-wide fallback."""
+    registry = ExpectedCapabilityRegistry(
+        ota_path=tmp_path / f"ota.json",
+        local_path=tmp_path / f"local.json",
+    )
+    model_id = f"kimi-k3.1-pro"
+    expected = registry.get_expected(provider_id, model_id)
+    assert expected is not None
+    provider = ProviderManager().get_provider(provider_id)
+    model = provider.resolve_model_info(model_id)
+    assert model.supports_image is True
+    assert model.supports_video is False
+    assert expected.expected_image is True
+    assert expected.expected_video is False
+    origin = model.capability_provenance[f"supports_video"]
+    assert expected.doc_url == origin[f"reference"]
+    assert not compare_probe_result(
+        expected,
+        actual_image=model.supports_image,
+        actual_video=model.supports_video,
+    )
+
+
+@pytest.mark.parametrize(f"provider_id", [f"zhipu-cn", f"zhipu-intl"])
+def test_zhipu_coding_plan_baseline_only_lists_supported_models(
+    provider_id,
+    tmp_path,
+):
+    """Keep chat API capabilities separate from the subscription."""
+    registry = ExpectedCapabilityRegistry(
+        ota_path=tmp_path / f"ota.json",
+        local_path=tmp_path / f"local.json",
+    )
+    expected = registry.get_all_for_provider(f"{provider_id}-codingplan")
+    assert {cap.model_id for cap in expected} == {
+        f"glm-5.4",
+        f"glm-5.3",
+        f"glm-5.3-flash",
+    }
+    direct = registry.get_expected(provider_id, f"glm-5v-turbo")
+    assert direct is not None
+    assert direct.expected_image is True
+    assert direct.expected_video is True
+
+
+def test_packaged_media_references(tmp_path):
+    """Media baselines cite model specifications for each channel."""
+    registry = ExpectedCapabilityRegistry(
+        ota_path=tmp_path / f"ota.json",
+        local_path=tmp_path / f"local.json",
+    )
+    references = {
+        (f"kimi-codingplan", f"k3.1-pro"): (
+            f"https://www.kimi.com/code/docs/en/kimi-code/models.html"
+        ),
+        (f"minimax", f"MiniMax-M3"): (
+            f"https://platform.minimax.io/docs/guides/text-models-matrix"
+        ),
+        (f"deepseek", f"deepseek-flash"): (
+            f"https://api-docs.deepseek.com/quick_start/pricing/"
+        ),
+        (f"gemini", f"gemma-4-31b-it"): (
+            f"https://gemma.ai/models/gemma-4/model-card/"
+        ),
+        (f"gemini", f"gemma-4-26b-a4b-it"): (
+            f"https://gemma.ai/models/gemma-4/model-card/"
+        ),
+    }
+    for (provider_id, model_id), url in references.items():
+        expected = registry.get_expected(provider_id, model_id)
+        assert expected is not None
+        assert expected.doc_url == url
 
 
 def test_compare_no_discrepancy() -> None:

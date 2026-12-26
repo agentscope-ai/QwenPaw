@@ -78,11 +78,15 @@ class MQTTDriver(SharedResponseDriver):
     async def _open(self, params, request):
         self._identity(params)
         self._require_connected()
-        meta = dict(params.get("meta") or {})
-        target = self._target(params["to_handle"], meta)
-        if not target:
-            raise ValueError("OUTBOUND_TARGET_UNKNOWN")
-        handle = "mqtt:reply:" + uuid.uuid4().hex
+        meta = dict(params.get(f"meta") or {})
+        with self.target_resolution():
+            target = self._target(params[f"to_handle"], meta)
+            if not target:
+                raise MQTTDeliveryError(
+                    f"OUTBOUND_TARGET_UNKNOWN",
+                    side_effect_possible=False,
+                )
+        handle = f"mqtt:reply:{uuid.uuid4().hex}"
         await self._persist_route(handle, {"client_id": target})
         return {"response_handle": handle}
 

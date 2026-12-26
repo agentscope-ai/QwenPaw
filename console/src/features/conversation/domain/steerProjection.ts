@@ -1,3 +1,4 @@
+import { messageTimestamp } from "./messageTime";
 import type { SteerReceipt } from "../../../pages/Chat/steerTimeline";
 import type { Message } from "../../../api/types/chat";
 import {
@@ -35,6 +36,23 @@ const ordinal = (message: Message) => {
     : undefined;
 };
 
+function withReceiptTime(record: HistoryRecord, seconds?: number) {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds)) return record;
+  const metadata = record.message.metadata as
+    | Record<string, unknown>
+    | undefined;
+  if (messageTimestamp(metadata?.timestamp)) return record;
+  const date = new Date(seconds * 1000);
+  if (!Number.isFinite(date.getTime())) return record;
+  return {
+    ...record,
+    message: {
+      ...record.message,
+      metadata: { ...metadata, timestamp: date.toISOString() },
+    },
+  };
+}
+
 /** Receipt-provided canonical messages fill live/history gaps using identity and transcript order. */
 export function projectSteerRecords(
   scope: ConversationRef,
@@ -43,17 +61,7 @@ export function projectSteerRecords(
 ): HistoryRecord[] {
   const result = [...records];
   for (const receipt of receipts) {
-    if (
-      receipt.status !== "applied" ||
-      receipt.message?.role !== "user" ||
-      !Array.isArray(receipt.message.content)
-    )
-      continue;
-    const recovered = readHistoryRecords(
-      scope,
-      [{ ...receipt.message, role: "user", content: receipt.message.content }],
-      "steer-receipt",
-    )[0];
+    if (receipt.status !== "applied") continue;
     const sameScope = (record: HistoryRecord) =>
       record.scope.agentId === scope.agentId &&
       record.scope.chatId === scope.chatId;
@@ -61,10 +69,25 @@ export function projectSteerRecords(
       sameScope(record) && matchesSteerMessage(record, receipt) ? [index] : [],
     );
     if (matches.length > 1) continue;
-    if (matches.length === 1) {
-      const index = matches[0];
-      if (!isCompleteHistoryMessage(result[index].message))
-        result[index] = { ...recovered, key: result[index].key };
+    const indexOfMatch = matches[0];
+    const existing = result[indexOfMatch];
+    if (existing && isCompleteHistoryMessage(existing.message)) {
+      result[indexOfMatch] = withReceiptTime(existing, receipt.created_at);
+      continue;
+    }
+    if (
+      receipt.message?.role !== "user" ||
+      !Array.isArray(receipt.message.content)
+    )
+      continue;
+    const [record] = readHistoryRecords(
+      scope,
+      [{ ...receipt.message, role: "user", content: receipt.message.content }],
+      "steer-receipt",
+    );
+    const recovered = withReceiptTime(record, receipt.created_at);
+    if (existing) {
+      result[indexOfMatch] = { ...recovered, key: existing.key };
       continue;
     }
     const turn = getTranscriptTurnId(recovered.message);

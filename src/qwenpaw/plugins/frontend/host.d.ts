@@ -645,7 +645,10 @@ export interface QwenPawWindowNamespace {
   paw?: {
     forApp(appId: string): import("./paw.js").PawSdk;
   };
-  registerRoutes?(pluginId: string, routes: PluginRouteDeclaration[]): void;
+  registerRoutes?(
+    pluginId: string,
+    routes: PluginRouteDeclaration[],
+  ): Disposable;
   registerToolRender?(
     pluginId: string,
     renderers: Record<string, React.FC<Record<string, unknown>>>,

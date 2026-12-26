@@ -224,6 +224,45 @@ it("imports a root q link only after the input accepts it, preserving draft iden
     view.unmount();
   }
 });
+
+it("respects an existing draft when opening a chat with metadata", async () => {
+  const key = "qwenpaw_chat_input_draft_A_chat-A";
+  localStorage.setItem(
+    key,
+    JSON.stringify({ value: "keep", selectionStart: 4, selectionEnd: 4 }),
+  );
+  vi.spyOn(chatApi, "resolveChat").mockResolvedValue({
+    agent_id: "A",
+    chat: { ...chat, meta: { prefill_text: "skip this" } },
+  });
+  const view = renderRoute("/chat/chat-A");
+  try {
+    await screen.findByTestId("next-target");
+    expect(probe.props?.initialText).toBeUndefined();
+    expect(localStorage.getItem(key)).toContain("keep");
+  } finally {
+    localStorage.removeItem(key);
+    view.unmount();
+  }
+});
+
+it("accepts metadata once for the canonical chat", async () => {
+  localStorage.clear();
+  vi.spyOn(chatApi, "resolveChat").mockResolvedValue({
+    agent_id: "A",
+    chat: { ...chat, meta: { prefill_text: "check this" } },
+  });
+  const first = renderRoute("/chat/chat-A");
+  await screen.findByTestId("next-target");
+  expect(probe.props?.initialText).toBe("check this");
+  act(() => probe.props?.onInitialTextAccepted?.());
+  first.unmount();
+  const second = renderRoute("/chat/chat-A");
+  await screen.findByTestId("next-target");
+  expect(probe.props?.initialText).toBeUndefined();
+  second.unmount();
+  localStorage.clear();
+});
 it("discards pending linked text when the sidebar requests a blank draft", async () => {
   const view = renderRoute("/chat?q=previous&keep=yes#section");
   try {

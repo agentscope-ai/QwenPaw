@@ -496,7 +496,7 @@ POST /api/agents/{agentId}/memory/reindex?scope=embedding
 POST /api/agents/{agentId}/memory/reindex?scope=tag
 ```
 
-`bm25` 只重建关键词索引，`embedding` 只重建向量索引，`tag` 只重建标签索引，默认的 `all` 会重建 BM25、Embedding 和标签索引。`embedding` 和 `all` 要求当前 Embedding 配置已经启用，否则返回 HTTP `409`；未配置向量模型时请使用 `bm25` 或 `tag`。重建使用已经摄取的 `memory/` 和 `digest/` chunks，不会重新解析或删除源记忆，也不会修改 Wikilink 图谱。运行期间 CPU 和内存占用可能上升，同一个 Agent 同时只能运行一个重建任务。
+`bm25` 只重建关键词索引，`embedding` 只重建向量索引，`tag` 只重建标签索引，默认的 `all` 会重建 BM25、Embedding 和标签索引。`embedding` 和 `all` 要求当前 Embedding 配置已经启用，否则返回 HTTP `409`；未配置向量模型时请使用 `bm25` 或 `tag`。重建使用已经摄取的 `memory/` 和 `digest/` chunks，不会重新解析或删除源记忆，也不会修改 Wikilink 图谱。运行期间 CPU 和内存占用可能上升，同一个 Agent 同时只能运行一个重建或撤销任务。服务器在检查新的重建或撤销请求时若检测到正在进行的维护操作，会返回 HTTP `409`，响应体为 `{"detail": {"code": "memory_reindex_conflict", "message": "Memory index maintenance is already running"}}`。当前锁定的 ReMe `0.4.2.0` 在执行大规模本地标签重建时可能阻塞事件循环直到维护槽位已经释放，因此两个标签重建请求可能先后依次成功；相关修复将随未来的 ReMe 依赖升级合入。
 
 当标签索引不可用时，控制台会说明面板为空的原因，并提供 **重建索引** 按钮；该按钮只重建标签索引，不需要 Embedding 模型。重建成功后标签列表会刷新。
 

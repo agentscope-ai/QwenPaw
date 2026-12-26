@@ -34,13 +34,22 @@ from agentscope.event import (
     ToolCallEndEvent,
     ToolCallStartEvent,
 )
-from agentscope.message import HintBlock, Msg, TextBlock
+from agentscope.message import (
+    HintBlock,
+    Msg,
+    TextBlock,
+    ThinkingBlock,
+    ToolCallBlock,
+    ToolResultBlock,
+    ToolResultState,
+)
 from agentscope.model import ChatResponse, FinishedReason
 from agentscope.state import AgentState
 from agentscope.tool import Toolkit
 
 from .context.base import ContextManager
 from .context.overflow_recovery import call_with_overflow_recovery
+from .context.scroll.serialize import is_headline_only, strip_headline
 from .context.types import DecisionCompactionResult
 from .injected_events import merge_injected_events
 from .skill_system import get_workspace_skills_dir
@@ -62,6 +71,7 @@ from ..token_usage.model_wrapper import set_conversation_context_tokens
 from ..providers.completion_reason import COMPLETION_METADATA_KEY
 from ..utils.io_utils import run_async_to_completion, run_sync_io
 from ..constant import (
+    GOAL_COMPLETED_METADATA_KEY,
     LOOP_CONTINUATION_MESSAGE_TAG,
     MEDIA_UNSUPPORTED_PLACEHOLDER,
     QWENPAW_MESSAGE_TAG_KEY,
@@ -336,6 +346,8 @@ class QwenPawAgent(Agent):
     # middleware says it emits them. ``_reasoning`` then merges them live
     # into the events it forwards.
     _injected_events: asyncio.Queue[Any] | None = None
+    # Reply ID, sole completion call ID and text from that model call.
+    _goal_answer: tuple[str, str, str] | None = None
 
     def __init__(
         self,
@@ -536,6 +548,24 @@ class QwenPawAgent(Agent):
         tool_call_extras = collect_transient_tool_call_extras(block_list)
 
         super()._save_to_context(block_list, usage)
+        # Capture only the model call that requested completion. The
+        # accumulated assistant message can include much earlier progress.
+        calls = [b for b in block_list if isinstance(b, ToolCallBlock)]
+        if calls:
+            self._goal_answer = None
+            if len(calls) == 1 and calls[0].name == f"update_goal":
+                text = f"\n".join(
+                    b.text for b in block_list if isinstance(b, TextBlock)
+                )
+                answer = strip_headline(text) or f""
+                # Strip only for the blank check. A second removable
+                # headline makes the candidate ambiguous.
+                if answer.strip() and strip_headline(answer) == answer:
+                    self._goal_answer = (
+                        self.state.reply_id,
+                        calls[0].id,
+                        answer,
+                    )
         if tool_call_extras:
             last_msg = self._get_last_msg()
             if last_msg is not None and last_msg.role == "assistant":
@@ -1520,6 +1550,10 @@ class QwenPawAgent(Agent):
             # tokens (M) exceeds the context (C); requests are never
             # truncated".
             ("max tokens", "exceeds the context"),
+            # Strata's prompt-only phrasing: "request exceeds the context
+            # window: prompt (N tokens) leaves no room to answer in the
+            # context (M); requests are never truncated".
+            ("exceeds the context window", "leaves no room to answer"),
         )
         return any(
             all(marker in error_str for marker in marker_group)
@@ -1861,6 +1895,49 @@ class QwenPawAgent(Agent):
         self._coerce_tool_call_input(tool_call)
         async for evt in super()._execute_tool_call(tool_call, kept_rules):
             yield evt
+
+    def _recover_goal_answer(
+        self,
+        final: Msg,
+        stored: Msg | None,
+    ) -> Msg | None:
+        """Reuse delivered text only after a confirmed goal and index line."""
+        # OpenAI Chat Completions and DashScope adapters report explicit
+        # finish reasons. Never infer a normal stop from missing metadata.
+        if (
+            not self._goal_answer
+            or stored is None
+            or stored.id != self.state.reply_id
+            or (self._model_completion or {}).get(f"finish_reason") != f"stop"
+        ):
+            return None
+        reply_id, call_id, answer = self._goal_answer
+        if reply_id != stored.id or final.id != reply_id:
+            return None
+        if not all(
+            isinstance(b, (ThinkingBlock, TextBlock)) for b in final.content
+        ):
+            return None
+        if not is_headline_only(final.get_text_content(separator=f"") or f""):
+            return None
+        result = next(
+            (
+                b
+                for b in reversed(stored.content)
+                if not isinstance(b, (ThinkingBlock, TextBlock))
+            ),
+            None,
+        )
+        if (
+            not isinstance(result, ToolResultBlock)
+            or result.id != call_id
+            or result.name != f"update_goal"
+            or result.state != ToolResultState.SUCCESS
+            or result.metadata.get(GOAL_COMPLETED_METADATA_KEY) is not True
+        ):
+            return None
+        # reply() needs the text. Streaming clients already received it.
+        return final.model_copy(update={f"content": [TextBlock(text=answer)]})
 
     # pylint: disable=too-many-branches,too-many-statements
     async def _reasoning(
@@ -2247,6 +2324,7 @@ class QwenPawAgent(Agent):
 
         # Model produced text (wants to stop).
         if stop_result.action == StopAction.INTERRUPT_AND_CONTINUE:
+            self._goal_answer = None
             logger.info(
                 "Stop handler BLOCKED exit: %s",
                 stop_result.reason,
@@ -2281,10 +2359,17 @@ class QwenPawAgent(Agent):
         if stored_msg is not None and stored_msg.id == self.state.reply_id:
             self._attach_model_completion(stored_msg)
         if not has_answer_content(outgoing_msg.content):
-            raise RuntimeError(
-                f"The model returned an empty answer. "
-                f"Please retry or switch models.",
+            recovered = (
+                self._recover_goal_answer(outgoing_msg, stored_msg)
+                if stop_result.final_message is None
+                else None
             )
+            if recovered is None:
+                raise RuntimeError(
+                    f"The model returned an empty answer. "
+                    f"Please retry or switch models.",
+                )
+            outgoing_msg = recovered
         self._attach_fallback_notices(outgoing_msg, fallback_sink)
         self._attach_media_omission_notice(outgoing_msg)
         yield outgoing_msg
@@ -2626,6 +2711,7 @@ class QwenPawAgent(Agent):
 
     async def _reply(self, **kwargs: Any) -> Any:
         """Drain history writes off the event loop at stream boundaries."""
+        self._goal_answer = None
         # One user turn: the omission count accumulates across every
         # reasoning iteration this turn runs, including the ones a tool call
         # starts.
@@ -2669,6 +2755,7 @@ class QwenPawAgent(Agent):
                         await self._flush_context_save()
             finally:
                 self._defer_context_save = False
+                self._goal_answer = None
 
     def _register_tool_call_hooks(self) -> None:
         """Register per-tool default timeouts on the ToolCoordinator."""

@@ -59,3 +59,23 @@ it("does not deduplicate by text or project unconfirmed receipts into canonical 
     projectSteerRecords(scope, records, [{ ...receipt, status: "accepted" }]),
   ).toHaveLength(1);
 });
+
+it("uses receipt seconds only when the matching message lacks a timestamp", () => {
+  const timed = { ...receipt, created_at: 1700000000 };
+  const recorded = message("steer", 2, "user");
+  const records = readHistoryRecords(scope, [recorded], "history");
+  for (const source of [[], records]) {
+    const [row] = projectSteerRecords(scope, source, [timed]);
+    expect(row.message.metadata).toMatchObject({
+      timestamp: "2023-11-14T22:13:20.000Z",
+    });
+  }
+  expect(recorded.metadata).not.toHaveProperty("timestamp");
+  const timestamp = "2024-01-02T00:00:00Z";
+  const existing = readHistoryRecords(
+    scope,
+    [{ ...recorded, metadata: { ...recorded.metadata!, timestamp } }],
+    "history",
+  );
+  expect(projectSteerRecords(scope, existing, [timed])[0]).toBe(existing[0]);
+});

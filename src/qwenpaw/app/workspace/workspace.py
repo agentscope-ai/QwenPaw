@@ -66,6 +66,7 @@ from ...plugins._events import observe_stream as _sdk_observe_stream
 
 if TYPE_CHECKING:
     from ...memory import MemoryBackendContext
+    from ..driver_connection import DriverConnection
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +187,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
             for name, values in (mode_config_overrides or {}).items()
         }
         self.agent_id = agent_id
+        self.driver_connections: dict[str, DriverConnection] = {}
         self.workspace_dir = Path(workspace_dir).expanduser()
         self.workspace_dir.mkdir(parents=True, exist_ok=True)
 

@@ -1,9 +1,12 @@
+import { ResponseExpansionId } from "../../components/Chat/expansionState";
+import { getHistoryContentFragment } from "./sessionApi/historyFragments";
 import { contentToRequestParts, type CopyableResponse } from "./utils";
 import { ForkBoundary } from "./ForkBoundary";
 import {
   projectTurnTimeline,
   type TimelineRow,
-  type SteerReceipt,
+  selectTurnSteerReceipts,
+  type SteerResponseMetadata,
 } from "./steerTimeline";
 import { useSteerStore, EMPTY_STEERS } from "../../stores/steerStore";
 /**
@@ -48,7 +51,7 @@ import {
   type IAgentScopeRuntimeResponse,
 } from "@agentscope-ai/chat";
 import { useChatAnywhereOptions } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Context/ChatAnywhereOptionsContext";
-import { Avatar, Button, Flex } from "antd";
+import { Avatar, Button, Flex, Spin } from "antd";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle } from "lucide-react";
 import { hasTruncatedModelOutput } from "./completionNotice";
@@ -100,10 +103,12 @@ import {
 function ResponseWindow<T>({
   items,
   id,
+  fragmented,
   itemKey,
   render,
 }: {
   items: T[];
+  fragmented?: boolean;
   id: string;
   itemKey: (item: T, index: number) => string;
   render: (item: T, index: number) => React.ReactNode;
@@ -111,6 +116,7 @@ function ResponseWindow<T>({
   return (
     <MeasuredMessageWindow
       cacheKey={id}
+      fragmented={fragmented}
       ids={items.map(itemKey)}
       estimate={120}
       maxItems={RESPONSE_WINDOW_LIMIT}
@@ -205,12 +211,23 @@ const HostMessage = React.memo(function HostMessage({
 
   if (!data.content?.length) return null;
 
+  // A prepended page shifts local indices but not transcript positions.
+  const fragment = getHistoryContentFragment({ metadata });
+  const contentId = (index: number) => {
+    const absolute = (fragment?.content_start ?? 0) + index;
+    const skipped =
+      fragment?.serialized_start !== undefined &&
+      absolute >= (fragment.serialized_content_index ?? fragment.content_start);
+    return `${data.id}:${absolute + (skipped ? 1 : 0)}`;
+  };
+
   return (
     <>
       <ResponseWindow
         items={data.content}
+        fragmented={Boolean(fragment)}
         id={`${data.id}:content`}
-        itemKey={(_item, index) => `${data.id}:${index}`}
+        itemKey={(_item, index) => contentId(index)}
         render={(item, index) => {
           switch (item.type) {
             case AgentScopeRuntimeContentType.TEXT:
@@ -227,14 +244,23 @@ const HostMessage = React.memo(function HostMessage({
                   >
                     {history ? (
                       <AssistantMarkdown
-                        messageId={`${data.id}:${index}`}
+                        // Commit the new prefix before the history window
+                        // measures the anchor, bypassing deferred text reuse.
+                        key={
+                          fragment &&
+                          fragment.text_content_index ===
+                            fragment.content_start + index
+                            ? fragment.text_start
+                            : 0
+                        }
+                        messageId={contentId(index)}
                         content={stripScrollHeadlines(item.text)}
                         cursor={false}
                         isStreaming={false}
                       />
                     ) : (
                       <AssistantMarkdown
-                        messageId={`${data.id}:${index}`}
+                        messageId={contentId(index)}
                         content={item.text}
                         cursor={
                           item.status === AgentScopeRuntimeRunStatus.InProgress
@@ -340,6 +366,11 @@ function responseMessageKey(item: IAgentScopeRuntimeMessage) {
 }
 
 function renderResponseMessageContent(item: IAgentScopeRuntimeMessage) {
+  if (
+    getHistoryContentFragment(item)?.serialized_start !== undefined &&
+    !item.content?.length
+  )
+    return <Spin size="small" />;
   if (isToolLikeResponseMessageType(item.type)) {
     return <ResponseTool key={responseMessageKey(item)} data={item} />;
   }
@@ -448,6 +479,11 @@ function DefaultHostResponseCard({
     () => groupResponseMessages(messages, messageDisplayMode),
     [messageDisplayMode, messages],
   );
+  // Live groups grow at the end. Older pages extend a finished group at
+  // the beginning. Keep its other edge stable for layout and explicit toggles.
+  const generating = AgentScopeRuntimeResponseBuilder.maybeGenerating(data);
+  const groupId = (items: IAgentScopeRuntimeMessage[]) =>
+    responseMessageKey(items[generating ? 0 : items.length - 1]);
   const activeStepBlockIndex = findActiveStepBlockIndex(messageBlocks);
   const statusStepBlockIndex =
     messageDisplayMode === "text-only"
@@ -480,14 +516,10 @@ function DefaultHostResponseCard({
       <ResponseWindow
         items={messageBlocks}
         id={`${messageId}:blocks`}
-        itemKey={(block, index) =>
+        itemKey={(block) =>
           block.kind === "message"
             ? responseMessageKey(block.message)
-            : `group:${
-                block.messages[0]
-                  ? responseMessageKey(block.messages[0])
-                  : index
-              }`
+            : `group:${groupId(block.messages)}`
         }
         render={(block, index) => {
           if (block.kind === "message") {
@@ -499,16 +531,14 @@ function DefaultHostResponseCard({
             index === statusStepBlockIndex,
           );
           const presentation = getCollapsedStepPresentation(groupStatus);
-          const firstId = block.messages[0]
-            ? responseMessageKey(block.messages[0])
-            : index;
+          const stepId = groupId(block.messages);
           const stepCount = countCollapsedSteps(block.messages);
           if (stepCount === 0) {
             return (
-              <React.Fragment key={`messages-${firstId}`}>
+              <React.Fragment key={`messages-${stepId}`}>
                 <ResponseWindow
                   items={block.messages}
-                  id={`${messageId}:group:${firstId}`}
+                  id={`${messageId}:group:${stepId}`}
                   itemKey={responseMessageKey}
                   render={renderResponseMessage}
                 />
@@ -517,10 +547,17 @@ function DefaultHostResponseCard({
           }
           return (
             <LazyAccordion
-              stateKey={`${messageId}:group:${index}:${messageDisplayMode}`}
+              stateKey={block.messages.map((item) =>
+                JSON.stringify([
+                  "group",
+                  messageId,
+                  responseMessageKey(item),
+                  messageDisplayMode,
+                ]),
+              )}
               className={styles.collapsedSteps}
               key={getCollapsedStepRenderKey(
-                firstId,
+                stepId,
                 messageDisplayMode,
                 presentation.status,
               )}
@@ -532,7 +569,7 @@ function DefaultHostResponseCard({
               renderChildren={() => (
                 <ResponseWindow
                   items={block.messages}
-                  id={`${messageId}:group:${firstId}`}
+                  id={`${messageId}:group:${stepId}`}
                   itemKey={responseMessageKey}
                   render={renderResponseMessage}
                 />
@@ -583,15 +620,7 @@ function SteerResponseCard(
   );
   const metadata = (
     props.data as unknown as {
-      metadata?: {
-        turn_id?: string;
-        steer_scope?: string;
-        initial_user_message_id?: string;
-        qwenpaw_history?: boolean;
-        fork_capability_status?: string;
-        steer_receipts?: SteerReceipt[];
-        steer_receipts_loaded?: boolean;
-      };
+      metadata?: SteerResponseMetadata;
     }
   ).metadata;
   const turnId = metadata?.turn_id || props.messageId;
@@ -606,26 +635,11 @@ function SteerResponseCard(
         (m as unknown as { metadata?: Record<string, unknown> }).metadata
           ?.qwenpaw_history,
     );
-  const pageOwned =
-    history && metadata?.fork_capability_status !== "in_progress";
-  const receipts = useMemo(() => {
-    const live = allReceipts.filter((r) => r.turn_id === turnId);
-    if (!pageOwned) return live;
-    // Only rows owned by this history fragment may be recovered here.
-    if (!metadata?.steer_receipts_loaded) return [];
-    return (metadata.steer_receipts || []).map((receipt) => {
-      const newer = live.find(
-        (r) => r.client_message_id === receipt.client_message_id,
-      );
-      return newer && newer.revision > receipt.revision ? newer : receipt;
-    });
-  }, [
-    allReceipts,
-    turnId,
-    pageOwned,
-    metadata?.steer_receipts,
-    metadata?.steer_receipts_loaded,
-  ]);
+  const receipts = useMemo(
+    () =>
+      selectTurnSteerReceipts(allReceipts, turnId, metadata, props.data.output),
+    [allReceipts, turnId, metadata, props.data.output],
+  );
   const hasSteer =
     receipts.length > 0 || props.data.output.some((m) => m.role === "user");
   const timelineEnabled =
@@ -954,10 +968,12 @@ export function HostResponseCard(props: {
       <ToolCallTurnBoundary
         data={props.data as unknown as IAgentScopeRuntimeResponse}
       >
-        <MemoizedHostResponseCard
-          key={JSON.stringify([props.id, turnId])}
-          {...props}
-        />
+        <ResponseExpansionId.Provider value={props.id}>
+          <MemoizedHostResponseCard
+            key={JSON.stringify([props.id, turnId])}
+            {...props}
+          />
+        </ResponseExpansionId.Provider>
         <ForkBoundary data={props.data as unknown as CopyableResponse} />
       </ToolCallTurnBoundary>
     </MessageWindowStateContext.Provider>

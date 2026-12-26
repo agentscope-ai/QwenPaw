@@ -184,10 +184,10 @@ async def test_native_backend_preflight_does_not_delete_import(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("registered", [False, True])
+@pytest.mark.parametrize("registration", ["absent", "explicit", "legacy"])
 async def test_acp_keeps_empty_channel_and_console_partition(
     tmp_path,
-    registered,
+    registration,
 ):
     sid = "acp-session"
     uid = "acp_acp-sess"
@@ -220,7 +220,14 @@ async def test_acp_keeps_empty_channel_and_console_partition(
         )["storage_id"]
     finally:
         catalog.close()
-    if registered:
+    if registration == "legacy":
+        index = tmp_path / "chats.json"
+        row = dict(id=acp_id, session_id=sid, user_id=uid)
+        index.write_text(json.dumps({"chats": [row]}))
+        TranscriptCatalog(tmp_path).close()
+        saved = json.loads(index.read_bytes())["chats"][0]
+        assert (saved["channel"], saved["storage_id"]) == ("", acp_id)
+    elif registration == "explicit":
         chat = ChatSpec(
             id=acp_id,
             storage_id=acp_id,
@@ -252,7 +259,7 @@ async def test_acp_keeps_empty_channel_and_console_partition(
             user_id=uid,
             channel="",
         ).state == {"agent": {"acp": True}}
-        assert (tmp_path / "chats.json").exists() == registered
+        assert (tmp_path / "chats.json").exists() == (registration != "absent")
     finally:
         catalog.close()
 

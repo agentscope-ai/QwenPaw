@@ -2,12 +2,16 @@
 """Local inference endpoint and management operations owned by one plugin."""
 
 import asyncio
+import json
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from qwenpaw.plugins import PluginBusyError, SDKError
 from qwenpaw.plugins.providers import ModelInfo
 from .io_helpers import PROVIDER_CLOSE_SECONDS, finish, run_io
+
+logger = logging.getLogger(__name__)
 
 
 class LocalProvider:
@@ -21,6 +25,9 @@ class LocalProvider:
         self._failed = False
         self._started = False
         self._manually_stopped = False
+        self._auto_update_task: asyncio.Task[None] | None = None
+        self._auto_update_requested = False
+        self._closing = False
         self.closed = False
 
     def activate(self, context):
@@ -32,8 +39,78 @@ class LocalProvider:
             PROVIDER_CLOSE_SECONDS,
         )
 
+    def after_restore(self):
+        """Run the first update check only after startup model restore settles."""
+        try:
+            enabled = self._stored_auto_update_enabled()
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning(
+                "Failed to read local runtime auto-update preference: %s",
+                exc,
+            )
+            return
+        if enabled:
+            self.request_auto_update_check()
+
+    @staticmethod
+    def _read_auto_update_setting(config_path: Path) -> bool:
+        try:
+            with open(config_path, "r", encoding="utf-8") as file_obj:
+                payload = json.load(file_obj)
+        except (OSError, ValueError):
+            return False
+        return isinstance(payload, dict) and payload.get("auto_update") is True
+
+    def _stored_auto_update_enabled(self) -> bool:
+        saved = self.context.storage.read_json("data-root.json", {})
+        data_dir = self._resolve_data_directory(saved)
+        return self._read_auto_update_setting(data_dir / "config.json")
+
+    def request_auto_update_check(self) -> None:
+        """Schedule one coalesced update check without starting a poll loop."""
+        if self.closed or self._closing or self._failed:
+            return
+        self._auto_update_requested = True
+        task = self._auto_update_task
+        if task is None or task.done():
+            self._auto_update_task = asyncio.create_task(
+                self._auto_update_worker(),
+                name="qwenpaw-local-runtime-auto-update",
+            )
+
+    async def _auto_update_worker(self) -> None:
+        """Run requested update checks in the background, then go idle."""
+        try:
+            while True:
+                self._auto_update_requested = False
+                try:
+                    manager = await self.manager()
+                    await manager.run_auto_update_once()
+                except asyncio.CancelledError:
+                    raise
+                except SDKError:
+                    # The plugin is closing or failed to load; stop checking.
+                    return
+                except Exception as exc:  # pylint: disable=broad-except
+                    logger.warning(
+                        "Local runtime auto-update check failed: %s",
+                        exc,
+                    )
+                if not self._auto_update_requested:
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # pylint: disable=broad-except
+            logger.warning(
+                "Local runtime auto-update check failed: %s",
+                exc,
+            )
+        finally:
+            if self._auto_update_task is asyncio.current_task():
+                self._auto_update_task = None
+
     def _guard(self):
-        if self.closed or self._failed:
+        if self.closed or self._closing or self._failed:
             raise SDKError("Local model provider needs to be reloaded")
 
     def _resolve_data_directory(self, saved):
@@ -152,6 +229,8 @@ class LocalProvider:
                 await self._stopped()
 
             await finish(stop())
+        if manager.get_config().auto_update:
+            self.request_auto_update_check()
 
     async def start_runtime_download(self):
         async with self._operation() as manager:
@@ -247,13 +326,42 @@ class LocalProvider:
         finally:
             self._users.pop(key, None)
 
+    async def _stop_auto_update(self) -> None:
+        """Cancel the background loop and wait for it to finish."""
+        self._auto_update_requested = False
+        task = self._auto_update_task
+        self._auto_update_task = None
+        if task is None or task.done():
+            return
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
     async def close(self):
         async with self._lock:
             if self.closed:
                 return
             if self._users:
                 raise PluginBusyError(self.context.plugin_id, len(self._users))
-            self._failed = True
-            if self._manager is not None:
-                await self._manager.close()
+            self._closing = True
+            try:
+                await self._stop_auto_update()
+                if self._manager is not None:
+                    await self._manager.close()
+            except BaseException:
+                self._closing = False
+                self._resume_auto_update_after_failed_close()
+                raise
             self.closed = True
+            self._closing = False
+            self._failed = True
+
+    def _resume_auto_update_after_failed_close(self) -> None:
+        manager = self._manager
+        if manager is None or self.closed:
+            return
+        try:
+            enabled = manager.get_config().auto_update
+        except Exception:  # pylint: disable=broad-except
+            enabled = False
+        if enabled:
+            self.request_auto_update_check()

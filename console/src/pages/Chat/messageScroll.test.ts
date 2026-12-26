@@ -78,6 +78,29 @@ describe("preserveReverseMessageViewport", () => {
     };
   }
 
+  it("yields to navigation until cancellation releases it", () => {
+    const { scroller, anchor, resize, disconnect } = fixture();
+    try {
+      scroller.scrollTop = -200;
+      scroller.dispatchEvent(new Event("chat-history-navigated"));
+      resize();
+      expect(scroller.scrollTop).toBe(-200);
+      anchor.getBoundingClientRect = () =>
+        new DOMRect(0, -700 - scroller.scrollTop, 600, 700);
+      resize();
+      expect(scroller.scrollTop).toBe(-200);
+      scroller.dispatchEvent(new Event("chat-history-navigation-cancelled"));
+      scroller.scrollTop = -350;
+      scroller.dispatchEvent(new Event("scroll"));
+      anchor.getBoundingClientRect = () =>
+        new DOMRect(0, -750 - scroller.scrollTop, 600, 750);
+      resize();
+      expect(scroller.scrollTop).toBe(-400);
+    } finally {
+      disconnect();
+    }
+  });
+
   it("preserves the same bubble and offset after height changes and clamping", () => {
     const { scroller, anchor, resize, disconnect, setHeight } = fixture();
     try {

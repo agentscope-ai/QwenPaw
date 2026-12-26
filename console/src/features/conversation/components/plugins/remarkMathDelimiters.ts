@@ -71,11 +71,49 @@ const tokenize: Tokenizer = (effects, ok, nok) => {
   }
 };
 
+// A price can steal the opening dollar of the next price or formula.
+// Look ahead without consuming that delimiter or changing Markdown offsets.
+const priceAhead: Tokenizer = (effects, ok, nok) => {
+  let prefix = "";
+  return scan;
+  function scan(code: number | null): State | undefined {
+    if (code === null || markdownLineEnding(code) || prefix.length >= 256)
+      return nok(code);
+    if (!prefix) {
+      if (code < 48 || code > 57) return nok(code);
+      effects.enter("data");
+    }
+    if (code === 36) {
+      if (!/^\d+(?:[.,]\d+)*(?:\s|[.,，。；！、)/-])/.test(prefix))
+        return nok(code);
+      effects.consume(code);
+      effects.exit("data");
+      return (next) =>
+        /\s$/.test(prefix) || (next !== null && next >= 48 && next <= 57)
+          ? ok(next)
+          : nok(next);
+    }
+    prefix += String.fromCharCode(code);
+    effects.consume(code);
+    return scan;
+  }
+};
+
+const price: Tokenizer = (effects, ok, nok) => (code) => {
+  effects.enter("data");
+  effects.consume(code);
+  effects.exit("data");
+  return effects.check({ tokenize: priceAhead }, ok, nok);
+};
+
 /** Preserve source offsets and Markdown's code/link boundaries. */
 const remarkMathDelimiters: Plugin = function () {
   const data = this.data();
   (data.micromarkExtensions ??= []).push({
-    text: { 92: { name: "conversationMath", tokenize } },
+    text: {
+      36: { name: "conversationPrice", tokenize: price },
+      92: { name: "conversationMath", tokenize },
+    },
   });
   (data.fromMarkdownExtensions ??= []).push({
     enter: {

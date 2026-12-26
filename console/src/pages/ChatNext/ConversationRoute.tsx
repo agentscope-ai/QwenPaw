@@ -1,3 +1,7 @@
+import {
+  getDraftStorageKey,
+  PREFILL_CONSUMED_PREFIX,
+} from "../Chat/chatInputDraft";
 import { bindConversationSession } from "../../plugins/hostSdk/conversationSession";
 import {
   Suspense,
@@ -152,6 +156,18 @@ export default function ConversationRoute({
   const owner =
     target?.kind === "chat" ? target.session.agentId : selectedAgent;
   const chatId = target?.kind === "chat" ? target.session.chatId : "";
+  const text = route.chat?.meta?.prefill_text;
+  const draftKey = chatId ? getDraftStorageKey(owner, chatId) : "";
+  const consumedKey = `${PREFILL_CONSUMED_PREFIX}_${draftKey}`;
+  const prefill =
+    chatId &&
+    route.chat?.id === chatId &&
+    typeof text === "string" &&
+    text.trim() &&
+    !localStorage.getItem(consumedKey) &&
+    !localStorage.getItem(draftKey)
+      ? text
+      : undefined;
   const listedTitle = useSessionListStore((state) =>
     owner === selectedAgent && chatId
       ? state.sessions.find(
@@ -322,9 +338,16 @@ export default function ConversationRoute({
                   initialText={
                     target.kind === "new" && linkedText?.trim()
                       ? linkedText
-                      : undefined
+                      : prefill
                   }
-                  onInitialTextAccepted={acceptLinkedText}
+                  onInitialTextAccepted={
+                    prefill
+                      ? () => {
+                          if (isCurrent())
+                            localStorage.setItem(consumedKey, "1");
+                        }
+                      : acceptLinkedText
+                  }
                   approvals={approvals}
                   approvalRequestId={approvalRequestId}
                   approvalFocusKey={location.key}

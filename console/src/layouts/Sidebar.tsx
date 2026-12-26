@@ -24,11 +24,9 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { createPortal } from "react-dom";
 import switchStyles from "../pages/Chat/components/ChatSessionTransition.module.less";
 import { useTranslation } from "react-i18next";
+import { accessMode } from "../features/platform-access/mode";
 import { usePlatformIdentity } from "../features/platform-access/usePlatformIdentity";
-import {
-  isPlatformWebApp,
-  useWebWorkspace,
-} from "../features/platform-web/client";
+import { useWebWorkspace } from "../features/platform-web/client";
 import {
   Check,
   Grid2X2,
@@ -324,7 +322,7 @@ export default function Sidebar({
   }, []);
 
   useEffect(() => {
-    if (isPlatformWebApp) return;
+    if (accessMode !== "local") return;
     authApi
       .getStatus()
       .then(async (res) => {

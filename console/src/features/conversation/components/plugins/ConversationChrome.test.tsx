@@ -2839,3 +2839,19 @@ it("does not report a partial tool result as completed to a read-only plugin", a
     registration.dispose();
   }
 });
+
+it("keeps prices outside formulas in a single paragraph", async () => {
+  const { ConversationReadonlyMarkdown } = await import(
+    "./ConversationRichMarkdown"
+  );
+  const prices = "价格$5，优惠价$3。 $208-$532, $1.65/M, $5 if ";
+  const view = render(
+    <ConversationReadonlyMarkdown>
+      {prices + "$x = 5$ and $2x + 1 = 7$ and $2 x$"}
+    </ConversationReadonlyMarkdown>,
+  );
+  await waitFor(() =>
+    expect(view.container.querySelectorAll(".katex")).toHaveLength(3),
+  );
+  expect(view.container.textContent).toContain(prices);
+});

@@ -19,10 +19,23 @@ import type { TaskSnapshot, PawSdk } from "@qwenpaw/plugin-sdk";
 const paw: PawSdk = forApp("my-app");
 const info = await capabilities("my-app");
 if (info.status === "supported" && info.capabilities.includes("tasks")) {
-  const run: TaskSnapshot = await tasks("my-app").start({message: "Hello"});
+  const run: TaskSnapshot = await tasks("my-app").start({ message: "Hello" });
   await tasks("my-app").cancel(run.run_id);
 }
 ```
+
+## Runtime loading constraint
+
+The host injects a plugin entry's lifecycle scope through the entry module's
+own `window` / `globalThis` bindings. The runtime helpers in this package must
+therefore be **bundled (inlined) into the plugin entry module** that the browser
+imports. Importing `@qwenpaw/plugin-sdk` as a separate, unbundled runtime ES
+module is not supported: the separate module sees the real global `window`
+instead of the entry scope, so its `forApp()` calls bypass the entry identity
+and page registrations can outlive revocation or be trusted before commit.
+Type-only imports are erased and may stay external; runtime imports must be
+bundled. Plugin build pipelines should verify their built entry does not leave
+a runtime import of `@qwenpaw/plugin-sdk` behind.
 
 `SDK_VERSION` and `SDK_CAPABILITIES` describe this **library**, not the running
 server. `capabilities(appId)` queries the app's authenticated `/.sdk` endpoint.
@@ -77,7 +90,6 @@ will not overwrite a newer selection made while the request was pending.
 The host's existing `menu.add()` and `route.add()` return disposable handles.
 1.2 adds their missing standalone package declarations (`PluginMenuItem`,
 `PluginRoute`) without introducing competing runtime registration aliases.
-
 
 ## Author checks (1.2.0)
 

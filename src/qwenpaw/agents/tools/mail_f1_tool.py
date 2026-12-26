@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 @tool_descriptor(
     async_execution=True,
     tool_type="internal",
+    requires_features=("mail_triage",),
     policy_name="ActivateF1ExplorationMode",
     ui_description=(
         "Activate F1 exploration mode for step-by-step mail approval"
@@ -27,9 +28,10 @@ logger = logging.getLogger(__name__)
     ui_icon="🔍",
 )
 async def activate_f1_exploration_mode() -> ToolChunk:
-    """Activate F1 exploration mode. Call this when an email cannot be
-    classified by the triage tree (MAIL_TRIAGE.md) and you need to
-    attempt handling it with per-tool user approval.
+    """Enable step-by-step approval ONLY for incoming mail triage.
+
+    Use once when MAIL_TRIAGE.md calls for F1, such as an unclassified
+    email or a sensitive action. Never use for general exploration.
 
     After activation, work in two phases: first ANALYZE the email from
     the recipient's (user's) perspective — its intent and how the user
@@ -73,7 +75,20 @@ async def activate_f1_exploration_mode() -> ToolChunk:
                 ),
             ],
         )
-    activate_f1_for_session(session_id)
+    if not activate_f1_for_session(session_id):
+        return ToolChunk(
+            is_last=True,
+            state=ToolResultState.ERROR,
+            content=[
+                TextBlock(
+                    type="text",
+                    text=(
+                        "Only available during incoming mail triage. "
+                        "Do not retry this tool."
+                    ),
+                ),
+            ],
+        )
     return ToolChunk(
         is_last=True,
         state=ToolResultState.SUCCESS,

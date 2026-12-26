@@ -932,9 +932,9 @@ class ChannelBackend:
         del config
         self._registration_runtime(description)
 
-    def capture_restore_state(self, record):
+    def capture_restore_state(self, record, ignored_files=()):
         """Static definitions require no host import snapshot."""
-        del record
+        del record, ignored_files
 
     def restore_state(self, state):
         """Static Channel definitions hold no host import state."""
