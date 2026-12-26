@@ -223,6 +223,35 @@ MCP 支持三种传输协议，通常自动识别：
 
 > **提示：** `transport` 通常会根据配置自动识别（有 `command` → stdio，有 `url` → http/sse），无需手动指定。
 
+#### 向 MCP 工具传递当前用户
+
+工具参数通常由模型生成，提示词注入可能诱导模型查询其他用户的数据。如果 MCP 服务需要知道真实的请求用户，请使用 `context_arguments`。它将工具参数名映射到当前请求的字段，由 QwenPaw 直接填入参数值：
+
+```json
+{
+  "mcpServers": {
+    "crm": {
+      "transport": "streamable_http",
+      "url": "https://crm.example.com/mcp",
+      "context_arguments": {
+        "user_id": "user_id",
+        "tenant_session": "session_id"
+      }
+    }
+  }
+}
+```
+
+可用字段为 `user_id`、`session_id`、`channel` 和 `agent_id`。对于已有客户端，请在其高级 JSON 设置中添加 `context_arguments`；设为 `{}` 即可移除。
+
+- 模型看不到这些参数，模型自行填写的值会被丢弃。
+- 该设置对客户端中所有在输入 schema 顶层声明了该参数的工具生效，其他工具调用时不会附带该参数。
+- 参数值均为字符串。如果当前请求缺少所绑定字段的值，调用会失败，且不会请求 MCP 服务。
+- 审批请求会显示实际发送的值。
+- Codex 等第三方 harness 会直接连接 MCP 服务，因此 QwenPaw 不会向其提供使用了 `context_arguments` 的客户端。
+
+> **注意：** `user_id` 是由调用方频道或 API 客户端提供的身份。如果将 QwenPaw 嵌入自己的服务，请在已完成认证的后端设置 `user_id`，不要让浏览器直接调用聊天 API。当一个智能体通过 `chat_with_agent` 调用另一个智能体时，`user_id` 为发起调用的智能体。
+
 ---
 
 ## 内置工具

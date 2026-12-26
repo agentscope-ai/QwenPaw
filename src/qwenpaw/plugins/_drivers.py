@@ -35,9 +35,16 @@ from ..drivers.capabilities import (
     mcp_tool_is_enabled,
     mcp_tool_whitelist,
 )
+from ..drivers.context_arguments import (
+    bind_context_arguments,
+    declared_context_arguments,
+    hide_context_arguments,
+    parse_context_arguments,
+)
 from ..drivers.contracts import CredentialRef, PolicyTarget, validate_card
 from ..drivers.errors import (
     ApprovalRequiredError,
+    ContextArgumentError,
     DriverCardError,
     DriverPermissionDeniedError,
     driver_error_diagnostic,
@@ -725,6 +732,23 @@ class SDKDriverHandler(DriverHandler):
         )
 
     async def list_capabilities(self, request_context=None):
+        capabilities = await self._discover_capabilities(request_context)
+        bindings = parse_context_arguments(self.card.config)
+        if not bindings:
+            return capabilities
+        return [
+            replace(
+                capability,
+                input_schema=hide_context_arguments(
+                    capability.input_schema,
+                    bindings,
+                ),
+            )
+            for capability in capabilities
+        ]
+
+    async def _discover_capabilities(self, request_context=None):
+        """List capabilities with the full schemas the source declares."""
         with self.admission():
             await self.check()
             revision = self.metadata_revision
@@ -759,6 +783,16 @@ class SDKDriverHandler(DriverHandler):
                     "Driver metadata changed during discovery",
                 )
             return result
+
+    async def _find_capability(self, name, values):
+        capabilities = await self._discover_capabilities(values)
+        capability = next(
+            (item for item in capabilities if item.name == name),
+            None,
+        )
+        if capability is None or not capability.enabled:
+            raise SDKError("Driver capability is missing or disabled")
+        return capability
 
     def _invocation_target(self, invocation):
         try:
@@ -809,13 +843,31 @@ class SDKDriverHandler(DriverHandler):
                         metadata={"driver_name": self.name, "tool_name": name},
                     )
                 revision = self.metadata_revision
+                values = invocation.request_context
+                payload = invocation.payload
+                bindings = parse_context_arguments(self.card.config)
+                declared = {}
+                if bindings:
+                    # Bind before authorization so that an approver sees the
+                    # identity the tool will receive.
+                    stage = "context binding"
+                    capability = await self._find_capability(name, values)
+                    declared = declared_context_arguments(
+                        capability.input_schema,
+                        bindings,
+                    )
+                    payload = bind_context_arguments(
+                        payload,
+                        bindings,
+                        declared,
+                        values,
+                    )
                 stage = "argument preparation"
                 arguments, approval_arguments = await run_sync_io(
                     _argument_snapshot,
-                    invocation.payload,
+                    payload,
                 )
                 await self.check()
-                values = invocation.request_context
                 subjects = []
                 if values.get("subject"):
                     subjects.append(values["subject"])
@@ -847,13 +899,14 @@ class SDKDriverHandler(DriverHandler):
                 )
                 await self.check()
                 stage = "tool discovery"
-                capabilities = await self.list_capabilities(values)
-                capability = next(
-                    (item for item in capabilities if item.name == name),
-                    None,
-                )
-                if capability is None or not capability.enabled:
-                    raise SDKError("Driver capability is missing or disabled")
+                capability = await self._find_capability(name, values)
+                if declared != declared_context_arguments(
+                    capability.input_schema,
+                    bindings,
+                ):
+                    raise StaleContextError(
+                        "Driver tool schema changed during authorization",
+                    )
                 stage = "argument validation"
                 await run_sync_io(
                     _validate_arguments,
@@ -894,6 +947,13 @@ class SDKDriverHandler(DriverHandler):
                 ok=False,
                 error_type="driver_policy_approval_required",
                 message=str(exc),
+            )
+        except ContextArgumentError as exc:
+            return DriverInvocationResult(
+                ok=False,
+                error_type="context_argument_unavailable",
+                message=str(exc),
+                metadata={"driver_name": self.name, "tool_name": name},
             )
         except Exception as exc:
             logger.warning(

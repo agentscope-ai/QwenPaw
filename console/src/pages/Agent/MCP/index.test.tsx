@@ -80,10 +80,25 @@ vi.mock("antd", () => ({
   Tabs: ({
     activeKey,
     items,
+    onChange,
   }: {
     activeKey: string;
-    items: Array<{ key: string; children: React.ReactNode }>;
-  }) => <>{items.find((item) => item.key === activeKey)?.children}</>,
+    items: Array<{
+      key: string;
+      label: React.ReactNode;
+      children: React.ReactNode;
+    }>;
+    onChange: (key: string) => void;
+  }) => (
+    <>
+      {items.map((item) => (
+        <button key={item.key} type="button" onClick={() => onChange(item.key)}>
+          {item.label}
+        </button>
+      ))}
+      {items.find((item) => item.key === activeKey)?.children}
+    </>
+  ),
 }));
 vi.mock("./useMCP", () => ({ useMCP: mocks.useMCP }));
 vi.mock("./useMCPPlugin", () => ({
@@ -322,6 +337,51 @@ describe("MCPPage load recovery", () => {
         name: "Agent B Client",
         url: "https://agent-b.example/mcp",
       }),
+    );
+  });
+});
+
+describe("MCP JSON import", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.createClient.mockResolvedValue(true);
+    mocks.useMCP.mockReturnValue(state());
+  });
+
+  it("keeps context arguments only for the clients that set them", async () => {
+    const user = userEvent.setup();
+    render(<MCPPage />);
+    await user.click(screen.getByRole("button", { name: "mcp.create" }));
+    const dialog = screen.getByRole("dialog", { name: "mcp.create" });
+    await user.click(
+      within(dialog).getByRole("button", { name: "mcp.tab.json" }),
+    );
+    const editor = within(dialog).getByRole("textbox");
+    await user.clear(editor);
+    await user.click(editor);
+    await user.paste(
+      JSON.stringify({
+        mcpServers: {
+          crm: {
+            url: "https://crm.example/mcp",
+            context_arguments: { user_id: "user_id" },
+          },
+          plain: { url: "https://plain.example/mcp" },
+        },
+      }),
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "common.create" }),
+    );
+
+    expect(mocks.createClient).toHaveBeenCalledTimes(2);
+    expect(mocks.createClient).toHaveBeenNthCalledWith(
+      1,
+      "crm",
+      expect.objectContaining({ context_arguments: { user_id: "user_id" } }),
+    );
+    expect(mocks.createClient.mock.calls[1][1]).not.toHaveProperty(
+      "context_arguments",
     );
   });
 });

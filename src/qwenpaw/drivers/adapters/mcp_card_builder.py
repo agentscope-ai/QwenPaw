@@ -217,16 +217,20 @@ def build_mcp_driver_card(
         if existing
         else DriverPolicy(default_effect=POLICY_EFFECT_ASK, rules=[])
     )
+    config = {
+        "display_name": str(data.get("name") or "").strip() or client_key,
+        "description": str(data.get("description") or ""),
+        "tools": data.get("tools"),
+    }
+    context_arguments = dict(data.get("context_arguments") or {})
+    if context_arguments:
+        config["context_arguments"] = context_arguments
     return DriverCard(
         name=client_key,
         protocol=PROTOCOL_MCP,
         endpoint=endpoint,
         credentials=credentials,
-        config={
-            "display_name": str(data.get("name") or "").strip() or client_key,
-            "description": str(data.get("description") or ""),
-            "tools": data.get("tools"),
-        },
+        config=config,
         enabled=bool(data.get("enabled", True)),
         policy=policy,
     )
@@ -282,6 +286,7 @@ def build_mcp_client_info_payload(
         "cwd": str(endpoint.get("cwd") or ""),
         "http_timeout": endpoint.get("http_timeout"),
         "tools": card.config.get("tools"),
+        "context_arguments": dict(card.config.get("context_arguments") or {}),
         "oauth_status": _oauth_status(oauth_credential),
         "access_summary": {
             "default_effect": card.policy.default_effect,
@@ -434,6 +439,7 @@ def _card_to_client_data(card: DriverCard | None) -> dict[str, Any]:
         ),
         "cwd": endpoint.get("cwd") or "",
         "http_timeout": endpoint.get("http_timeout"),
+        "context_arguments": dict(card.config.get("context_arguments") or {}),
     }
 
 

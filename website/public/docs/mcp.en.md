@@ -209,6 +209,46 @@ MCP supports three transport protocols, usually auto-detected:
 
 > **Tip:** `transport` is usually auto-detected based on config (has `command` → stdio, has `url` → http/sse), no need to specify manually.
 
+#### Passing the Current User to MCP Tools
+
+Tool arguments are normally written by the model, so a prompt injection could
+make it request another user's data. Use `context_arguments` when an MCP server
+needs to know who is really asking. It maps a tool argument name to a field of
+the current request, and QwenPaw fills in the value itself:
+
+```json
+{
+  "mcpServers": {
+    "crm": {
+      "transport": "streamable_http",
+      "url": "https://crm.example.com/mcp",
+      "context_arguments": {
+        "user_id": "user_id",
+        "tenant_session": "session_id"
+      }
+    }
+  }
+}
+```
+
+Available fields are `user_id`, `session_id`, `channel`, and `agent_id`. For an
+existing client, add `context_arguments` in the client's advanced JSON settings;
+set it to `{}` to remove it.
+
+- The model does not see these arguments, and any value it supplies is discarded.
+- The setting applies to every tool of the client that declares the argument at
+  the top level of its input schema. Other tools are called without it.
+- Values are strings. If the request has no value for a bound field, the call
+  fails and the server is not contacted.
+- Approval requests show the value that will be sent.
+- Third-party harnesses such as Codex connect to MCP servers directly, so
+  QwenPaw does not offer them clients that use `context_arguments`.
+
+> **Note:** `user_id` is the identity supplied by the calling channel or API
+> client. If you embed QwenPaw in your own service, set `user_id` in your
+> authenticated backend and do not let browsers call the chat API directly. When
+> one agent calls another with `chat_with_agent`, `user_id` is the calling agent.
+
 ---
 
 ## Built-in Tools

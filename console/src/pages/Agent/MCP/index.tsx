@@ -5,7 +5,10 @@ import { Button, Empty, Input, Select } from "@agentscope-ai/design";
 import { Tabs, Alert, Segmented } from "antd";
 import InlineHelp from "@/components/InlineHelp";
 import { LockKeyhole, Plus, Server, Search } from "lucide-react";
-import type { MCPClientInfo } from "../../../api/types";
+import type {
+  MCPClientInfo,
+  MCPContextArgumentField,
+} from "../../../api/types";
 import { MCPClientCard } from "./components";
 import { useMCP } from "./useMCP";
 import { useMCPPlugin } from "./useMCPPlugin";
@@ -71,6 +74,12 @@ function normalizeClientData(key: string, rawData: Record<string, unknown>) {
     args: Array.isArray(rawData.args) ? (rawData.args as string[]) : [],
     env: (rawData.env as Record<string, string>) || {},
     cwd: (rawData.cwd || "") as string,
+    ...(rawData.context_arguments !== undefined && {
+      context_arguments: rawData.context_arguments as Record<
+        string,
+        MCPContextArgumentField
+      >,
+    }),
   };
 }
 

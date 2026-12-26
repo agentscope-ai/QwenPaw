@@ -4,7 +4,11 @@ import { useAutoSave } from "@/hooks/useAutoSave";
 import { ServiceCard } from "@/components/interaction/ServiceCard";
 import { SharedModal as Modal } from "@/components/interaction/SharedModal";
 import { Button, Tooltip } from "@agentscope-ai/design";
-import type { MCPAccessPolicy, MCPClientInfo } from "../../../../api/types";
+import type {
+  MCPAccessPolicy,
+  MCPClientInfo,
+  MCPContextArgumentField,
+} from "../../../../api/types";
 import { useTranslation } from "react-i18next";
 import React, { useId, useState } from "react";
 import { RefreshCw, Trash2, Wrench as ToolOutlined } from "lucide-react";
@@ -24,6 +28,7 @@ interface MCPClientUpdate {
   env?: Record<string, string>;
   cwd?: string;
   http_timeout?: number;
+  context_arguments?: Record<string, MCPContextArgumentField>;
 }
 
 interface MCPClientCardProps {

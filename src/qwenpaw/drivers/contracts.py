@@ -10,6 +10,7 @@ from .constants import (
     CREDENTIAL_KIND_NONE,
     PRINCIPAL_SUBJECT_USER,
 )
+from .context_arguments import parse_context_arguments
 from .errors import DriverCardError
 from .policy_types import (
     ALLOWED_POLICY_EFFECTS,
@@ -135,6 +136,16 @@ def validate_card(card: DriverCard) -> None:
     _validate_card_credentials(card)
     _validate_driver_policy(card)
     _validate_endpoint_bindings(card)
+    _validate_context_arguments(card)
+
+
+def _validate_context_arguments(card: DriverCard) -> None:
+    try:
+        parse_context_arguments(card.config)
+    except ValueError as exc:
+        raise DriverCardError(
+            f"DriverCard {card.name} config.{exc}",
+        ) from exc
 
 
 def _validate_card_identity(card: DriverCard) -> None:

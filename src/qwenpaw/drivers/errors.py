@@ -164,3 +164,15 @@ class OAuthRequiredError(DriverRuntimeError):
     def __init__(self, ref: str) -> None:
         super().__init__(f"OAuth authorization required for credential: {ref}")
         self.ref = ref
+
+
+class ContextArgumentError(DriverRuntimeError):
+    """Raised when a host-bound argument has no trusted request value."""
+
+    def __init__(self, argument: str, context_field: str) -> None:
+        self.argument = argument
+        self.context_field = context_field
+        super().__init__(
+            f"Tool argument '{argument}' is bound to request context field "
+            f"'{context_field}', which this request does not provide",
+        )
