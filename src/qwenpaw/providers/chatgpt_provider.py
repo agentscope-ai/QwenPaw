@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from uuid import uuid4
 
 import httpx
 from agentscope.credential import OpenAICredential
@@ -14,6 +15,7 @@ from agentscope.tool import ToolChoice
 from openai import AsyncOpenAI
 
 from .adapters.chatgpt import ChatGPTStream
+from .adapters.request_context import session_header
 from .oauth.chatgpt import RESOURCE, chatgpt_accounts
 from .openai_response_provider import OpenAIResponseModelCompat
 from .provider import ModelInfo, Provider, ProviderInfo
@@ -107,7 +109,10 @@ class ChatGPTModel(OpenAIResponseModelCompat):
             max_retries=0,
             timeout=120,
         ) as client:
-            stream = await client.responses.create(**payload)
+            stream = await client.responses.create(
+                **payload,
+                extra_headers={f"session-id": session_header(uuid4().hex)},
+            )
 
             plan_stream = ChatGPTStream(stream)
             async for chunk in self._parse_stream_response(
