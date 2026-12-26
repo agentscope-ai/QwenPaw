@@ -83,7 +83,11 @@ from .dependencies import (
     resolve_idempotency_key,
 )
 
-from utils.exceptions import redact_url, upstream_status_hint
+from utils.exceptions import (
+    redact_url,
+    redact_urls,
+    upstream_status_hint,
+)
 from utils.logger import setup_logger
 
 logger = setup_logger("model_routes")
@@ -2139,7 +2143,8 @@ def _probe_target_refusal(
             # IPv6 literal). Report the address instead of a protocol hint.
             return (
                 f"配置不完整：{model_type} 的 Base URL 无法解析"
-                f"（当前: {probed_base_url}）。请在配置弹窗中核对协议、主机与端口。"
+                f"（当前: {redact_url(probed_base_url)}）。"
+                "请在配置弹窗中核对协议、主机与端口。"
             )
         return (
             f"配置不完整：{model_type} 的 Base URL 必须使用 http 或 https 协议"
@@ -3190,7 +3195,7 @@ async def test_model_connection(
             ms=round((time.monotonic() - start) * 1000),
             error=(
                 f"无法连接到服务，请检查 Base URL 是否正确"
-                f"（当前 Base URL: {selected.base_url}）"
+                f"（当前 Base URL: {redact_url(selected.base_url)}）"
             ),
         )
     except httpx.TimeoutException:
@@ -3198,7 +3203,8 @@ async def test_model_connection(
             ok=False,
             ms=round((time.monotonic() - start) * 1000),
             error=(
-                f"连接超时，请检查网络或 Base URL" f"（当前 Base URL: {selected.base_url}）"
+                f"连接超时，请检查网络或 Base URL"
+                f"（当前 Base URL: {redact_url(selected.base_url)}）"
             ),
         )
     except (
@@ -3213,7 +3219,7 @@ async def test_model_connection(
             ok=False,
             ms=round((time.monotonic() - start) * 1000),
             error=(
-                f"{type(exc).__name__}: {exc} "
+                f"{type(exc).__name__}: {redact_urls(str(exc))} "
                 f"[配置项: {body.type}，协议: {selected.protocol}]"
             ),
         )
