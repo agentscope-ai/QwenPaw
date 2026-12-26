@@ -191,10 +191,23 @@ class FeishuDriver(SharedResponseDriver):
 
     def response_policy(self, response_handle: str) -> ResponsePolicy:
         attrs = self._route_attrs(response_handle)
+        # Merge intermediate text chunks when streaming is disabled, so a
+        # long-running turn does not fan out into one message.create per
+        # chunk (repeated notifications on mobile clients) (#9459). The
+        # semantics mirror the WeChat channel: delay 0 buffers pure text
+        # until turn finish, and a policy disabled by default keeps the
+        # historic behaviour untouched.
+        delay = None
+        if self._config.get("message_merge_enabled", False):
+            delay = self._config.get("message_merge_delay_ms") or 0
         return ResponsePolicy(
             streaming=bool(self._config.get("streaming_enabled"))
             and not bool(json.loads(attrs["session_ctx"]).get("thread_id")),
             completion_reaction=True,
+            text_merge_delay_ms=delay,
+            text_merge_flush_before_media=delay is None,
+            text_merge_separator_newlines=1 if delay is None else 3,
+            text_merge_format_on_flush=delay is not None,
         )
 
     def _session(self, sender, meta):

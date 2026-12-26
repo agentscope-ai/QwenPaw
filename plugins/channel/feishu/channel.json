@@ -174,6 +174,23 @@
         "default": false,
         "title": "Auto Collapse Thinking",
         "type": "boolean"
+      },
+      "message_merge_enabled": {
+        "default": false,
+        "title": "Message Merge Enabled",
+        "type": "boolean"
+      },
+      "message_merge_delay_ms": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": 0,
+        "title": "Message Merge Delay Ms"
       }
     },
     "title": "FeishuConfig",
@@ -206,12 +223,15 @@
     "streaming_enabled",
     "share_session_in_group",
     "ignore_mention_all",
-    "auto_collapse_thinking"
+    "auto_collapse_thinking",
+    "message_merge_enabled",
+    "message_merge_delay_ms"
   ],
   "capabilities": [
     "approval_card",
     "channel.generic.v1",
     "channel.management.qrcode.v1",
+    "channel.text_merge.v1",
     "media",
     "reaction",
     "streaming"
