@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from agentscope.message import (
+    DataBlock,
     HintBlock,
     Msg,
     TextBlock,
@@ -2587,3 +2588,117 @@ def test_empty_restore_discards_previous_scroll_state(store):
     manager.load_state({})
     assert manager.to_dict() == make_manager(store).to_dict()
     assert store.count("s1") == count
+
+
+def _user_with_image(
+    text: str,
+    path_hint: str,
+    payload: str = "A" * 2048,
+) -> Msg:
+    """A user message carrying an inline base64 image, as WeChat sends it."""
+    return Msg(
+        name="u",
+        role="user",
+        content=[
+            TextBlock(
+                type="text",
+                text=f"用户上传文件，已经下载到 {path_hint}",
+            ),
+            DataBlock(
+                type="data",
+                source={
+                    "type": "base64",
+                    "data": payload,
+                    "media_type": "image/jpeg",
+                },
+            ),
+            TextBlock(type="text", text=text),
+        ],
+    )
+
+
+async def test_completed_user_inline_media_folds_before_eviction(
+    store: HistoryStore,
+):
+    """Old base64 images become text pointers instead of staying verbatim."""
+    old_image = _user_with_image(
+        "这个画面怎么做的",
+        r"D:\ws\media\wechat_a174d76f_image.jpg",
+    )
+    old_reply = assistant("old reply")
+    current = user("current request")
+    ctx = [old_image, old_reply, current]
+    mgr = make_manager(store)
+    agent = FakeAgent(ctx, tokens=[900, 500])
+    agent.context_config = _RealisticScrollConfig()
+    agent._split_return = (ctx[:2], [current])
+
+    await mgr.compress(agent)
+
+    assert agent.state.context is ctx
+    folded = old_image.content[1]
+    assert folded.type == "text"
+    assert folded.text.startswith("[scroll folded]")
+    assert "wechat_a174d76f_image.jpg" in folded.text
+    assert "image/jpeg" in folded.text
+    # The surrounding user text stays intact.
+    assert old_image.content[0].text.startswith("用户上传文件")
+    assert old_image.content[2].text == "这个画面怎么做的"
+    assert mgr.last_compress["pre_folded"] == 1
+    assert mgr.last_compress["folded"] == 1
+    assert mgr.last_compress["evicted"] == 0
+    assert mgr._index.is_empty
+
+
+async def test_active_turn_user_inline_media_is_not_folded(
+    store: HistoryStore,
+):
+    """The current request's image must still reach the model this turn."""
+    old = user("old request")
+    current_image = _user_with_image(
+        "看图",
+        r"D:\ws\media\wechat_now.jpg",
+    )
+    ctx = [old, assistant("old reply"), current_image]
+    mgr = make_manager(store)
+    agent = FakeAgent(ctx, tokens=900)
+    agent.context_config = _RealisticScrollConfig()
+    agent._split_return = (ctx[:2], [current_image])
+
+    candidates = mgr._user_media_fold_candidates(agent)
+
+    assert candidates == []
+    assert current_image.content[1].type == "data"
+
+
+async def test_user_media_fold_skips_when_under_trigger(
+    store: HistoryStore,
+):
+    """Below the compaction trigger nothing is folded."""
+    old_image = _user_with_image("看图", r"D:\ws\media\old.jpg")
+    ctx = [old_image, assistant("old reply"), user("current")]
+    mgr = make_manager(store)
+    agent = FakeAgent(ctx, tokens=500)
+    agent.context_config = _RealisticScrollConfig()
+
+    await mgr.compress(agent)
+
+    assert old_image.content[1].type == "data"
+    assert mgr.last_compress["pre_folded"] == 0
+
+
+def test_user_media_candidates_only_consider_user_data_blocks(store):
+    """Assistant tool-result data blocks are handled by the tool-result path."""
+    old_image = _user_with_image("看图", r"D:\ws\media\old.jpg")
+    tool_turn = _completed_tool_turn("tool-0")
+    ctx = [old_image, tool_turn, user("current")]
+    mgr = make_manager(store)
+    agent = FakeAgent(ctx, tokens=100)
+
+    candidates = mgr._user_media_fold_candidates(agent)
+
+    assert len(candidates) == 1
+    msg, index, text = candidates[0]
+    assert msg is old_image
+    assert index == 1
+    assert "old.jpg" in text

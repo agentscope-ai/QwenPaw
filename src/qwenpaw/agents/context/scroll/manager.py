@@ -21,6 +21,7 @@ import inspect
 import json
 import logging
 import math
+import re
 import sqlite3
 import time
 import weakref
@@ -650,6 +651,23 @@ class ScrollContextManager:
                 logger.info(
                     "scroll: pre-folded %d completed tool result(s)",
                     pre_folded,
+                )
+                if tokens <= trigger:
+                    self._overflow_warned = False
+                    log_timings("pre_trimmed_below_trigger")
+                    return
+
+            media_folded, tokens = await self._batch_fold_completed_user_media(
+                agent,
+                tokens=tokens,
+            )
+            mark("pre_fold_user_media")
+            if media_folded:
+                self.last_compress["pre_folded"] += media_folded
+                self.last_compress["folded"] += media_folded
+                logger.info(
+                    "scroll: pre-folded %d completed user media block(s)",
+                    media_folded,
                 )
                 if tokens <= trigger:
                     self._overflow_warned = False
@@ -1780,6 +1798,118 @@ class ScrollContextManager:
             self._replace_tool_result_with_pointer(block, text)
         if not candidates:
             return 0, tokens
+        return len(candidates), await self._live_tokens(agent)
+
+    @staticmethod
+    def _inline_media_source(block: Any) -> Any:
+        """Return the base64 source of a ``data`` block, or ``None``."""
+        source = (
+            block.get("source")
+            if isinstance(block, dict)
+            else getattr(block, "source", None)
+        )
+        if isinstance(source, dict):
+            if source.get("type") == "base64" and source.get("data"):
+                return source
+            return None
+        if getattr(source, "type", None) == "base64" and getattr(
+            source,
+            "data",
+            None,
+        ):
+            return source
+        return None
+
+    @staticmethod
+    def _media_path_hint(msg: Any) -> str:
+        """Return a local media path mentioned next to a data block."""
+        pattern = re.compile(
+            r"(?:[A-Za-z]:\\|/)[^\s\"'，,。；;]+?"
+            r"\.(?:jpe?g|png|gif|webp|bmp|mp4|webm|mov|pdf)",
+            re.IGNORECASE,
+        )
+        for block in getattr(msg, "content", None) or []:
+            if ScrollContextManager._block_type(block) != "text":
+                continue
+            text = (
+                block.get("text")
+                if isinstance(block, dict)
+                else getattr(block, "text", None)
+            )
+            match = pattern.search(str(text or ""))
+            if match:
+                return match.group(0)
+        return ""
+
+    def _user_media_fold_candidates(
+        self,
+        agent: Any,
+    ) -> list[tuple[Any, int, str]]:
+        """Return completed-turn user ``data`` blocks worth pointer-folding.
+
+        Inline base64 media in a user message stays in every later request
+        until the turn is evicted, and eviction only starts above the
+        compaction trigger. Folding it to a text pointer first is the
+        cheapest way back under the trigger without losing the message text.
+        The active turn is never touched (the model may still need the
+        image), and only base64 ``data`` blocks are eligible.
+        """
+        active = {id(msg) for msg in self._active_turn_tail(agent)}
+        candidates: list[tuple[Any, int, str]] = []
+        for msg in getattr(agent.state, "context", []) or []:
+            if getattr(msg, "role", None) != "user":
+                continue
+            if id(msg) in active:
+                continue
+            if getattr(msg, "id", None) in self._synthetic_ids:
+                continue
+            content = getattr(msg, "content", None)
+            if not isinstance(content, list):
+                continue
+            for index, block in enumerate(content):
+                if self._block_type(block) != "data":
+                    continue
+                source = self._inline_media_source(block)
+                if source is None:
+                    continue
+                media_type = (
+                    source.get("media_type")
+                    if isinstance(source, dict)
+                    else getattr(source, "media_type", None)
+                )
+                data_len = (
+                    len(source.get("data") or "")
+                    if isinstance(source, dict)
+                    else len(getattr(source, "data", None) or "")
+                )
+                hint = self._media_path_hint(msg)
+                if hint:
+                    where = (
+                        f"original file: {hint} — call view_image to look "
+                        "again if needed"
+                    )
+                else:
+                    where = "the original file is no longer in context"
+                text = (
+                    f"{_FOLD_MARK} user inline media cleared to save context "
+                    f"({media_type or 'binary'}, {data_len} base64 chars); "
+                    f"{where}"
+                )
+                candidates.append((msg, index, text))
+        return candidates
+
+    async def _batch_fold_completed_user_media(
+        self,
+        agent: Any,
+        *,
+        tokens: int,
+    ) -> tuple[int, int]:
+        """Pointer-fold completed-turn user inline media, then recount."""
+        candidates = self._user_media_fold_candidates(agent)
+        if not candidates:
+            return 0, tokens
+        for msg, index, text in candidates:
+            msg.content[index] = TextBlock(type="text", text=text)
         return len(candidates), await self._live_tokens(agent)
 
     async def _batch_fold_seen_active_results(
