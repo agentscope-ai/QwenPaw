@@ -429,6 +429,70 @@ async def test_request_stop_during_finalization_still_ends_subscribers():
 
 
 @pytest.mark.asyncio
+async def test_request_stop_before_the_first_step_still_ends_subscribers():
+    tracker = TaskTracker()
+    stream = Mock()
+    queue, _ = await tracker.attach_or_start(
+        "run-stop-unstarted",
+        payload=None,
+        stream_fn=stream,
+    )
+
+    # Nothing has yielded to the loop, so the producer has not taken a step.
+    # Its task is cancelled without running any of it, cleanup included.
+    assert await tracker.request_stop("run-stop-unstarted") is True
+    stream.assert_not_called()
+
+    assert await _drain(queue, 1) == [None]
+    assert await tracker.get_status("run-stop-unstarted") == "idle"
+    # Retained like any run that ended, with nothing to replay.
+    replay = await tracker.attach("run-stop-unstarted")
+    assert replay is not None
+    assert await _drain(replay, 2) == [
+        'data: {"type": "replay_end"}\n\n',
+        None,
+    ]
+    # It never began, so the agent status reports no run for it.
+    status = await tracker.get_global_status()
+    assert status["last_run_at"] is None and status["last_finish_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_run_stopped_before_its_first_step_spares_its_successor():
+    # Without a grace period an ended run is removed from its key at once.
+    tracker = TaskTracker(reconnect_grace_seconds=0)
+    old_queue, _ = await tracker.attach_or_start(
+        "run-reused",
+        payload=None,
+        stream_fn=Mock(),
+    )
+    assert await tracker.request_stop("run-reused") is True
+    # The stop returns once the task has ended. The bookkeeping of a task
+    # that never ran comes after that, so the next run is registered first.
+    assert tracker._runs["run-reused"].finish_time is None
+    release = asyncio.Event()
+
+    async def stream(_payload):
+        await release.wait()
+        yield "data: new\n\n"
+
+    new_queue, is_new = await tracker.attach_or_start(
+        "run-reused",
+        payload=None,
+        stream_fn=stream,
+    )
+    assert is_new is True
+    successor = tracker._runs["run-reused"]
+
+    assert await _drain(old_queue, 1) == [None]
+    assert tracker._runs.get("run-reused") is successor
+    assert await tracker.get_status("run-reused") == "running"
+    release.set()
+    assert await _drain(new_queue, 2) == ["data: new\n\n", None]
+    assert await tracker.get_status("run-reused") == "idle"
+
+
+@pytest.mark.asyncio
 async def test_user_run_preempts_preemptible_notification_run():
     tracker = TaskTracker()
     started = asyncio.Event()

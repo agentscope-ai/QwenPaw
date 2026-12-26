@@ -442,6 +442,28 @@ async def test_a_turn_stopped_while_it_is_marked_finished_still_ends(console):
     assert "<input>user: disk</input>" in console.model.inputs[1]
 
 
+async def test_a_turn_stopped_before_its_run_took_a_step_still_ends(console):
+    tracker = console.task_tracker
+    console.model.release.set()
+    dialogue = new_dialogue(console, CHAT, False)
+    await dialogue.submit(spoken("weather", "1", "a"))
+    turn = dialogue.turn
+    # Nothing has yielded to the loop since, so the run has not begun. It
+    # is stopped without running any of its own code, cleanup included.
+    assert tracker._runs[CHAT.chat_id].start_time is None
+    assert await tracker.request_stop(CHAT.chat_id)
+    # Only wait: a timeout that cancels the turn would end it as well.
+    ended, _ = await asyncio.wait({turn._task}, timeout=5)
+    assert ended  # the call was told that the run ended
+    assert "did not complete" in await dialogue.poll()
+    assert dialogue.turn is None and not console.requests
+    # So the next request is not left waiting for it.
+    await dialogue.submit(spoken("disk", "2", "b"))
+    await settle(dialogue)
+    assert len(console.requests) == 1
+    assert "<input>user: disk</input>" in console.model.inputs[0]
+
+
 # Speech that was not handed over
 
 

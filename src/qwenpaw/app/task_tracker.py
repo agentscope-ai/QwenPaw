@@ -323,6 +323,27 @@ class TaskTracker:
             expire,
         )
 
+    async def _end_unfinalized(
+        self,
+        run_key: str,
+        state: _RunState,
+    ) -> None:
+        """End a run whose producer task ended without finalizing it.
+
+        A task that is cancelled before its first step runs nothing of the
+        producer, while the subscribers still wait for the sentinel. Such a
+        run never began, so the global timestamps stay as they are.
+        """
+        async with self._lock:
+            if state.finish_time is not None:
+                return
+            state.finish_time = datetime.now(timezone.utc)
+            self._broadcast(state, _SENTINEL)
+            # The task had ended before this ran, so a newer run may hold
+            # the key by now. Retaining would remove that one instead.
+            if self._runs.get(run_key) is state:
+                self._retain_completed_locked(run_key, state)
+
     @contextmanager
     def channel_handoff_safe_scope(self) -> Iterator[None]:
         """Mark session writers in this task safe to skip during handoff."""
@@ -965,6 +986,17 @@ class TaskTracker:
                             # can be released.
                             await run_async_to_completion(_finalize())
 
+                    def _ended(_task: asyncio.Future) -> None:
+                        # Only for a task that ended without the finalization
+                        # above, which sets the finish time before the task
+                        # ends. A task cancelled before its first step runs
+                        # nothing of the producer, that ``finally`` included.
+                        tracker = tracker_ref()
+                        if tracker is not None and run.finish_time is None:
+                            # pylint: disable-next=protected-access
+                            ending = tracker._end_unfinalized(run_key, run)
+                            _create_task(ending)
+
                     # Register the run only once the producer task exists.
                     # Registering a placeholder first would leak a permanent
                     # "running" entry -- the status counters inspect the task
@@ -974,6 +1006,7 @@ class TaskTracker:
                     # cannot be closed, so the failure is not reachable in
                     # practice.
                     run.task = _create_task(_producer())
+                    run.task.add_done_callback(_ended)
                     my_queue.run_task = run.task
                     self._runs[run_key] = run
                     if chat_input and run_key in self._start_observers:
