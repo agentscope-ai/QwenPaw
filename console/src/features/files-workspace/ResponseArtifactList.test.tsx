@@ -203,6 +203,119 @@ describe("ResponseArtifactList", () => {
     },
   );
 
+  it("pairs separate completed SSE call/output messages and keeps the last edit", () => {
+    const file_path = "docs/outline.md";
+    const actions = [
+      { tool_name: "write_file", arguments: { file_path } },
+      { tool_name: "edit_file", arguments: { file_path } },
+      { tool_name: "edit_file", arguments: { file_path } },
+    ];
+    const results = [
+      { step: 0, tool_name: "write_file", ok: true },
+      { step: 1, tool_name: "edit_file", ok: true },
+      { step: 2, tool_name: "edit_file", ok: true },
+    ];
+    const call_id = "paired-batch";
+    render(
+      <ResponseArtifactList
+        messages={[
+          {
+            type: "plugin_call",
+            status: "completed",
+            content: [
+              {
+                data: {
+                  call_id,
+                  name: "run_tool_batch",
+                  arguments: JSON.stringify({ actions }),
+                },
+              },
+            ],
+          },
+          {
+            type: "plugin_call_output",
+            status: "completed",
+            content: [
+              {
+                data: {
+                  call_id,
+                  name: "run_tool_batch",
+                  state: "success",
+                  output: JSON.stringify({ ok: true, results }),
+                },
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "outline.md docs/outline.md" }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    expect(screen.getByText("已修改")).toBeInTheDocument();
+    expect(screen.queryByText("已新增")).not.toBeInTheDocument();
+  });
+
+  it("accepts a complete first summary with data and trailing text blocks", () => {
+    const actions = [
+      { tool_name: "edit_file", arguments: { file_path: "note.md" } },
+    ];
+    const text = JSON.stringify({
+      ok: true,
+      results: [{ step: 0, tool_name: "edit_file", ok: true }],
+    });
+    const blocks = [
+      { type: "text", text },
+      { type: "data", source: { type: "base64", data: "YQ==" } },
+      { type: "text", text: "A separate note." },
+    ];
+    const { rerender } = render(
+      <ResponseArtifactList messages={[batch(actions, blocks)]} />,
+    );
+    expect(
+      screen.getByRole("button", { name: "note.md note.md" }),
+    ).toBeInTheDocument();
+    rerender(
+      <ResponseArtifactList
+        messages={[batch(actions, JSON.stringify(blocks))]}
+      />,
+    );
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+  });
+
+  it("omits cards for coalesced or truncated summaries without guessing", () => {
+    const actions = [
+      { tool_name: "edit_file", arguments: { file_path: "note.md" } },
+    ];
+    const text = JSON.stringify({
+      ok: true,
+      results: [{ step: 0, tool_name: "edit_file", ok: true }],
+    });
+    const { rerender } = render(
+      <ResponseArtifactList
+        messages={[batch(actions, text + " Additional tool text.")]}
+      />,
+    );
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    rerender(
+      <ResponseArtifactList messages={[batch(actions, text.slice(0, -3))]} />,
+    );
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    rerender(
+      <ResponseArtifactList
+        messages={[
+          batch(actions, [
+            { type: "text", text: text.slice(0, -3) },
+            { type: "data", source: { type: "base64", data: "YQ==" } },
+            { type: "text", text },
+          ]),
+        ]}
+      />,
+    );
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
   it("keeps an edit when a later step fails, but never guesses missing results", () => {
     const actions = ["done.md", "absent.md"].map((file_path) => ({
       tool_name: "edit_file",

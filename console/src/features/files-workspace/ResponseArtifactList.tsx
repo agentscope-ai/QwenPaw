@@ -196,8 +196,10 @@ function hasDeliveredFile(output: unknown): boolean {
   return blocks.some((block) => record(block)?.type === "data");
 }
 
-// A batch emits one tool result, not an event per action. Its summary is
-// plain JSON in the live stream and the first text block in saved history.
+// A batch emits one tool result, not an event per action. Recognize only
+// an intact JSON summary, either standalone or in the first text block.
+// Adjacent text deltas may be coalesced, and saved results may be truncated.
+// Do not infer changes from an ambiguous or incomplete summary.
 function batchFileChanges(actions: unknown, output: unknown) {
   const steps = parsedRecord(actions);
   if (!Array.isArray(steps)) return [];

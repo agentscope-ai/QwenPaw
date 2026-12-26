@@ -445,13 +445,25 @@ class ConsoleFileDeliveryContributor(SyncPromptContributor):
         request = getattr(ctx, "request", None)
         if getattr(request, "channel", None) != "console":
             return None
-        # Other agents and scheduled jobs also use the Console transport.
-        origin = getattr(request, "request_context", None) or {}
+        # Other agents, PawApps and scheduled jobs also use the Console
+        # transport. The hint applies only to direct Console chat.
+        raw_origin = getattr(request, "request_context", None)
+        origin = {} if raw_origin is None else raw_origin
         if (
             not isinstance(origin, dict)
             or origin.get("_spawn_subagent")
             or origin.get("root_agent_id")
+            or "app_id" in origin
             or origin.get("source") not in (None, "chat")
+        ):
+            return None
+        session_id = getattr(request, "session_id", None)
+        if isinstance(session_id, str) and session_id.startswith("pawapp:"):
+            return None
+        root_agent_id = getattr(request, "root_agent_id", None)
+        if (
+            root_agent_id not in (None, "")
+            and root_agent_id != getattr(ctx, "agent_id", None)
         ):
             return None
         for meta in (
@@ -462,8 +474,16 @@ class ConsoleFileDeliveryContributor(SyncPromptContributor):
                 not isinstance(meta, dict) or meta.get("is_group")
             ):
                 return None
-        tools = ctx.extras.get("direct_tool_names", ())
-        if not {"execute_shell_command", "send_file_to_user"}.issubset(tools):
+        extras = getattr(ctx, "extras", None)
+        if not isinstance(extras, dict):
+            return None
+        tools = extras.get("direct_tool_names", ())
+        required_tools = {"execute_shell_command", "send_file_to_user"}
+        if (
+            not isinstance(tools, (list, tuple, set, frozenset))
+            or not all(isinstance(tool, str) for tool in tools)
+            or not required_tools.issubset(tools)
+        ):
             return None
         return (
             "### Console file cards\n\n"
