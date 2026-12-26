@@ -5,6 +5,7 @@
 from copy import deepcopy
 import asyncio
 import logging
+import re
 
 from agentscope.message import Msg
 
@@ -18,6 +19,68 @@ from . import _as_internals as as_internals
 from .types import DECISION_COMPACTED, DecisionCompactionResult
 
 logger = logging.getLogger(__name__)
+
+
+# ReMe 0.4.2 asks binary compaction questions about *relevance* ("contains
+# information still needed ..."), which is literally true for superseded
+# versions, duplicate reads, and failed probes — so conservatively
+# calibrated decision models answer keep and compaction never fires
+# (#9496). The questions are rewritten on their way into the decision
+# model to ask *droppability* instead. Rewrites match the pinned phrasing
+# and pass through untouched when a reme upgrade changes it.
+_KEEP_QUESTION_RE = re.compile(
+    r"Does evidence unit (\S+) contain information still needed to continue "
+    r"the current task correctly\? Consider active constraints, exact "
+    r"values, code being changed, and unresolved errors\. "
+    r"Judge usefulness, not whether a tool can be rerun\.",
+)
+_LOW_PROBABILITY_RE = re.compile(
+    r"Return a low probability only when the evidence is clearly unrelated, "
+    r"superseded, or repetitive\.",
+)
+_DROPPABILITY_ASK = (
+    r"Is evidence unit \1 still valuable for continuing the current task "
+    r"correctly, or has it been superseded by newer evidence, repeated as "
+    r"a duplicate read, or moot because its action failed? Active "
+    r"constraints, exact values, code being changed, and unresolved errors "
+    r"remain valuable."
+)
+_LOW_PROBABILITY_ASK = (
+    "Return a low probability when the evidence is superseded by a newer "
+    "version, a repetitive duplicate, or unrelated to the current goal."
+)
+
+
+def _rewrite_keep_question(instructions: str) -> str:
+    """Ask droppability instead of relevance in a binary question."""
+    rewritten = _KEEP_QUESTION_RE.sub(_DROPPABILITY_ASK, instructions)
+    return _LOW_PROBABILITY_RE.sub(_LOW_PROBABILITY_ASK, rewritten)
+
+
+def _rewritten_questions(questions) -> dict:
+    """Rewrite pinned binary keep questions to ask droppability.
+
+    Only questions that still carry the pinned relevance phrasing are
+    rewritten; anything else passes through untouched, so a reme upgrade
+    that changes the prompt degrades to the old behaviour instead of
+    corrupting questions.
+    """
+    rewritten = {}
+    for name, question in questions.items():
+        if (
+            isinstance(question, dict)
+            and question.get("type") == "binary"
+            and isinstance(question.get("instructions"), str)
+            and "contain information still needed" in question["instructions"]
+        ):
+            question = {
+                **question,
+                "instructions": _rewrite_keep_question(
+                    question["instructions"],
+                ),
+            }
+        rewritten[name] = question
+    return rewritten
 
 
 class DecisionCompactor:
@@ -42,12 +105,34 @@ class DecisionCompactor:
         if self._component is None:
             from reme.components.as_decision_model import (
                 AgentScopeAsDecisionModel,
+                BaseAsDecisionModel,
             )
 
             component = AgentScopeAsDecisionModel()
             model = await create_decision_model_async(agent._agent_config)
             component.model = model
-            self._model, self._component = model, component
+
+            class _DroppabilityQuestionRewriter(BaseAsDecisionModel):
+                """Answer with droppability phrasing (#9496).
+
+                Rewrites pinned binary keep questions before they reach
+                the borrowed model; everything else passes through, so a
+                reme upgrade that changes the prompt degrades to the old
+                behaviour. Subclasses the ReMe base so the step's
+                component reference resolves through its isinstance check.
+                """
+
+                async def __call__(self, state, questions):
+                    return await component(
+                        state,
+                        _rewritten_questions(questions),
+                    )
+
+                async def close(self):
+                    await component.close()
+
+            self._model = model
+            self._component = _DroppabilityQuestionRewriter()
         return self._component
 
     async def compact(
