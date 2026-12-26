@@ -56,6 +56,8 @@ class AgentExecutor:
         failure = None
         try:
             async for event in events:
+                for row in self._envelope.take_shown():
+                    yield row
                 if event is _HEARTBEAT_TICK:
                     async for obj in self._envelope.flush_tool_snapshots():
                         yield obj

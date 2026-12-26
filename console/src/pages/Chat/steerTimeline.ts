@@ -59,7 +59,19 @@ export interface TimelineRow<T> {
   createdAt?: number;
   messageId?: string;
   reason?: string;
+  /** The row only shows something. It is no input, and it answers none. */
+  displayOnly?: boolean;
 }
+
+/** Whether a message is only shown, beside the inputs and their answers. */
+export const isDisplayOnly = ({ role, metadata }: TimelineMessage) =>
+  Boolean(
+    metadata?.display_only ||
+      // Chats stored before assistant rows had the mark tell them only by
+      // this field. Nothing else in Console may read it.
+      (role !== "user" && metadata?.qwenpaw_voice),
+  );
+
 const position = (m: TimelineMessage) =>
   (m.metadata?.qwenpaw_transcript_position as { ordinal?: number } | undefined)
     ?.ordinal;
@@ -81,6 +93,12 @@ export function projectTurnTimeline<T extends TimelineMessage>(
 ): TimelineRow<T>[] {
   const rows: TimelineRow<T>[] = [];
   const segments = new Map<string, TimelineRow<T>>();
+  // Segments that a display-only row has cut off from what follows it.
+  const cut = new Set<string>();
+  const addDisplayOnly = (row: TimelineRow<T>) => {
+    rows.push({ ...row, displayOnly: true });
+    segments.forEach((_, key) => cut.add(key));
+  };
   const seen = new Set<string>();
   const present = new Set(messages.map((m) => m.id));
   const recovered = receipts.flatMap((r) =>
@@ -96,24 +114,41 @@ export function projectTurnTimeline<T extends TimelineMessage>(
   for (const msg of ordered) {
     if (msg.role === "user") {
       seen.add(msg.id);
-      rows.push({
+      const receipt = receipts.find((r) => r.user_message_id === msg.id);
+      const row: TimelineRow<T> = {
         kind: "user",
         key: String(msg.metadata?.client_message_id || msg.id),
         messageId: msg.id,
         messages: [msg],
         status: "applied",
-        createdAt:
-          messageCreatedAt(msg) ??
-          receipts.find((r) => r.user_message_id === msg.id)?.created_at,
+        createdAt: messageCreatedAt(msg) ?? receipt?.created_at,
         content: msg.content || [],
+      };
+      if (!isDisplayOnly(msg)) {
+        rows.push(row);
+        continue;
+      }
+      // Speech is shown before a run takes it as input, so only its receipt
+      // tells whether the run did. Any other row is stored when applied.
+      if (receipt && receipt.status !== "applied")
+        Object.assign(row, { status: receipt.status, reason: receipt.reason });
+      addDisplayOnly(row);
+      continue;
+    }
+    if (isDisplayOnly(msg)) {
+      addDisplayOnly({
+        kind: "assistant",
+        key: `display:${msg.id}`,
+        messages: [msg],
       });
       continue;
     }
     const anchor = String(msg.metadata?.after_user_message_id || "initial");
     const key = `${turnId}:${anchor}`;
     let row = segments.get(key);
-    if (!row) {
+    if (!row || cut.delete(key)) {
       if (
+        !row &&
         segments.size > 0 &&
         !seen.has(anchor) &&
         !receipts.some((r) => r.user_message_id === anchor)
@@ -126,7 +161,11 @@ export function projectTurnTimeline<T extends TimelineMessage>(
           status: "syncing",
         });
       }
-      row = { kind: "assistant", key, messages: [] };
+      row = {
+        kind: "assistant",
+        key: row ? `${key}:${msg.id}` : key,
+        messages: [],
+      };
       segments.set(key, row);
       rows.push(row);
     }
@@ -162,7 +201,7 @@ export function projectTurnTimeline<T extends TimelineMessage>(
     else rows.push(row);
   }
   const last = rows[rows.length - 1];
-  if (last?.kind === "user" && last.status === "applied") {
+  if (last?.kind === "user" && last.status === "applied" && !last.displayOnly) {
     rows.push({
       kind: "assistant",
       key: `${turnId}:${last.messageId}`,

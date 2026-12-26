@@ -28,6 +28,7 @@ from typing import (
 )
 
 from .._session_request import session_storage_identity
+from ..utils.io_utils import run_async_to_completion
 from .replay_store import (
     RECONNECT_REQUIRED_SSE,
     REPLAY_UNAVAILABLE_SSE,
@@ -65,6 +66,8 @@ class _SubscriberQueue(asyncio.Queue):
         self._text_size = 0
         self.run_task: asyncio.Future | None = None
         self.preempted = False
+        # Not subscribed: its holder may only wait for ``run_task`` to end.
+        self.wait_only = False
 
     def put_nowait(self, item: str | None) -> None:
         size = len(item or "") * 4
@@ -157,6 +160,7 @@ class _RunState:
     preemptible: bool = False
     preempted: bool = False
     finishing: bool = False
+    user_input: bool = False  # typed or spoken in the chat by its user
 
 
 class TaskTracker:
@@ -184,6 +188,11 @@ class TaskTracker:
         self.native_fork_lock = asyncio.Lock()
         self._runs: dict[str, _RunState] = {}
         self._blocked_runs: set[str] = set()
+        # run_key -> registration -> (owner, observer)
+        self._start_observers: dict[
+            str,
+            dict[object, tuple[object, Callable[[asyncio.Queue], None]]],
+        ] = {}
         self._session_tasks: dict[tuple[str, str, str], dict] = {}
         self._handoff_safe_session_counts: dict[asyncio.Task, int] = {}
         self._blocked_sessions: set[tuple[str, str, str]] = set()
@@ -315,6 +324,27 @@ class TaskTracker:
             self._reconnect_grace_seconds,
             expire,
         )
+
+    async def _end_unfinalized(
+        self,
+        run_key: str,
+        state: _RunState,
+    ) -> None:
+        """End a run whose producer task ended without finalizing it.
+
+        A task that is cancelled before its first step runs nothing of the
+        producer, while the subscribers still wait for the sentinel. Such a
+        run never began, so the global timestamps stay as they are.
+        """
+        async with self._lock:
+            if state.finish_time is not None:
+                return
+            state.finish_time = datetime.now(timezone.utc)
+            self._broadcast(state, _SENTINEL)
+            # The task had ended before this ran, so a newer run may hold
+            # the key by now. Retaining would remove that one instead.
+            if self._runs.get(run_key) is state:
+                self._retain_completed_locked(run_key, state)
 
     @contextmanager
     def channel_handoff_safe_scope(self) -> Iterator[None]:
@@ -610,14 +640,7 @@ class TaskTracker:
             durable = state.replay.capture()
             materialized = state.replay.is_materialized
             replay = [] if durable else list(state.replay.replay())
-            queue: asyncio.Queue = _SubscriberQueue(
-                maxsize=self._subscriber_queue_max,
-            )
-            queue.run_task = state.task
-            if self._is_running(state):
-                state.queues.append(queue)
-            else:
-                queue.put_nowait(_SENTINEL)
+            queue = self._future_queue(state)
 
         try:
             snapshot: list[str] | ReplayPrefix
@@ -631,6 +654,83 @@ class TaskTracker:
             await self.detach_subscriber(run_key, queue)
             raise
         return snapshot, queue
+
+    def _future_queue(self, state: _RunState) -> asyncio.Queue:
+        """Subscribe to the events from now on, under _lock."""
+        queue: asyncio.Queue = _SubscriberQueue(
+            maxsize=self._subscriber_queue_max,
+        )
+        queue.run_task = state.task
+        if self._is_running(state):
+            state.queues.append(queue)
+        else:
+            queue.put_nowait(_SENTINEL)
+        return queue
+
+    async def observe_starts(
+        self,
+        run_key: str,
+        observer: Callable[[asyncio.Queue], None],
+        *,
+        owner: object,
+        running: Callable[[asyncio.Queue], None] | None = None,
+    ) -> Callable[[], None]:
+        """Subscribe *observer* to each later ``chat_input`` run of *owner*.
+
+        It is called before the producer runs, with a queue of its own that
+        gets every event. It has to detach that queue itself, later.
+        Returns an idempotent function that ends the observation.
+
+        *running* is called now, in the same way, if a run of *owner* that
+        its user started is going on and can still take input. Its queue has
+        nothing of what the run sent so far. No run can start in between.
+
+        For small host functions only: the call is synchronous and holds the
+        tracker lock, so it must not block, do I/O or wait for the tracker.
+        """
+        token = object()
+        async with self._lock:
+            state = self._runs.get(run_key)
+            if (
+                running is not None
+                and state is not None
+                and state.owner is owner
+                and state.user_input
+                and self._is_running(state)
+                and not state.finishing
+            ):
+                queue = self._future_queue(state)
+                try:
+                    running(queue)
+                except BaseException:
+                    state.queues.remove(queue)
+                    raise
+            self._start_observers.setdefault(run_key, {})[token] = (
+                owner,
+                observer,
+            )
+
+        def stop() -> None:
+            observers = self._start_observers.get(run_key, {})
+            observers.pop(token, None)
+            if not observers:
+                self._start_observers.pop(run_key, None)
+
+        return stop
+
+    def _announce_start(self, run_key: str, state: _RunState) -> None:
+        """Subscribe a new run's observers, under _lock. None can fail it."""
+        for owner, observer in list(self._start_observers[run_key].values()):
+            if owner is not state.owner:
+                continue
+            queue = self._attach_queue(state, include_replay_end=False)
+            queue.run_task = state.task
+            try:
+                observer(queue)
+            # Raised by a plain call, a cancellation is not one of this task.
+            except (Exception, asyncio.CancelledError):
+                state.queues.remove(queue)
+                logger.exception("run observer failed run_key=%s", run_key)
 
     async def detach_subscriber(
         self,
@@ -712,6 +812,8 @@ class TaskTracker:
         channel_handoff_safe: bool = False,
         preemptible: bool = False,
         preempt_notification: bool = False,
+        chat_input: bool = False,
+        voice_input: bool = False,
     ) -> tuple[asyncio.Queue, bool]:
         """Attach to an existing run or start a new one.
 
@@ -723,6 +825,16 @@ class TaskTracker:
         started with ``preempt_notification=True``. The replacement waits for
         the preempted producer to finish cleanup before starting; the old
         subscriber queues are marked ``preempted``.
+
+        ``chat_input=True`` marks ordinary input of the chat. Only a new run
+        started with it is announced to ``observe_starts``. A call that hands
+        over speech follows that run itself, and marks it ``voice_input``.
+
+        With ``voice_input=True``, a run that goes on is joined only if it is
+        input of the same user, typed or spoken, and of the same *owner*. Its
+        queue gets the events from now on. Any other run, such as a scheduled
+        or a background one, gives a queue that is marked ``wait_only`` and
+        gets no events: the caller may wait for its ``run_task`` and no more.
         """
         while True:
             cancel_task: asyncio.Future | None = None
@@ -753,7 +865,7 @@ class TaskTracker:
                         and state.finishing
                     ):
                         wait_task = state.task
-                    else:
+                    elif not voice_input:
                         return (
                             self._attach_queue(
                                 state,
@@ -761,6 +873,18 @@ class TaskTracker:
                             ),
                             False,
                         )
+                    elif state.user_input and state.owner is owner:
+                        return self._future_queue(state), False
+                    else:
+                        # Speech must not get into a run that its user did
+                        # not start here: that one has its own request, and
+                        # with it another approval level.
+                        waiting = _SubscriberQueue(
+                            maxsize=self._subscriber_queue_max,
+                        )
+                        waiting.run_task = state.task
+                        waiting.wait_only = True
+                        return waiting, False
 
                 if cancel_task is None and wait_task is None:
                     my_queue: asyncio.Queue = _SubscriberQueue(
@@ -773,6 +897,7 @@ class TaskTracker:
                         channel_id=channel_id,
                         channel_handoff_safe=channel_handoff_safe,
                         preemptible=preemptible,
+                        user_input=chat_input or voice_input,
                     )
 
                     tracker_ref = weakref.ref(self)
@@ -870,14 +995,27 @@ class TaskTracker:
                                             run,
                                         )
 
-                            # Run finalization in the producer task itself.
-                            # A preemption cancels this producer task while
+                            # The producer waits here for finalization. A
+                            # preemption cancels this producer task while
                             # it is streaming; that cancellation is caught
                             # above, and finishing runs are no longer
-                            # preemptible. Terminal bookkeeping still
-                            # completes so subscribers get the sentinel and
-                            # the notification claim can be released.
-                            await _finalize()
+                            # preemptible. A stop that lands during
+                            # finalization does not cut it short either: the
+                            # cancellation goes on only once the subscribers
+                            # have the sentinel and the notification claim
+                            # can be released.
+                            await run_async_to_completion(_finalize())
+
+                    def _ended(_task: asyncio.Future) -> None:
+                        # Only for a task that ended without the finalization
+                        # above, which sets the finish time before the task
+                        # ends. A task cancelled before its first step runs
+                        # nothing of the producer, that ``finally`` included.
+                        tracker = tracker_ref()
+                        if tracker is not None and run.finish_time is None:
+                            # pylint: disable-next=protected-access
+                            ending = tracker._end_unfinalized(run_key, run)
+                            _create_task(ending)
 
                     # Register the run only once the producer task exists.
                     # Registering a placeholder first would leak a permanent
@@ -888,8 +1026,11 @@ class TaskTracker:
                     # cannot be closed, so the failure is not reachable in
                     # practice.
                     run.task = _create_task(_producer())
+                    run.task.add_done_callback(_ended)
                     my_queue.run_task = run.task
                     self._runs[run_key] = run
+                    if chat_input and run_key in self._start_observers:
+                        self._announce_start(run_key, run)
                     return my_queue, True
 
             if cancel_task is not None:
@@ -966,7 +1107,6 @@ class TaskTracker:
                     break
         finally:
             if cancel_run and asyncio.current_task().cancelling():
-                from ..utils.io_utils import run_async_to_completion
 
                 async def stop_and_detach():
                     # Capture may itself have been cancelled waiting on the

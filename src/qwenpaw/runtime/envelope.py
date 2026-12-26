@@ -132,6 +132,9 @@ class Envelope:
         self._completed_message.name = "assistant"
         self._completed_message.object = "message"
         self._message_started = False
+        self._answered = 0  # contents that a finished model call produced
+        # Texts sent as complete while their model call still runs.
+        self.finished_texts: list[str] = []
 
         self._text_blocks: Dict[str, Dict[str, Any]] = {}
         self._reasoning_blocks: Dict[str, Dict[str, Any]] = {}
@@ -141,6 +144,8 @@ class Envelope:
         self.input_anchor: str | None = None
         self.steer_scope = ""
         self._seq_counter = 0
+        # Stored display rows that the live stream has not carried yet.
+        self._shown: Dict[str, Any] = {}
 
         self._error_text: str | None = None
         self._error_code: str = "error"
@@ -210,13 +215,21 @@ class Envelope:
         """Finalize the current text message before a tool call starts."""
         from ..schemas import RunStatus
 
+        self.finished_texts += [
+            part.text
+            for part in self._completed_message.content[self._answered :]
+            if getattr(part, "text", None)
+        ]
         self._completed_message.status = RunStatus.Completed
         self._response.output.append(self._completed_message)
         yield self._tag_seq(self._completed_message)
+        self._start_text_message()
+
+    def _start_text_message(self) -> None:
+        """Prepare an empty message for the text that comes next."""
+        from ..schemas import Message, MessageType, Role, RunStatus
 
         self._message_id = _gen_msg_id()
-        from ..schemas import Message, MessageType, Role
-
         self._completed_message = Message(
             id=self._message_id,
             type=MessageType.MESSAGE,
@@ -227,6 +240,7 @@ class Envelope:
         self._completed_message.name = "assistant"
         self._completed_message.object = "message"
         self._message_started = False
+        self._answered = 0
         self._text_blocks = {}
 
     async def close_input_segment(self) -> AsyncGenerator[Any, None]:
@@ -235,8 +249,54 @@ class Envelope:
             async for item in self._finalize_text_message():
                 yield item
 
+    def waiting_calls(self) -> set[str]:
+        """Messages of the calls that were sent as complete but never ran."""
+        return {
+            state["message"].id
+            for state in self._tool_calls.values()
+            if "message" in state
+            and "output_message" not in state
+            and state["message"].status == schemas.RunStatus.Completed
+        }
+
+    async def interrupt_segment(self) -> AsyncGenerator[Any, None]:
+        """End the model call that a new input cut off, but not the turn.
+
+        Its unfinished messages and its tool calls, which never ran, are
+        discarded: they reach neither the history nor the final output.
+        Each only ends as cancelled. Finished texts and thoughts stay.
+        """
+        if self._answered:
+            # An earlier model call has already answered in this message.
+            del self._completed_message.content[self._answered :]
+            async for obj in self._finalize_text_message():
+                yield obj
+        drafts = []
+        for block_id, state in list(self._reasoning_blocks.items()):
+            if state["envelope"].status == schemas.RunStatus.InProgress:
+                drafts.append(state["envelope"])
+                del self._reasoning_blocks[block_id]
+        for call_id, state in list(self._tool_calls.items()):
+            if "message" in state and "output_message" not in state:
+                drafts.append(state["message"])
+                del self._tool_calls[call_id]
+        if self._message_started:
+            drafts.append(self._completed_message)
+            self._start_text_message()
+        self.finished_texts = []
+        ids = {message.id for message in drafts}
+        self._response.output = [
+            m for m in self._response.output if m.id not in ids
+        ]
+        for message in drafts:
+            # Without content it is not stored.
+            message.content = []
+            message.status = schemas.RunStatus.Cancelled
+            yield self._tag_seq(message)
+
     def prepare_steer(self, receipt: dict) -> schemas.Message:
         """Reserve the normal stream identity before durable application."""
+        self._shown.pop(receipt["user_message_id"], None)
         return self._tag_seq(
             schemas.Message(
                 id=receipt["user_message_id"],
@@ -265,8 +325,47 @@ class Envelope:
 
     def append_steer(self, message: schemas.Message) -> None:
         """Publish a committed input without opening a second response."""
+        self._drop_output({message.id})  # its display version
         self._response.output.append(message)
         self.input_anchor = message.id
+
+    def _drop_output(self, ids: set[str]) -> None:
+        self._response.output = [
+            m for m in self._response.output if m.id not in ids
+        ]
+
+    @property
+    def finalized(self) -> bool:
+        return self._finalized
+
+    def number_row(self, message: schemas.Message) -> None:
+        """Give a display row its place in the stream before it is stored.
+
+        It is nobody's answer, so it gets no ``after_user_message_id``.
+        """
+        if self.steer_scope:
+            message.metadata = {
+                **dict(message.metadata or {}),
+                "steer_scope": self.steer_scope,
+            }
+        message.sequence_number = self._next_seq()
+
+    def show(self, message: schemas.Message) -> None:
+        """Queue a stored display row. A newer version replaces an older."""
+        self._shown[message.id] = message
+
+    def take_shown(self) -> list[schemas.Message]:
+        """Return the display rows that the live stream has to carry now.
+
+        Their recorded position orders them in the chat. In the output they
+        come first, because its last message is taken for the answer.
+        """
+        if not self._shown:
+            return []
+        rows, self._shown = self._shown, {}
+        self._drop_output(set(rows))
+        self._response.output[:0] = rows.values()
+        return list(rows.values())
 
     # ------------------------------------------------------------------
     # Event translation
@@ -804,6 +903,8 @@ class Envelope:
                     ] = f"exceed_max_iters"
                     self._response.metadata = metadata
                 return
+            self._answered = len(self._completed_message.content)
+            self.finished_texts = []
             input_tokens = getattr(event, "input_tokens", 0)
             output_tokens = getattr(event, "output_tokens", 0)
             usage = {
@@ -1194,6 +1295,9 @@ class Envelope:
                 )
                 self._response.output.append(self._completed_message)
                 yield self._tag_seq(self._completed_message)
+
+        for message in self.take_shown():
+            yield message
 
         if self._error_text:
             self._response.status = RunStatus.Failed

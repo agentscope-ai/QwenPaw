@@ -71,12 +71,17 @@ export const chatProjectDirectoryApi = {
    * full ordered list (index 0 becomes primary); add/remove/make-primary
    * are all expressed as list transforms followed by one PUT.
    */
-  setProjectDirs: (chatId: string, entries: ProjectDirPayloadEntry[]) =>
+  setProjectDirs: (
+    chatId: string,
+    entries: ProjectDirPayloadEntry[],
+    agentId?: string,
+  ) =>
     request<ChatProjectDirs>(
       `/chats/${encodeURIComponent(chatId)}/project-dirs`,
       {
         method: "PUT",
         body: JSON.stringify({ project_dirs: entries }),
+        ...(agentId ? { headers: { "X-Agent-Id": agentId } } : {}),
       },
     ),
 

@@ -10,6 +10,7 @@ from fastapi import APIRouter
 
 from ..memory.registry import memory_registry
 from .doctor import DOCTOR
+from .voice import VOICE
 from .extensions import ExtensionPoint
 from .errors import SDKError
 
@@ -18,7 +19,7 @@ if TYPE_CHECKING:
     from .channel_adapter import ChannelDescription
 
 logger = logging.getLogger(__name__)
-_BUILTIN_EXTENSION_POINTS = (DOCTOR,)
+_BUILTIN_EXTENSION_POINTS = (DOCTOR, VOICE)
 
 # Registered on the console SPA catch-all in ``_app.py`` so plugin HTTP
 # routes can be inserted *before* it (routes appended later would lose).

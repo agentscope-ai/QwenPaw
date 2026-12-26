@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from ...utils.io_utils import run_sync_io
 from ...constant import QWENPAW_CLIENT_MESSAGE_ID_KEY
 from ..._session_signals import (
+    RECORDED_INPUT_KEY,
     TRANSCRIPT_RECORDING_READY_KEY,
     TRANSCRIPT_TURN_ID_CONTEXT_KEY,
     TURN_COMMIT_KEY,
@@ -19,6 +20,7 @@ from ...runtime.console_turn_state import REGENERATE_FROM
 from ...schemas import (
     AgentResponse,
     Message,
+    MessageType,
     RunStatus,
 )
 from .transcript import TranscriptStore, TurnStatus
@@ -72,6 +74,14 @@ class TranscriptRecorder:
         self._started = False
         self._finished = False
         self._degraded = False
+        self._rows: set[str] = set()  # display rows, see record_row
+        # Whether another turn has the input, and whether this one has any
+        # message. A turn without one is not in the history.
+        self._input_recorded = False
+        self._stored = False
+        # Tool calls of an unfinished response that may still be cut off.
+        # None stores each call at once, which is the default.
+        self._held_calls: list[Message] | None = None
 
     @property
     def turn_id(self) -> str:
@@ -96,8 +106,35 @@ class TranscriptRecorder:
         # Catalog routing needs the full identity; a store owns one session.
         if not isinstance(self._store, TranscriptStore):
             identity.update(user_id=self._user_id, channel=self._channel)
+        for message, ordinal in self._failure_row():
+            try:
+                await run_sync_io(
+                    self._store.upsert_message,
+                    session_id=self._session_id,
+                    user_id=self._user_id,
+                    channel=self._channel,
+                    turn_id=self._turn_id,
+                    message=message,
+                    ordinal=ordinal,
+                )
+            except Exception:  # pylint: disable=broad-except
+                logger.warning("Failure row not stored", exc_info=True)
         await run_sync_io(self._store.fail_turn, **identity, error=error)
         self._finished = True
+
+    def _failure_row(self) -> list[tuple[Message, int]]:
+        """An empty assistant message for a failed turn that has no other.
+
+        The history has only turns with a message. One whose input is in
+        another turn, as after speech, would fail without showing anything.
+        """
+        if self._stored or not self._input_recorded:
+            return []
+        message = Message(
+            id=f"msg_{self._turn_id}_failed",
+            role="assistant",
+        ).completed()
+        return [(message, self._position(message))]
 
     async def steer_io(self, method: str, **kwargs: Any) -> Any:
         """Use strict writes and wait out database cancellation."""
@@ -112,26 +149,63 @@ class TranscriptRecorder:
             **kwargs,
         )
 
+    def hold_calls(self) -> None:
+        """Store no tool call until the response with it is finished."""
+        self._held_calls = []
+
+    def holds_calls(self, message_ids: set[str]) -> bool:
+        """Whether none of these finished calls went to the history."""
+        return message_ids <= {m.id for m in self._held_calls or ()}
+
+    def drop_calls(self) -> None:
+        """Forget the held calls. Their response was cut off."""
+        self._held_calls = None
+
+    async def release_calls(self) -> None:
+        """Store the held calls, and the next ones at once."""
+        held, self._held_calls = self._held_calls, None
+        for message in held or ():
+            await self._record_message(message)
+
+    def _position(self, message: Message) -> int:
+        """Stamp a message with its position, and take one if it has none."""
+        ordinal = self._ordinals.get(message.id)
+        if ordinal is None:
+            ordinal = self._ordinals[message.id] = self._next_ordinal
+            self._next_ordinal += 1
+        message.metadata = {
+            **dict(message.metadata or {}),
+            "qwenpaw_transcript_position": {
+                "turn_id": self._turn_id,
+                "ordinal": ordinal,
+            },
+        }
+        return ordinal
+
+    def has_row(self, message_id: str) -> bool:
+        return message_id in self._rows
+
+    async def record_row(self, message: Message) -> None:
+        """Store a display row, which is no input of the run.
+
+        One without content only takes its position. A failure is raised but
+        never degrades the recording of the turn, and the position stays.
+        """
+        ordinal = self._position(message)
+        self._rows.add(message.id)
+        if message.content:
+            await self.steer_io("record_rows", messages=[(message, ordinal)])
+            self._stored = True
+
     async def apply_steers(self, messages: list, step_index: int) -> None:
         """Commit input text and its receipt atomically before publication."""
-        batch = []
-        for message in messages:
-            ordinal = self._next_ordinal
-            self._next_ordinal += 1
-            self._ordinals[message.id] = ordinal
-            message.metadata = {
-                **dict(message.metadata or {}),
-                "qwenpaw_transcript_position": {
-                    "turn_id": self._turn_id,
-                    "ordinal": ordinal,
-                },
-            }
-            batch.append((message, ordinal))
+        batch = [(message, self._position(message)) for message in messages]
         await self.steer_io(
             "apply_steers",
             messages=batch,
             step_index=step_index,
         )
+        self._stored = True
 
     async def start(self) -> None:
         """Create the turn and persist its incoming display messages."""
@@ -163,8 +237,13 @@ class TranscriptRecorder:
         )
         if self._degraded:
             return
+        recorded = self._request.request_context.get(RECORDED_INPUT_KEY)
         for message in getattr(self._request, "input", None) or []:
-            if isinstance(message, Message):
+            if not isinstance(message, Message):
+                continue
+            if message.id == recorded:
+                self._input_recorded = True
+            else:
                 await self._record_message(message)
         self._request.request_context[
             TRANSCRIPT_RECORDING_READY_KEY
@@ -176,16 +255,7 @@ class TranscriptRecorder:
         if not self._started or self._degraded:
             return
         if isinstance(value, Message):
-            if value.id not in self._ordinals:
-                self._ordinals[value.id] = self._next_ordinal
-                self._next_ordinal += 1
-            value.metadata = {
-                **dict(value.metadata or {}),
-                "qwenpaw_transcript_position": {
-                    "turn_id": self._turn_id,
-                    "ordinal": self._ordinals[value.id],
-                },
-            }
+            self._position(value)
             replay_receipt.set(
                 ReplayReceipt(
                     self._store,
@@ -196,11 +266,19 @@ class TranscriptRecorder:
                     value.id,
                     self._ordinals[value.id],
                     getattr(value, "sequence_number", 0) or 0,
-                    False,
+                    value.id in self._rows,  # stored before publication
                 ),
             )
+            if value.id in self._rows:
+                return
             if value.content and value.status != RunStatus.InProgress:
-                await self._record_message(value)
+                if (
+                    self._held_calls is not None
+                    and value.type == MessageType.PLUGIN_CALL
+                ):
+                    self._held_calls.append(value)
+                else:
+                    await self._record_message(value)
             return
         if not isinstance(value, AgentResponse):
             return
@@ -208,7 +286,12 @@ class TranscriptRecorder:
         if terminal is not None:
             messages = []
             for message in value.output:
-                if not message.content:
+                # Only record_row stores a display row. One that changed
+                # while the turn was ending is newer there than it is here.
+                if not message.content or (
+                    message.id in self._rows
+                    and (message.metadata or {}).get("display_only")
+                ):
                     continue
                 if message.id not in self._ordinals:
                     self._ordinals[message.id] = self._next_ordinal
@@ -250,6 +333,9 @@ class TranscriptRecorder:
             or self._degraded
         ):
             return
+        messages = messages or []
+        if status == "failed" and not messages:
+            messages = self._failure_row()
         pending = self._request.request_context.get(TURN_COMMIT_KEY, {})
         await self._write(
             self._store.commit_turn,
@@ -260,7 +346,7 @@ class TranscriptRecorder:
             status=status,
             error=error,
             finished_at=finished_at,
-            messages=messages or [],
+            messages=messages,
             runtime=pending.get("runtime"),
             usage=pending.get("usage"),
         )
@@ -290,6 +376,7 @@ class TranscriptRecorder:
             ordinal=ordinal,
             finished_at=finished_at,
         )
+        self._stored = True
         sequence = getattr(message, "sequence_number", None)
         if (
             not self._degraded

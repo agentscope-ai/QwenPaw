@@ -1188,6 +1188,9 @@ class TranscriptCatalog:
     def apply_steers(self, **kwargs: Any) -> None:
         self._write_existing("apply_steers", **kwargs)
 
+    def record_rows(self, **kwargs: Any) -> None:
+        self._write_existing("record_rows", **kwargs)
+
     def fail_steers(self, **kwargs: Any) -> None:
         self._write_existing("fail_steers", **kwargs)
 

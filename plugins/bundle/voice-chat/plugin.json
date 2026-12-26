@@ -1,0 +1,25 @@
+{
+  "id": "voice-chat",
+  "name": "Voice Chat",
+  "version": "0.16.8",
+  "description": "Talk in the current Console chat with a configured full-duplex voice model.",
+  "description_i18n": {
+    "zh-CN": "使用已配置的全双工语音模型在当前聊天中通话。",
+    "en-US": "Talk in the current Console chat with a configured full-duplex voice model."
+  },
+  "type": "general",
+  "entry": {
+    "backend": "plugin.py",
+    "frontend": "dist/index.js"
+  },
+  "pack_exclude": ["frontend", "dist/live"],
+  "sdk": {
+    "version": "1.2.0",
+    "capabilities": ["extensions"]
+  },
+  "author": "QwenPaw",
+  "license": "Apache-2.0",
+  "extensions": [
+    {"point": "qwenpaw.voice", "id": "live"}
+  ]
+}

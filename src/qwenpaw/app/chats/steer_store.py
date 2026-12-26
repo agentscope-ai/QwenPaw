@@ -92,17 +92,30 @@ class SteerStoreMixin:
                     ):
                         tail = True
                 present = {message.id for message in fragment}
+                stored = {
+                    row[0]
+                    for row in self._conn.execute(
+                        "SELECT message_id FROM transcript_messages "
+                        "WHERE session_id = ? AND turn_id = ? "
+                        "AND superseded_at IS NULL",
+                        (session_id, turn_id),
+                    )
+                }
                 result[turn_id] = [
                     receipt
                     for receipt in self.list_steers(
                         session_id=session_id,
                         turn_id=turn_id,
                     )
-                    if (
-                        receipt["status"] == "applied"
-                        and receipt["user_message_id"] in present
+                    # A receipt goes with its row, whatever became of the
+                    # input. Speech has a row before a run takes it. Without
+                    # a row, what was not applied is shown where a turn ends.
+                    if receipt["user_message_id"] in present
+                    or (
+                        receipt["status"] != "applied"
+                        and tail
+                        and receipt["user_message_id"] not in stored
                     )
-                    or (receipt["status"] != "applied" and tail)
                 ]
         return result
 
@@ -125,8 +138,10 @@ class SteerStoreMixin:
         turn_id,
         client_message_id,
         content,
+        user_message_id="",
         **_,
     ):
+        """Store an input. ``user_message_id`` names the row it is shown as."""
         with self._transaction():
             receipts = self.list_steers(session_id=session_id)
             for receipt in receipts:
@@ -159,7 +174,7 @@ class SteerStoreMixin:
                 "session_id": session_id,
                 "turn_id": turn_id,
                 "client_message_id": client_message_id,
-                "user_message_id": "msg_" + uuid4().hex,
+                "user_message_id": user_message_id or "msg_" + uuid4().hex,
                 "content": content,
                 "append_seq": len(current) + 1,
                 "revision": 1,
@@ -213,6 +228,24 @@ class SteerStoreMixin:
                         "applied_step_index": step_index,
                         "ordinal": ordinal,
                     },
+                )
+
+    def record_rows(self, *, session_id, turn_id, messages, **_):
+        """Store display rows together, or none of them."""
+        with self._transaction():
+            replaced = self._conn.execute(
+                "SELECT 1 FROM transcript_turns WHERE session_id = ? "
+                "AND replaces_turn_id = ? AND status = 'completed'",
+                (session_id, turn_id),
+            ).fetchone()
+            if replaced:
+                return  # a new row would show up beside the replacement
+            for message, ordinal in messages:
+                self.upsert_message(
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    message=message,
+                    ordinal=ordinal,
                 )
 
     def fail_steers(self, *, session_id, turn_id=None, reason, **_):
@@ -287,20 +320,25 @@ def steer_fork_boundary(
         latest[receipt["client_message_id"]] = receipt
     if any(r["status"] == "accepted" for r in latest.values()):
         return False
+    expected = {
+        r["user_message_id"]
+        for r in latest.values()
+        if r["status"] == "applied"
+    }
     applied_ids = {
         row[0]
         for row in connection.execute(
-            "SELECT message_id FROM transcript_messages "
+            "SELECT message_id, "
+            "json_extract(envelope_json, '$.metadata.display_only') "
+            "FROM transcript_messages "
             "WHERE session_id = ? AND turn_id = ? "
             "AND json_extract(envelope_json, '$.metadata.input_kind') "
             "= 'steer'",
             (session_id, turn_id),
         )
-    }
-    expected = {
-        r["user_message_id"]
-        for r in latest.values()
-        if r["status"] == "applied"
+        # A display row is no input unless its receipt was applied, and then
+        # it is checked whatever its metadata says.
+        if not row[1] or row[0] in expected
     }
     if not expected.issubset(applied_ids):
         return False

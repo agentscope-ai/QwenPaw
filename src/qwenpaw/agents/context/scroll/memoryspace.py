@@ -65,6 +65,7 @@ _SYNTHETIC_USER_TAGS = (
     "auto_continue",
     "rubric_evaluation",
     "task_notification",
+    "context_hint",
 )
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")

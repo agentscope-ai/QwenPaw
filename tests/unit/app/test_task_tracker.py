@@ -349,6 +349,96 @@ async def test_attach_or_start_existing_run_returns_buffer_replay():
     assert rest_b == ["data: second\n\n", None]
 
 
+def _two_events(started: asyncio.Event, release: asyncio.Event):
+    async def stream(_payload):
+        yield "data: first\n\n"
+        started.set()
+        await release.wait()
+        yield "data: second\n\n"
+
+    return stream
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("started_by", ["chat_input", "voice_input"])
+async def test_voice_input_follows_a_run_of_its_user_from_now_on(started_by):
+    tracker, owner = TaskTracker(), object()
+    started, release = asyncio.Event(), asyncio.Event()
+    await tracker.attach_or_start(
+        "run-voice",
+        None,
+        _two_events(started, release),
+        owner=owner,
+        **{started_by: True},
+    )
+    await asyncio.wait_for(started.wait(), timeout=1)
+
+    queue, is_new = await tracker.attach_or_start(
+        "run-voice",
+        None,
+        _make_stream([]),  # must NOT be invoked
+        owner=owner,
+        preempt_notification=True,
+        voice_input=True,
+    )
+
+    state = tracker._runs["run-voice"]
+    assert is_new is False and queue.wait_only is False
+    assert queue.run_task is state.task and queue in state.queues
+    release.set()
+    # Unlike any other subscriber, it gets nothing of what was sent before.
+    assert await _drain(queue, 2) == ["data: second\n\n", None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("same_owner", "fields"),
+    [
+        (True, {}),  # a scheduled or a background run, for example
+        (False, {"chat_input": True}),
+        (False, {"voice_input": True}),
+    ],
+)
+async def test_voice_input_only_waits_for_a_run_that_is_not_its_users(
+    same_owner,
+    fields,
+):
+    tracker, owner = TaskTracker(), object()
+    started, release = asyncio.Event(), asyncio.Event()
+    running, _ = await tracker.attach_or_start(
+        "run-other",
+        None,
+        _two_events(started, release),
+        owner=owner if same_owner else object(),
+        **fields,
+    )
+    await asyncio.wait_for(started.wait(), timeout=1)
+
+    queue, is_new = await tracker.attach_or_start(
+        "run-other",
+        None,
+        _make_stream([]),  # must NOT be invoked
+        owner=owner,
+        preempt_notification=True,
+        voice_input=True,
+    )
+
+    state = tracker._runs["run-other"]
+    assert is_new is False and queue.wait_only is True
+    assert queue.run_task is state.task
+    # It is no subscriber: there is only the end of that run to wait for.
+    assert state.queues == [running] and queue.empty()
+    assert not state.task.cancelling()
+    release.set()
+    await asyncio.wait({queue.run_task}, timeout=1)
+    assert queue.run_task.done() and queue.empty()
+    assert await _drain(running, 3) == [
+        "data: first\n\n",
+        "data: second\n\n",
+        None,
+    ]
+
+
 # ---------------------------------------------------------------------------
 # request_stop: cancellation
 # ---------------------------------------------------------------------------
@@ -386,6 +476,110 @@ async def test_request_stop_cancels_live_run():
     await asyncio.sleep(0.05)
 
     assert await tracker.get_status("run-cancel") == "idle"
+
+
+@pytest.mark.asyncio
+async def test_request_stop_during_finalization_still_ends_subscribers():
+    tracker = TaskTracker()
+    callback_started = asyncio.Event()
+    callback_release = asyncio.Event()
+
+    async def on_finished(_run_key, _finished_at):
+        callback_started.set()
+        await callback_release.wait()
+
+    terminal = (
+        "data: "
+        + json.dumps({"object": "response", "status": "completed"})
+        + "\n\n"
+    )
+    queue, _ = await tracker.attach_or_start(
+        "run-stop-finishing",
+        payload=None,
+        stream_fn=_make_stream([terminal]),
+        on_finished=on_finished,
+    )
+    await asyncio.wait_for(callback_started.wait(), timeout=1)
+
+    stop = asyncio.create_task(tracker.request_stop("run-stop-finishing"))
+    await asyncio.sleep(0)  # the producer is cancelled in its callback
+    callback_release.set()
+
+    assert await asyncio.wait_for(stop, timeout=1) is True
+    assert await _drain(queue, 2) == [terminal, None]
+    assert await tracker.get_status("run-stop-finishing") == "idle"
+    # Retained like a run that finished undisturbed. The replay store folds
+    # the terminal event, so only what follows it is compared.
+    replay = await tracker.attach("run-stop-finishing")
+    assert replay is not None
+    assert (await _drain(replay, 3))[1:] == [
+        'data: {"type": "replay_end"}\n\n',
+        None,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_request_stop_before_the_first_step_still_ends_subscribers():
+    tracker = TaskTracker()
+    stream = Mock()
+    queue, _ = await tracker.attach_or_start(
+        "run-stop-unstarted",
+        payload=None,
+        stream_fn=stream,
+    )
+
+    # Nothing has yielded to the loop, so the producer has not taken a step.
+    # Its task is cancelled without running any of it, cleanup included.
+    assert await tracker.request_stop("run-stop-unstarted") is True
+    stream.assert_not_called()
+
+    assert await _drain(queue, 1) == [None]
+    assert await tracker.get_status("run-stop-unstarted") == "idle"
+    # Retained like any run that ended, with nothing to replay.
+    replay = await tracker.attach("run-stop-unstarted")
+    assert replay is not None
+    assert await _drain(replay, 2) == [
+        'data: {"type": "replay_end"}\n\n',
+        None,
+    ]
+    # It never began, so the agent status reports no run for it.
+    status = await tracker.get_global_status()
+    assert status["last_run_at"] is None and status["last_finish_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_run_stopped_before_its_first_step_spares_its_successor():
+    # Without a grace period an ended run is removed from its key at once.
+    tracker = TaskTracker(reconnect_grace_seconds=0)
+    old_queue, _ = await tracker.attach_or_start(
+        "run-reused",
+        payload=None,
+        stream_fn=Mock(),
+    )
+    assert await tracker.request_stop("run-reused") is True
+    # The stop returns once the task has ended. The bookkeeping of a task
+    # that never ran comes after that, so the next run is registered first.
+    assert tracker._runs["run-reused"].finish_time is None
+    release = asyncio.Event()
+
+    async def stream(_payload):
+        await release.wait()
+        yield "data: new\n\n"
+
+    new_queue, is_new = await tracker.attach_or_start(
+        "run-reused",
+        payload=None,
+        stream_fn=stream,
+    )
+    assert is_new is True
+    successor = tracker._runs["run-reused"]
+
+    assert await _drain(old_queue, 1) == [None]
+    assert tracker._runs.get("run-reused") is successor
+    assert await tracker.get_status("run-reused") == "running"
+    release.set()
+    assert await _drain(new_queue, 2) == ["data: new\n\n", None]
+    assert await tracker.get_status("run-reused") == "idle"
 
 
 @pytest.mark.asyncio

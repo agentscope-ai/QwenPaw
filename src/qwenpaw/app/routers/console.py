@@ -11,6 +11,7 @@ import re
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, AsyncGenerator, Dict, Optional, Union
 
 from fastapi import (
@@ -39,6 +40,7 @@ from ...services.session_thinking import (
     thinking_view,
 )
 from ...config.config import ModelSlotConfig, load_agent_config
+from ..._session_signals import HOST_CONTEXT_KEYS
 from ...utils.io_utils import run_sync_io
 from ...utils.logging import LOG_FILE_PATH, sanitize_log_value
 from ..agent_context import get_agent_for_request
@@ -49,6 +51,7 @@ from ..replay_snapshot import ReplayPrefix
 from ..task_tracker import REPLAY_END_SSE, RunUnavailableError
 from ..notification_store import snapshot as notification_snapshot
 from ..utils import check_upload_size
+from ..voice_dialogue import _made_by_runtime
 from .. import task_artifacts, task_runtime, task_store
 
 logger = logging.getLogger(__name__)
@@ -755,6 +758,9 @@ def _extract_session_and_payload(request_data: Union[AgentRequest, dict]):
         rc = getattr(request_data, "request_context", None)
     else:
         rc = request_data.get("request_context")
+    if isinstance(rc, dict) and HOST_CONTEXT_KEYS & rc.keys():
+        # They would change what the model reads and what the chat records.
+        rc = {k: v for k, v in rc.items() if k not in HOST_CONTEXT_KEYS}
     if isinstance(rc, dict) and rc:
         meta["request_context"] = rc
 
@@ -824,6 +830,18 @@ def _chat_registration_fields(native_payload: dict[str, Any]) -> dict:
         )
         or None,
     }
+
+
+def _typed_by_user(native_payload: dict[str, Any]) -> bool:
+    """Whether the user of the chat sent this request.
+
+    Agents send their foreground requests to each other through this route
+    as well. Such a request names its origin in its context.
+    """
+    context = native_payload["meta"].get("request_context") or {}
+    # The run builds its request from this payload, with this context.
+    request = SimpleNamespace(request_context=context)
+    return not _made_by_runtime(request, context)
 
 
 _SSE_HEADERS = {
@@ -970,6 +988,7 @@ async def post_console_chat(
                     chat.id,
                 ),
                 preempt_notification=True,
+                chat_input=_typed_by_user(native_payload),
             )
         except RunUnavailableError as exc:
             raise HTTPException(409, str(exc)) from exc

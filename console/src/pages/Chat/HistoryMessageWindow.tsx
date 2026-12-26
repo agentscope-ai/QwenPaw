@@ -498,6 +498,10 @@ export function HistoryMessageWindowCard() {
     );
   }, [turnRows, sdkMessages, liveVisit, currentSessionId, current?.sessionId]);
   const latestUser = current?.userMessages[current.userMessages.length - 1];
+  const lastUser = useMemo(
+    () => [...messages].reverse().find((item) => item.role === "user"),
+    [messages],
+  );
 
   const followBottom = useCallback(() => {
     stopBottomFollowRef.current?.();
@@ -567,64 +571,78 @@ export function HistoryMessageWindowCard() {
 
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
-    if (!current || !scroll) return;
     const pending = pendingBottomRef.current;
-    if (!pending || current.loading) return;
-    pendingBottomRef.current = undefined;
-    // The bottom belongs to the newly published range, even if the last
-    // question has an SDK alias or only the end of its reply is mounted.
-    if (
-      pending.sessionId === current.sessionId &&
-      pending.rows !== turnRows &&
-      current.canLoadNewer === false
-    ) {
-      followBottom();
-    }
-  }, [current, turnRows, portalTarget, followBottom]);
-
-  const loadNewerHistory = useCallback(() => {
-    if (!current || current.loading || current.newerLoadFailed) return;
-    const lastUser = [...messages]
-      .reverse()
-      .find((item) => item.role === "user");
-    // Optimistic SDK identities cannot be used as durable history cursors.
-    // Keep the live response mounted and return to it only at the viewport edge.
-    if (
-      !current.pendingForwardFill &&
-      (!historyPagingId(lastUser) || current.canLoadNewer === false)
-    ) {
-      // Reaching the end of a complete historical range does not require
-      // remounting the SDK tree. Only a retained stream needs a handoff.
-      if (
-        current.canLoadNewer === false &&
-        !current.livePending &&
-        (current.livePending === false || historyPagingId(lastUser))
-      )
-        return;
-      const scroll = scrollRef.current;
-      if (
-        scroll &&
-        historyScrollEdges(scroll).end - scroll.scrollTop <= EDGE_TOLERANCE_PX
-      )
-        current.onReturnToLatest?.();
+    if (!current || !scroll || !pending || current.loading) return;
+    const lost =
+      pending.sessionId !== current.sessionId || current.newerLoadFailed;
+    const ended = current.canLoadNewer === false;
+    if (lost || (!ended && pending.rows === turnRows)) {
+      // Nothing was published. A request whose next page is still to be
+      // asked for goes on waiting. One that failed, or that another
+      // navigation replaced, ends here.
+      if (lost || scrollIntentRef.current !== "newer") {
+        pendingBottomRef.current = undefined;
+        scrollIntentRef.current = null;
+      }
       return;
     }
-    if (lastUser?.id) {
-      // A directory jump requests one following page. Further prefetching
-      // follows the reader's next scroll gesture instead of evicting the
-      // target before it can be read.
-      scrollIntentRef.current = null;
-      current.onNavigateToUserMessage(
-        {
-          messageId: lastUser.id,
-          preview: "",
-          createdAt: "",
-          anchor: "",
-        },
-        "append-newer",
-      );
-    }
-  }, [current, messages]);
+    // The bottom belongs to the newly published range, even if the last
+    // question has an SDK alias or only the end of its reply is mounted.
+    followBottom();
+    // A range can end before the transcript does. Read on from its end, page
+    // by page, as after a jump in the directory. A new range alone is no
+    // reason to: the next page needs a stored question to start from.
+    const more = !ended && Boolean(historyPagingId(lastUser));
+    pendingBottomRef.current = more
+      ? { ...pending, rows: turnRows }
+      : undefined;
+    scrollIntentRef.current = more ? "newer" : null;
+  }, [current, turnRows, lastUser, portalTarget, followBottom]);
+
+  const loadNewerHistory = useCallback(
+    (...fill: [fill?: true]) => {
+      if (!current || current.loading || current.newerLoadFailed) return;
+      // Optimistic SDK identities cannot be used as durable history cursors.
+      // Keep the live response mounted and return to it only at the viewport edge.
+      if (
+        !current.pendingForwardFill &&
+        (!historyPagingId(lastUser) || current.canLoadNewer === false)
+      ) {
+        // Reaching the end of a complete historical range does not require
+        // remounting the SDK tree. Only a retained stream needs a handoff.
+        if (
+          current.canLoadNewer === false &&
+          !current.livePending &&
+          (current.livePending === false || historyPagingId(lastUser))
+        )
+          return;
+        const scroll = scrollRef.current;
+        if (
+          scroll &&
+          historyScrollEdges(scroll).end - scroll.scrollTop <= EDGE_TOLERANCE_PX
+        )
+          current.onReturnToLatest?.();
+        return;
+      }
+      if (lastUser?.id) {
+        // A directory jump requests one following page. Further prefetching
+        // follows the reader's next scroll gesture instead of evicting the
+        // target before it can be read.
+        scrollIntentRef.current = null;
+        current.onNavigateToUserMessage(
+          {
+            messageId: lastUser.id,
+            preview: "",
+            createdAt: "",
+            anchor: "",
+          },
+          "append-newer",
+          ...fill,
+        );
+      }
+    },
+    [current, lastUser],
+  );
 
   const prefetchHistory = useCallback(() => {
     const scroll = scrollRef.current;
@@ -693,6 +711,8 @@ export function HistoryMessageWindowCard() {
     const cancelNavigation = () => {
       if (!pendingBottomRef.current) return;
       pendingBottomRef.current = undefined;
+      // Its next page would be asked for with this intent.
+      scrollIntentRef.current = null;
       current.onCancelPending();
     };
     const wheel = (event: WheelEvent) => {
@@ -725,6 +745,8 @@ export function HistoryMessageWindowCard() {
     const navigated = () => {
       // A directory jump is an explicit request to read from this message
       // onward. Fill its following context even if no wheel event follows.
+      // It also takes the place of a request for the bottom.
+      pendingBottomRef.current = undefined;
       directScrollRef.current = false;
       scrollIntentRef.current = "newer";
       previousScrollTopRef.current = scroll.scrollTop;
@@ -763,7 +785,7 @@ export function HistoryMessageWindowCard() {
         scroll.clientHeight + 1
       ) {
         if (current.canLoadOlder) current.onFillOlder(scroll);
-        else loadNewerHistory();
+        else loadNewerHistory(true);
       }
     });
     return () => cancelAnimationFrame(frame);
@@ -821,19 +843,29 @@ export function HistoryMessageWindowCard() {
                       return;
                     }
                     const latest = latestUser;
+                    // Held until the transcript ends, which can be after
+                    // the range of its latest question.
+                    const pending = {
+                      sessionId: current.sessionId,
+                      rows: turnRows,
+                    };
                     if (
                       latest &&
                       !hasHistoryQuestion(messages, latest.messageId) &&
                       !messages.some((item) => item.id === latest.messageId)
                     ) {
-                      pendingBottomRef.current = {
-                        sessionId: current.sessionId,
-                        rows: turnRows,
-                      };
+                      pendingBottomRef.current = pending;
                       scrollIntentRef.current = null;
                       current.onNavigateToUserMessage(latest, "replace");
                     } else if (scrollRef.current) {
                       followBottom();
+                      if (
+                        current.canLoadNewer === true &&
+                        historyPagingId(lastUser)
+                      ) {
+                        pendingBottomRef.current = pending;
+                        loadNewerHistory();
+                      }
                     }
                   }}
                 >

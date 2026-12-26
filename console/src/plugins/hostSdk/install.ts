@@ -54,7 +54,11 @@ import { submitChat } from "./chatSubmit";
 import { composer } from "./composer";
 import { selectAgent } from "./selectAgent";
 import { openExternalLink } from "../../utils/openExternalLink";
-import type { ChatCodeBlockProps, ChatSubmitInput } from "../types/qwenpaw";
+import type {
+  ChatCodeBlockProps,
+  ChatPanelProps,
+  ChatSubmitInput,
+} from "../types/qwenpaw";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Plugin-facing API surface
@@ -161,6 +165,11 @@ interface ResponsePartial {
 }
 
 export interface QwenPawChatNamespace {
+  /** Mount a panel above the conversation. */
+  panel(
+    pluginId: string,
+    component: React.ComponentType<ChatPanelProps>,
+  ): Disposable;
   composer: typeof composer;
   codeBlock(
     pluginId: string,
@@ -353,6 +362,7 @@ function makeChatNamespace(): QwenPawChatNamespace {
   };
 
   return {
+    panel: (pid, component) => chatExtensions.addPanel(pid, component),
     welcome: {
       set: (pid, partial) => applyPartial(pid, partial, welcomeFieldMap),
       render: (pid, value) =>

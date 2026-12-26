@@ -845,6 +845,184 @@ it.each([false, true])(
   },
 );
 
+const NOTE = { label: "a plugin's own field" };
+const VOICE = { qwenpaw_voice: { interrupted: false } };
+
+it.each([
+  ["any plugin", { display_only: true, ...NOTE }, false],
+  ["any plugin, first", { display_only: true, ...NOTE }, true],
+  ["voice", { display_only: true, ...VOICE }, false],
+  // Stored before assistant rows had the mark.
+  ["legacy voice", VOICE, false],
+  ["legacy voice, first", VOICE, true],
+])("labels a display-only reply once (%s)", (_name, mark, first) => {
+  vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(
+    ({ content }) => <span>{content}</span>,
+  );
+  setAssistantMessageDisplayPreference("expanded");
+  extensions.lists[ChatList.responsePrepend] = [
+    {
+      pluginId: "test",
+      item: {
+        id: "label",
+        render: ({
+          data,
+        }: {
+          data: { output: Array<{ metadata?: Record<string, unknown> }> };
+        }) => {
+          const metadata = data.output[0]?.metadata;
+          return metadata?.label || metadata?.qwenpaw_voice ? (
+            <b>spoken-label</b>
+          ) : null;
+        },
+      },
+    },
+  ];
+  const row = (id: string, role: string, metadata: object) => ({
+    id,
+    role,
+    type: "message",
+    status: "completed",
+    content: [{ type: "text", text: `text-${id}` }],
+    metadata,
+  });
+  const output = [
+    ...(first
+      ? []
+      : [
+          row("a1", "assistant", { after_user_message_id: "u1" }),
+          row("said", "user", { input_kind: "steer", display_only: true }),
+        ]),
+    row("reply", "assistant", { ...mark, after_user_message_id: "said" }),
+    row("s1", "user", { input_kind: "steer", client_message_id: "c1" }),
+    row("a2", "assistant", { after_user_message_id: "s1" }),
+  ];
+  const { container } = render(
+    provider(
+      <HostResponseCard
+        id="turn"
+        data={
+          {
+            id: "r",
+            status: "completed",
+            output,
+            metadata: { qwenpaw_history: true },
+          } as never
+        }
+      />,
+    ),
+  );
+  expect(screen.getAllByText("spoken-label")).toHaveLength(1);
+  expect(container.textContent).toMatch(
+    first
+      ? /spoken-label[\s\S]*text-reply[\s\S]*text-s1[\s\S]*text-a2/
+      : /text-a1[\s\S]*text-said[\s\S]*spoken-label[\s\S]*text-reply[\s\S]*text-s1[\s\S]*text-a2/,
+  );
+  expect(container.textContent?.match(/text-reply/g)).toHaveLength(1);
+});
+
+it("keeps the actions with the agent when a display-only reply comes last", () => {
+  vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(
+    ({ content }) => <span>{content}</span>,
+  );
+  setAssistantMessageDisplayPreference("expanded");
+  const row = (id: string, metadata: object) => ({
+    id,
+    role: "assistant",
+    type: "message",
+    status: "completed",
+    content: [{ type: "text", text: `text-${id}` }],
+    metadata,
+  });
+  render(
+    provider(
+      <HostResponseCard
+        id="turn"
+        data={
+          {
+            id: "r",
+            status: "completed",
+            output: [
+              row("a1", { after_user_message_id: "u1" }),
+              row("reply", { display_only: true }),
+            ],
+            metadata: { qwenpaw_history: true },
+          } as never
+        }
+      />,
+    ),
+  );
+  const order = screen
+    .getByTestId("response-actions")
+    .compareDocumentPosition(screen.getByText("text-reply"));
+  expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it.each([
+  ["a display-only user row", ["said"], false, 1],
+  ["a failed receipt", [], true, 1],
+  ["a display-only user row and a failed receipt", ["said"], true, 1],
+  ["a display-only user row and an empty message", ["said", "empty"], false, 1],
+  ["a display-only user row and an answer", ["said", "answer"], false, 1],
+  ["a display-only user row and no error", ["said"], false, 0],
+])(
+  "shows the error of a turn once, with only %s",
+  async (_name, ids, receipt, errors) => {
+    const { useSteerStore } = await import("../../stores/steerStore");
+    vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(
+      ({ content }) => <span>{content}</span>,
+    );
+    const rows: Record<string, object> = {
+      said: {
+        role: "user",
+        content: [{ type: "text", text: "spoken" }],
+        metadata: { input_kind: "steer", display_only: true },
+      },
+      // What the recorder stores for a turn that failed before any output.
+      empty: { role: "assistant", content: [] },
+      answer: { role: "assistant", content: [{ type: "text", text: "half" }] },
+    };
+    const scope = `scope-${_name}`;
+    if (receipt)
+      useSteerStore.getState().merge(scope, [
+        {
+          turn_id: "turn",
+          client_message_id: "c",
+          user_message_id: "",
+          content: [{ type: "text", text: "typed" }],
+          status: "failed",
+          revision: 1,
+          append_seq: 1,
+        },
+      ]);
+    const view = render(
+      provider(
+        <HostResponseCard
+          id="turn"
+          data={
+            {
+              id: "r",
+              status: errors ? "failed" : "completed",
+              error: errors ? { code: "500", message: "model failed" } : null,
+              output: ids.map((id) => ({
+                id,
+                type: "message",
+                status: "completed",
+                ...rows[id],
+              })),
+              metadata: { turn_id: "turn", steer_scope: scope },
+            } as never
+          }
+        />,
+      ),
+    );
+    expect(view.queryAllByText("interrupted")).toHaveLength(errors);
+    expect(view.queryAllByLabelText("chat.steer.user")).toHaveLength(
+      Number(ids.includes("said")) + Number(receipt),
+    );
+  },
+);
+
 it("keeps streaming content and all attachment previews through steer receipt states", async () => {
   const { useSteerStore } = await import("../../stores/steerStore");
   vi.spyOn(assistantMarkdown, "AssistantMarkdown").mockImplementation(

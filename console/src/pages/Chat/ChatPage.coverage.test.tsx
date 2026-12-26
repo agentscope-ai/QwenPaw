@@ -7,7 +7,15 @@ vi.mock("./chatFeatures", () => queueFeature);
  * Goal: cover as many statements in Chat/index.tsx as possible.
  * Strategy: render ChatPage with comprehensive mocks, exercise callbacks.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import {
+  describe,
+  it,
+  expect,
+  vi,
+  beforeEach,
+  afterEach,
+  onTestFinished,
+} from "vitest";
 import { forwardRef, useImperativeHandle, useEffect } from "react";
 import { screen, waitFor, act, fireEvent } from "@testing-library/react";
 import { useNavigate, useLocation } from "react-router-dom";
@@ -22,10 +30,26 @@ import sessionApi from "./sessionApi";
 import { getSenderTextareaFromTarget } from "./utils";
 import { stopBackgroundQueue } from "./backgroundQueueRegistry";
 import { chatExtensions } from "@/plugins/registry/chatExtensions";
+import type { ChatPanelProps } from "@/plugins/types/qwenpaw";
 import { useSessionFilesDrawer } from "@/stores/filesSurfaceStore";
 import { useStoppedTurnsStore } from "./stoppedTurns";
 import { sessionSwitch } from "@/stores/sessionSwitchStore";
 import { getDraftStorageKey } from "./chatInputDraft";
+import {
+  clearPendingModel,
+  readPendingModel,
+  saveSessionModel,
+} from "../../features/session-settings/sessionModel";
+import {
+  getPendingProjectDirs,
+  setPendingProjectDirectory,
+} from "../../features/project-directory/pendingProjectDirectory";
+import {
+  readPendingThinking,
+  sessionThinkingApi,
+  setPendingThinking,
+} from "../../features/thinking/sessionThinkingApi";
+import { chatProjectDirectoryApi } from "../../api/modules/chatProjectDirectory";
 
 // ---------------------------------------------------------------------------
 // Hoisted mocks
@@ -207,7 +231,9 @@ vi.mock(
 
 vi.mock("../../features/session-settings/sessionModel", () => ({
   loadSessionModel: (...args: unknown[]) => mockGetActiveModels(...args),
-  readPendingModel: () => null,
+  readPendingModel: vi.fn(() => null),
+  saveSessionModel: vi.fn(),
+  clearPendingModel: vi.fn(),
   migratePendingModel: vi.fn(),
   withPendingModel: (body: unknown) => body,
 }));
@@ -466,7 +492,8 @@ vi.mock("@/plugins/registry/useChatExtensions", () => ({
       new Proxy(
         {},
         {
-          get: () => [],
+          get: (_, key) =>
+            key === "panels" ? chatExtensions.getListSnapshot().panels : [],
         },
       ),
   ),
@@ -549,6 +576,7 @@ vi.mock("./approvalPayload", () => ({
 vi.mock("../../api/modules/chatProjectDirectory", () => ({
   chatProjectDirectoryApi: {
     get: vi.fn(() => Promise.resolve({ project_dir: "/project" })),
+    setProjectDirs: vi.fn(),
   },
 }));
 
@@ -995,6 +1023,668 @@ describe("ChatPage coverage", () => {
     await act(async () => poll());
     expect(mockRuntimeResume).toHaveBeenCalledOnce();
   });
+
+  it("lets a plugin panel create a chat and refresh its history", async () => {
+    let panel: ChatPanelProps | undefined;
+    chatExtensions.addPanel("voice", (props) => {
+      panel = props;
+      return <div data-testid="plugin-panel" />;
+    });
+    vi.mocked(sessionApi.createSession).mockImplementationOnce(
+      async (_session, initialize) => {
+        await initialize?.("created-chat");
+        return { session: { id: "created-chat" }, sessions: [] } as never;
+      },
+    );
+    vi.mocked(sessionApi.refreshSession).mockResolvedValue({
+      id: "test-session",
+      name: "Voice chat",
+      messages: [{ id: "spoken", role: "user", cards: [] }],
+      generating: false,
+    });
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("plugin-panel");
+
+    await act(async () => panel!.refreshHistory());
+    await waitFor(() =>
+      expect(mockSetSessionMessages).toHaveBeenCalledWith(
+        "test-session",
+        expect.arrayContaining([expect.objectContaining({ id: "spoken" })]),
+      ),
+    );
+
+    await expect(panel!.createChat("Voice chat")).resolves.toBe("created-chat");
+    expect(sessionApi.activateCreatedSession).toHaveBeenCalledWith(
+      "created-chat",
+    );
+  });
+
+  function mountVoicePanel() {
+    const mounted: { panel?: ChatPanelProps } = {};
+    chatExtensions.addPanel("voice", (props) => {
+      mounted.panel = props;
+      return <div data-testid="plugin-panel" />;
+    });
+    return mounted;
+  }
+
+  // A panel's first turn sends no typed request that could carry the picks.
+  async function openDraftWithPicks(held = false) {
+    const model = { provider_id: "openai", model: "gpt-4" };
+    const dirs = [
+      { path: "/work", label: null },
+      { path: "/lib", label: "lib" },
+    ];
+    const step = () => {
+      let resolve!: () => void;
+      let reject!: (error: Error) => void;
+      const promise = new Promise<void>((...settle) => {
+        [resolve, reject] = settle;
+      });
+      return { promise: promise as Promise<never>, resolve, reject };
+    };
+    const steps = { dirs: step(), model: step(), thinking: step() };
+    const shared = { stored: step(), published: step() };
+    if (!held) shared.published.resolve();
+    setPendingProjectDirectory("default", "new", dirs);
+    setPendingThinking("default", "new", { level: "high" }, "openai:gpt-4");
+    setPendingThinking("default", "new", { level: "low" }, "openai:other");
+    vi.mocked(readPendingModel).mockReturnValue(model);
+    vi.mocked(chatProjectDirectoryApi.setProjectDirs).mockReturnValue(
+      steps.dirs.promise,
+    );
+    vi.mocked(saveSessionModel).mockReturnValue(steps.model.promise);
+    const setThinking = vi
+      .spyOn(sessionThinkingApi, "set")
+      .mockReturnValue(steps.thinking.promise);
+    vi.mocked(sessionApi.createSession).mockImplementationOnce(
+      async (_session, initialize) => {
+        await initialize?.("created-chat");
+        shared.stored.resolve();
+        // The creation is shared, so it can go on after this caller's part.
+        await shared.published.promise;
+        return { session: { id: "created-chat" }, sessions: [] } as never;
+      },
+    );
+    onTestFinished(() => {
+      vi.mocked(readPendingModel).mockReturnValue(null);
+      setThinking.mockRestore();
+      sessionStorage.clear();
+    });
+    const mounted = mountVoicePanel();
+    function ChatHarness() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button onClick={() => navigate("/chat/another-chat")}>Leave</button>
+          <ChatPage />
+        </>
+      );
+    }
+    const view = renderWithProviders(<ChatHarness />, {
+      initialEntries: ["/chat"],
+    });
+    await screen.findByTestId("plugin-panel");
+    await act(async () => {});
+    vi.mocked(sessionApi.activateCreatedSession).mockClear();
+    const created = mounted.panel!.createChat("Voice chat");
+    created.catch(() => undefined);
+    const draft = { created, steps: { ...steps, ...shared } };
+    return { ...draft, setThinking, model, dirs, view, ChatHarness };
+  }
+  const draftDirs = () => getPendingProjectDirs("default", "new")?.dirs;
+  const draftThinking = (model: string) =>
+    readPendingThinking("default", "new", `openai:${model}`);
+
+  it("stores a draft's picks before a panel's chat opens", async () => {
+    const { created, steps, setThinking, model, dirs } =
+      await openDraftWithPicks();
+    const setDirs = vi.mocked(chatProjectDirectoryApi.setProjectDirs);
+    await waitFor(() =>
+      expect(setDirs).toHaveBeenCalledWith("created-chat", dirs, "default"),
+    );
+    expect(saveSessionModel).not.toHaveBeenCalled();
+    steps.dirs.resolve();
+    await waitFor(() =>
+      expect(saveSessionModel).toHaveBeenCalledWith(
+        "default",
+        { sessionId: "created-chat", chatId: "created-chat" },
+        model,
+      ),
+    );
+    expect(setThinking).not.toHaveBeenCalled();
+    steps.model.resolve();
+    // The level picked for this model, not the one edited last.
+    await waitFor(() =>
+      expect(setThinking).toHaveBeenCalledWith(
+        "default",
+        "created-chat",
+        { level: "high" },
+        "openai:gpt-4",
+      ),
+    );
+    expect(sessionApi.activateCreatedSession).not.toHaveBeenCalled();
+    steps.thinking.resolve();
+    await expect(created).resolves.toBe("created-chat");
+    expect(sessionApi.activateCreatedSession).toHaveBeenCalledExactlyOnceWith(
+      "created-chat",
+    );
+    expect(draftDirs()).toBeUndefined();
+    expect(draftThinking("gpt-4")).toBeNull();
+    expect(draftThinking("other")).toEqual({ level: "low" });
+    expect(clearPendingModel).toHaveBeenCalledExactlyOnceWith("default", "new");
+  });
+
+  it.each(["a failed save", "another chat", "another agent"])(
+    "keeps a draft's picks and opens no chat after %s",
+    async (event) => {
+      const { created, steps, setThinking, dirs, view, ChatHarness } =
+        await openDraftWithPicks();
+      steps.dirs.resolve();
+      await waitFor(() => expect(saveSessionModel).toHaveBeenCalled());
+      if (event === "another chat")
+        fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+      if (event === "another agent") {
+        mockSelectedAgent.mockReturnValue("agent-b");
+        view.rerender(<ChatHarness />);
+      }
+      if (event === "a failed save") steps.model.reject(new Error("offline"));
+      else steps.model.resolve();
+      steps.thinking.resolve();
+      await expect(created).rejects.toMatchObject(
+        event === "a failed save"
+          ? { message: "offline" }
+          : { name: "AbortError" },
+      );
+      expect(setThinking).toHaveBeenCalledTimes(
+        event === "a failed save" ? 0 : 1,
+      );
+      expect(sessionApi.activateCreatedSession).not.toHaveBeenCalled();
+      expect(draftDirs()).toEqual(dirs);
+      expect(draftThinking("gpt-4")).toEqual({ level: "high" });
+      expect(clearPendingModel).not.toHaveBeenCalled();
+    },
+  );
+
+  // What the chat has stored must be what the draft shows when it opens.
+  const pick = (model: string) => () =>
+    vi
+      .mocked(readPendingModel)
+      .mockReturnValue({ provider_id: "openai", model });
+  it.each([
+    ["a model that changed during a save", false, pick("gpt-5")],
+    ["a level that changed with its model", false, pick("other")],
+    [
+      "directories that were cleared during a save",
+      false,
+      () => setPendingProjectDirectory("default", "new", null),
+    ],
+    // A draft's model is only published when its preview has loaded.
+    ["a model that was published after the saves", true, pick("gpt-5")],
+  ])("opens no chat for a panel after %s", async (_name, late, change) => {
+    const { created, steps } = await openDraftWithPicks(late);
+    const shown = () => [draftDirs(), ...["gpt-4", "other"].map(draftThinking)];
+    steps.dirs.resolve();
+    await waitFor(() => expect(saveSessionModel).toHaveBeenCalled());
+    if (!late) change();
+    steps.model.resolve();
+    steps.thinking.resolve();
+    if (late) await steps.stored.promise.then(change);
+    const kept = shown();
+    steps.published.resolve();
+
+    await expect(created).rejects.toMatchObject({ name: "AbortError" });
+    expect(sessionApi.activateCreatedSession).not.toHaveBeenCalled();
+    expect(shown()).toEqual(kept);
+    expect(clearPendingModel).not.toHaveBeenCalled();
+  });
+
+  it("sends composer text through the chat beside a panel", async () => {
+    queueFeature.MESSAGE_QUEUE_ENABLED = false;
+    const chatId = "44444444-4444-4444-8444-444444444444";
+    const mounted = mountVoicePanel();
+    renderWithProviders(<ChatPage />, { initialEntries: [`/chat/${chatId}`] });
+    await screen.findByTestId("plugin-panel");
+    await act(async () => {});
+    expect(mounted.panel).not.toHaveProperty("interceptText");
+    const submit = (query: string, extra: object = {}) =>
+      capturedOptions.sender.beforeSubmit({ query, ...extra });
+
+    mockGetChatStatus.mockClear();
+    expect(await submit("check the disk")).toMatchObject({
+      proceed: true,
+      query: "check the disk",
+    });
+    expect(mockGetChatStatus).toHaveBeenCalledWith(chatId, expect.anything());
+
+    const file = { uid: "1", name: "a.txt", response: { url: "/a.txt" } };
+    const mentions = [{ value: "@reviewer", type: "user" }];
+    for (const [query, extra] of [
+      ["/clear", {}],
+      ["see file", { fileList: [file] }],
+      ["hello", { mentions }],
+    ] as const)
+      expect(await submit(query, extra)).toMatchObject({ proceed: true });
+  });
+
+  it("never sends text beside a panel to a chat opened meanwhile", async () => {
+    queueFeature.MESSAGE_QUEUE_ENABLED = false;
+    const source = "44444444-4444-4444-8444-444444444444";
+    const target = "55555555-5555-4555-8555-555555555555";
+    mountVoicePanel();
+    function ChatHarness() {
+      const navigate = useNavigate();
+      return (
+        <>
+          <button onClick={() => navigate(`/chat/${target}`)}>
+            Switch session
+          </button>
+          <ChatPage />
+        </>
+      );
+    }
+    renderWithProviders(<ChatHarness />, {
+      initialEntries: [`/chat/${source}`],
+    });
+    await screen.findByTestId("plugin-panel");
+    await act(async () => {});
+    let finishCheck!: (status: { status: string }) => void;
+    mockGetChatStatus.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishCheck = resolve;
+        }),
+    );
+    const submitted = capturedOptions.sender.beforeSubmit({ query: "long" });
+    expect(finishCheck).toBeTypeOf("function");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Switch session" }));
+    });
+    finishCheck({ status: "idle" });
+    expect(await submitted).toBe(false);
+  });
+
+  const spokenSession = (id: string, generating = false) => ({
+    id: "test-session",
+    name: "Voice chat",
+    messages: [storedUser(id)],
+    generating,
+  });
+
+  it("coalesces panel updates while the history is loading", async () => {
+    const mounted = mountVoicePanel();
+    let finish!: () => void;
+    const refresh = vi.mocked(sessionApi.refreshSession);
+    refresh
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve(spokenSession("older"));
+          }),
+      )
+      .mockResolvedValue(spokenSession("newest"));
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("plugin-panel");
+    const { panel } = mounted;
+    await act(async () => {
+      void panel!.refreshHistory();
+    });
+    await waitFor(() => expect(finish).toBeDefined());
+    await act(async () => {
+      void panel!.refreshHistory();
+      void panel!.refreshHistory();
+    });
+    expect(refresh).toHaveBeenCalledOnce();
+    await act(async () => finish());
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+    expect(mockSetSessionMessages).toHaveBeenLastCalledWith(
+      "test-session",
+      expect.arrayContaining([expect.objectContaining({ id: "newest" })]),
+    );
+  });
+
+  it.each([
+    ["at the bottom", 800, true],
+    ["reading earlier turns", 300, false],
+  ])("shows panel updates to a reader %s", async (_name, top, follows) => {
+    const { historyMessageWindow } = await import(
+      "./historyMessageWindowStore"
+    );
+    const source = sessionApi.bindToOwner();
+    vi.mocked(sessionApi.bindToOwner).mockReturnValueOnce({
+      ...source,
+      getSession: vi.fn(async () => spokenSession("existing-reader")),
+    });
+    const mounted = mountVoicePanel();
+    const view = renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("plugin-panel");
+    await waitFor(() =>
+      expect(historyMessageWindow.getSnapshot()).not.toBeNull(),
+    );
+    const rows = historyMessageWindow.getSnapshot()!.turnRows;
+    const portal = document.createElement("div");
+    portal.dataset.historyMessageWindow = "true";
+    Object.defineProperties(portal, {
+      scrollHeight: { value: 1000 },
+      clientHeight: { value: 200 },
+    });
+    portal.scrollTop = top;
+    view.container.append(portal);
+    const refresh = vi.mocked(sessionApi.refreshSession);
+    refresh.mockResolvedValue(spokenSession("spoken"));
+
+    await act(async () => mounted.panel!.refreshHistory());
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(mockSetSessionMessages).toHaveBeenLastCalledWith(
+        "test-session",
+        expect.arrayContaining([expect.objectContaining({ id: "spoken" })]),
+      ),
+    );
+    if (follows) {
+      expect(historyMessageWindow.getSnapshot()).toBeNull();
+      return;
+    }
+    expect(historyMessageWindow.getSnapshot()?.turnRows).toBe(rows);
+    expect(historyMessageWindow.getSnapshot()?.onReturnToLatest).toBeTypeOf(
+      "function",
+    );
+    expect(portal.scrollTop).toBe(top);
+  });
+
+  it("keeps an empty chat live through repeated panel updates", async () => {
+    const { historyMessageWindow } = await import(
+      "./historyMessageWindowStore"
+    );
+    const mounted = mountVoicePanel();
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("plugin-panel");
+    const refresh = vi.mocked(sessionApi.refreshSession);
+    const updates = [
+      ["first", false],
+      ["second", true],
+      ["third", false],
+      ["fourth", true],
+      ["last", false],
+    ] as const;
+    for (const [id, running] of updates) {
+      mockGetChatStatus.mockResolvedValue({
+        status: running ? "running" : "idle",
+      });
+      refresh.mockResolvedValue(spokenSession(id, running));
+      await act(async () => mounted.panel!.refreshHistory());
+      await waitFor(() =>
+        expect(
+          mockSetSessionMessages.mock.calls
+            .slice(-1)[0]?.[1]
+            .map((item: { id: string }) => item.id),
+        ).toEqual([id]),
+      );
+      // No history window may cover the live messages.
+      expect(historyMessageWindow.getSnapshot()).toBeNull();
+    }
+  });
+
+  it.each([
+    ["fills itself", true],
+    ["loads what the reader asked for", false],
+  ])("updates a short history window that %s", async (_name, fill) => {
+    const { historyMessageWindow } = await import(
+      "./historyMessageWindowStore"
+    );
+    const source = sessionApi.bindToOwner();
+    vi.mocked(sessionApi.bindToOwner).mockReturnValueOnce({
+      ...source,
+      getSession: vi.fn(async () => spokenSession("existing-reader")),
+    });
+    const mounted = mountVoicePanel();
+    const view = renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("plugin-panel");
+    await waitFor(() =>
+      expect(historyMessageWindow.getSnapshot()).not.toBeNull(),
+    );
+    const rows = historyMessageWindow.getSnapshot()!.turnRows;
+    const portal = document.createElement("div");
+    portal.dataset.historyMessageWindow = "true";
+    view.container.append(portal);
+    vi.mocked(sessionApi.loadHistoryAtAnchor).mockReturnValueOnce(
+      new Promise(() => {}),
+    );
+    act(() =>
+      historyMessageWindow.getSnapshot()!.onNavigateToUserMessage(
+        {
+          messageId: "existing-reader",
+          preview: "",
+          createdAt: "",
+          anchor: "",
+        },
+        "append-newer",
+        fill,
+      ),
+    );
+    expect(historyMessageWindow.getSnapshot()?.loading).toBe(true);
+    vi.mocked(sessionApi.refreshSession).mockResolvedValue(
+      spokenSession("spoken"),
+    );
+
+    await act(async () => mounted.panel!.refreshHistory());
+    await waitFor(() =>
+      expect(mockSetSessionMessages).toHaveBeenLastCalledWith(
+        "test-session",
+        expect.arrayContaining([expect.objectContaining({ id: "spoken" })]),
+      ),
+    );
+    if (fill) {
+      expect(historyMessageWindow.getSnapshot()).toBeNull();
+      return;
+    }
+    expect(historyMessageWindow.getSnapshot()?.turnRows).toBe(rows);
+    expect(historyMessageWindow.getSnapshot()?.onReturnToLatest).toBeTypeOf(
+      "function",
+    );
+  });
+
+  it.each([
+    ["follows the newest message", 0, false, false],
+    ["is moved by the SDK while following", -40, false, false],
+    ["was scrolled up slightly by the reader", -40, true, false],
+    ["was scrolled up by the reader", -400, true, false],
+    ["follows while its history window fills", 0, false, true],
+  ])("keeps a list that %s in place", async (_name, top, byReader, filling) => {
+    const { historyMessageWindow } = await import(
+      "./historyMessageWindowStore"
+    );
+    const loadOlder = vi.mocked(sessionApi.loadOlderHistory);
+    const isBrowsing = vi.mocked(sessionApi.isBrowsingHistory);
+    let browsing = false;
+    isBrowsing.mockImplementation(() => browsing);
+    loadOlder.mockClear();
+    // The session API leaves the latest page unless the load extends it.
+    loadOlder.mockImplementationOnce(async (_id, _signal, accumulate) => {
+      browsing = !accumulate;
+      return { messages: [storedUser("turn-1")], noMore: !filling };
+    });
+    try {
+      const mounted = mountVoicePanel();
+      const view = renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      await screen.findByTestId("plugin-panel");
+      const page = ["turn-2", "turn-3"].map(storedUser);
+      mockGetMessages.mockReturnValue(page);
+      mockGetSessionMessages.mockReturnValue(page);
+
+      // The latest page just overflows, with its first message still visible.
+      const scroller = document.createElement("div");
+      scroller.className =
+        "qwenpaw-chat-anywhere-message-list-bubble-scroll " +
+        "bubble-list-order-desc";
+      Object.defineProperties(scroller, {
+        clientHeight: { value: 500 },
+        scrollHeight: { value: 900 },
+      });
+      scroller.getBoundingClientRect = () => new DOMRect(0, 0, 600, 500);
+      const oldest = document.createElement("div");
+      oldest.id = "turn-2";
+      oldest.dataset.role = "user";
+      oldest.getBoundingClientRect = () => new DOMRect(0, 10, 600, 80);
+      scroller.append(oldest);
+      screen.getByTestId("chat-ui").append(scroller);
+      await act(async () => {});
+      if (byReader) fireEvent.wheel(scroller, { deltaY: top });
+      else scroller.scrollTop = top;
+      expect(scroller.scrollTop).toBe(top);
+      await act(async () => {
+        fireEvent.scroll(scroller);
+      });
+      await waitFor(() =>
+        expect(historyMessageWindow.getSnapshot()?.loading).toBe(false),
+      );
+      expect(loadOlder.mock.calls[0][2]).toBe(!byReader);
+      expect(
+        Boolean(historyMessageWindow.getSnapshot()!.initialScrollAnchor),
+      ).toBe(byReader);
+      const rows = historyMessageWindow.getSnapshot()!.turnRows;
+      expect(rows.flat().map((item) => item.id)).toEqual([
+        "turn-1",
+        "turn-2",
+        "turn-3",
+      ]);
+
+      const portal = document.createElement("div");
+      portal.dataset.historyMessageWindow = "true";
+      view.container.append(portal);
+      if (filling) {
+        loadOlder.mockReturnValueOnce(new Promise(() => {}));
+        act(() => historyMessageWindow.getSnapshot()!.onFillOlder(portal));
+        expect(loadOlder).toHaveBeenLastCalledWith(
+          "test-session",
+          expect.any(AbortSignal),
+          true,
+          "turn-1",
+        );
+        expect(historyMessageWindow.getSnapshot()?.loading).toBe(true);
+      }
+      vi.mocked(sessionApi.refreshSession).mockResolvedValue(
+        spokenSession("turn-4"),
+      );
+      await act(async () => mounted.panel!.refreshHistory());
+      await waitFor(() =>
+        expect(mockSetSessionMessages).toHaveBeenLastCalledWith(
+          "test-session",
+          expect.arrayContaining([expect.objectContaining({ id: "turn-4" })]),
+        ),
+      );
+      if (!byReader) {
+        expect(historyMessageWindow.getSnapshot()).toBeNull();
+        return;
+      }
+      expect(historyMessageWindow.getSnapshot()?.turnRows).toBe(rows);
+      expect(historyMessageWindow.getSnapshot()?.onReturnToLatest).toBeTypeOf(
+        "function",
+      );
+    } finally {
+      isBrowsing.mockImplementation(() => false);
+      loadOlder.mockReset();
+      loadOlder.mockResolvedValue({ messages: [], noMore: true });
+    }
+  });
+
+  it.each([
+    ["at the bottom", 800, true],
+    ["reading earlier turns", 300, false],
+  ])(
+    "settles a window opened during a run for a reader %s",
+    async (_name, top, follows) => {
+      const { historyMessageWindow } = await import(
+        "./historyMessageWindowStore"
+      );
+      const intervals = vi.spyOn(window, "setInterval");
+      const refresh = vi.mocked(sessionApi.refreshSession);
+      const mounted = mountVoicePanel();
+      const view = renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      await screen.findByTestId("plugin-panel");
+      const poll = intervals.mock.calls.find(
+        ([, delay]) => delay === 5000,
+      )![0] as () => void;
+      intervals.mockRestore();
+
+      // A background run attaches while no panel update is pending.
+      mockGetChatStatus.mockResolvedValue({ status: "running" });
+      refresh.mockResolvedValue(spokenSession("turn-2", true));
+      await act(async () => poll());
+      await waitFor(() => expect(mockRuntimeResume).toHaveBeenCalledOnce());
+      expect(historyMessageWindow.getSnapshot()).toBeNull();
+
+      // The short live list fills itself, which opens a window over the run.
+      mockGetLoading.mockReturnValue(true);
+      mockGetSessionMessages.mockReturnValue([storedUser("turn-2")]);
+      vi.mocked(sessionApi.loadOlderHistory).mockResolvedValueOnce({
+        messages: [storedUser("turn-1")],
+        noMore: true,
+      });
+      const scroller = document.createElement("div");
+      scroller.className =
+        "qwenpaw-chat-anywhere-message-list-bubble-scroll " +
+        "bubble-list-order-desc";
+      Object.defineProperties(scroller, {
+        clientHeight: { value: 500 },
+        scrollHeight: { value: 500 },
+      });
+      screen.getByTestId("chat-ui").append(scroller);
+      await waitFor(() =>
+        expect(historyMessageWindow.getSnapshot()).toMatchObject({
+          loading: false,
+          onReturnToLatest: expect.any(Function),
+        }),
+      );
+      const rows = historyMessageWindow.getSnapshot()!.turnRows;
+      const portal = document.createElement("div");
+      portal.dataset.historyMessageWindow = "true";
+      Object.defineProperties(portal, {
+        scrollHeight: { value: 1000 },
+        clientHeight: { value: 200 },
+      });
+      portal.scrollTop = top;
+      view.container.append(portal);
+
+      const expectSettled = async (id: string) => {
+        await waitFor(() =>
+          expect(mockSetSessionMessages).toHaveBeenLastCalledWith(
+            "test-session",
+            expect.arrayContaining([expect.objectContaining({ id })]),
+          ),
+        );
+        if (follows) {
+          expect(historyMessageWindow.getSnapshot()).toBeNull();
+          return;
+        }
+        expect(historyMessageWindow.getSnapshot()?.turnRows).toBe(rows);
+        expect(portal.scrollTop).toBe(top);
+      };
+      mockGetLoading.mockReturnValue(false);
+      mockGetChatStatus.mockResolvedValue({ status: "idle" });
+      refresh.mockResolvedValue(spokenSession("reply"));
+      await act(async () => poll());
+      await expectSettled("reply");
+
+      refresh.mockResolvedValue(spokenSession("turn-3"));
+      await act(async () => mounted.panel!.refreshHistory());
+      await expectSettled("turn-3");
+    },
+  );
 
   it("attaches an externally started run without remounting the chat", async () => {
     const setIntervalSpy = vi.spyOn(window, "setInterval");
@@ -3247,6 +3937,81 @@ describe("ChatPage coverage", () => {
       );
     },
   );
+
+  it.each([
+    ["a range before the latest one", true],
+    ["the latest range", false],
+  ])("offers newer history after a jump into %s", async (_name, browsing) => {
+    const { historyMessageWindow } = await import(
+      "./historyMessageWindowStore"
+    );
+    const load = vi.mocked(sessionApi.loadHistoryAtAnchor);
+    const isBrowsing = vi.mocked(sessionApi.isBrowsingHistory);
+    isBrowsing.mockReturnValue(browsing);
+    try {
+      renderWithProviders(<ChatPage />, {
+        initialEntries: ["/chat/test-session"],
+      });
+      await screen.findByTestId("chat-ui");
+      await act(async () => {});
+      const last = {
+        messageId: "last-user",
+        preview: "",
+        createdAt: "",
+        anchor: "last-anchor",
+      };
+      const directory = capturedOptions.theme.rightHeader.props.children.find(
+        (child: any) => typeof child?.props?.onNavigate === "function",
+      );
+      // The first jump opens the window and the second one replaces its
+      // rows. That its target is the last entry does not tell where it ends.
+      for (const opens of [true, false]) {
+        load.mockResolvedValueOnce({
+          messages: [storedUser("last-user")],
+          noMore: true,
+        });
+        await act(async () =>
+          opens
+            ? directory.props.onNavigate(last)
+            : historyMessageWindow
+                .getSnapshot()!
+                .onNavigateToUserMessage(last, "replace"),
+        );
+        await waitFor(() =>
+          expect(historyMessageWindow.getSnapshot()).toMatchObject({
+            loading: false,
+            canLoadNewer: browsing,
+          }),
+        );
+        historyMessageWindow.setUserMessages("test-session", [last]);
+      }
+      expect(load.mock.calls.map((call) => call[5])).toEqual([false, true]);
+      if (!browsing) return;
+
+      // A page of a split turn asks to be filled, and then the end comes.
+      load.mockResolvedValueOnce({
+        messages: [storedUser("later")],
+        noMore: true,
+        pendingForwardFill: true,
+      });
+      for (const end of [false, true]) {
+        await act(async () =>
+          historyMessageWindow
+            .getSnapshot()!
+            .onNavigateToUserMessage(last, "append-newer"),
+        );
+        await waitFor(() =>
+          expect(historyMessageWindow.getSnapshot()).toMatchObject({
+            loading: false,
+            canLoadNewer: !end,
+            pendingForwardFill: !end,
+          }),
+        );
+      }
+    } finally {
+      isBrowsing.mockReturnValue(false);
+    }
+  });
 
   it.each([
     ["paged out", true, -580, "old-reply", true],

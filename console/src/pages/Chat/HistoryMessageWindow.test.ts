@@ -154,9 +154,9 @@ describe("history message window store", () => {
     expect(onNavigateToUserMessage).not.toHaveBeenCalled();
   });
 
-  it.each(["alias", "reply-only", "failure", "cancel"])(
+  it.each(["alias", "reply-only", "browsing", "failure", "cancel"])(
     "follows the published range only after a successful return (%s)",
-    (kind) => {
+    async (kind) => {
       const id = "chat-1";
       const cancel = vi.fn();
       const navigate = vi.fn(() => historyMessageWindow.setLoading(id, true));
@@ -189,7 +189,10 @@ describe("history message window store", () => {
       });
       scroll.scrollTop = 600;
       fireEvent.scroll(scroll);
-      fireEvent.click(view.getByRole("button", { name: "Scroll to bottom" }));
+      // A real click also ends the follow that the window began with.
+      const bottom = view.getByRole("button", { name: "Scroll to bottom" });
+      fireEvent.pointerDown(bottom);
+      fireEvent.click(bottom);
       expect(navigate).toHaveBeenCalledOnce();
       if (kind === "cancel") {
         fireEvent.wheel(scroll, { deltaY: -20 });
@@ -197,7 +200,7 @@ describe("history message window store", () => {
       }
       act(() => {
         if (kind !== "failure") {
-          historyMessageWindow.setCanLoadNewer(id, false);
+          historyMessageWindow.setCanLoadNewer(id, kind === "browsing");
           historyMessageWindow.setTurnRows(
             id,
             [
@@ -215,6 +218,114 @@ describe("history message window store", () => {
       if (kind === "cancel" || kind === "failure")
         expect(scroll.scrollTop).toBe(600);
       else expect(scroll.scrollTop).toBeGreaterThanOrEqual(2500);
+      // A range that is not the latest one can end before the transcript.
+      await new Promise(requestAnimationFrame);
+      expect(navigate.mock.calls.slice(1)).toEqual(
+        kind === "browsing"
+          ? [
+              [
+                expect.objectContaining({ messageId: "sdk-user" }),
+                "append-newer",
+              ],
+            ]
+          : [],
+      );
+    },
+  );
+
+  it.each(["end", "cancel", "directory"])(
+    "reads on from the latest question until the transcript ends (%s)",
+    async (kind) => {
+      const id = "chat-1";
+      const cancel = vi.fn();
+      const navigate = vi.fn(() => historyMessageWindow.setLoading(id, true));
+      historyMessageWindow.begin({
+        sessionId: id,
+        turnRows: [[storedUser("last")]],
+        userMessages: [
+          {
+            messageId: "last",
+            preview: "question",
+            createdAt: "",
+            anchor: "q",
+          },
+        ],
+        canLoadOlder: false,
+        canLoadNewer: true,
+        onLoadOlder: vi.fn(),
+        onFillOlder: vi.fn(),
+        onCancelPending: cancel,
+        onNavigateToUserMessage: navigate,
+      });
+      historyMessageWindow.setLoading(id, false);
+      const view = renderWithNavigation();
+      const scroll = view.container.querySelector<HTMLElement>(
+        "[data-history-message-window]",
+      )!;
+      Object.defineProperties(scroll, {
+        clientHeight: { value: 500 },
+        scrollHeight: { value: 3000 },
+      });
+      // Every page finds the reader away from the bottom. One without rows
+      // is the empty page after the last turn.
+      const arrive = (rows?: object[][]) => {
+        scroll.scrollTop = 600;
+        act(() => {
+          if (rows) historyMessageWindow.setTurnRows(id, rows as never, false);
+          else historyMessageWindow.setCanLoadNewer(id, false);
+          historyMessageWindow.setLoading(id, false);
+        });
+        return act(
+          () =>
+            new Promise<void>((done) => {
+              requestAnimationFrame(() => done());
+            }),
+        );
+      };
+      // The turns after the latest question have no question of their own.
+      const replies = (count: number) => [
+        [
+          storedUser("last"),
+          ...Array.from({ length: count }, (_, i) => ({
+            id: `reply-${i}`,
+            role: "assistant",
+            cards: [],
+          })),
+        ],
+      ];
+      fireEvent.click(view.getByRole("button", { name: "Scroll to bottom" }));
+      await arrive(replies(1));
+      expect(scroll.scrollTop).toBe(3000);
+      const asked = ["last", "last"];
+      if (kind === "cancel") {
+        fireEvent.wheel(scroll, { deltaY: -20 });
+        expect(cancel).toHaveBeenCalledOnce();
+      } else if (kind === "directory") {
+        // The directory stops the request and loads the range of its own
+        // message. It tells the window once that message is in view, and
+        // the window then asks for the one page that follows a jump.
+        scroll.scrollTop = 600;
+        act(() => {
+          historyMessageWindow.setTurnRows(id, [[storedUser("picked")]], true);
+          historyMessageWindow.setLoading(id, false);
+        });
+        act(() => scroll.dispatchEvent(new Event("chat-history-navigated")));
+        asked.push("picked");
+      } else asked.push("last");
+      await arrive(
+        kind === "directory"
+          ? [[storedUser("picked")], [storedUser("next")]]
+          : replies(2),
+      );
+      expect(scroll.scrollTop).toBe(kind === "end" ? 3000 : 600);
+      await arrive();
+      expect(scroll.scrollTop).toBe(kind === "end" ? 3000 : 600);
+      expect(navigate.mock.calls).toEqual(
+        asked.map((messageId) => [
+          expect.objectContaining({ messageId }),
+          "append-newer",
+        ]),
+      );
     },
   );
 
@@ -257,7 +368,7 @@ describe("history message window store", () => {
     );
   });
 
-  it.each(["live", "projected", "unprojected"])(
+  it.each(["live", "projected", "unprojected", "nested"])(
     "requires a stored paging identity for a %s UUID bubble",
     (kind) => {
       const durable = kind === "projected";
@@ -268,6 +379,20 @@ describe("history message window store", () => {
         ...storedUser(id),
         history: kind !== "live",
         cards: kind === "unprojected" ? [] : storedUser(id).cards,
+        // An anchor can hold a follow-up without the question of its turn.
+        // The reply that shows it has a display ID, which is no boundary.
+        ...(kind === "nested"
+          ? {
+              id: "history-turn:t1",
+              role: "assistant" as const,
+              cards: [
+                {
+                  code: "AgentScopeRuntimeResponseCard",
+                  data: { output: [{ id, role: "user" }] },
+                },
+              ],
+            }
+          : {}),
       };
       historyMessageWindow.begin({
         sessionId: "chat-1",
@@ -985,10 +1110,14 @@ describe("history message window store", () => {
       scrollHeight: { value: 3000 },
     });
     act(() => vi.runAllTimers());
-    expect(navigate).toHaveBeenCalledWith(
+    expect(navigate).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ messageId: "boundary" }),
       "append-newer",
     );
+    // The page found the end. A fill that is still asked for ends with it.
+    act(() => historyMessageWindow.setCanLoadNewer("chat-1", false));
+    act(() => vi.runAllTimers());
+    expect(navigate).toHaveBeenCalledOnce();
     expect(fill).not.toHaveBeenCalled();
     vi.useRealTimers();
   });
@@ -1023,6 +1152,39 @@ describe("history message window store", () => {
     expect(onFillOlder).toHaveBeenCalledTimes(1);
     clientHeight.mockRestore();
     scrollHeight.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("marks a newer page that only fills the viewport", () => {
+    vi.useFakeTimers();
+    const heights = (["clientHeight", "scrollHeight"] as const).map((name) =>
+      vi.spyOn(HTMLElement.prototype, name, "get").mockReturnValue(800),
+    );
+    const navigate = vi.fn();
+    historyMessageWindow.begin({
+      sessionId: "chat-1",
+      turnRows: [[storedUser("user-1")]],
+      canLoadOlder: false,
+      onLoadOlder: vi.fn(),
+      onFillOlder: vi.fn(),
+      onNavigateToUserMessage: navigate,
+    });
+    historyMessageWindow.setLoading("chat-1", false);
+    render(
+      createElement(
+        "div",
+        { className: "qwenpaw-chat-anywhere-message-list" },
+        createElement(HistoryMessageWindowCard),
+      ),
+    );
+    act(() => vi.runAllTimers());
+
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: "user-1" }),
+      "append-newer",
+      true,
+    );
+    heights.forEach((spy) => spy.mockRestore());
     vi.useRealTimers();
   });
 

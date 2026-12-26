@@ -1,0 +1,42 @@
+{
+  "title": "语音聊天",
+  "entry": "开始语音聊天",
+  "entryHint": "开始全双工通话。音频和必要的聊天内容将发给 {{provider}}，可能产生费用。",
+  "notConfigured": "请在「设置 → Voice Chat」选择已配置的全双工语音模型。",
+  "status": {
+    "connecting": "正在连接…",
+    "live": "正在聆听",
+    "speaking": "正在播报",
+    "muted": "已静音",
+    "failed": "已断开"
+  },
+  "mute": "关闭麦克风",
+  "unmute": "打开麦克风",
+  "stopSpeaking": "停止播报",
+  "hangup": "挂断",
+  "close": "关闭",
+  "retry": "重新呼叫",
+  "failure": {
+    "microphone": "无法使用麦克风，请检查浏览器权限和设备。",
+    "chat": "创建聊天失败，请重试。",
+    "session": "无法接通语音，请检查所选模型和服务商配置。",
+    "closed": "语音连接已关闭。已经开始的工作会在当前聊天中继续。"
+  },
+  "user": "你",
+  "assistant": "助手",
+  "spoken": "语音聊天",
+  "interrupted": "语音聊天 · 已打断",
+  "settings": {
+    "title": "实时语音模型",
+    "summary": "从已启用的服务商中选择全双工模型。此设置适用于所有智能体，不影响普通聊天模型。",
+    "manage": "管理服务商和模型",
+    "choose": "选择服务商和语音模型",
+    "save": "保存",
+    "saved": "已保存，下次通话生效。",
+    "busy": "语音插件正在使用中，请结束通话后再保存。",
+    "error": "保存失败，请检查服务商配置后重试。",
+    "loadError": "无法读取语音模型设置，请刷新后重试。",
+    "empty": "没有可用的全双工模型。请先在「模型」中配置服务商并添加 Qwen Audio Live 前台模型或 OpenAI GPT-Live 模型。",
+    "unavailable": "之前选择的模型已不可用，请重新选择。"
+  }
+}

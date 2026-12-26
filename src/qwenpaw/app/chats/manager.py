@@ -849,8 +849,13 @@ class ChatManager:  # pylint: disable=too-many-public-methods
         """
         result = BatchArchiveResult()
         session_ids: set[str] = set()
-        async with self._lock:
-            for chat_id in chat_ids:
+        for chat_id in chat_ids:
+            # Read before the lock is taken: the run tracker reads chats
+            # while it holds its own lock, so waiting for it under this one
+            # can block both for ever. Read per chat, so that a chat which
+            # starts during an earlier item is still skipped.
+            status = await get_status(chat_id) if get_status else None
+            async with self._lock:
                 existing = await self._repo.get_chat(chat_id)
                 if existing is None:
                     result.failed.append(
@@ -861,17 +866,15 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                         ),
                     )
                     continue
-                if get_status is not None:
-                    status = await get_status(chat_id)
-                    if status == "running":
-                        result.failed.append(
-                            BatchFailure(
-                                chat_id=chat_id,
-                                reason="in_progress",
-                                message="Chat is running",
-                            ),
-                        )
-                        continue
+                if status == "running":
+                    result.failed.append(
+                        BatchFailure(
+                            chat_id=chat_id,
+                            reason="in_progress",
+                            message="Chat is running",
+                        ),
+                    )
+                    continue
                 if not existing.archived:
                     merged = existing.model_copy(
                         update={"archived_at": datetime.now(timezone.utc)},

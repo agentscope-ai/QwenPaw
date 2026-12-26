@@ -117,6 +117,54 @@ it("recovers committed text from receipts and preserves same-batch input order",
   ).toEqual(["applied", "applied"]);
 });
 
+it.each([
+  ["marked", { display_only: true }],
+  // Stored before assistant rows had the mark.
+  ["legacy", { qwenpaw_voice: { interrupted: false } }],
+  ["both", { display_only: true, qwenpaw_voice: { interrupted: true } }],
+])("keeps a display-only row apart from the answers (%s)", (_name, mark) => {
+  const spoken = msg("live", "assistant", 1);
+  Object.assign(spoken.metadata, mark);
+  const heard = msg("said", "user", 3);
+  Object.assign(heard.metadata, {
+    display_only: true,
+    client_message_id: undefined,
+  });
+  const output = [
+    msg("a1", "assistant", 0, "u1"),
+    spoken,
+    msg("a2", "assistant", 2, "u1"),
+    heard,
+  ];
+  // Nothing answers the last words, so no answer is announced below them.
+  expect(projectTurnTimeline(output, [], "t").map((r) => r.key)).toEqual([
+    "t:u1",
+    "display:live",
+    "t:u1:a2",
+    "said",
+  ]);
+  const rows = projectTurnTimeline(
+    [...output, msg("a3", "assistant", 4, "u1")],
+    [],
+    "t",
+  );
+  expect(rows.map((r) => r.messages.map((m) => m.id))).toEqual([
+    ["a1"],
+    ["live"],
+    ["a2"],
+    ["said"],
+    ["a3"],
+  ]);
+  expect(rows.map((r) => Boolean(r.displayOnly))).toEqual([
+    false,
+    true,
+    false,
+    true,
+    false,
+  ]);
+  expect(new Set(rows.map((r) => r.key)).size).toBe(rows.length);
+});
+
 it("keeps an unbound segment anchored while its input body is still missing", () => {
   const output = [
     msg("a1", "assistant", 0, "u1"),
@@ -132,4 +180,56 @@ it("keeps an unbound segment anchored while its input body is still missing", ()
   );
   expect(restored[2].key).toBe(gap[2].key);
   expect(restored.filter((r) => r.kind === "user")).toHaveLength(1);
+});
+
+// Speech has a row as soon as it is heard. Typed input gets one when applied.
+it("shows what became of speech from its receipt, in its own row", () => {
+  const receipt = (id: string, status: string, reason?: string) => ({
+    turn_id: "t",
+    client_message_id: `c-${id}`,
+    user_message_id: id,
+    content: [{ type: "text", text: id }],
+    append_seq: 1,
+    revision: 2,
+    status,
+    reason,
+  });
+  const said = (id: string, ordinal: number) => {
+    const heard = msg(id, "user", ordinal);
+    Object.assign(heard.metadata, { display_only: true });
+    return heard;
+  };
+  const answer = msg("a", "assistant", 0, "u1");
+  const users = (
+    messages: ReturnType<typeof msg>[],
+    receipts: ReturnType<typeof receipt>[],
+  ) =>
+    projectTurnTimeline(messages, receipts, "t")
+      .filter((row) => row.kind === "user")
+      .map((row) => [row.messageId, row.status, row.reason]);
+  const failed = receipt("lost", "failed", "cancelled");
+  const output = [answer, said("lost", 1), said("waits", 2), said("heard", 3)];
+  // One page with the rows and the receipts, and the same turn in two pages.
+  expect(users(output, [failed, receipt("waits", "accepted")])).toEqual([
+    ["lost", "failed", "cancelled"],
+    ["waits", "accepted", undefined],
+    ["heard", "applied", undefined],
+  ]);
+  expect(users(output.slice(0, 2), [failed])).toEqual([
+    ["lost", "failed", "cancelled"],
+  ]);
+  expect(users(output.slice(2), [])).toEqual([
+    ["waits", "applied", undefined],
+    ["heard", "applied", undefined],
+  ]);
+  // A typed input has no row unless it was applied, whatever a receipt says.
+  expect(
+    users(
+      [answer, msg("s1", "user", 1)],
+      [receipt("s1", "accepted"), receipt("s2", "failed", "cancelled")],
+    ),
+  ).toEqual([
+    ["s1", "applied", undefined],
+    ["s2", "failed", "cancelled"],
+  ]);
 });

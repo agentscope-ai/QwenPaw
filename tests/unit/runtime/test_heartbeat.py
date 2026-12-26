@@ -122,7 +122,8 @@ async def test_executor_close_releases_suspended_source_without_gc():
     # Keep a strong reference so garbage collection cannot close the source.
     raw = source()
     agent = SimpleNamespace(reply_stream=lambda **kwargs: raw)
-    stream = AgentExecutor(agent, None).run([])
+    envelope = SimpleNamespace(take_shown=list)
+    stream = AgentExecutor(agent, envelope).run([])
     try:
         assert await anext(stream) == "boundary"
         await stream.aclose()
@@ -153,7 +154,7 @@ async def test_executor_cleanup_preserves_primary_failure(failure):
 
     raw = Source()
     agent = SimpleNamespace(reply_stream=lambda **kwargs: raw)
-    envelope = SimpleNamespace(translate_event=translate)
+    envelope = SimpleNamespace(translate_event=translate, take_shown=list)
     stream = AgentExecutor(agent, envelope).run([])
     try:
         if failure == "close":

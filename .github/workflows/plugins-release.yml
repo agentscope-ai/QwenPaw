@@ -70,6 +70,11 @@ jobs:
           npm --prefix plugins/bundle/qwenpaw-openui/frontend ci
           npm --prefix plugins/bundle/qwenpaw-openui/frontend test
 
+      - name: Build and test Voice Chat plugin
+        run: |
+          npm --prefix plugins/bundle/voice-chat/frontend ci
+          npm --prefix plugins/bundle/voice-chat/frontend test
+
       - name: Build memory plugin frontends
         shell: bash
         run: |

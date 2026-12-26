@@ -29,6 +29,15 @@ beforeEach(() => {
   auditStore.clear();
 });
 
+it("removes only the unloaded plugin's chat panel", () => {
+  const panel = () => null;
+  window.QwenPaw.chat!.panel("first", panel);
+  window.QwenPaw.chat!.panel("second", () => null);
+  chatExtensions.disposeAll("second");
+  const { panels } = chatExtensions.getListSnapshot();
+  expect(panels.map((entry) => entry.item.render)).toEqual([panel]);
+});
+
 describe("window.QwenPaw.chat.welcome", () => {
   it("set(partial) writes multiple scalar fields", () => {
     window.QwenPaw.chat!.welcome.set("p1", {

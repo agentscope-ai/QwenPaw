@@ -11,7 +11,11 @@ import {
 import { MESSAGE_QUEUE_ENABLED, STEER_SUBMIT_QUEUE } from "./chatFeatures";
 import { useSteerSender } from "./useSteerSender";
 import { useMessageHistoryNavigation } from "./useMessageHistoryNavigation";
-import { BOTTOM_THRESHOLD_PX, distanceFromBottom } from "./bottomFollow";
+import {
+  BOTTOM_THRESHOLD_PX,
+  distanceFromBottom,
+  type BottomFollowController,
+} from "./bottomFollow";
 import { ChatBottomFollow } from "./ChatBottomFollow";
 import { ChatSessionActivation } from "./components/ChatSessionActivation";
 import {
@@ -23,8 +27,13 @@ import { useChatRouteResolution } from "./hooks/useChatRouteResolution";
 import { useAdvisorDecisionAvailability } from "./hooks/useAdvisorDecisionAvailability";
 import { loadSessionModel } from "../../features/session-settings/sessionModel";
 import {
+  clearSavedSessionSettings,
+  hasPendingSessionSettings,
   migratePendingSessionSettings,
+  readPendingSessionSettings,
+  savePendingSessionSettings,
   withPendingSessionSettings,
+  type PendingSessionSettings,
 } from "@/features/session-settings/pendingSessionSettings";
 import { setPendingThinking } from "@/features/thinking/sessionThinkingApi";
 import { SessionThinking } from "@/features/thinking/SessionThinking";
@@ -879,6 +888,7 @@ function createActiveRunSync(key: string, visit: object | null) {
     key,
     visit,
     sawRunning: false,
+    panelRevision: 0,
     resumeAttempted: false,
     awaitingHeaders: 0,
     executionRevision: 0,
@@ -1555,6 +1565,8 @@ export default function ChatPage() {
   const queueRunState = useMessageQueueStore((s) => s.runStates[queueKey]);
 
   const sessionApprovalLevelRef = useRef<ToolExecutionLevel | null>(null);
+  const [panelApprovalLevel, setPanelApprovalLevel] =
+    useState<ToolExecutionLevel | null>(null);
   const backendControlsRef = useRef<Record<string, unknown>>({});
   const runningConfigApprovalLevel = useAgentRunningConfigApprovalLevel();
   const captureRequestContext = useCallback(
@@ -1612,6 +1624,17 @@ export default function ChatPage() {
 
   const [historyViewActive, setHistoryViewActive] = useState(false);
   const latestViewRef = useRef(false);
+  const bottomFollowRef = useRef<BottomFollowController>();
+  // The SDK can move a followed list off the bottom while it inserts a reply.
+  // Only a list that is no longer followed shows where the reader went.
+  const hasReaderLeftLatest = useCallback(
+    (target: HTMLElement) =>
+      distanceFromBottom(target) > BOTTOM_THRESHOLD_PX &&
+      !bottomFollowRef.current?.isFollowing(target),
+    [],
+  );
+  // Whether the page being loaded only fills a short window.
+  const historyFillRef = useRef(false);
   const pendingLatestScrollRef = useRef<string>();
   const restoreLatestHistory = useCallback((scrollToBottom = false): void => {
     const visibleSessionId = chatIdRef.current;
@@ -1630,7 +1653,9 @@ export default function ChatPage() {
       !scrollToBottom &&
       (!historyScroll ||
         distanceFromBottom(historyScroll) > BOTTOM_THRESHOLD_PX ||
-        historyMessageWindow.getSnapshot()?.loading ||
+        // A window that fills itself says nothing about the reader.
+        (historyMessageWindow.getSnapshot()?.loading &&
+          !historyFillRef.current) ||
         (historyMessageWindow.getSnapshot()?.canLoadNewer ??
           sessionApi.isBrowsingHistory(visibleSessionId)))
     ) {
@@ -2185,7 +2210,9 @@ export default function ChatPage() {
   const showDetachedRunStop =
     runningVisit === queueVisit && !isSessionTransition;
   const stoppingDetachedRun = stoppingVisit === queueVisit;
-  const recheckRunAfterStopFailureRef = useRef<(() => void) | null>(null);
+  const recheckRunAfterStopFailureRef = useRef<
+    ((reset?: boolean) => void) | null
+  >(null);
   const stopBackendRun = useCallback(async () => {
     if (
       !backendChatId ||
@@ -2219,7 +2246,67 @@ export default function ChatPage() {
       setStoppingVisit((visit) => (visit === queueVisit ? null : visit));
     }
   }, [backendChatId, message, queueSessionId, queueVisit, selectedAgent, t]);
-
+  const createPanelChat = useCallback(
+    async (name: string) => {
+      // The draft's picks ride on the first typed request. A panel sends
+      // none, so they are stored before anything can run in the chat.
+      let picks!: PendingSessionSettings;
+      // A pick that changed meanwhile is not stored, and a cleared one stays
+      // stored. The panel then opens no chat, and the draft keeps its picks.
+      const unchanged = () => {
+        if (!hasPendingSessionSettings(selectedAgent, queueSessionId, picks))
+          throw new DOMException("Picks changed", "AbortError");
+      };
+      const created = await sessionApi.createSession({ name }, async (id) => {
+        picks = readPendingSessionSettings(selectedAgent, queueSessionId);
+        await savePendingSessionSettings(selectedAgent, id, picks);
+        unchanged();
+      });
+      if (Array.isArray(created) || isLocalTimestampId(created.session.id))
+        throw new Error("Chat was not created");
+      // The chat stays, as it does after a superseded creation in sessionApi.
+      // A message typed meanwhile may have joined that creation.
+      if (!isChatActiveRef.current || queueVisitRef.current !== queueVisit)
+        throw new DOMException("Chat changed", "AbortError");
+      unchanged();
+      clearSavedSessionSettings(selectedAgent, queueSessionId, picks);
+      sessionApi.activateCreatedSession(created.session.id);
+      return created.session.id;
+    },
+    [queueSessionId, queueVisit, selectedAgent],
+  );
+  const refreshPanelHistory = useCallback(async () => {
+    if (queueVisitRef.current !== queueVisit) return;
+    const sync = activeRunSyncRef.current;
+    const recheck = recheckRunAfterStopFailureRef.current;
+    if (recheck && sync.visit === queueVisit) {
+      // Share the single-flight reader of run completion, so that an older
+      // snapshot never lands after a newer one.
+      sync.panelRevision += 1;
+      if (!chatLoadingRef.current) recheck();
+      return;
+    }
+    // Other backends have no run to follow.
+    if (chatLoadingRef.current) {
+      pendingHandoffRefreshRef.current = queueKey;
+      return;
+    }
+    const session = await sessionApi.refreshSession(queueSessionId);
+    if (
+      session &&
+      !session.generating &&
+      !chatLoadingRef.current &&
+      queueVisitRef.current === queueVisit &&
+      isChatActiveRef.current
+    )
+      applyRefreshedHistory(queueSessionId, session);
+  }, [applyRefreshedHistory, queueKey, queueSessionId, queueVisit]);
+  useEffect(() => {
+    const sync = activeRunSyncRef.current;
+    // The run that just ended may still be settling. Do not resume it.
+    if (!chatLoading && sync.visit === queueVisit && sync.panelRevision)
+      recheckRunAfterStopFailureRef.current?.(false);
+  }, [chatLoading, queueVisit]);
   const notifyRecoveryExhaustedRef = useRef(() => {});
   notifyRecoveryExhaustedRef.current = () => {
     message.error(t("chat.recoveryExhausted"));
@@ -2300,7 +2387,16 @@ export default function ChatPage() {
       }
       // Decide from the visible outlet after the await, before replacing
       // messages. A hidden SDK anchor does not represent the reader's intent.
-      if (session.generating && historyMessageWindow.getSnapshot())
+      // Without a history window, a panel update stays in the live outlet. The
+      // first messages of an empty chat must not open a window over it.
+      // An open window is judged when a run ends, too. Otherwise the snapshot
+      // marks it as detached from the latest page and it never follows again.
+      // A run that lost its stream is confirmed where the reader is.
+      if (
+        syncState.panelRevision ||
+        (historyMessageWindow.getSnapshot() &&
+          (session.generating || !disconnectedWriter))
+      )
         restoreLatestHistory();
       const applied = applyRefreshedHistory(
         queueSessionId,
@@ -2376,11 +2472,15 @@ export default function ChatPage() {
 
         settleUntil = 0;
         setRunningVisit(null);
-        if (!syncState.sawRunning) return;
+        const panelRevision = syncState.panelRevision;
+        if (!syncState.sawRunning && !panelRevision) return;
+        if (chatLoadingRef.current) return;
         if (
           (await refreshMessages(requestRevision, { requireIdle: true })) &&
           isCurrent(requestRevision)
         ) {
+          if (syncState.panelRevision === panelRevision)
+            syncState.panelRevision = 0;
           syncState.sawRunning = false;
           syncState.resumeAttempted = false;
           syncState.recovery = { attempts: 0, notified: false };
@@ -2398,10 +2498,12 @@ export default function ChatPage() {
       }
     };
 
-    recheckRunAfterStopFailureRef.current = () => {
-      syncState.executionRevision += 1;
-      settleUntil = 0;
-      syncState.resumeAttempted = false;
+    recheckRunAfterStopFailureRef.current = (reset = true) => {
+      if (reset) {
+        syncState.executionRevision += 1;
+        settleUntil = 0;
+        syncState.resumeAttempted = false;
+      }
       if (inFlight) recheckPending = true;
       else void syncRun();
     };
@@ -4333,6 +4435,7 @@ export default function ChatPage() {
         anchor: string;
       },
       mode: HistoryNavigationMode = "replace",
+      fill = false,
     ) => {
       const sessionId = chatIdRef.current;
       if (!sessionId) return;
@@ -4356,6 +4459,7 @@ export default function ChatPage() {
       historyLoadAbortRef.current?.abort();
       const controller = new AbortController();
       historyLoadAbortRef.current = controller;
+      historyFillRef.current = fill;
       if (!historyMessageWindow.getSnapshot()) {
         sessionApi.syncVisibleHistory(
           sessionId,
@@ -4383,8 +4487,10 @@ export default function ChatPage() {
             historyMessageWindow.setCanLoadNewer(sessionId, false);
             return;
           }
+          // Only the latest range is known to end the transcript.
+          const browsing = sessionApi.isBrowsingHistory(sessionId);
           if (mode === "replace")
-            historyMessageWindow.setCanLoadNewer(sessionId, !isLatestTarget);
+            historyMessageWindow.setCanLoadNewer(sessionId, browsing);
           if (!historyMessageWindow.getSnapshot()) {
             const messagesApi = chatRef.current?.messages;
             if (messagesApi) {
@@ -4402,6 +4508,8 @@ export default function ChatPage() {
                 true,
               );
               if (session && historyMessageWindow.getSnapshot()) {
+                if (mode === "replace")
+                  historyMessageWindow.setCanLoadNewer(sessionId, browsing);
                 // Keep the response card owned by the active stream mounted.
                 messagesApi.setSessionMessages(
                   sessionId,
@@ -4545,6 +4653,7 @@ export default function ChatPage() {
       }
       const controller = new AbortController();
       historyLoadAbortRef.current = controller;
+      historyFillRef.current = accumulate;
       historyMessageWindow.setLoading(sessionId, true);
       setHistoryLoadFailed(false);
       const load = sessionApi
@@ -4644,10 +4753,9 @@ export default function ChatPage() {
             (running ||
               hasPendingLiveTurn(live) ||
               live.some((m) => !(m as { history?: boolean }).history));
-          const anchor =
-            distanceFromBottom(target) > BOTTOM_THRESHOLD_PX
-              ? captureMessageScrollAnchor(target)
-              : null;
+          const anchor = hasReaderLeftLatest(target)
+            ? captureMessageScrollAnchor(target)
+            : null;
           historyMessageWindow.begin({
             sessionId,
             liveVisit: queueVisitRef.current,
@@ -4664,7 +4772,7 @@ export default function ChatPage() {
               running || (!recovered && hasPendingLiveTurn(live)),
             ),
             onLoadOlder: loadOlderHistory,
-            onFillOlder: (scroll) => loadOlderHistory(scroll),
+            onFillOlder: (scroll) => loadOlderHistory(scroll, true),
             onNavigateToUserMessage: navigateToHistoryUserMessage,
             onCancelPending: cancelPendingHistoryInteraction,
             onReturnToLatest:
@@ -4704,6 +4812,7 @@ export default function ChatPage() {
     [
       chatId,
       cancelPendingHistoryInteraction,
+      hasReaderLeftLatest,
       navigateToHistoryUserMessage,
       restoreLatestHistory,
     ],
@@ -4743,7 +4852,7 @@ export default function ChatPage() {
         ? getMessageScroller(chatMessagesAreaRef.current)
         : null;
     const initialScrollAnchor =
-      scroller && distanceFromBottom(scroller) > BOTTOM_THRESHOLD_PX
+      scroller && hasReaderLeftLatest(scroller)
         ? captureMessageScrollAnchor(scroller) ?? undefined
         : undefined;
     const retained =
@@ -4826,7 +4935,7 @@ export default function ChatPage() {
           : undefined,
       userMessages: [],
       onLoadOlder: loadOlderHistory,
-      onFillOlder: (target) => loadOlderHistory(target),
+      onFillOlder: (target) => loadOlderHistory(target, true),
       onNavigateToUserMessage: navigateToHistoryUserMessage,
       onCancelPending: cancelPendingHistoryInteraction,
       onReturnToLatest:
@@ -4858,9 +4967,11 @@ export default function ChatPage() {
       ) {
         return;
       }
-      loadOlderHistory(target);
+      // Following the newest message also emits scroll events. They extend the
+      // latest page. Only a reader who left it browses history.
+      loadOlderHistory(target, !hasReaderLeftLatest(target));
     },
-    [loadOlderHistory],
+    [hasReaderLeftLatest, loadOlderHistory],
   );
 
   useEffect(() => {
@@ -5805,6 +5916,7 @@ export default function ChatPage() {
                     className={styles.senderApprovalControl}
                     onChange={(sessionOverride) => {
                       sessionApprovalLevelRef.current = sessionOverride;
+                      setPanelApprovalLevel(sessionOverride);
                     }}
                   />
                 </ComposerResponsiveItem>
@@ -6378,6 +6490,25 @@ export default function ChatPage() {
       >
         {/* Main chat area */}
         <div className={styles.chatMainArea}>
+          {extLists[ChatList.panels].map(
+            ({ pluginId, registrationId, item }) => (
+              <PluginSlotBoundary
+                key={registrationId}
+                pluginId={pluginId}
+                slot={ChatList.panels}
+              >
+                <item.render
+                  agentId={selectedAgent}
+                  chatId={backendChatId}
+                  approvalLevel={
+                    panelApprovalLevel ?? runningConfigApprovalLevel
+                  }
+                  createChat={createPanelChat}
+                  refreshHistory={refreshPanelHistory}
+                />
+              </PluginSlotBoundary>
+            ),
+          )}
           <div
             ref={chatMessagesAreaRef}
             onClick={focusMessageScrollerOnClick}
@@ -6393,6 +6524,7 @@ export default function ChatPage() {
           >
             <ChatBottomFollow
               rootRef={chatMessagesAreaRef}
+              controllerRef={bottomFollowRef}
               sessionId={chatId}
               disabled={historyViewActive || isSessionTransition}
             />

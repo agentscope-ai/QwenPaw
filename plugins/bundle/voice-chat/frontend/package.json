@@ -1,0 +1,27 @@
+{
+  "name": "qwenpaw-voice-chat",
+  "private": true,
+  "version": "0.16.5",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && node build.mjs",
+    "test": "npm run build && vitest run"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "6.9.1",
+    "@testing-library/react": "16.3.2",
+    "@types/node": "25.9.5",
+    "@types/react": "18.3.31",
+    "@types/react-dom": "18.3.7",
+    "antd": "5.29.3",
+    "esbuild": "0.25.12",
+    "jsdom": "29.1.1",
+    "less": "4.8.1",
+    "lucide-react": "0.562.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "typescript": "5.8.3",
+    "vite": "6.4.1",
+    "vitest": "4.1.10"
+  }
+}

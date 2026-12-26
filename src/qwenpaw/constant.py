@@ -151,18 +151,21 @@ AUTO_CONTINUE_MESSAGE_TAG = "auto_continue"
 LOOP_CONTINUATION_MESSAGE_TAG = "loop_continuation"
 RUBRIC_EVALUATION_MESSAGE_TAG = "rubric_evaluation"
 TASK_NOTIFICATION_MESSAGE_TAG = "task_notification"
+CONTEXT_HINT_MESSAGE_TAG = "context_hint"
 # User-role messages the runtime injects to keep a turn going. They are NOT
 # new requests: the scroll active-turn anchor (live scan + SQL floor) must
 # skip them, or the anchor jumps to the stub and the REAL request becomes
 # evictable/searchable again (the #5746 failure mode, loop-session flavor).
 # Background-task completion notices are injected the same way: the model
-# must act on them, but they are not user transcript.
+# must act on them, but they are not user transcript. Nor is the context
+# that a hook gives the model along with an input.
 SYNTHETIC_USER_MESSAGE_TAGS = frozenset(
     {
         AUTO_CONTINUE_MESSAGE_TAG,
         LOOP_CONTINUATION_MESSAGE_TAG,
         RUBRIC_EVALUATION_MESSAGE_TAG,
         TASK_NOTIFICATION_MESSAGE_TAG,
+        CONTEXT_HINT_MESSAGE_TAG,
     },
 )
 

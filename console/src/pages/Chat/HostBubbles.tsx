@@ -3,6 +3,7 @@ import { getHistoryContentFragment } from "./sessionApi/historyFragments";
 import { contentToRequestParts, type CopyableResponse } from "./utils";
 import { ForkBoundary } from "./ForkBoundary";
 import {
+  isDisplayOnly,
   projectTurnTimeline,
   type TimelineRow,
   selectTurnSteerReceipts,
@@ -609,9 +610,12 @@ function DefaultHostResponseCard({
   );
 }
 
-function SteerResponseCard(
-  props: React.ComponentProps<typeof DefaultHostResponseCard>,
-) {
+function SteerResponseCard({
+  renderPrepend,
+  ...props
+}: React.ComponentProps<typeof DefaultHostResponseCard> & {
+  renderPrepend?: (output: IAgentScopeRuntimeMessage[]) => React.ReactNode;
+}) {
   const { t } = useTranslation();
   const showThinking = useSyncExternalStore(
     subscribeChatDisplayPreference,
@@ -641,7 +645,11 @@ function SteerResponseCard(
     [allReceipts, turnId, metadata, props.data.output],
   );
   const hasSteer =
-    receipts.length > 0 || props.data.output.some((m) => m.role === "user");
+    receipts.length > 0 ||
+    props.data.output.some((m) => m.role === "user") ||
+    // A display-only row between the messages of an agent stands on its own.
+    (props.data.output.some(isDisplayOnly) &&
+      !props.data.output.every(isDisplayOnly));
   const timelineEnabled =
     hasSteer || (!history && Boolean(metadata?.steer_scope));
   const rows = useMemo((): TimelineRow<IAgentScopeRuntimeMessage>[] => {
@@ -677,26 +685,35 @@ function SteerResponseCard(
     metadata?.initial_user_message_id,
   ]);
   if (!timelineEnabled) return <DefaultHostResponseCard {...props} />;
-  const lastAssistant = rows.reduce(
-    (last, row, index) => (row.kind === "assistant" ? index : last),
-    -1,
-  );
-  const actionSegment = rows.reduce(
-    (last, row, index) =>
-      row.kind === "assistant" &&
-      filterThinkingMessages(row.messages, showThinking).length > 0
-        ? index
-        : last,
-    -1,
+  const lastRow = (pick: (row: (typeof rows)[number]) => boolean) =>
+    rows.reduce((last, row, index) => (pick(row) ? index : last), -1);
+  // A display-only row is not the agent's. It never gets the actions, and it
+  // shows the state of the run only while the agent has no row of its own.
+  const isAgent = (row: (typeof rows)[number]) =>
+    row.kind === "assistant" && !row.displayOnly;
+  const lastAgent = lastRow(isAgent);
+  const lastAssistant =
+    lastAgent >= 0 ? lastAgent : lastRow((row) => row.kind === "assistant");
+  const actionSegment = lastRow(
+    (row) =>
+      isAgent(row) &&
+      filterThinkingMessages(row.messages, showThinking).length > 0,
   );
   const emptyForkSegment = rows.reduce(
     (last, row, index) =>
       row.kind === "assistant" || row.status === "applied" ? index : last,
     -1,
   );
+  // A display-only row gets its own prepend below. If the response starts with
+  // one, the prepend of the response must not describe that row a second time.
+  const [first] = props.data.output;
+  const responsePrepend =
+    first && isDisplayOnly(first)
+      ? renderPrepend?.(props.data.output.filter((m) => !isDisplayOnly(m)))
+      : props.contentPrepend;
   return (
     <div style={{ width: "100%", minWidth: 0 }}>
-      {props.contentPrepend}
+      {responsePrepend}
       {rows.map((row, index) => (
         <React.Fragment key={row.key}>
           {row.kind === "user" ? (
@@ -757,6 +774,9 @@ function SteerResponseCard(
               <DefaultHostResponseCard
                 messageId={`${props.messageId}:${row.key}`}
                 hideActions
+                contentPrepend={
+                  row.displayOnly ? renderPrepend?.(row.messages) : undefined
+                }
                 data={
                   {
                     ...props.data,
@@ -784,6 +804,10 @@ function SteerResponseCard(
           ) : null}
         </React.Fragment>
       ))}
+      {/* Without a row of the agent, no card above has shown the error. */}
+      {lastAssistant < 0 && props.data.error ? (
+        <ResponseError data={props.data.error} />
+      ) : null}
       {actionSegment < 0 ? props.contentAppend : null}
     </div>
   );
@@ -886,7 +910,7 @@ function HostResponseCardContent(props: {
   // slot so they land BETWEEN messages and Actions — actions always last.
   // Vendor change: see Response/Card.js DefaultResponseRender, which now
   // reads props.contentPrepend / props.contentAppend.
-  const contentPrepend =
+  const renderPrepend = (data: ChatResponseData) =>
     prependList.length === 0 ? null : (
       <>
         {prependList.map((e) => (
@@ -895,7 +919,7 @@ function HostResponseCardContent(props: {
             slot={ChatList.responsePrepend}
             pluginId={e.pluginId}
           >
-            {e.item.render({ data: props.data, isLast: props.isLast })}
+            {e.item.render({ data, isLast: props.isLast })}
           </PluginSlotBoundary>
         ))}
       </>
@@ -923,7 +947,10 @@ function HostResponseCardContent(props: {
         data={props.data as unknown as IAgentScopeRuntimeResponse}
         messageId={props.id}
         isLast={props.isLast}
-        contentPrepend={contentPrepend}
+        contentPrepend={renderPrepend(props.data)}
+        renderPrepend={(output) =>
+          renderPrepend({ ...props.data, output } as ChatResponseData)
+        }
         contentAppend={contentAppend}
       />
     </DeferHistoryContentContext.Provider>

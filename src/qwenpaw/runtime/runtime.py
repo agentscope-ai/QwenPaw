@@ -35,7 +35,11 @@ from .envelope import Envelope
 from .executor import AgentExecutor
 from .steer import current_steer
 from .hooks import HookAction, HookContext
-from .message_convert import _get_last_user_text, _request_input_to_msgs
+from .message_convert import (
+    _get_last_user_text,
+    _request_input_to_msgs,
+    context_hint,
+)
 from .phases import Phase
 from .provider_turn import ProviderTurn
 
@@ -715,19 +719,7 @@ class Runtime:
         if not parts:
             return
         try:
-            from agentscope.message import Msg, TextBlock
-
-            hint_msg = Msg(
-                name="system",
-                role="user",
-                content=[
-                    TextBlock(
-                        type="text",
-                        text="\n\n".join(parts),
-                    ),
-                ],
-            )
-            ctx.input_msgs.insert(0, hint_msg)
+            ctx.input_msgs.insert(0, context_hint("\n\n".join(parts)))
         except Exception:
             logger.debug(
                 "runtime: failed to inject context: %d items",

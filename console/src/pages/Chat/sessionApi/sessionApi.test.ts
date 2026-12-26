@@ -270,6 +270,77 @@ describe("createSession owner-epoch singleflight", () => {
     });
   });
 
+  it("keeps the creation shared while callers prepare the saved Chat", async () => {
+    const pending = deferred<ChatSpec>();
+    const create = vi.spyOn(api, "createChat").mockReturnValue(pending.promise);
+    const stored = deferred<void>();
+    const failure = new Error("not stored");
+    const first = vi.fn(() => stored.promise);
+    const panel = sessionApi.createSession({ name: "voice" }, first);
+    pending.resolve(createdChat("chat-one"));
+    await vi.waitFor(() => expect(first).toHaveBeenCalledWith("chat-one"));
+    // A typed message and another panel join while the first one stores.
+    const typed = sessionApi.createSession({ name: "typed" });
+    const joined = vi.fn(async () => {});
+    const failing = vi.fn(() => Promise.reject(failure));
+    const others = Promise.allSettled([
+      sessionApi.createSession({ name: "second" }, joined),
+      sessionApi.createSession({ name: "third" }, failing),
+    ]);
+    let published = false;
+    void typed.then(() => (published = true));
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(published).toBe(false);
+    expect(joined).not.toHaveBeenCalled();
+
+    stored.resolve();
+    const result = await panel;
+    expect(await typed).toBe(result);
+    expect(await others).toEqual([
+      { status: "fulfilled", value: result },
+      { status: "rejected", reason: failure },
+    ]);
+    expect(create).toHaveBeenCalledTimes(1);
+    for (const initialize of [first, joined, failing])
+      expect(initialize).toHaveBeenCalledExactlyOnceWith("chat-one");
+    // The Chat of a failed initializer stays for those who joined.
+    expect(result.sessions.map((session) => session.id)).toEqual(["chat-one"]);
+  });
+
+  it("runs an initializer that joined as the creation resolved", async () => {
+    const pending = deferred<ChatSpec>();
+    vi.spyOn(api, "createChat").mockReturnValue(pending.promise);
+    const typed = sessionApi.createSession({ name: "typed" });
+    const initialize = vi.fn(async () => {});
+    const late = pending.promise.then(() =>
+      sessionApi.createSession({ name: "voice" }, initialize),
+    );
+    pending.resolve(createdChat("chat-one"));
+    expect(await late).toBe(await typed);
+    expect(initialize).toHaveBeenCalledExactlyOnceWith("chat-one");
+  });
+
+  it("stops preparing a Chat that its draft has left", async () => {
+    vi.spyOn(api, "createChat").mockResolvedValue(createdChat("chat-one"));
+    const selected = vi.fn();
+    sessionApi.onSessionCreated = selected;
+    const stored = deferred<void>();
+    const first = vi.fn(() => stored.promise);
+    const second = vi.fn(async () => {});
+    const results = Promise.allSettled([
+      sessionApi.createSession({ name: "voice" }, first),
+      sessionApi.createSession({ name: "other" }, second),
+    ]);
+    await vi.waitFor(() => expect(first).toHaveBeenCalled());
+    sessionApi.invalidateSessionCreation();
+    stored.resolve();
+    for (const result of await results)
+      expect(result).toMatchObject({ reason: { name: "AbortError" } });
+    expect(second).not.toHaveBeenCalled();
+    sessionApi.activateCreatedSession("chat-one");
+    expect(selected).not.toHaveBeenCalled();
+  });
+
   it("creates another Chat after the previous creation has completed", async () => {
     const create = vi
       .spyOn(api, "createChat")
@@ -1682,6 +1753,252 @@ describe("durable transcript pagination", () => {
     },
   );
 
+  it("pages forward past turns without a user message", async () => {
+    const chatId = "66666666-6666-4666-8666-666666666666";
+    const page = (id: string, role: "user" | "assistant") => ({
+      messages: [msg({ id, role })],
+      has_more: false,
+      next_before: null,
+    });
+    const getMessages = vi
+      .spyOn(api, "getChatMessages")
+      .mockResolvedValueOnce(page("said-1", "assistant"))
+      .mockResolvedValueOnce(page("said-2", "assistant"))
+      .mockResolvedValueOnce(page("user-2", "user"))
+      .mockResolvedValueOnce(page("said-3", "assistant"));
+    // The caller only knows the last user message that it has.
+    for (const last of ["user-1", "user-1", "user-1", "user-2"])
+      await sessionApi.loadHistoryAtAnchor(
+        chatId,
+        "",
+        last,
+        undefined,
+        "append-newer",
+      );
+    expect(
+      getMessages.mock.calls.map(([, query]) => query?.after_message_id),
+    ).toEqual(["user-1", "said-1", "said-2", "user-2"]);
+  });
+
+  // The anchor of a question ends at its own turn. Turns that a voice
+  // handoff started come after it and have no directory entry.
+  it.each([
+    ["one turn after it", ["said-1"], false],
+    ["several turns after it", ["said-1", "said-2"], false],
+    ["nothing after it", [], false],
+    ["the newest page holding it", ["said-1"], true],
+  ])("jumps to the last question with %s", async (_name, later, cached) => {
+    const chatId = "68686868-6868-4868-8868-686868686868";
+    const turns = [["user-1", "answer"], ...later.map((id) => [id])];
+    const page = (ids: string[] = []) => ({
+      messages: ids.map((id) => {
+        const turn = turns.findIndex((items) => items.includes(id));
+        return msg({
+          id,
+          role: id === "user-1" ? "user" : "assistant",
+          metadata: {
+            qwenpaw_transcript_position: {
+              turn_id: `turn-${turn}`,
+              turn_seq: turn + 1,
+              ordinal: turns[turn].indexOf(id),
+            },
+          },
+        });
+      }),
+      has_more: false,
+      next_before: null,
+    });
+    const newest = cached ? turns.flat() : turns.flat().slice(-1);
+    vi.spyOn(api, "getChat").mockResolvedValue({
+      messages: page(newest).messages,
+      status: "idle",
+      history: { has_more: !cached, next_before: cached ? null : "older" },
+    });
+    const request = vi
+      .spyOn(api, "getChatMessages")
+      .mockImplementation(async (_id, { before, after_message_id } = {}) =>
+        before
+          ? page(turns[0])
+          : page(
+              turns[
+                turns.findIndex((turn) => turn.includes(after_message_id!)) + 1
+              ],
+            ),
+      );
+    const stored = (rows: { cards?: { data?: unknown }[] }[] | null) =>
+      (rows ?? []).flatMap((row) => {
+        const { input, output } = row.cards![0].data as Record<
+          string,
+          { id: string }[] | undefined
+        >;
+        return (input ?? output ?? []).map((item) => item.id);
+      });
+    await sessionApi.getSession(chatId);
+
+    // The directory names its last entry. That says nothing of the end.
+    const rows = stored(
+      (
+        await sessionApi.loadHistoryAtAnchor(
+          chatId,
+          "anchor",
+          "user-1",
+          undefined,
+          "replace",
+          true,
+        )
+      ).messages,
+    );
+    expect(sessionApi.isBrowsingHistory(chatId)).toBe(!cached);
+    for (let more = !cached; more; ) {
+      const { messages } = await sessionApi.loadHistoryAtAnchor(
+        chatId,
+        "",
+        "user-1",
+        undefined,
+        "append-newer",
+      );
+      rows.push(...stored(messages));
+      more = messages.length > 0;
+    }
+
+    expect(rows).toEqual(turns.flat());
+    expect(
+      request.mock.calls.map(
+        ([, query]) => query?.before ?? query?.after_message_id,
+      ),
+    ).toEqual(cached ? [] : ["anchor", "user-1", ...later]);
+    expect(stored(sessionApi.showLatestHistory(chatId))).toEqual(newest);
+  });
+
+  // A voice handoff starts a turn whose input was stored before it. The
+  // store reads one turn here, newest messages first, two to a page.
+  it.each([
+    ["stored from ordinal 0", [0, 1, 2, 3, 4], false],
+    ["whose ordinal 0 was reserved and never stored", [1, 2, 3, 4, 5], false],
+    ["whose first message is split", ["head", "tail", 1, 2, 3], false],
+    ["the last one, split, stored from ordinal 1", ["head", "tail", 2], true],
+  ])(
+    "pages forward through a long turn without a user message, %s",
+    async (_name, second, last) => {
+      const chatId = "77777777-7777-4777-8777-777777777777";
+      // A split message has the ordinal before the first whole one.
+      const whole = second.find((part) => typeof part === "number") as number;
+      const stored = (turn: number, part: number | string, role: string) => {
+        const ordinal = typeof part === "number" ? part : whole - 1;
+        const slice = { head: 0, tail: 1 }[part];
+        return msg({
+          id: `${role}-${turn}-${ordinal}`,
+          role,
+          content: [{ type: "text", text: `${part}` }],
+          metadata: {
+            qwenpaw_transcript_position: {
+              turn_id: `turn-${turn}`,
+              turn_seq: turn,
+              ordinal,
+            },
+            ...(slice === undefined
+              ? {}
+              : {
+                  qwenpaw_history_fragment: {
+                    content_start: slice,
+                    content_end: slice + 1,
+                    content_total: 2,
+                  },
+                }),
+          },
+        });
+      };
+      type Raw = ReturnType<typeof stored>;
+      const turns = [
+        [stored(0, 0, "user"), stored(0, 1, "assistant")],
+        second.map((part) => stored(1, part, "assistant")),
+        ...(last ? [] : [[stored(2, 0, "user"), stored(2, 1, "assistant")]]),
+      ];
+      const place = (item: Raw) => {
+        const { qwenpaw_transcript_position: at, qwenpaw_history_fragment } =
+          item.metadata as unknown as Record<string, Record<string, number>>;
+        return [at.ordinal, qwenpaw_history_fragment?.content_start ?? 0];
+      };
+      const page = (turn: number, items: Raw[], older: boolean) => {
+        const messages = items.slice(-2);
+        const has_more = older || messages.length < items.length;
+        const next_before = has_more
+          ? [turn, ...place(messages[0])].join(":")
+          : null;
+        return { messages, has_more, next_before };
+      };
+      const empty = { messages: [], has_more: false, next_before: null };
+      const request = vi
+        .spyOn(api, "getChatMessages")
+        .mockImplementation(async (_id, query = {}) => {
+          const { before, after_message_id: after } = query;
+          if (after) {
+            const turn =
+              turns.findIndex((items) => items.some((m) => m.id === after)) + 1;
+            return turns[turn] ? page(turn, turns[turn], false) : empty;
+          }
+          if (before === "anchor") return page(0, turns[0], false);
+          const [turn, ordinal, slice] = before!.split(":").map(Number);
+          // At the first position of a turn the store reads the turn
+          // before it. It picks the turn before it filters its messages.
+          if (!ordinal && !slice)
+            return turn ? page(turn - 1, turns[turn - 1], turn > 1) : empty;
+          const items = turns[turn].filter((item) => {
+            const [at, start] = place(item);
+            return at < ordinal || (at === ordinal && start < slice);
+          });
+          return items.length ? page(turn, items, turn > 0) : empty;
+        });
+
+      let rows = (await sessionApi.loadHistoryAtAnchor(chatId, "anchor", "x"))
+        .messages;
+      let steps = 0;
+      let filling: boolean | undefined;
+      for (; steps < 10; steps++) {
+        const user = [...rows].reverse().find((item) => item.role === "user");
+        const { messages, pendingForwardFill } =
+          await sessionApi.loadHistoryAtAnchor(
+            chatId,
+            "",
+            historyPagingId(user),
+            undefined,
+            "append-newer",
+          );
+        if (!messages.length) break;
+        filling = pendingForwardFill;
+        rows = T.mergeHistoryMessages(rows, messages);
+      }
+
+      const parts = rows.flatMap((row) => {
+        const { input, output } = row.cards![0].data as Record<
+          "input" | "output",
+          { id: string; content: { text: string }[] }[] | undefined
+        >;
+        return (input ?? output ?? []).map(({ id, content }) => ({
+          id,
+          text: content.map((block) => block.text).join(""),
+        }));
+      });
+      const split = typeof second[0] === "string";
+      expect(parts.map((part) => part.id)).toEqual([
+        "user-0-0",
+        "assistant-0-1",
+        ...new Set(turns[1].map((item) => item.id)),
+        ...(last ? [] : ["user-2-0", "assistant-2-1"]),
+      ]);
+      if (split) expect(parts[2].text).toBe("headtail");
+      // Three pages of the long turn, the turn after it, and the end.
+      // The last turn has two pages, and the end comes right after them.
+      expect(steps).toBe(last ? 2 : 4);
+      // The end is an empty page. The one before it may have asked for more.
+      expect(Boolean(filling)).toBe(last);
+      const asked = request.mock.calls.map(
+        ([, query]) => query?.before ?? query?.after_message_id,
+      );
+      expect(new Set(asked).size).toBe(asked.length);
+    },
+  );
+
   it("continues a split user message and stops at its beginning", async () => {
     const chatId = "44444444-4444-4444-8444-444444444444";
     const fragment = (contentStart: number) =>
@@ -2124,6 +2441,39 @@ describe("durable transcript pagination", () => {
       ).toEqual(["prefix", "prefix"]);
     },
   );
+
+  it("stays on the latest page while older turns only extend it", async () => {
+    const chatId = "56565656-5656-4565-8565-565656565656";
+    vi.spyOn(api, "getChat").mockResolvedValue({
+      messages: [msg({ id: "turn-3", content: "third" })],
+      status: "idle",
+      history: { has_more: true, next_before: "3:0" },
+    });
+    vi.spyOn(api, "getChatMessages")
+      .mockResolvedValueOnce({
+        messages: [msg({ id: "turn-2", content: "second" })],
+        has_more: true,
+        next_before: "2:0",
+      })
+      .mockResolvedValue({
+        messages: [msg({ id: "turn-1", content: "first" })],
+        has_more: false,
+        next_before: null,
+      });
+
+    await sessionApi.getSession(chatId);
+    await sessionApi.loadOlderHistory(chatId, undefined, true);
+    expect(sessionApi.isBrowsingHistory(chatId)).toBe(false);
+    // A history window pages from its own oldest message.
+    await sessionApi.loadOlderHistory(chatId, undefined, true, "turn-2");
+    expect(sessionApi.isBrowsingHistory(chatId)).toBe(false);
+    expect(
+      sessionApi.showLatestHistory(chatId)?.map((item) => item.id),
+    ).toEqual(["turn-1", "turn-2", "turn-3"]);
+
+    await sessionApi.loadOlderHistory(chatId, undefined, false, "turn-1");
+    expect(sessionApi.isBrowsingHistory(chatId)).toBe(true);
+  });
 
   it("releases a failed page request so an explicit retry can succeed", async () => {
     const chatId = "44444444-4444-4444-8444-444444444444";

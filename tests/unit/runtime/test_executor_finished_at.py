@@ -144,6 +144,9 @@ async def test_run_stamps_finished_at_on_reply_end() -> None:
     agent.reply_stream = reply_stream
 
     class _SilentEnvelope:
+        def take_shown(self) -> list[Any]:
+            return []
+
         async def heartbeat(self) -> AsyncGenerator[Any, None]:
             return
             yield  # pragma: no cover
