@@ -92,7 +92,7 @@ function isSameServerStatus(
     left?.available === right?.available &&
     left?.installable === right?.installable &&
     left?.installed === right?.installed &&
-    left?.engine === right?.engine &&
+    left?.id === right?.id &&
     left?.port === right?.port &&
     left?.model_name === right?.model_name &&
     left?.message === right?.message &&

@@ -256,6 +256,7 @@ export interface LocalModelConfigRequest {
   generate_kwargs?: Record<string, unknown>;
   gpu_acceleration?: boolean;
   auto_update?: boolean;
+  engine?: LocalEngineId;
 }
 
 /* ---- Local models ---- */
@@ -274,10 +275,12 @@ export interface LocalModelInfo {
 export type LocalDownloadSource = "huggingface" | "modelscope" | "auto";
 
 export interface LocalServerStatus {
+  id?: LocalEngineId;
+  name?: string;
   available: boolean;
   installable: boolean;
   installed: boolean;
-  engine?: LocalEngineId;
+  running?: boolean;
   port: number | null;
   model_name: string | null;
   message: string | null;
