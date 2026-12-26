@@ -1,5 +1,11 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { screen, waitFor, fireEvent, within } from "@testing-library/react";
+import {
+  act,
+  screen,
+  waitFor,
+  fireEvent,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
 
@@ -135,6 +141,15 @@ vi.mock("@agentscope-ai/design", () => {
     }),
     Select: selectLike,
     Tooltip: passThrough,
+    Switch: (props: Record<string, unknown>) =>
+      React.createElement("input", {
+        type: "checkbox",
+        checked: Boolean(props.checked),
+        onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
+          (props.onChange as ((value: boolean) => void) | undefined)?.(
+            event.target.checked,
+          ),
+      }),
     Tag: passThrough,
     Spin: passThrough,
     Form: Object.assign(passThrough, {
@@ -150,15 +165,16 @@ vi.mock("@agentscope-ai/design", () => {
 // Mock API
 vi.mock("../../../../../api", () => ({
   default: {
+    getLocalEngines: vi.fn(),
     listRecommendedLocalModels: vi.fn(),
     getLocalModelConfig: vi.fn(),
     getLocalServerStatus: vi.fn(),
     getLocalServerUpdateStatus: vi.fn(),
-    getLlamacppDownloadProgress: vi.fn(),
+    getLocalEngineDownloadProgress: vi.fn(),
     getLocalModelDownloadProgress: vi.fn(),
     configureLocalModelSettings: vi.fn(),
-    startLlamacppDownload: vi.fn(),
-    cancelLlamacppDownload: vi.fn(),
+    startLocalEngineDownload: vi.fn(),
+    cancelLocalEngineDownload: vi.fn(),
     startLocalModelDownload: vi.fn(),
     cancelLocalModelDownload: vi.fn(),
     startLocalServer: vi.fn(),
@@ -245,6 +261,9 @@ const mockServerStatus: LocalServerStatus = {
   port: 8080,
   model_name: null,
   message: null,
+  accelerator: "metal",
+  device_name: "Apple M5 Max",
+  version: "0.9.0",
 };
 
 const mockLlamacppProgress: LocalDownloadProgress = {
@@ -276,15 +295,46 @@ const mockUpdateStatus: LocalServerUpdateStatus = {
 const mockConfig: LocalModelConfig = {
   max_context_length: 65536,
   port: 8080,
+  auto_update: false,
 };
 
 // Helper to setup default API mocks
 function setupDefaultMocks() {
+  vi.mocked(api.getLocalEngines).mockResolvedValue([
+    {
+      id: "llamacpp",
+      name: "llama.cpp",
+      installable: true,
+      installed: true,
+      running: false,
+      available: false,
+      port: null,
+      model_name: null,
+      message: null,
+      accelerator: "metal",
+      device_name: "Apple M5 Max",
+      version: "0.9.0",
+    },
+    {
+      id: "mlx",
+      name: "MLX",
+      installable: true,
+      installed: false,
+      running: false,
+      available: false,
+      port: null,
+      model_name: null,
+      message: null,
+      accelerator: "metal",
+      device_name: "Apple M5 Max",
+      version: null,
+    },
+  ]);
   vi.mocked(api.listRecommendedLocalModels).mockResolvedValue(mockModels);
   vi.mocked(api.getLocalModelConfig).mockResolvedValue(mockConfig);
   vi.mocked(api.getLocalServerStatus).mockResolvedValue(mockServerStatus);
   vi.mocked(api.getLocalServerUpdateStatus).mockResolvedValue(mockUpdateStatus);
-  vi.mocked(api.getLlamacppDownloadProgress).mockResolvedValue(
+  vi.mocked(api.getLocalEngineDownloadProgress).mockResolvedValue(
     mockLlamacppProgress,
   );
   vi.mocked(api.getLocalModelDownloadProgress).mockResolvedValue(
@@ -321,7 +371,7 @@ describe("LocalModelManageModal", () => {
   });
 
   it("disables model startup during an inference engine update", async () => {
-    vi.mocked(api.getLlamacppDownloadProgress).mockResolvedValue({
+    vi.mocked(api.getLocalEngineDownloadProgress).mockResolvedValue({
       ...mockLlamacppProgress,
       status: "downloading",
     });
@@ -371,11 +421,15 @@ describe("LocalModelManageModal", () => {
         ),
       );
       if (downloaded) {
-        expect(api.startLocalServer).toHaveBeenCalledWith({ model_id: ms.id });
+        expect(api.startLocalServer).toHaveBeenCalledWith({
+          model_id: ms.id,
+          engine: "llamacpp",
+        });
       } else {
         expect(api.startLocalModelDownload).toHaveBeenCalledWith(
           ms.id,
           "modelscope",
+          "llamacpp",
         );
       }
       await userEvent.click(
@@ -427,6 +481,7 @@ describe("LocalModelManageModal", () => {
       );
       expect(api.startLocalServer).toHaveBeenCalledWith({
         model_id: decision.id,
+        engine: "llamacpp",
       });
     },
   );
@@ -483,6 +538,7 @@ describe("LocalModelManageModal", () => {
         await waitFor(() => {
           expect(api.startLocalServer).toHaveBeenCalledWith({
             model_id: model.id,
+            engine: "llamacpp",
           });
         });
         expect(api.startLocalModelDownload).not.toHaveBeenCalled();
@@ -579,6 +635,7 @@ describe("LocalModelManageModal", () => {
         expect(api.startLocalModelDownload).toHaveBeenCalledWith(
           "custom/model",
           "huggingface",
+          "llamacpp",
         );
       });
     });
@@ -635,6 +692,7 @@ describe("LocalModelManageModal", () => {
         expect(api.startLocalModelDownload).toHaveBeenCalledWith(
           "custom/model",
           "modelscope",
+          "llamacpp",
         );
       });
     });
@@ -725,8 +783,8 @@ describe("LocalModelManageModal", () => {
       const saveButtons = screen.getAllByRole("button", {
         name: /models.save/i,
       });
-      // the first save button belongs to max context length
-      await user.click(saveButtons[0]);
+      // the first save button belongs to GPU acceleration
+      await user.click(saveButtons[1]);
 
       // the settings API must be called
       await waitFor(() => {
@@ -759,8 +817,8 @@ describe("LocalModelManageModal", () => {
       const saveButtons = screen.getAllByRole("button", {
         name: /models.save/i,
       });
-      // the second save button belongs to server port
-      await user.click(saveButtons[1]);
+      // the third save button belongs to server port
+      await user.click(saveButtons[2]);
 
       // the settings API must be called
       await waitFor(() => {
@@ -780,7 +838,178 @@ describe("LocalModelManageModal", () => {
       });
 
       // the runtime panel (translation key) must be shown
-      expect(screen.getByText("models.localLlamacppName")).toBeInTheDocument();
+      expect(
+        screen.getByText("models.localEngineSelectorLabel"),
+      ).toBeInTheDocument();
+    });
+
+    it("探测中显示检测状态而不是 CPU", async () => {
+      vi.mocked(api.getLocalServerStatus).mockResolvedValue({
+        ...mockServerStatus,
+        accelerator: null,
+        device_name: null,
+        version: null,
+      });
+
+      renderModal();
+
+      expect(
+        await screen.findByText("models.localRuntimeAcceleratorPending"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("models.localRuntimeAcceleratorPendingHint"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("models.localRuntimeAcceleratorCpu"),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("models.localRuntimeAcceleratorCpuHint"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("探测完成后从检测中更新为 Metal", async () => {
+      vi.mocked(api.getLocalServerStatus)
+        .mockResolvedValueOnce({
+          ...mockServerStatus,
+          accelerator: null,
+          device_name: null,
+          version: null,
+        })
+        .mockResolvedValue(mockServerStatus);
+
+      renderModal();
+
+      expect(
+        await screen.findByText("models.localRuntimeAcceleratorPending"),
+      ).toBeInTheDocument();
+      expect(
+        await screen.findByText(
+          "models.localRuntimeAcceleratorMetal",
+          {},
+          {
+            timeout: 5000,
+          },
+        ),
+      ).toBeInTheDocument();
+    });
+
+    it("切换到 MLX 后按引擎重新获取状态和模型", async () => {
+      const user = userEvent.setup();
+      renderModal();
+
+      await waitFor(() => {
+        expect(api.getLocalServerStatus).toHaveBeenCalledWith("llamacpp");
+      });
+
+      await user.click(screen.getByText("models.localEngineMlx"));
+
+      await waitFor(() => {
+        expect(api.configureLocalModelSettings).toHaveBeenCalledWith({
+          engine: "mlx",
+        });
+        expect(api.getLocalServerStatus).toHaveBeenCalledWith("mlx");
+        expect(api.listRecommendedLocalModels).toHaveBeenCalledWith("mlx");
+      });
+    });
+
+    it("引擎信息不可用时禁用 MLX 选项", async () => {
+      vi.mocked(api.getLocalEngines).mockRejectedValueOnce(
+        new Error("engines unavailable"),
+      );
+      renderModal();
+
+      const mlxOption = await screen.findByRole("radio", {
+        name: "models.localEngineMlx",
+      });
+      expect(mlxOption).toBeDisabled();
+
+      fireEvent.click(mlxOption);
+
+      expect(api.configureLocalModelSettings).not.toHaveBeenCalled();
+      expect(api.getLocalServerStatus).not.toHaveBeenCalledWith("mlx");
+    });
+
+    it("保存引擎选择失败时保持当前引擎", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.configureLocalModelSettings).mockRejectedValueOnce(
+        new Error("save failed"),
+      );
+      renderModal();
+
+      await waitFor(() => {
+        expect(api.getLocalServerStatus).toHaveBeenCalledWith("llamacpp");
+      });
+
+      await user.click(screen.getByText("models.localEngineMlx"));
+
+      await waitFor(() => {
+        expect(api.configureLocalModelSettings).toHaveBeenCalledWith({
+          engine: "mlx",
+        });
+      });
+      expect(api.getLocalServerStatus).not.toHaveBeenCalledWith("mlx");
+      expect(
+        screen.getByText("models.localEngineLlamacppDescription"),
+      ).toBeInTheDocument();
+    });
+
+    it("保存 GPU 加速开关", async () => {
+      const user = userEvent.setup();
+      renderModal();
+
+      await waitFor(() => expect(api.getLocalModelConfig).toHaveBeenCalled());
+      await user.click(screen.getByText("models.localAdvancedConfigTitle"));
+
+      const gpuSwitch = screen.getAllByRole("checkbox")[0];
+      await user.click(gpuSwitch);
+
+      const saveButtons = screen.getAllByRole("button", {
+        name: /models.save/i,
+      });
+      await user.click(saveButtons[0]);
+
+      await waitFor(() => {
+        expect(api.configureLocalModelSettings).toHaveBeenCalledWith({
+          gpu_acceleration: false,
+        });
+      });
+    });
+
+    it("保存自动更新开关", async () => {
+      const user = userEvent.setup();
+      renderModal();
+
+      await waitFor(() => expect(api.getLocalModelConfig).toHaveBeenCalled());
+      await user.click(screen.getByText("models.localAdvancedConfigTitle"));
+
+      const autoUpdateSwitch = screen.getAllByRole("checkbox")[1];
+      await user.click(autoUpdateSwitch);
+
+      const saveButtons = screen.getAllByRole("button", {
+        name: /models.save/i,
+      });
+      await user.click(saveButtons[3]);
+
+      await waitFor(() => {
+        expect(api.configureLocalModelSettings).toHaveBeenCalledWith({
+          auto_update: true,
+        });
+      });
+    });
+
+    it("自动更新开关默认关闭", async () => {
+      const user = userEvent.setup();
+      vi.mocked(api.getLocalModelConfig).mockResolvedValue({
+        ...mockConfig,
+        auto_update: undefined,
+      });
+      renderModal();
+
+      await waitFor(() => expect(api.getLocalModelConfig).toHaveBeenCalled());
+      await user.click(screen.getByText("models.localAdvancedConfigTitle"));
+
+      const autoUpdateSwitch = screen.getAllByRole("checkbox")[1];
+      expect(autoUpdateSwitch).not.toBeChecked();
     });
 
     it("当 runtime 未安装时显示锁定面板", async () => {
@@ -836,6 +1065,32 @@ describe("LocalModelManageModal", () => {
       expect(
         screen.getByText("models.localEngineCurrentModelLabel"),
       ).toBeInTheDocument();
+    });
+
+    it("按本地路径识别当前运行的模型", async () => {
+      const mlxModel: LocalModelInfo = {
+        id: "mlx-community/Qwen3-0.6B-4bit",
+        name: "Qwen3-0.6B-4bit",
+        size_bytes: 351_000_000,
+        downloaded: true,
+        source: "huggingface",
+        format: "mlx",
+        local_path: "/models/mlx-community/Qwen3-0.6B-4bit",
+      };
+      vi.mocked(api.listRecommendedLocalModels).mockResolvedValue([mlxModel]);
+      vi.mocked(api.getLocalServerStatus).mockResolvedValue({
+        ...mockServerStatus,
+        model_name: mlxModel.local_path ?? null,
+      });
+
+      renderModal();
+
+      expect(
+        await screen.findByText("models.localStopServer"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("models.localStartServer"),
+      ).not.toBeInTheDocument();
     });
   });
 
@@ -902,7 +1157,7 @@ describe("LocalModelManageModal", () => {
       const saveButtons = screen.getAllByRole("button", {
         name: /models.save/i,
       });
-      await user.click(saveButtons[0]);
+      await user.click(saveButtons[1]);
 
       // the API must be called (the error is handled internally)
       await waitFor(() => {
@@ -920,7 +1175,7 @@ describe("LocalModelManageModal", () => {
         total_bytes: 5000000,
       };
 
-      vi.mocked(api.getLlamacppDownloadProgress).mockResolvedValue(
+      vi.mocked(api.getLocalEngineDownloadProgress).mockResolvedValue(
         downloadingProgress,
       );
 
@@ -938,6 +1193,50 @@ describe("LocalModelManageModal", () => {
         },
         { timeout: 5000 },
       );
+    });
+
+    it("加速器探测完成后即使版本未知也停止轮询", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.mocked(api.getLocalServerStatus)
+          .mockResolvedValueOnce({
+            ...mockServerStatus,
+            accelerator: null,
+            device_name: null,
+            version: null,
+          })
+          .mockResolvedValue({
+            ...mockServerStatus,
+            version: null,
+          });
+
+        renderModal();
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+
+        expect(api.getLocalServerStatus).toHaveBeenCalledTimes(1);
+        expect(
+          screen.getByText("models.localRuntimeAcceleratorPending"),
+        ).toBeInTheDocument();
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3000);
+        });
+
+        expect(api.getLocalServerStatus).toHaveBeenCalledTimes(2);
+        expect(
+          screen.getByText("models.localRuntimeAcceleratorMetal"),
+        ).toBeInTheDocument();
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(6000);
+        });
+
+        expect(api.getLocalServerStatus).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
@@ -1002,7 +1301,7 @@ describe("LocalModelManageModal", () => {
       const saveButtons = screen.getAllByRole("button", {
         name: /models.save/i,
       });
-      await user.click(saveButtons[0]);
+      await user.click(saveButtons[1]);
 
       // Below the minimum, the save API must NOT be called
       await new Promise((r) => setTimeout(r, 50));
@@ -1022,7 +1321,7 @@ describe("LocalModelManageModal", () => {
       const saveButtons = screen.getAllByRole("button", {
         name: /models.save/i,
       });
-      await user.click(saveButtons[0]);
+      await user.click(saveButtons[1]);
 
       await new Promise((r) => setTimeout(r, 50));
       expect(api.configureLocalModelSettings).not.toHaveBeenCalled();
@@ -1041,8 +1340,8 @@ describe("LocalModelManageModal", () => {
       const saveButtons = screen.getAllByRole("button", {
         name: /models.save/i,
       });
-      // the second save button belongs to server port
-      await user.click(saveButtons[1]);
+      // the third save button belongs to server port
+      await user.click(saveButtons[2]);
 
       await new Promise((r) => setTimeout(r, 50));
       expect(api.configureLocalModelSettings).not.toHaveBeenCalled();
