@@ -972,7 +972,7 @@ async def test_local_dataclasses_preserve_management_http_responses(tmp_path):
         manager.get_config = lambda: types.LocalModelConfig(port=43111)
         manager.get_recommended_models = lambda: [model]
         manager.list_downloaded_models = lambda: []
-        manager.ensure_server = AsyncMock(
+        manager.setup_server = AsyncMock(
             return_value=types.LocalServerInfo(port=43111, model_info=model),
         )
         config = await host.request("GET", "/api/local-models/config")
@@ -982,6 +982,7 @@ async def test_local_dataclasses_preserve_management_http_responses(tmp_path):
             "port": 43111,
             "gpu_acceleration": True,
             "auto_update": False,
+            "engine": "llamacpp",
         }
         models = await host.request("GET", "/api/local-models/models")
         assert models.status == 200

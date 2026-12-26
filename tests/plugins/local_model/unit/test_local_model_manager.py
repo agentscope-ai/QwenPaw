@@ -442,6 +442,7 @@ async def test_local_model_manager_forwards_async_server_calls(
         ("set_port", "port", 43110),
         ("set_gpu_acceleration", "gpu_acceleration", False),
         ("set_auto_update", "auto_update", True),
+        ("set_engine", "engine", "mlx"),
     ],
 )
 async def test_config_change_persists_before_publishing(
@@ -460,6 +461,7 @@ async def test_config_change_persists_before_publishing(
         "port": None,
         "gpu_acceleration": True,
         "auto_update": False,
+        "engine": "llamacpp",
     }
     assert manager._config.model_dump() == expected
 
@@ -479,6 +481,7 @@ async def test_config_change_persists_before_publishing(
         ("set_port", "port", 43110),
         ("set_gpu_acceleration", "gpu_acceleration", False),
         ("set_auto_update", "auto_update", True),
+        ("set_engine", "engine", "mlx"),
     ],
 )
 async def test_config_save_failure_preserves_memory(

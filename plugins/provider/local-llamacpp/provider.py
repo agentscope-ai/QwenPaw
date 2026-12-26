@@ -98,7 +98,7 @@ class LocalProvider:
                     )
                 if not self._auto_update_requested:
                     return
-        except asyncio.CancelledError:
+        except asyncio.CancelledError:  # pylint: disable=try-except-raise
             raise
         except Exception as exc:  # pylint: disable=broad-except
             logger.warning(
@@ -129,12 +129,21 @@ class LocalProvider:
         saved = await self.context.storage.aread_json("data-root.json", {})
         return self._resolve_data_directory(saved)
 
-    def runtime_status(self):
+    def runtime_status(self, engine=None):
         """Describe this owner's server without starting or probing it."""
         self._guard()
         if not self._started:
             return {"running": False, "initialized": False}
-        return {"initialized": True, **self._manager.get_server_status()}
+        describe = getattr(self._manager, "get_engine_server_status", None)
+        # The engine-aware status method is optional so a manager built by an
+        # older plugin copy still reports through the engine-agnostic call.
+        # pylint: disable=not-callable
+        status = (
+            describe(engine)
+            if callable(describe)
+            else (self._manager.get_server_status())
+        )
+        return {"initialized": True, **status}
 
     async def _start(self):
         if self._manager is not None:
@@ -194,6 +203,24 @@ class LocalProvider:
         await finish(publish())
         return result
 
+    def _active_engine(self, manager):
+        """Return the engine that owns the published or persisted server."""
+        engine = getattr(self._server_info, "engine", None)
+        if engine:
+            return engine
+        get_engine = getattr(manager, "get_engine", None)
+        if callable(get_engine):
+            return get_engine()
+        return "llamacpp"
+
+    @staticmethod
+    def _engine_server_status(manager, engine):
+        """Read one engine's server status, keeping legacy managers working."""
+        describe = getattr(manager, "get_engine_server_status", None)
+        if callable(describe):
+            return describe(engine)
+        return manager.get_server_status()
+
     async def _stopped(self):
         self._manually_stopped = True
         self._server_info = None
@@ -201,12 +228,22 @@ class LocalProvider:
         await self.handle.clear_selection()
         await self.handle.clear_selection(model_type="decision")
 
-    async def start_server(self, model_id):
+    async def start_server(self, model_id, engine=None):
         async with self._operation() as manager:
-            result = await manager.ensure_server(
-                model_id,
-                before_restart=self._check_restart,
-            )
+            setup = getattr(manager, "setup_server", None)
+            if callable(setup):
+                # Legacy clients omit the engine and keep using llama.cpp;
+                # the manager still enforces one serving engine at a time.
+                result = await setup(  # pylint: disable=not-callable
+                    model_id,
+                    engine=engine or "llamacpp",
+                    before_restart=self._check_restart,
+                )
+            else:
+                result = await manager.ensure_server(
+                    model_id,
+                    before_restart=self._check_restart,
+                )
             model = result.model_info
             info = ModelInfo(
                 id=model.id,
@@ -221,43 +258,75 @@ class LocalProvider:
             )
             return await self._publish(result, info)
 
-    async def stop_server(self):
+    async def stop_server(self, engine=None):
         async with self._operation() as manager:
 
             async def stop():
-                await manager.stop_server()
+                if engine:
+                    await manager.stop_engine_server(engine)
+                else:
+                    await manager.stop_server()
                 await self._stopped()
 
             await finish(stop())
         if manager.get_config().auto_update:
             self.request_auto_update_check()
 
-    async def start_runtime_download(self):
+    async def start_runtime_download(self, engine=None):
         async with self._operation() as manager:
 
             async def start():
-                if await manager.start_runtime_download():
+                started = (
+                    await manager.start_engine_download(engine)
+                    if engine
+                    else await manager.start_runtime_download()
+                )
+                if started:
                     await self._stopped()
 
             # Finish applying the stopped state before releasing the lock
             # if the request is cancelled during runtime download setup.
             await finish(start())
 
-    async def cancel_runtime_download(self):
+    async def cancel_runtime_download(self, engine=None):
         async with self._operation() as manager:
-            await run_io(manager.cancel_runtime_download)
+            if engine:
+                await run_io(manager.cancel_engine_download, engine)
+            else:
+                await run_io(manager.cancel_runtime_download)
 
-    async def start_model_download(self, model_id, *, source=None):
+    async def start_model_download(
+        self,
+        model_id,
+        *,
+        source=None,
+        engine=None,
+    ):
         async with self._operation() as manager:
-            await run_io(manager.start_model_download, model_id, source=source)
+            if engine is None:
+                await run_io(
+                    manager.start_model_download,
+                    model_id,
+                    source=source,
+                )
+            else:
+                await run_io(
+                    manager.start_model_download,
+                    model_id,
+                    source=source,
+                    engine=engine,
+                )
 
     async def cancel_model_download(self):
         async with self._operation() as manager:
             await run_io(manager.cancel_model_download)
 
-    async def remove_downloaded_model(self, model_id):
+    async def remove_downloaded_model(self, model_id, engine=None):
         async with self._operation() as manager:
-            await run_io(manager.remove_downloaded_model, model_id)
+            if engine is None:
+                await run_io(manager.remove_downloaded_model, model_id)
+            else:
+                await run_io(manager.remove_downloaded_model, model_id, engine)
 
     def _check_restart(self, pid):
         active = sum(current == pid for current in self._users.values())
@@ -265,19 +334,30 @@ class LocalProvider:
             raise PluginBusyError(self.context.plugin_id, active)
 
     async def _ensure_server(self, model_id):
-        status = self._manager.get_server_status()
+        manager = self._manager
+        engine = self._active_engine(manager)
+        status = self._engine_server_status(manager, engine)
         if (
             status["running"]
-            and status["model_name"] == model_id
             and self._server_info is not None
             and self._server_info.port == status["port"]
             and self._server_info.model_info.id == model_id
+            and status["model_name"]
+            in (model_id, self._server_info.model_info.name)
         ):
             return self._server_info
-        result = await self._manager.ensure_server(
-            model_id,
-            before_restart=self._check_restart,
-        )
+        setup = getattr(manager, "setup_server", None)
+        if callable(setup):
+            result = await setup(  # pylint: disable=not-callable
+                model_id,
+                engine=engine or "llamacpp",
+                before_restart=self._check_restart,
+            )
+        else:
+            result = await manager.ensure_server(
+                model_id,
+                before_restart=self._check_restart,
+            )
         return await self._publish(result)
 
     @asynccontextmanager
@@ -292,11 +372,18 @@ class LocalProvider:
                     raise SDKError(
                         "Start the local server in Local Model Management first",
                     )
-                status = manager.get_server_status()
+                engine = self._active_engine(manager)
+                status = self._engine_server_status(manager, engine)
                 if purpose == "check":
+                    expected = {model_id.strip()}
+                    if (
+                        self._server_info is not None
+                        and self._server_info.model_info.id == model_id.strip()
+                    ):
+                        expected.add(self._server_info.model_info.name)
                     if (
                         not status["running"]
-                        or status["model_name"] != model_id.strip()
+                        or status["model_name"] not in expected
                     ):
                         raise SDKError(
                             "Start this local model in Local Model Management first",
@@ -320,7 +407,7 @@ class LocalProvider:
                         )
                     result = await self._ensure_server(model_id)
                     port = result.port
-                    status = manager.get_server_status()
+                    status = self._engine_server_status(manager, engine)
                 self._users[key] = status["pid"]
             yield f"http://127.0.0.1:{port}/v1"
         finally:
