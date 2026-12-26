@@ -314,11 +314,8 @@ async def _policy_tool_check_permissions(
     effective_level = _resolve_effective_approval_level(request_ctx)
 
     # ── Mail F1 exploration mode: force STRICT for every tool ──
-    # F1 is a session-level flag registered by the
-    # activate_f1_exploration_mode tool (a module-level registry is used
-    # because per-tool asyncio tasks isolate ContextVar writes). While
-    # active it overrides the session/agent approval_level (including
-    # OFF): all tool calls require user approval.
+    # Within this mail wake F1 overrides the session/agent approval
+    # level (including OFF). All tool calls require user approval.
     from ..config.context import (
         get_current_session_id,
         is_f1_active_for_session,
@@ -754,28 +751,35 @@ async def _ask_user_approval(
 
     from .generalize import generalize_target_for_approval
 
+    # Describe the existing consumer without promising rule persistence.
+    if execution_level == f"strict" or source == f"STRICT mode":
+        approval_behavior = f"strict"
+    elif source in {f"jev", f"decision_model"} or governor.is_builtin_ask(
+        tc_spec,
+    ):
+        approval_behavior = f"once"
+    elif target and agent_id and session_id:
+        approval_behavior = f"session_rule"
+    else:
+        approval_behavior = f"unknown"
+
+    supports_similar = (
+        approval_behavior == f"session_rule"
+        and source not in {f"jev", f"decision_model", f"builtin_rules"}
+        and ctx.get(f"approval_supports_similar", True) is not False
+        and channel in {f"", f"console", f"tui"}
+    )
     generalized_target = (
-        target
-        if source in {"jev", "decision_model"}
-        else await generalize_target_for_approval(
+        await generalize_target_for_approval(
             tool_name,
             target,
             source,
             agent_id=agent_id,
         )
+        if supports_similar
+        else target
     )
     display_target = generalized_target or target
-    # Describe the existing consumer without promising rule persistence.
-    if execution_level == "strict" or source == "STRICT mode":
-        approval_behavior = "strict"
-    elif source in {"jev", "decision_model"} or governor.is_builtin_ask(
-        tc_spec,
-    ):
-        approval_behavior = "once"
-    elif target and agent_id and session_id:
-        approval_behavior = "session_rule"
-    else:
-        approval_behavior = "unknown"
 
     # Construct a ToolGuardResult for ApprovalService.
     # If deep-scan findings were attached by policy.evaluate(),
@@ -968,7 +972,10 @@ async def _ask_user_approval(
 
     summary = format_findings_summary(guard_result)
     if decision == ApprovalDecision.APPROVED:
-        if source not in {"jev", "decision_model"}:
+        if scope is not ApprovalScope.ONCE and source not in {
+            "jev",
+            "decision_model",
+        }:
             # A decision-model approval applies to this call only.
             rule_target = (
                 generalized_target

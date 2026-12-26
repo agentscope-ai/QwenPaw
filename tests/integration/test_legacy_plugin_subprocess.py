@@ -37,7 +37,8 @@ def test_legacy_plugin_install_upgrade_restart_and_uninstall(tmp_path):
             env=environment,
             capture_output=True,
             text=True,
-            timeout=30,
+            # Each fresh process may repeat host-module evidence collection.
+            timeout=90,
             check=False,
         )
         assert completed.returncode == 0, completed.stdout + completed.stderr

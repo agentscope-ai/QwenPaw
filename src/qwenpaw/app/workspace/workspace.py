@@ -66,6 +66,7 @@ from ...plugins._events import observe_stream as _sdk_observe_stream
 
 if TYPE_CHECKING:
     from ...memory import MemoryBackendContext
+    from ..driver_connection import DriverConnection
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +187,7 @@ class Workspace:  # pylint: disable=too-many-public-methods
             for name, values in (mode_config_overrides or {}).items()
         }
         self.agent_id = agent_id
+        self.driver_connections: dict[str, DriverConnection] = {}
         self.workspace_dir = Path(workspace_dir).expanduser()
         self.workspace_dir.mkdir(parents=True, exist_ok=True)
 
@@ -206,7 +208,6 @@ class Workspace:  # pylint: disable=too-many-public-methods
         self._config = None  # Loaded before start()
         self._config_mtime: float | None = None
         self.cron_start_paused = False
-        self._history_retention_days = 0
         self._started = False
         self._mcp_feature_lock = asyncio.Lock()
         self._start_attempted = False
@@ -1165,13 +1166,6 @@ class Workspace:  # pylint: disable=too-many-public-methods
                     ]
                     await self._service_manager._start_service(descriptor)
 
-    async def start_history_retention(self) -> None:
-        """Apply maintenance only after this workspace owns the agent."""
-        if self.history_store is not None:
-            await self.history_store.start_retention(
-                self._history_retention_days,
-            )
-
     async def start(self):
         """Start workspace and initialize all components."""
         if self._started:
@@ -1205,10 +1199,6 @@ class Workspace:  # pylint: disable=too-many-public-methods
         try:
             # 1. Load agent configuration
             self._config = load_agent_config(self.agent_id)
-            lcc = self._config.running.light_context_config
-            self._history_retention_days = (
-                lcc.scroll_config.history_retention_days
-            )
             logger.debug(
                 "Loaded config for agent: "
                 f"{sanitize_log_value(self.agent_id)}",

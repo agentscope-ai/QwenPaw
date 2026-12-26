@@ -6,6 +6,10 @@ Use QwenPaw from your phone's browser, or add it to your home screen for easy ac
 
 Open [platform.agentscope.io/m](https://platform.agentscope.io/m). To connect a local instance, follow the steps below. Updating Console alone will not enable the feature if your Platform deployment does not yet support Web App access.
 
+## Use a cloud workspace
+
+Open a cloud QwenPaw from Platform to use your current account automatically. The Platform gateway connects directly to the deployment. Cloud workspaces require no device binding and use no local node quota. On your phone, select the workspace in the Web App or scan its Console QR code to sign in.
+
 ## Connect your local QwenPaw
 
 1. Start QwenPaw and open Console.
@@ -56,9 +60,9 @@ Each supported node supplies its own Console. Terminal access requires the node'
 
 ## Sign out or disconnect a node
 
-Choose **Sign out of Web App** on your phone to end its web session. Signing out of your cloud account in Console ends the desktop login but keeps the node connected. The main Platform website has a separate sign-out action.
+Choose **Sign out of Web App** on your phone to end its web session. Signing out of your cloud account in a local Console ends the desktop login but keeps the node connected. The main Platform website has a separate sign-out action.
 
-Choose **Disconnect node** in the Console account panel to stop remote access to that node. This does not disconnect other devices on the same cloud account. Disabling a Hub user or changing Runtime ownership also stops remote access through that user's previous connection.
+Cloud instances have no separate sign-out or disconnect action. On your phone, open **Bound nodes** or **Manage connected devices** in the workspace menu and confirm the name of the local device to disconnect. You can also disconnect it from the local Console account panel. This stops remote access to that device and frees a slot without affecting your other devices. Disabling a Hub user or changing Runtime ownership also stops remote access through that user's previous connection.
 
 ## Troubleshooting
 

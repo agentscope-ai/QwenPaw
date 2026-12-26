@@ -33,7 +33,11 @@ from .transcript_blocks import (
     write_message_blocks,
     write_message_envelope,
 )
-from .transcript_schema import initialize_database, validate_database
+from .transcript_schema import (
+    initialize_database,
+    is_pristine_database,
+    validate_database,
+)
 from .transcript_models import (
     RuntimeSnapshot,
     TranscriptCursor,
@@ -109,8 +113,14 @@ class TranscriptStore(SteerStoreMixin):
         self._conn.execute("PRAGMA foreign_keys=ON")
         self._conn.execute(f"PRAGMA busy_timeout={_BUSY_TIMEOUT_MS}")
         try:
+            # On exFAT the first schema write can change the file's inode.
+            # Validate existing databases before changing their journal mode.
+            empty = self._conn.execute("PRAGMA page_count").fetchone()[0] == 0
+            if empty:
+                self._conn.execute("PRAGMA journal_mode=WAL")
             initialize_database(self._conn)
-            self._conn.execute("PRAGMA journal_mode=WAL")
+            if not empty:
+                self._conn.execute("PRAGMA journal_mode=WAL")
             if storage_id is None:
                 row = self._conn.execute(
                     "SELECT storage_id FROM transcript_sessions LIMIT 1",
@@ -494,29 +504,7 @@ class TranscriptStore(SteerStoreMixin):
     def is_pristine(self) -> bool:
         """Return whether the schema has no durable conversation data."""
         with self._read_connection() as connection:
-            has_data = connection.execute(
-                "SELECT EXISTS(SELECT 1 FROM transcript_sessions) OR "
-                "EXISTS(SELECT 1 FROM event_log) OR "
-                "EXISTS(SELECT 1 FROM content_objects) OR "
-                "EXISTS(SELECT 1 FROM projection_watermarks) OR "
-                "EXISTS(SELECT 1 FROM context_nodes) OR "
-                "EXISTS(SELECT 1 FROM sqlite_sequence)",
-            ).fetchone()[0]
-            if has_data:
-                return False
-            has_scroll_schema = connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND "
-                "(name = 'history_migrations' OR "
-                "name LIKE 'conversation_history%') LIMIT 1",
-            ).fetchone()
-            if has_scroll_schema is not None:
-                return False
-            return (
-                connection.execute(
-                    "PRAGMA foreign_key_check",
-                ).fetchone()
-                is None
-            )
+            return is_pristine_database(connection)
 
     def read_runtime_state(
         self,
@@ -814,7 +802,7 @@ class TranscriptStore(SteerStoreMixin):
                 recorded_at=timestamp,
             )
             existing = self._conn.execute(
-                "SELECT context_generation, current_usage_json "
+                "SELECT context_generation, current_usage_json, state_json "
                 "FROM session_runtime WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
@@ -902,6 +890,9 @@ class TranscriptStore(SteerStoreMixin):
                 session_id=session_id,
                 turn_id=turn_id,
                 state=state,
+                previous_state=(
+                    json.loads(existing["state_json"]) if existing else {}
+                ),
                 generation=generation,
                 usage_json=usage_json,
                 created_at=timestamp,
@@ -1080,6 +1071,7 @@ class TranscriptStore(SteerStoreMixin):
                 usage_json=row["current_usage_json"],
                 created_at=timestamp,
                 kind="state_update",
+                previous_state=json.loads(row["state_json"]),
             )
             self._append_fact(
                 event_type="runtime.committed",

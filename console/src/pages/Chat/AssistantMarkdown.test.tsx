@@ -505,6 +505,86 @@ describe("assistant code block plugins", () => {
   });
 });
 
+describe("currency and math in assistant replies", () => {
+  const renderReply = (content: string) =>
+    render(
+      <AssistantMarkdown messageId="money" content={content} cursor={false} />,
+    );
+  const mathCount = (container: HTMLElement) =>
+    container.querySelectorAll(".katex").length;
+
+  it.each([
+    "The plan costs $5 a month, or $50 a year.",
+    "Pricing: ($1.65/M input, ~$4.95/M output)",
+    "Flights range from $208-$532.",
+    "价格$5，优惠价$3。",
+    "It costs $20.",
+  ])("shows dollar amounts as plain text: %s", (content) => {
+    const view = renderReply(content);
+    expect(mathCount(view.container)).toBe(0);
+    expect(view.container.textContent).toContain(content);
+  });
+
+  it.each([
+    ["inline dollars", "Solve $2x + 1 = 7$ for x.", ["Solve ", " for x."]],
+    ["inline double dollars", "$$E = mc^2$$", []],
+    ["block dollars", "$$\n\\int_0^1 x\\,dx\n$$", []],
+    [
+      "inline parentheses",
+      "Then \\(a^2 + b^2 = c^2\\) holds.",
+      ["Then ", " holds."],
+    ],
+    ["block brackets", "\\[\n\\frac{a}{b}\n\\]", []],
+  ])("still renders %s math with KaTeX", (_name, content, keptText) => {
+    const view = renderReply(content);
+    expect(mathCount(view.container)).toBe(1);
+    for (const text of keptText)
+      expect(view.container.textContent).toContain(text);
+  });
+
+  it.each([
+    [
+      "separate paragraphs",
+      "The plan costs $5 a month, or $50 a year.\n\nSolve $2x + 1 = 7$ for x.",
+      "The plan costs $5 a month, or $50 a year.",
+    ],
+    ["one paragraph", "It costs $5 if $x = 5$.", "It costs $5 if "],
+  ])(
+    "renders only the formula when prices and math share %s",
+    (_name, content, priceText) => {
+      const view = renderReply(content);
+      expect(mathCount(view.container)).toBe(1);
+      expect(view.container.textContent).toContain(priceText);
+    },
+  );
+
+  it("keeps dollar amounts as plain text while a reply streams", () => {
+    const content = "Pricing: ($1.65/M input, ~$4.95/M output)";
+    const view = render(
+      <AssistantMarkdown messageId="money" content="" cursor isStreaming />,
+    );
+    for (let i = 1; i <= content.length; i++) {
+      const partial = content.slice(0, i);
+      view.rerender(
+        <AssistantMarkdown
+          messageId="money"
+          content={partial}
+          cursor
+          isStreaming
+        />,
+      );
+      // Text that ends at a "$" is still ambiguous: the next character decides
+      // whether that "$" closes a formula or starts a price.
+      if (!partial.endsWith("$")) expect(mathCount(view.container)).toBe(0);
+    }
+    view.rerender(
+      <AssistantMarkdown messageId="money" content={content} cursor={false} />,
+    );
+    expect(mathCount(view.container)).toBe(0);
+    expect(view.container.textContent).toContain(content);
+  });
+});
+
 describe("segmented Markdown rendering", () => {
   it("preserves completed DOM while appending a mixed Markdown tail", () => {
     const prefix = Array.from(

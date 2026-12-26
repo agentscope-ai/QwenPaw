@@ -366,8 +366,14 @@ async def test_context_files_are_workspace_local(
         assert token_file.read_text(encoding=f"utf-8") == f"file-token"
 
 
-async def test_poll_and_typing_log_numeric_platform_codes(runtime, caplog):
+@pytest.mark.parametrize(f"rejected_status", [1, 2])
+async def test_poll_and_typing_log_numeric_platform_codes(
+    runtime,
+    caplog,
+    rejected_status,
+):
     caplog.set_level(f"INFO")
+    caplog.set_level(f"DEBUG", logger=module(f"wechat", f"client").__name__)
     runtime.response_overrides.update(
         getupdates={f"ret": -14, f"errcode": 401},
         getconfig={
@@ -375,31 +381,249 @@ async def test_poll_and_typing_log_numeric_platform_codes(runtime, caplog):
             f"errcode": 0,
             f"typing_ticket": f"ticket-value",
         },
-        sendtyping={f"ret": -2, f"errcode": 404},
     )
+    rejection = {f"ret": -2, f"errcode": 404}
+    if rejected_status == 1:
+        runtime.response_overrides[f"sendtyping"] = rejection
     rt = await runtime.start()
     platform = rt.driver._platform
     platform.start_typing(f"reply", f"user-A", f"context-value")
     runtime.polling.set()
+    poll_error = f"getupdates failed: ret=-14 errcode=401"
     async with asyncio.timeout(3):
-        while f"WeChat sendtyping failed: status=1" not in caplog.text:
+        if rejected_status == 1:
+            await platform._typing_users[f"user-A"][f"task"]
+        else:
+            while f"sendtyping response: status=1" not in caplog.text:
+                await asyncio.sleep(0.01)
+            runtime.response_overrides[f"sendtyping"] = rejection
+        await platform.finish_response(f"reply")
+        while poll_error not in caplog.text:
             await asyncio.sleep(0.01)
-    await platform.finish_response(f"reply")
-    assert f"getupdates failed: ret=-14 errcode=401" in caplog.text
     assert (
         f"getconfig response: ret=0 errcode=0 has_ticket=True" in caplog.text
     )
-    for status in (1, 2):
-        assert f"status={status} ret=-2 errcode=404" in caplog.text
+    assert f"status={rejected_status} ret=-2 errcode=404" in caplog.text
+    assert f"user-A" not in platform._tickets
     assert f"ticket-value" not in caplog.text
     assert f"context-value" not in caplog.text
 
 
-async def test_getconfig_rejection_is_a_warning(runtime, caplog):
+@pytest_asyncio.fixture
+async def poll(runtime, monkeypatch):
+    """Drive the real polling task one response at a time without delays."""
+    responses, cursors = asyncio.Queue(), asyncio.Queue()
+    sleep = asyncio.sleep
+
+    async def getupdates(self, cursor):
+        cursors.put_nowait(cursor)
+        data = await responses.get()
+        if isinstance(data, Exception):
+            raise data
+        return data
+
+    async def record_sleep(delay):
+        if asyncio.current_task() is task:
+            control.delays.append(delay)
+            if not control.real_sleep:
+                return
+        await sleep(delay)
+
+    async def step(data):
+        responses.put_nowait(data)
+        async with asyncio.timeout(2):
+            return await cursors.get()
+
+    client = module(f"wechat", f"client").ILinkClient
+    monkeypatch.setattr(client, f"getupdates", getupdates)
+    rt = await runtime.start()
+    task = rt.driver._platform._poll_task
+    control = SimpleNamespace(
+        rt=rt,
+        step=step,
+        delays=[],
+        feed=responses.put,
+        real_sleep=False,
+    )
+    monkeypatch.setattr(asyncio, f"sleep", record_sleep)
+    async with asyncio.timeout(2):
+        assert await cursors.get() == f""
+    return control
+
+
+async def test_poll_stale_session_disconnects_and_recovers(poll, caplog):
+    caplog.set_level(f"INFO")
+    rt = poll.rt
+    platform = rt.driver._platform
+    task = platform._poll_task
+    await poll.step({f"ret": 0, f"get_updates_buf": f"saved"})
+    error = {
+        f"errcode": -14,
+        f"errmsg": f"private-error",
+        f"get_updates_buf": f"invalid",
+        f"msgs": [message(1)],
+    }
+    assert await poll.step(error) == f"saved"
+    assert rt.driver._connected and not rt.peer.batches
+    await poll.step({f"ret": -14})
+    assert not rt.driver._connected
+    await poll.step({f"ret": 0, f"errcode": -14})
+    assert poll.delays == [10, 3600, 3600]
+    assert caplog.text.count(f"WeChat getupdates failed") == 3
+    assert f"private-error" not in caplog.text
+    assert f"re-scan the QR code" in caplog.text
+    assert f"retrying in 3600s" in caplog.text
+    await poll.step({f"errcode": 401})
+    assert not rt.driver._connected
+    await poll.step({f"ret": 0, f"msgs": [message(1)]})
+    assert rt.driver._connected and len(rt.peer.batches) == 1
+    assert platform._poll_task is task and not task.done()
+    handle = rt.peer.batches[0][f"events"][0][f"response_handle"]
+    result = await send(rt, handle, [{f"type": f"text", f"text": f"x"}])
+    assert result[f"state"] == f"acknowledged"
+    await poll.step({f"ret": 0})
+    assert caplog.text.count(f"WeChat getupdates recovered") == 1
+    assert [
+        body[f"platform_state"]
+        for name, body in rt.peer.notifications
+        if name == f"shared.state"
+    ] == [f"connecting", f"connected", f"disconnected", f"connected"]
+
+
+async def test_malformed_poll_does_not_restore_session(poll, caplog):
+    for _ in range(2):
+        await poll.step({f"errcode": -14})
+    for data in ([], {f"ret": f"private-code"}, {f"errcode": True}):
+        await poll.step(data)
+        assert not poll.rt.driver._connected
+    assert poll.delays == [10, 3600, 5, 3, 6]
+    assert f"private-code" not in caplog.text
+
+
+async def test_poll_backoff_throttles_and_resets(poll, caplog):
+    caplog.set_level(f"INFO")
+    error = {f"errcode": 401, f"errmsg": f"private-error"}
+    for _ in range(11):
+        await poll.step(error)
+    assert poll.delays == [3, 6, 12, 24, 48] + [90] * 6
+    assert caplog.text.count(f"WeChat getupdates failed") == 2
+    assert f"consecutive=10" in caplog.text
+    assert f"private-error" not in caplog.text
+    await poll.step({f"ret": 0})
+    await poll.step({f"ret": 3})
+    assert poll.delays[-2:] == [90, 3]
+    assert poll.rt.driver._connected
+    assert caplog.text.count(f"WeChat getupdates failed") == 3
+    assert caplog.text.count(f"WeChat getupdates recovered") == 1
+
+
+async def test_poll_negative_ret_backs_off_without_recovery(poll, caplog):
+    caplog.set_level(f"INFO")
+    await poll.step({f"errcode": -14})
+    await poll.step({f"ret": -1, f"msgs": [message(1)]})
+    await poll.step({f"ret": -1, f"errcode": 401})
+    await poll.step({f"ret": -14})
+    assert poll.delays == [10, 3, 6, 10]
+    assert poll.rt.driver._connected and not poll.rt.peer.batches
+    assert f"WeChat getupdates recovered" not in caplog.text
+
+
+async def test_poll_preserves_cursor_until_nonempty_update(poll):
+    await poll.step({f"get_updates_buf": f"saved"})
+    for value in (f"", None, 42):
+        assert await poll.step({f"get_updates_buf": value}) == f"saved"
+    assert await poll.step({f"get_updates_buf": f"next"}) == f"next"
+
+
+async def test_poll_negative_ret_preserves_cooldown(poll, caplog):
+    caplog.set_level(f"INFO")
+    for _ in range(2):
+        await poll.step({f"errcode": -14})
+    for messages in ([], [message(1)]):
+        cursor = await poll.step(
+            {f"ret": -1, f"msgs": messages, f"get_updates_buf": f"bad"},
+        )
+        assert cursor == f""
+        assert not poll.rt.driver._connected
+    assert poll.delays == [10, 3600, 3600, 3600]
+    assert not poll.rt.peer.batches
+    assert f"WeChat getupdates recovered" not in caplog.text
+    await poll.step({f"ret": 0})
+    assert poll.rt.driver._connected
+    assert caplog.text.count(f"WeChat getupdates recovered") == 1
+
+
+async def test_poll_only_consecutive_stale_tokens_disconnect(poll):
+    stale = {f"errcode": -14}
+    for other in (
+        {f"errcode": 401},
+        httpx.ReadTimeout(f"timeout"),
+        {f"ret": 0},
+    ):
+        await poll.step(stale)
+        await poll.step(other)
+    await poll.step(stale)
+    assert poll.delays == [10, 3, 10, 5, 10, 10]
+    assert poll.rt.driver._connected
+
+
+async def test_stale_session_stops_typing_and_blocks_sends(poll, runtime):
+    rt = poll.rt
+    platform = rt.driver._platform
+    await platform._message(message(1))
+    handle = rt.peer.batches[0][f"events"][0][f"response_handle"]
+    typing = platform._typing_users[f"user-A"][f"task"]
+    await poll.step({f"errcode": -14})
+    assert not typing.done()
+    poll.real_sleep = True
+    async with asyncio.timeout(2):
+        await poll.feed({f"errcode": -14})
+        await asyncio.gather(typing, return_exceptions=True)
+        assert typing.cancelled()
+        assert poll.delays == [10, 3600]
+        result = await send(rt, handle, [{f"type": f"text", f"text": f"x"}])
+        assert result[f"reason_code"] == f"NOT_CONNECTED"
+        assert not sent(runtime)
+        task = platform._poll_task
+        await rt.driver.stop()
+        assert task.cancelled()
+
+
+async def test_reconnect_starts_fresh_typing_before_old_reply_finishes(poll):
+    platform = poll.rt.driver._platform
+    platform.start_typing(f"old", f"user-A", f"context")
+    await poll.step({f"ret": -14})
+    assert platform._tickets
+    await poll.step({f"ret": -14})
+    assert not platform._tickets
+    assert not platform._typing_users and not platform._typing
+    await poll.step({f"ret": 0, f"msgs": [message(1)]})
+    await platform.finish_response(f"old")
+    assert not platform._typing_users[f"user-A"][f"task"].done()
+
+
+@pytest.mark.parametrize(f"field", [f"ret", f"errcode"])
+async def test_send_stale_session_logs_reauth_hint(runtime, caplog, field):
+    runtime.response_overrides[f"sendmessage"] = {
+        field: -14,
+        f"errmsg": f"private-error",
+    }
+    rt = await runtime.start()
+    await rt.driver._platform._message(message(1))
+    handle = rt.peer.batches[0][f"events"][0][f"response_handle"]
+    result = await send(rt, handle, [{f"type": f"text", f"text": f"x"}])
+    assert result[f"reason_code"] == f"PLATFORM_SEND_FAILED"
+    assert f"re-scan the QR code" in caplog.text
+    assert f"private-error" not in caplog.text
+
+
+@pytest.mark.parametrize(f"ticket", [f"", f"rejected-ticket"])
+async def test_getconfig_rejection_is_a_warning(runtime, caplog, ticket):
     runtime.response_overrides[f"getconfig"] = {
         f"ret": -14,
         f"errcode": 401,
         f"errmsg": f"private-server-response",
+        f"typing_ticket": ticket,
     }
     rt = await runtime.start()
     platform = rt.driver._platform
@@ -408,9 +632,93 @@ async def test_getconfig_rejection_is_a_warning(runtime, caplog):
         await platform._typing_users[f"user-A"][f"task"]
     assert (
         f"WARNING",
-        f"WeChat getconfig response: ret=-14 errcode=401 has_ticket=False",
+        f"WeChat getconfig response: ret=-14 errcode=401 "
+        f"has_ticket={bool(ticket)}",
     ) in [(record.levelname, record.getMessage()) for record in caplog.records]
     assert f"private-server-response" not in caplog.text
+    assert f"rejected-ticket" not in caplog.text
+    assert not platform._tickets
+    assert not any(
+        r.url.path.endswith(f"/sendtyping") for r in runtime.requests
+    )
+
+
+async def test_typing_rejection_stops_refresh_and_evicts_ticket(runtime):
+    runtime.response_overrides[f"sendtyping"] = {f"errcode": -14}
+    rt = await runtime.start()
+    platform = rt.driver._platform
+    for handle in (f"reply", f"next"):
+        platform.start_typing(handle, f"user-A", f"context")
+        async with asyncio.timeout(2):
+            await platform._typing_users[f"user-A"][f"task"]
+        assert f"user-A" not in platform._tickets
+        assert rt.driver._connected
+        await platform.finish_response(handle)
+    paths = [r.url.path for r in runtime.requests]
+    assert paths.count(f"/ilink/bot/getconfig") == 2
+    assert paths.count(f"/ilink/bot/sendtyping") == 2
+
+
+async def test_old_reply_does_not_cancel_new_typing(runtime, monkeypatch):
+    rt = await runtime.start()
+    platform = rt.driver._platform
+    statuses = []
+    started = asyncio.Event()
+
+    async def sendtyping(user, ticket, status):
+        statuses.append(status)
+        if len(statuses) == 1:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                platform.start_typing(f"new", user, f"context")
+        return {f"ret": 0}
+
+    monkeypatch.setattr(platform._client, f"sendtyping", sendtyping)
+    platform.start_typing(f"old", f"user-A", f"context")
+    async with asyncio.timeout(2):
+        await started.wait()
+        await platform.finish_response(f"old")
+    assert statuses == [1, 1]
+    await platform.finish_response(f"new")
+    assert statuses == [1, 1, 2]
+
+
+@pytest.mark.parametrize(f"cancel", [False, True])
+async def test_typing_stop_always_releases_handles(
+    runtime,
+    monkeypatch,
+    caplog,
+    cancel,
+):
+    rt = await runtime.start()
+    platform = rt.driver._platform
+    started = asyncio.Event()
+
+    async def sendtyping(user, ticket, status):
+        if status == 1:
+            started.set()
+            return {f"ret": 0}
+        if cancel:
+            raise asyncio.CancelledError
+        raise httpx.ReadTimeout(f"private-error")
+
+    monkeypatch.setattr(platform._client, f"sendtyping", sendtyping)
+    for handle in (f"first", f"last"):
+        platform.start_typing(handle, f"user-A", f"context")
+    async with asyncio.timeout(2):
+        await started.wait()
+    await platform.finish_response(f"first")
+    assert f"user-A" in platform._typing_users
+    if cancel:
+        with pytest.raises(asyncio.CancelledError):
+            await platform.finish_response(f"last")
+    else:
+        await platform.finish_response(f"last")
+        assert f"ReadTimeout" in caplog.text
+        assert f"private-error" not in caplog.text
+    assert not platform._typing and not platform._typing_users
 
 
 async def test_first_scan_transitions_from_auth_required_to_connected(
@@ -986,7 +1294,7 @@ async def test_console_qr_checks_new_token_and_releases_before_reload(
 
     reloaded = []
 
-    def reload_agent(_request, agent_id):
+    def reload_agent(_request, agent_id, **_kwargs):
         assert set(owners.leases()) == {*baseline, owner, *occupied}
         reloaded.append(agent_id)
 

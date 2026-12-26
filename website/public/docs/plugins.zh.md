@@ -196,7 +196,7 @@ allow/deny/ask 策略与工具白名单，空 `tools` 列表表示全部禁止�
 重连后发现的能力发生变化时，调用 `context.invalidate_capabilities()` 刷新缓存。
 
 官方 `qwenpaw-mcp` 插件也通过这一契约注册 `mcp` 协议，管理页面保留在 `/mcp`。
-连接方式和配置示例见 [MCP 指南](./mcp.zh.md)。
+连接方式和配置示例见 [MCP 指南](./mcp)。
 
 ## 异步存储与资源归属
 
@@ -213,6 +213,9 @@ SDK 将完整文件操作交给工作线程。取消等待不代表线程已经�
 `PluginContext.storage/media` 是插件共享数据；工具等调用上下文默认按工作区隔离，
 App 和 Channel 还包含相应调用身份。工作区使用真实 ID，不根据目录名推断。
 媒体写入返回公开 `Attachment`；路径不能越出当前插件的数据目录。正常重载保留持久数据。
+
+插件安装目录由 QwenPaw 管理，更新时可能被整体替换。请使用 `context.storage` 保存
+持久化运行时数据，不要直接写入插件安装目录。
 
 任务、连接、线程和进程应交给 `context.resources` 托管。SDK 只能保证受管资源的生命周期，
 不能替作者停止未登记的全局线程、第三方服务或任意外部资源。
@@ -394,6 +397,8 @@ asyncio.run(main())
 可选的 `connect(ctx, model_id)` 返回异步上下文管理器，yield 服务的 base URL。
 宿主在每次调用前进入它，并在该调用结束或流关闭时退出。宿主保留插件使用权直到所属 turn 结束。
 在 `connect` 中，`ctx.connection_purpose` 区分推理（`inference`）、连接检查（`check`）和多模态探测（`probe`）。
+可选的 `after_restore` 回调会在启动时尝试准备已选模型之后运行（没有选中模型时也会运行），
+用于避免后台工作与模型恢复竞争。
 
 通过 `handle.published_model_ids` 读取 `update(models=...)` 已保存的模型 ID。
 

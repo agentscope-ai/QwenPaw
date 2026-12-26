@@ -1,5 +1,14 @@
 import { STEER_SUBMIT_QUEUE } from "./chatFeatures";
 import {
+  captureResumedTurn,
+  captureLiveTurn,
+  responseTurnId,
+  reconcileHistorySnapshot,
+  preserveLiveBubbleIds,
+  getPendingHistoryWriter,
+  hasPendingLiveTurn,
+} from "./chatHistoryRefresh";
+import {
   createEmptyInputQueueState,
   enqueueInputQueueState,
   getInputQueueStorageKey,
@@ -11,8 +20,8 @@ import SdkInput from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Chat/I
 /**
  * Installed-SDK protocol integration, NOT browser/backend/model E2E.
  *
- * No @agentscope-ai/chat module, context, hook, controller or session adapter
- * is mocked. HTTP-client fixtures supply chat records; a real ReadableStream
+ * No SDK context, hook, controller or session adapter is mocked. The R5
+ * renderer probe stubs visual leaves unsupported by the shared design alias. HTTP-client fixtures supply chat records; a real ReadableStream
  * drives the SDK SSE reader. The small router host reproduces CoPaw's controlled
  * currentSessionId and SDK-confirmed onSessionCreated navigation. It does not
  * mount ChatPage's queue drain/ownership effects, so pending host queue assertions
@@ -24,7 +33,17 @@ import SdkInput from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Chat/I
  * Observed-path regression tests independently require loading=false.
  * Run: npm run test:run -- src/pages/Chat/sdkSessionLifecycle.integration.test.tsx
  */
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { HostResponseCard } from "./HostBubbles";
+import { preserveReverseMessageViewport } from "./messageScroll";
+import { wrapReplayFastForward } from "./replayFastForward";
+import { batchLiveChatDeltas } from "./liveDeltaBatch";
 import {
   act,
   cleanup,
@@ -85,6 +104,31 @@ vi.mock("@agentscope-ai/icons", async (importOriginal) => {
       (String(key).startsWith("Spark") ? () => null : undefined),
   });
 });
+// The shared design alias omits ConfigProvider. Stub visual leaves only;
+// the SDK controller, SSE reader, message store and host renderer stay real.
+vi.mock("@agentscope-ai/chat/lib/Bubble/Interrupted", () => ({
+  default: () => <span>interrupted</span>,
+}));
+vi.mock("./AssistantMarkdown", () => ({
+  AssistantMarkdown: ({ content }: { content: string }) => (
+    <span>{content}</span>
+  ),
+}));
+vi.mock("./LazyAccordion", () => ({
+  default: ({ renderChildren }: { renderChildren: () => ReactNode }) => (
+    <section>{renderChildren()}</section>
+  ),
+}));
+vi.mock(
+  "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/AgentScopeRuntime/Response/Reasoning",
+  () => ({
+    default: () => <span>reasoning</span>,
+  }),
+);
+vi.mock(
+  "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/AgentScopeRuntime/Response/Actions",
+  () => ({ default: () => null }),
+);
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -151,7 +195,13 @@ function createFixture() {
       start(controller) {
         emit = (event) =>
           controller.enqueue(
-            new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`),
+            new TextEncoder().encode(
+              `data: ${
+                event.type === "replay_end"
+                  ? '{"type": "replay_end"}'
+                  : JSON.stringify(event)
+              }\n\n`,
+            ),
           );
         close = () => {
           if (closed) return;
@@ -206,7 +256,14 @@ function mountHost(
   observeIdle = false,
   withRetryTransition = false,
   borrowQueueEntry = false,
-  composer?: { beforeSubmit?: (sessionId?: string) => Promise<boolean> },
+  composer?: {
+    beforeSubmit?: (sessionId?: string) => Promise<boolean>;
+    suggestions?: { value: string; label: string }[];
+  },
+  diagnosticContent?: ReactNode,
+  diagnosticParser?: NonNullable<
+    IAgentScopeRuntimeWebUIOptions["api"]
+  >["responseParser"],
 ) {
   let probe!: Probe;
   const sdkRef = {
@@ -321,11 +378,12 @@ function mountHost(
     const navigate = useNavigate();
     const [refreshKey, setRefreshKey] = useState(0);
     const currentSessionId = pathname.split("/")[2] || undefined;
-    const { getSubmitScope, handoverComposerDraft } = useChatInputDraft(
-      Boolean(composer),
-      AGENT,
-      currentSessionId,
-    );
+    const {
+      getSubmitScope,
+      handoverComposerDraft,
+      onDraftChange,
+      onDraftConsumed,
+    } = useChatInputDraft(Boolean(composer), AGENT, currentSessionId);
     const beforeSubmit = composer?.beforeSubmit;
     useLayoutEffect(() => {
       sessionApi.invalidateSessionCreation();
@@ -352,14 +410,18 @@ function mountHost(
           onCurrentSessionChange: (id) => sessionApi.activateCreatedSession(id),
         },
         sender: {
+          suggestions: composer?.suggestions,
           queue: borrowQueueEntry ? STEER_SUBMIT_QUEUE : false,
           beforeSubmit: beforeSubmit
             ? () => beforeSubmit(currentSessionId)
             : undefined,
           getSubmitScope,
+          onDraftChange,
+          onDraftConsumed,
         },
         api: {
           fetch: fixture.transport,
+          responseParser: diagnosticParser,
           cancel: async (data) => {
             await cancelSdkChatRequest(data, {
               resolveBackendSessionId: (id) =>
@@ -370,7 +432,13 @@ function mountHost(
           reconnect: (data) => fixture.transport({ ...data, input: [] }),
         },
       }),
-      [beforeSubmit, currentSessionId, getSubmitScope],
+      [
+        beforeSubmit,
+        currentSessionId,
+        getSubmitScope,
+        onDraftChange,
+        onDraftConsumed,
+      ],
     );
     return (
       <ComposedProvider options={options} cards={{}}>
@@ -390,6 +458,7 @@ function mountHost(
         ) : (
           <ProbeView />
         )}
+        {diagnosticContent}
         <SdkRef ref={sdkRef} />
       </ComposedProvider>
     );
@@ -411,6 +480,185 @@ function mountHost(
 }
 
 let fixture: Fixture;
+it.each(
+  ["completed", "failed", "canceled"].flatMap((status) =>
+    [false, true].map((zeroEvents) => ({ status, zeroEvents })),
+  ),
+)(
+  "disconnected SDK writer accepts authoritative $status zeroEvents=$zeroEvents",
+  async ({ status, zeroEvents }) => {
+    const visit = {};
+    let host: ReturnType<typeof mountHost>;
+    let closeEmpty!: () => void;
+    if (zeroEvents)
+      fixture.transport.mockImplementation(async (data) => {
+        expect(
+          captureLiveTurn(
+            host.current().messages.getSessionMessages(A),
+            data.input[data.input.length - 1],
+            "receipt-zero",
+            visit,
+          ),
+        ).toBeDefined();
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              closeEmpty = () => controller.close();
+            },
+          }),
+          { headers: { "Content-Type": "text/event-stream" } },
+        );
+      });
+    host = mountHost(fixture);
+    await waitFor(() =>
+      expect(host.loaded).toContainEqual({ id: A, generating: false }),
+    );
+    const handle = await act(async () =>
+      host.current().dispatch("handleExecute", {
+        data: { query: "partial before disconnect", fileList: [] },
+        options: { sessionId: A },
+      }),
+    );
+    await act(async () => {
+      await handle.accepted;
+    });
+    if (!zeroEvents) {
+      act(() =>
+        fixture.streams[0].emit({
+          object: "response",
+          id: "same-run",
+          status: "in_progress",
+          created_at: 1,
+          metadata: { turn_id: "same-turn" },
+          output: [
+            {
+              object: "message",
+              id: "answer",
+              role: "assistant",
+              type: "message",
+              status: "in_progress",
+              content: [{ type: "text", text: "partial answer" }],
+            },
+          ],
+        }),
+      );
+      await waitFor(() =>
+        expect(
+          JSON.stringify(host.current().messages.getSessionMessages(A)),
+        ).toContain("partial answer"),
+      );
+      expect(
+        captureResumedTurn(
+          host.current().messages.getSessionMessages(A),
+          visit,
+        ),
+      ).toBeDefined();
+    }
+    act(() => (zeroEvents ? closeEmpty() : fixture.streams[0].close()));
+    await waitFor(() => expect(handle.getState()).toBe("disconnected"));
+    await waitFor(() => expect(host.current().input.getLoading()).toBe(false));
+    const previous = host.current().messages.getSessionMessages(A);
+    const live = previous.find((m) => m.role === "assistant")!;
+    expect(live.msgStatus).toBe("generating");
+    if (zeroEvents) {
+      expect(live.cards).toEqual([]);
+      expect(responseTurnId(live)).toBeUndefined();
+    }
+    const snapshot = [
+      ...(zeroEvents
+        ? [
+            {
+              id: "stored-user",
+              role: "user" as const,
+              history: true,
+              cards: [
+                {
+                  code: "AgentScopeRuntimeRequestCard",
+                  data: {
+                    input: [
+                      {
+                        id: "stored-user",
+                        metadata: { qwenpaw_client_message_id: "receipt-zero" },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ]
+        : []),
+      {
+        ...live,
+        id: "stored-response",
+        msgStatus: "finished" as const,
+        cards: [
+          {
+            code: "AgentScopeRuntimeResponseCard",
+            data: { metadata: { turn_id: "same-turn" } },
+          },
+        ].map((card) => ({
+          ...card,
+          data: {
+            ...card.data,
+            status,
+            output: [
+              {
+                id: "answer",
+                role: "assistant",
+                type: "message",
+                status: "completed",
+                content: [{ type: "text", text: "complete server answer" }],
+              },
+            ],
+          },
+        })),
+      },
+    ];
+    // Object spread also copies symbols: authoritative wire data never has owners.
+    const authoritative = JSON.parse(JSON.stringify(snapshot));
+    expect(
+      preserveLiveBubbleIds(previous, authoritative).find(
+        (message) => message.role === "assistant",
+      )!.cards![0].data.status,
+    ).toBe(status);
+    const control = previous.map((m) =>
+      m === live ? { ...m, msgStatus: "finished" as const } : m,
+    );
+    expect(
+      reconcileHistorySnapshot(control, authoritative).find(
+        (m) => m.role === "assistant",
+      )!.cards![0].data.status,
+    ).toBe(status);
+    const scope = getPendingHistoryWriter(previous, visit);
+    expect(scope).toBeDefined();
+    expect(handle.getState()).toBe("disconnected");
+    const installed = reconcileHistorySnapshot(
+      previous,
+      authoritative,
+      true,
+      scope,
+    );
+    expect(hasPendingLiveTurn(installed)).toBe(false);
+    expect(reconcileHistorySnapshot(previous, installed, true, scope)).toEqual(
+      installed,
+    );
+    expect(
+      hasPendingLiveTurn(
+        reconcileHistorySnapshot(previous, authoritative, false, scope),
+      ),
+    ).toBe(true);
+    const actual = installed.find((m) => m.role === "assistant")!;
+    host.unsubscribe();
+    expect(actual.cards![0].data.status).toBe(status);
+    expect(actual.msgStatus).toBe("finished");
+    expect(actual.id).toBe(live.id);
+    expect(JSON.stringify(actual.cards)).toContain("complete server answer");
+    expect(JSON.stringify(actual.cards)).not.toContain("partial answer");
+    expect(
+      installed.filter((message) => message.role === "assistant"),
+    ).toHaveLength(1);
+  },
+);
 let pendingSubmissions: Promise<unknown>[];
 let gates: Array<ReturnType<typeof deferred>>;
 
@@ -433,6 +681,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   cleanup();
   gates.forEach((gate) => gate.resolve());
   fixture.streams.forEach((stream) => stream.close());
@@ -766,10 +1015,25 @@ describe("installed SDK activation after route ownership resolution", () => {
 
       await waitFor(() => expect(screen.getByRole("alert")).toBeVisible());
       expect(resolve).toHaveBeenCalledTimes(coldResolved ? 2 : 1);
-      expect(screen.getByTestId("linked-messages")).toBeVisible();
+      expect(screen.getByTestId("linked-messages")).not.toBeVisible();
       expect(
         screen.getByTestId("linked-messages").parentElement,
       ).toHaveProperty("inert", true);
+      expect(
+        screen.getByTestId("linked-messages").parentElement,
+      ).toHaveAttribute("aria-hidden", "true");
+      expect(
+        screen.getByRole("heading", {
+          name: i18n.t("chat.routeNotFoundTitle"),
+        }),
+      ).toBeVisible();
+      expect(
+        screen.getByRole("button", { name: i18n.t("chat.newTask") }),
+      ).toBeEnabled();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: i18n.t("common.retry") }),
+      ).toBeNull();
       expect(host.current().path).toBe(`/chat/${B}`);
       expect(fixture.create).not.toHaveBeenCalled();
     },
@@ -855,10 +1119,27 @@ describe("installed SDK activation after route ownership resolution", () => {
       expect(fixture.history).toHaveBeenCalledOnce();
       await act(async () => gate.resolve());
       await waitFor(() => expect(screen.getByRole("alert")).toBeVisible());
-      expect(screen.getByTestId("linked-messages")).toBeVisible();
-      expect(
-        screen.getByTestId("linked-messages").parentElement,
-      ).toHaveProperty("inert", true);
+      const messages = screen.getByTestId("linked-messages");
+      if (status === 404) {
+        expect(messages).not.toBeVisible();
+        expect(messages.parentElement).toHaveAttribute("aria-hidden", "true");
+        expect(
+          screen.getByRole("heading", {
+            name: i18n.t("chat.routeNotFoundTitle"),
+          }),
+        ).toBeVisible();
+        expect(
+          screen.getByRole("button", { name: i18n.t("chat.newTask") }),
+        ).toBeEnabled();
+      } else {
+        expect(messages).toBeVisible();
+        expect(messages.parentElement).not.toHaveAttribute("aria-hidden");
+        expect(screen.getByRole("alert")).toHaveTextContent(
+          i18n.t("chat.routeAmbiguous"),
+        );
+      }
+      expect(messages.parentElement).toHaveProperty("inert", true);
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(host.current().path).toBe(`/chat/${alias}`);
       expect(fixture.create).not.toHaveBeenCalled();
     },
@@ -1414,6 +1695,108 @@ describe("installed SDK session lifecycle with CoPaw's blank-new hook", () => {
   });
 });
 
+describe("composer cleanup on SDK acceptance", () => {
+  it.each([false, true])(
+    "clears a selected slash command and its prefix (first send=%s)",
+    async (firstSend) => {
+      const host = mountHost(fixture, undefined, true, false, firstSend, {
+        suggestions: [{ value: "compact", label: "/compact" }],
+      });
+      await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+      if (firstSend) await act(() => host.current().newChat());
+      else fixture.records.push(record(B));
+
+      const input = screen.getByRole("textbox");
+      fireEvent.input(input, { target: { value: "/co" } });
+      fireEvent.click(await screen.findByText("/compact"));
+      expect(input).toHaveValue("/compact ");
+      const draftKey = getDraftStorageKey(AGENT, firstSend ? undefined : A);
+      expect(localStorage.getItem(draftKey)).toContain("/compact ");
+      fireEvent.click(
+        document.querySelector('button[class*="-sender-actions-btn"]')!,
+      );
+      await waitFor(() => expect(fixture.streams).toHaveLength(1));
+      expect(JSON.stringify(fixture.streams[0].data.input)).toContain(
+        "/compact",
+      );
+      expect(input).toHaveValue("");
+      const sentId = firstSend ? B : A;
+      expect(
+        localStorage.getItem(getDraftStorageKey(AGENT, sentId)),
+      ).toBeNull();
+
+      const otherId = firstSend ? A : B;
+      await act(() => host.current().navigate(`/chat/${otherId}`));
+      await waitFor(() => expect(host.adapter.isReady(otherId)).toBe(true));
+      await act(() => host.current().navigate(`/chat/${sentId}`));
+      await waitFor(() => expect(host.adapter.isReady(sentId)).toBe(true));
+      expect(screen.getByRole("textbox")).toHaveValue("");
+    },
+  );
+
+  it.each([
+    { edits: ["你好 ", "你好"], expected: "" },
+    { edits: ["你好 "], expected: "你好 " },
+    { edits: ["下一条"], expected: "下一条" },
+    { edits: ["", "你好"], expected: "你好" },
+  ])("handles edits $edits during a slow send", async ({ edits, expected }) => {
+    const response = deferred();
+    gates.push(response);
+    const transport = fixture.transport.getMockImplementation()!;
+    fixture.transport.mockImplementationOnce(async (data) => {
+      await response.promise;
+      return transport(data);
+    });
+    const host = mountHost(fixture, undefined, true, false, false, {});
+    await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+    const input = screen.getByRole("textbox");
+    const key = getDraftStorageKey(AGENT, A);
+    fireEvent.input(input, { target: { value: "你好" } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    await waitFor(() => expect(fixture.transport).toHaveBeenCalledOnce());
+    for (const value of edits) fireEvent.input(input, { target: { value } });
+    expect(localStorage.getItem(key)).toContain(edits[edits.length - 1]);
+    await act(async () => response.resolve());
+    await waitFor(() => expect(fixture.streams).toHaveLength(1));
+    expect(input).toHaveValue(expected);
+    if (expected) expect(localStorage.getItem(key)).toContain(expected);
+    else expect(localStorage.getItem(key)).toBeNull();
+    expect(fixture.transport).toHaveBeenCalledOnce();
+  });
+
+  it("deduplicates restored text and preserves another tab's newer draft", async () => {
+    const gate = deferred();
+    gates.push(gate);
+    const beforeSubmit = vi.fn(async () => {
+      await gate.promise;
+      return true;
+    });
+    const host = mountHost(fixture, undefined, true, false, false, {
+      beforeSubmit,
+    });
+    await waitFor(() => expect(host.adapter.isReady(A)).toBe(true));
+    const input = screen.getByRole("textbox");
+    fireEvent.input(input, { target: { value: "this tab" } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    await waitFor(() => expect(beforeSubmit).toHaveBeenCalledOnce());
+    fireEvent.input(input, { target: { value: "this tab " } });
+    fireEvent.input(input, { target: { value: "this tab" } });
+    fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+    expect(beforeSubmit).toHaveBeenCalledOnce();
+    const key = getDraftStorageKey(AGENT, A);
+    const otherDraft = JSON.stringify({
+      value: "other tab",
+      selectionStart: 9,
+      selectionEnd: 9,
+    });
+    localStorage.setItem(key, otherDraft);
+    await act(async () => gate.resolve());
+    await waitFor(() => expect(input).toHaveValue(""));
+    expect(localStorage.getItem(key)).toBe(otherDraft);
+    expect(fixture.transport).toHaveBeenCalledOnce();
+  });
+});
+
 describe("late first-send creation with the published SDK", () => {
   it("shows and sends one first message across rapid clicks and session creation", async () => {
     const gate = deferred();
@@ -1453,6 +1836,7 @@ describe("late first-send creation with the published SDK", () => {
     expect(beforeSubmit).toHaveBeenCalledOnce();
     await act(async () => response.resolve());
     await waitFor(() => expect(input).toHaveValue(""));
+    expect(localStorage.getItem(getDraftStorageKey(AGENT, B))).toBeNull();
     expect(fixture.transport).toHaveBeenCalledOnce();
     expect(
       host
@@ -1703,5 +2087,300 @@ it("borrows the queue entry without storing, restoring or draining queued inputs
   expect(host.current().controller.inputQueue).toEqual([]);
   expect(fixture.transport).toHaveBeenCalledTimes(1);
   keys.forEach((key) => expect(localStorage.getItem(key)).toBe(stored));
+  host.unsubscribe();
+});
+
+// R5 regression: real SDK publication and host rendering, not layout E2E.
+// JSDOM has no layout: attach the production observer without fabricated rects.
+it.each(["prefix", "snapshot", "delayed-prefix", "incomplete-prefix"] as const)(
+  "requires resumed %s to retain the already visible answer",
+  async (shape) => {
+    const commits: Array<{ outputIds: string[]; body: string }> = [];
+    const publications: string[][] = [];
+    function ReplayView() {
+      const messages = useContextSelector(
+        ChatAnywhereMessagesContext,
+        (state) => state.messages,
+      );
+      const root = useRef<HTMLDivElement>(null);
+      useLayoutEffect(() => preserveReverseMessageViewport(root.current!), []);
+      useLayoutEffect(() => {
+        commits.push({
+          outputIds: messages.flatMap((message) =>
+            (message.cards ?? []).flatMap((card) =>
+              (
+                (card.data as { output?: Array<{ id: string }> }).output ?? []
+              ).map((output) => output.id),
+            ),
+          ),
+          body:
+            root.current?.querySelector("[data-quote-response]")?.textContent ??
+            "",
+        });
+      });
+      return (
+        <div ref={root}>
+          <div className="chat-anywhere-message-list-bubble-scroll bubble-list-order-desc">
+            {messages
+              .filter((message) => message.role === "assistant")
+              .map((message) => (
+                <div key={message.id} id={message.id} data-role="assistant">
+                  {message.cards?.map((card) => (
+                    <HostResponseCard
+                      key={card.code}
+                      id={message.id}
+                      data={card.data as never}
+                    />
+                  ))}
+                </div>
+              ))}
+          </div>
+        </div>
+      );
+    }
+    const transport = fixture.transport.getMockImplementation()!;
+    let requests = 0;
+    fixture.transport.mockImplementation(async (data) => {
+      const response = await transport(data);
+      return ++requests === 1
+        ? response
+        : batchLiveChatDeltas(wrapReplayFastForward(response, "materialized"));
+    });
+    const host = mountHost(
+      fixture,
+      undefined,
+      false,
+      false,
+      false,
+      undefined,
+      <ReplayView />,
+      (chunk) => {
+        // Read the previous event's committed SDK store before parsing the next
+        // event. This does not wrap a setter, flush React or alter the payload.
+        publications.push(
+          host
+            .current()
+            .messages.getSessionMessages(A)
+            .flatMap((message) =>
+              (message.cards ?? []).flatMap((card) =>
+                (
+                  (card.data as { output?: Array<{ id: string }> }).output ?? []
+                ).map((output) => output.id),
+              ),
+            ),
+        );
+        return JSON.parse(chunk);
+      },
+    );
+    await waitFor(() =>
+      expect(host.loaded).toContainEqual({ id: A, generating: false }),
+    );
+    const handle = await act(async () =>
+      host.current().dispatch("handleExecute", {
+        data: { query: "read while reconnecting", fileList: [] },
+        options: { sessionId: A },
+      }),
+    );
+    await act(async () => {
+      await handle.accepted;
+    });
+    const reasoning = {
+      object: "message",
+      id: "reasoning-1",
+      type: "reasoning",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "text", text: "Reasoning already shown" }],
+    };
+    const answer = {
+      object: "message",
+      id: "answer-1",
+      type: "message",
+      role: "assistant",
+      status: "in_progress",
+      content: [{ type: "text", text: "Already visible answer" }],
+    };
+    const header = {
+      object: "response",
+      id: "same-run",
+      status: "in_progress",
+      created_at: 1,
+    };
+    act(() =>
+      fixture.streams[0].emit({ ...header, output: [reasoning, answer] }),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("Already visible answer")).toBeInTheDocument(),
+    );
+    act(() => fixture.streams[0].close());
+    await waitFor(() => expect(handle.getState()).toBe("disconnected"));
+    commits.length = 0;
+    publications.length = 0;
+    await act(async () =>
+      host.current().dispatch("handleResumeExecution", {
+        sessionId: A,
+        runId: handle.runId,
+      }),
+    );
+    await waitFor(() => expect(fixture.streams).toHaveLength(2));
+    const replayAnswer = {
+      ...answer,
+      content: [{ type: "text", text: "Already visible answer after replay" }],
+    };
+    if (shape === "delayed-prefix") vi.useFakeTimers();
+    act(() => {
+      const replay = fixture.streams[1];
+      if (shape !== "snapshot") {
+        // ReplayPrefix.__aiter__: empty header, ordinal messages, terminal header.
+        replay.emit({ ...header, output: [] });
+        replay.emit(reasoning);
+        if (shape === "prefix") {
+          replay.emit(replayAnswer);
+          replay.emit({ ...header, output: [] });
+        }
+      } else replay.emit({ ...header, output: [reasoning, replayAnswer] });
+      if (shape === "prefix" || shape === "snapshot")
+        replay.emit({ type: "replay_end" });
+    });
+    if (shape === "incomplete-prefix") {
+      act(() => fixture.streams[1].close());
+      await waitFor(() => expect(handle.getState()).toBe("disconnected"));
+      expect(screen.getByText("Already visible answer")).toBeInTheDocument();
+      expect(
+        commits.every((entry) => entry.body.includes("Already visible answer")),
+      ).toBe(true);
+      host.unsubscribe();
+      return;
+    }
+    if (shape === "delayed-prefix") {
+      // Cross the former idle-flush deadline without allowing a partial
+      // replay to replace the answer. No wall-clock sleep or fake geometry.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(screen.getByText("Already visible answer")).toBeInTheDocument();
+      vi.useRealTimers();
+      act(() => {
+        fixture.streams[1].emit(replayAnswer);
+        fixture.streams[1].emit({ ...header, output: [] });
+        fixture.streams[1].emit({ type: "replay_end" });
+      });
+    }
+    await waitFor(() =>
+      expect(
+        screen.getByText("Already visible answer after replay"),
+      ).toBeInTheDocument(),
+    );
+    await act(async () => {
+      fixture.streams[1].emit({
+        ...header,
+        status: "completed",
+        output: [reasoning, replayAnswer],
+      });
+      await handle.completion;
+    });
+    expect(
+      screen.getByText("Already visible answer after replay"),
+    ).toBeInTheDocument();
+    host.unsubscribe();
+    // Both SDK publication and committed host DOM must retain the answer.
+    expect(
+      commits
+        .filter((entry) => entry.outputIds.length)
+        .every((entry) => entry.body.includes("Already visible answer")),
+    ).toBe(true);
+    expect(
+      publications
+        .filter((ids) => ids.length)
+        .every((ids) => ids.includes("answer-1")),
+    ).toBe(true);
+  },
+);
+
+it("aborts an incomplete materialized replay when switching sessions without publishing it", async () => {
+  fixture.records.push(record(B));
+  const transport = fixture.transport.getMockImplementation()!;
+  let requests = 0;
+  fixture.transport.mockImplementation(async (data) => {
+    const response = await transport(data);
+    return ++requests === 1
+      ? response
+      : batchLiveChatDeltas(
+          wrapReplayFastForward(response, "materialized"),
+          data.signal,
+        );
+  });
+  const host = mountHost(fixture);
+  await waitFor(() =>
+    expect(host.loaded).toContainEqual({ id: A, generating: false }),
+  );
+  const handle = await act(async () =>
+    host.current().dispatch("handleExecute", {
+      data: { query: "A reading", fileList: [] },
+      options: { sessionId: A },
+    }),
+  );
+  await act(async () => {
+    await handle.accepted;
+  });
+  const header = {
+    object: "response",
+    id: "same-run",
+    status: "in_progress",
+    created_at: 1,
+  };
+  act(() =>
+    fixture.streams[0].emit({
+      ...header,
+      output: [
+        {
+          object: "message",
+          id: "answer",
+          type: "message",
+          role: "assistant",
+          content: [{ type: "text", text: "retained A answer" }],
+        },
+      ],
+    }),
+  );
+  await waitFor(() =>
+    expect(
+      JSON.stringify(host.current().messages.getSessionMessages(A)),
+    ).toContain("retained A answer"),
+  );
+  act(() => fixture.streams[0].close());
+  await waitFor(() => expect(handle.getState()).toBe("disconnected"));
+  await act(async () =>
+    host
+      .current()
+      .dispatch("handleResumeExecution", { sessionId: A, runId: handle.runId }),
+  );
+  await waitFor(() => expect(fixture.streams).toHaveLength(2));
+  act(() => {
+    fixture.streams[1].emit({ ...header, output: [] });
+    fixture.streams[1].emit({
+      object: "message",
+      id: "partial",
+      type: "reasoning",
+      role: "assistant",
+      content: [{ type: "text", text: "uncommitted replay" }],
+    });
+    host.current().navigate(`/chat/${B}`);
+  });
+  await waitFor(() =>
+    expect(fixture.streams[1].data.signal?.aborted).toBe(true),
+  );
+  await waitFor(() =>
+    expect(host.loaded).toContainEqual({ id: B, generating: false }),
+  );
+  expect(host.current().sessions.currentSessionId).toBe(B);
+  expect(host.current().messages.getSessionMessages(B)).toEqual([]);
+  expect(
+    JSON.stringify(host.current().messages.getSessionMessages(A)),
+  ).toContain("retained A answer");
+  expect(
+    JSON.stringify(host.current().messages.getSessionMessages(A)),
+  ).not.toContain("uncommitted replay");
+  expect(() => fixture.streams[1].emit({ type: "replay_end" })).toThrow();
   host.unsubscribe();
 });

@@ -32,7 +32,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import List, Optional, Tuple
+from typing import List, Tuple
+
+from markdown_it import MarkdownIt
 
 __all__ = ["normalize_cjk_emphasis"]
 
@@ -82,8 +84,9 @@ def _is_cjk(character: str) -> bool:
     return False
 
 
-_OPENING_FENCE_RE = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
-_LEADING_SPACE_RE = re.compile(r"^ {0,3}")
+# Only block boundaries are needed, not inline parsing or rendering.
+_BLOCK_PARSER = MarkdownIt("commonmark", {"html": False})
+_BLOCK_PARSER.core.ruler.enableOnly(["normalize", "block"])
 _INDENT_RE = re.compile(r"^(?: {4}|\t)")
 _BLANK_RE = re.compile(r"^[ \t]*$")
 
@@ -101,7 +104,7 @@ def normalize_cjk_emphasis(text: str) -> str:
     Returns ``text`` unchanged when there is nothing to repair. The function
     is pure, stateless and idempotent.
     """
-    if not text:
+    if not text or ("*" not in text and "_" not in text):
         return text
     block, protected, paragraph_reset = _build_protection_masks(text)
     replacements: List[Replacement] = []
@@ -201,7 +204,7 @@ def _build_protection_masks(
     length = len(text)
     block = bytearray(length)
     paragraph_reset = bytearray(length + 1)
-    fence: Optional[Tuple[str, int]] = None
+    _mark_fenced_code(text, block)
 
     line_start = 0
     while line_start < length:
@@ -212,26 +215,13 @@ def _build_protection_masks(
             content_end -= 1
         line = text[line_start:content_end]
 
-        if fence is not None:
+        if _INDENT_RE.match(line):
             block[line_start:line_end_with_newline] = b"\x01" * (
                 line_end_with_newline - line_start
             )
-            if _is_closing_fence(line, fence):
-                fence = None
-        else:
-            opening_fence = _get_opening_fence(line)
-            if opening_fence is not None:
-                fence = opening_fence
-                block[line_start:line_end_with_newline] = b"\x01" * (
-                    line_end_with_newline - line_start
-                )
-            elif _INDENT_RE.match(line):
-                block[line_start:line_end_with_newline] = b"\x01" * (
-                    line_end_with_newline - line_start
-                )
-            elif _BLANK_RE.match(line):
-                paragraph_reset[line_start] = 1
-                paragraph_reset[line_end_with_newline] = 1
+        elif not block[line_start] and _BLANK_RE.match(line):
+            paragraph_reset[line_start] = 1
+            paragraph_reset[line_end_with_newline] = 1
         line_start = line_end_with_newline
 
     protected = bytearray(block)
@@ -239,24 +229,21 @@ def _build_protection_masks(
     return block, protected, paragraph_reset
 
 
-def _get_opening_fence(line: str) -> Optional[Tuple[str, int]]:
-    match = _OPENING_FENCE_RE.match(line)
-    if not match:
-        return None
-    run = match.group(2)
-    if run[0] == "`" and "`" in match.group(3):
-        return None
-    return run[0], len(run)
+def _mark_fenced_code(text: str, block: bytearray) -> None:
+    """Let CommonMark resolve quote/list nesting and tab stops."""
+    if "```" not in text and "~~~" not in text:
+        return
 
-
-def _is_closing_fence(line: str, fence: Tuple[str, int]) -> bool:
-    offset = _LEADING_SPACE_RE.match(line).end()
-    end = offset
-    while end < len(line) and line[end] == fence[0]:
-        end += 1
-    return end - offset >= fence[1] and bool(
-        _BLANK_RE.match(line[end:]),
-    )
+    # Token maps use half-open line ranges. Keep offsets in the original
+    # text because the parser normalizes CRLF and CR to LF.
+    starts = [0]
+    starts.extend(match.end() for match in re.finditer(r"\r\n?|\n", text))
+    starts.append(len(text))
+    for token in _BLOCK_PARSER.parse(text):
+        if token.type == "fence" and token.map is not None:
+            first, last = token.map
+            start, end = starts[first], starts[last]
+            block[start:end] = b"\x01" * (end - start)
 
 
 def _mark_inline_code(

@@ -175,7 +175,11 @@ class RelayLocalApi:
     ) -> dict[str, list[str]]:
         """Read task state from the personal Runtime that executes the run."""
         base_url, headers = await self._resolve_endpoint()
-        path = "/api/remote-access/relay-runs/" + node_id
+        path = (
+            base_url.path.rstrip("/")
+            + "/api/remote-access/relay-runs/"
+            + node_id
+        )
         response = await self._http_client().post(
             base_url.copy_with(path=path),
             headers=headers,
@@ -196,7 +200,7 @@ class RelayLocalApi:
     ) -> AsyncIterator[RelayResponse]:
         base_url, runtime_headers = await self._resolve_endpoint()
         url = base_url.copy_with(
-            path="/api" + path,
+            path=base_url.path.rstrip("/") + "/api" + path,
             query=query.encode("utf-8"),
         )
         async with self._http_client().stream(

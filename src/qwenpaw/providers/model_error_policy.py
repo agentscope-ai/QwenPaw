@@ -116,20 +116,28 @@ def classify_model_error(exc: Exception) -> ModelErrorDecision:
         )
     ):
         kind = "context_overflow"
-    elif any(
+    elif provider_codes & {
+        f"content_filter",
+        f"data_inspection_failed",
+        f"datainspectionfailed",
+    } or any(
         marker in message
         for marker in (
-            "content policy",
-            "content_policy",
-            "content safety",
-            "safety_filter",
-            "moderation",
-            "inappropriate content",
-            "data_inspection_failed",
-            "datainspectionfailed",
+            f"content policy",
+            f"content_policy",
+            f"content safety",
+            f"content_safety",
+            f"content_filter",
+            f"safety_filter",
+            f"moderation",
+            f"inappropriate content",
+            f"sensitive content",
+            f"(1026)",
+            f"data_inspection_failed",
+            f"datainspectionfailed",
         )
     ):
-        kind = "content_safety"
+        kind = f"content_safety"
     elif (
         status is not None
         and 400 <= status < 500
@@ -164,12 +172,22 @@ def classify_model_error(exc: Exception) -> ModelErrorDecision:
         )
     ):
         kind = "rate_limited"
-    elif "too many input tokens" in message or (
-        # Gateways such as Strata phrase it as "prompt (N tokens) + max
-        # tokens (M) exceeds the context (C); requests are never
-        # truncated".
-        "max tokens" in message
-        and "exceeds the context" in message
+    elif (
+        "too many input tokens" in message
+        or (
+            # Gateways such as Strata phrase it as "prompt (N tokens) + max
+            # tokens (M) exceeds the context (C); requests are never
+            # truncated".
+            "max tokens" in message
+            and "exceeds the context" in message
+        )
+        # Strata also rejects a prompt-only overflow with "request exceeds
+        # the context window: prompt (N tokens) leaves no room to answer in
+        # the context (M); requests are never truncated".
+        or (
+            "exceeds the context window" in message
+            and "leaves no room to answer" in message
+        )
     ):
         kind = "context_overflow"
     elif status is not None and 400 <= status < 500:

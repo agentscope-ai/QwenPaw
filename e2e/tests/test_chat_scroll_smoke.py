@@ -25,6 +25,8 @@ from mocks import (
 from pages.chat_page import ChatPage
 
 CHAT_ID = "88888888-8888-4888-8888-888888888888"
+# Match nested endpoints even when a trailing glob only matches one segment.
+CHAT_ROUTES = re.compile(r"/api/chats(?:[/?]|$)")
 
 
 def _register_api_mocks(page: Page) -> None:
@@ -174,7 +176,7 @@ def _register_chat_routes(
         else:
             route.fallback()
 
-    page.route("**/api/chats**", handle)
+    page.route(CHAT_ROUTES, handle)
 
 
 @pytest.mark.ui_smoke
@@ -350,7 +352,7 @@ def _switch_fixture(page: Page, running=False, failures=0):
         else:
             route.fallback()
 
-    page.route("**/api/chats**", handle)
+    page.route(CHAT_ROUTES, handle)
     page.route("**/api/console/chat**", handle)
     page.route(
         "**/api/workspace/project-directory/dirs",
@@ -454,9 +456,10 @@ def test_session_switch_success_fallback_and_retry(page, failures, running):
     for route in held:
         route.fulfill(json=history(SWITCH_B))
     expect(page).to_have_url(re.compile(f"/chat/{SWITCH_B}$"))
-    expect(
-        page.get_by_text(f"History for {SWITCH_B}", exact=True)
-    ).to_be_visible()
+    visible_history = page.get_by_text(
+        f"History for {SWITCH_B}", exact=True
+    ).and_(page.locator(":visible"))
+    expect(visible_history).to_have_count(1)
     page.wait_for_function(
         "!document.querySelector('[class*=ChatSessionTransition] [inert]')"
     )
@@ -493,8 +496,9 @@ def test_message_list_scrolls_with_the_keyboard(
         '[data-history-message-window="true"]' if status == "idle"
         else '[class*="chat-anywhere-message-list-bubble-scroll"]',
     )
+    scroller.wait_for(state="visible")
     message = scroller.get_by_text("history message 1", exact=True)
-    expect(message).to_be_in_viewport()
+    expect(message).to_be_in_viewport(timeout=chat.timeout)
 
     composer.click()
     message.click()
@@ -619,9 +623,12 @@ def test_session_switch_browser_back_releases_submission_lock(page: Page):
     )
     target.click()
     expect(page).to_have_url(re.compile(rf"/chat/{SWITCH_B}$"))
-    expect(
-        page.get_by_text(f"History for {SWITCH_B}", exact=True)
-    ).to_be_visible()
+    # The hidden live list retains a copy of the saved history.
+    history_window = page.locator('[data-history-message-window="true"]')
+    target_message = history_window.get_by_text(
+        f"History for {SWITCH_B}", exact=True
+    )
+    expect(target_message).to_be_visible()
     expect(composer).to_be_editable()
 
 
@@ -973,11 +980,25 @@ def test_end_in_nested_tool_output_keeps_chat_position(page: Page) -> None:
     expect(copy).to_be_focused()
     page.keyboard.press("Tab")
     expect(output).to_be_focused()
-    outer_top = scroller.evaluate("el => el.scrollTop")
     output_handle = output.element_handle()
 
     return_to_latest = page.get_by_role("button", name="Scroll to bottom")
     expect(return_to_latest).to_be_visible()
+    # Focusing the offscreen card scrolls and remeasures the outer list.
+    # Sample its position only after that layout has settled.
+    outer_top = page.wait_for_function(
+        """async el => {
+            await document.fonts.ready;
+            const top = el.scrollTop;
+            if (top >= -24) return false;
+            for (let i = 0; i < 3; i++) {
+                await new Promise(requestAnimationFrame);
+                if (el.scrollTop !== top) return false;
+            }
+            return top;
+        }""",
+        arg=element,
+    ).json_value()
     page.keyboard.press("End")
     page.wait_for_function(
         "el => el.scrollTop === el.scrollHeight - el.clientHeight",

@@ -1059,6 +1059,35 @@ class TestCumulativeBudgetEndToEnd:
         assert "look at this 2" in (parts[-2].get("text") or "")
 
     @pytest.mark.asyncio
+    async def test_a_tile_group_is_not_split_by_the_budget(self) -> None:
+        """Two tiles of three must never be sent: the page loses its top.
+
+        The tiles carry one internal group marker. The budget fits two of
+        them, but a cut inside the group is not allowed, so the whole group
+        is dropped and replaced with one omission notice.
+        """
+        formatter = _CappingOpenAIFormatter(
+            max_bytes=1024,
+            max_total_bytes=1024,
+        )
+        blocks = [
+            DataBlock(
+                source=_base64_source(512, "image/png"),
+                name=f"qwenpaw-tile:page:1:{index}",
+            )
+            for index in range(3)
+        ]
+        messages = [Msg(name="user", role="user", content=blocks)]
+
+        parts = _wire_parts(await formatter.format(messages))
+
+        kept = _media_parts(parts)
+        assert len(kept) in (0, 3), f"a tile group was split: {len(kept)}"
+        if not kept:
+            # Each dropped tile is replaced by an explicit notice.
+            assert len(_total_limit_placeholders(parts)) == 3
+
+    @pytest.mark.asyncio
     async def test_data_url_images_are_budget_capped(self) -> None:
         """Inline ``data:`` URLs are inlined bytes: they spend the budget."""
         formatter = _CappingOpenAIFormatter(

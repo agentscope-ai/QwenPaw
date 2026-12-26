@@ -274,6 +274,30 @@ async def test_boot_missing_deps_is_failed_without_install(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("bounded_dependency_environment")
+async def test_shutdown_skips_module_scan(
+    tmp_path: Path,
+    fresh_registry,
+    plugin_dir: Path,
+):
+    loader = PluginLoader(plugin_dirs=[tmp_path])
+    loader.registry = fresh_registry
+    manifest = PluginManifest.from_dict(
+        json.loads((plugin_dir / f"plugin.json").read_text(encoding=f"utf-8")),
+    )
+    await loader.load_plugin(manifest, plugin_dir)
+    assert manifest.id in loader.registry.get_all_plugin_manifests()
+
+    with patch(f"qwenpaw.plugins.loader.unrelated_module_files") as scan:
+        report = await loader.lifecycle.unload(
+            manifest.id,
+            UnloadMode.SHUTDOWN,
+        )
+    assert report.quiescent
+    scan.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("bounded_dependency_environment")
 async def test_unload_mode_leaves_agent_json_and_removes_manifest(
     tmp_path: Path,
     fresh_registry,

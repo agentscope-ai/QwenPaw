@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { attachBottomFollow } from "./bottomFollow";
 import {
   captureMessageScrollAnchor,
   getMessageScroller,
@@ -77,6 +78,29 @@ describe("preserveReverseMessageViewport", () => {
     };
   }
 
+  it("yields to navigation until cancellation releases it", () => {
+    const { scroller, anchor, resize, disconnect } = fixture();
+    try {
+      scroller.scrollTop = -200;
+      scroller.dispatchEvent(new Event("chat-history-navigated"));
+      resize();
+      expect(scroller.scrollTop).toBe(-200);
+      anchor.getBoundingClientRect = () =>
+        new DOMRect(0, -700 - scroller.scrollTop, 600, 700);
+      resize();
+      expect(scroller.scrollTop).toBe(-200);
+      scroller.dispatchEvent(new Event("chat-history-navigation-cancelled"));
+      scroller.scrollTop = -350;
+      scroller.dispatchEvent(new Event("scroll"));
+      anchor.getBoundingClientRect = () =>
+        new DOMRect(0, -750 - scroller.scrollTop, 600, 750);
+      resize();
+      expect(scroller.scrollTop).toBe(-400);
+    } finally {
+      disconnect();
+    }
+  });
+
   it("preserves the same bubble and offset after height changes and clamping", () => {
     const { scroller, anchor, resize, disconnect, setHeight } = fixture();
     try {
@@ -103,6 +127,34 @@ describe("preserveReverseMessageViewport", () => {
       scroller.children.namedItem("reading")?.remove();
       await Promise.resolve();
       expect(scroller.scrollTop).toBe(0);
+    } finally {
+      disconnect();
+    }
+  });
+
+  it("preserves the reading offset when clearing a composer expands the viewport", () => {
+    const { scroller, anchor, resize, disconnect } = fixture();
+    let viewportHeight = 500;
+    Object.defineProperty(scroller, "clientHeight", {
+      get: () => viewportHeight,
+    });
+    scroller.getBoundingClientRect = () =>
+      new DOMRect(0, 0, 600, viewportHeight);
+    anchor.getBoundingClientRect = () =>
+      new DOMRect(0, viewportHeight - 1000 - scroller.scrollTop, 600, 500);
+    try {
+      expect(anchor.getBoundingClientRect().top).toBe(-50);
+      viewportHeight = 650;
+      resize();
+      expect(anchor.getBoundingClientRect().top).toBe(-50);
+      expect(scroller.scrollTop).toBe(-300);
+      // A subsequent user scroll replaces the old reading anchor.
+      scroller.scrollTop = -350;
+      scroller.dispatchEvent(new Event("scroll"));
+      expect(anchor.getBoundingClientRect().top).toBe(0);
+      viewportHeight = 500;
+      resize();
+      expect(anchor.getBoundingClientRect().top).toBe(0);
     } finally {
       disconnect();
     }
@@ -136,6 +188,23 @@ describe("preserveReverseMessageViewport", () => {
       await Promise.resolve();
       expect(scroller.scrollTop).toBe(0);
     } finally {
+      disconnect();
+    }
+  });
+
+  it("releases the reading anchor before explicit bottom follow and new output", async () => {
+    const { scroller, addBubble, disconnect } = fixture();
+    const control = attachBottomFollow(scroller, vi.fn());
+    try {
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -450 }));
+      scroller.scrollTop = -450;
+      scroller.dispatchEvent(new Event("scroll"));
+      control.resume();
+      addBubble("next-output", 250, 250);
+      await Promise.resolve();
+      expect(scroller.scrollTop).toBe(0);
+    } finally {
+      control.dispose();
       disconnect();
     }
   });

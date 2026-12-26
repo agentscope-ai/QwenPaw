@@ -30,6 +30,13 @@ export interface MCPClientInfo {
   description: string;
   /** Whether the client is enabled */
   enabled: boolean;
+  connection_status?:
+    | "disabled"
+    | "inactive"
+    | "connecting"
+    | "active"
+    | "failed";
+  connection_error?: string | null;
   /** MCP transport type */
   transport: "stdio" | "streamable_http" | "sse";
   /** Remote MCP endpoint URL for HTTP/SSE transport */

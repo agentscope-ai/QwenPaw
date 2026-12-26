@@ -10,13 +10,16 @@ import secrets
 import time
 import uuid
 import base64
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from .platform_client import (
     PLATFORM_OAUTH_CLIENT_ID,
+    ExistingNode,
     PlatformRelayClient,
     PlatformSession,
+    RegisteredNode,
     RelayPlatformError,
 )
 from .store import RelayNodeState, RelayNodeStateError, RelayNodeStore
@@ -32,6 +35,7 @@ class RelayEnrollmentStatus:
     name: str | None = None
     authorization_url: str | None = None
     node_id: str | None = None
+    pending_node_id: str | None = None
     account_id: str | None = None
     account_name: str | None = None
     logged_in: bool = False
@@ -62,31 +66,43 @@ class RelayEnrollmentService:
         self._client_factory = client_factory
         self._lock = store.mutation_lock
         self._pending: PendingOAuth | None = None
+        self._unsaved_node: tuple[RelayNodeState, RegisteredNode] | None = None
+
+    def _pending_registration(
+        self,
+        state: RelayNodeState,
+    ) -> RegisteredNode | None:
+        """Match the in-memory credential across account token refreshes."""
+        saved = self._unsaved_node
+        if saved and saved[0] == replace(state, session=None):
+            return saved[1]
+        return None
 
     async def status(self) -> RelayEnrollmentStatus:
         """Return current identity without exposing any credentials."""
-        try:
-            state = await asyncio.to_thread(self.store.load)
-        except RelayNodeStateError:
-            return RelayEnrollmentStatus(status="recovery_required")
         pending = self._pending
         if pending and pending.expires_at <= time.monotonic():
             self._pending = None
             pending = None
+        try:
+            state = await asyncio.to_thread(self.store.load)
+        except RelayNodeStateError:
+            return RelayEnrollmentStatus(status="recovery_required")
         registered = state.registered_node if state else None
+        unsaved = self._pending_registration(state) if state else None
+        status = "connected" if registered else "not_connected"
+        if pending:
+            status = "authorization_pending"
+        elif state and state.session and state.recovery_node_id:
+            status = "recovery_required"
         return RelayEnrollmentStatus(
-            status=(
-                "authorization_pending"
-                if pending
-                else "connected"
-                if registered
-                else "not_connected"
-            ),
+            status=status,
             platform_url=state.platform_url if state else None,
             qwenpaw_id=state.qwenpaw_id if state else None,
             name=state.name if state else None,
             authorization_url=pending.authorization_url if pending else None,
             node_id=registered.node_id if registered else None,
+            pending_node_id=unsaved.node_id if unsaved else None,
             account_id=state.account_id if state else None,
             account_name=state.account_name if state else None,
             logged_in=bool(state and state.session),
@@ -98,6 +114,7 @@ class RelayEnrollmentService:
         platform_url: str,
         name: str,
         callback_origin: str,
+        callback_base_path: str = "",
     ) -> RelayEnrollmentStatus:
         """Start login without overwriting an existing binding."""
         async with self._lock:
@@ -138,7 +155,8 @@ class RelayEnrollmentService:
             ):
                 raise ValueError("Invalid Console callback origin")
             redirect_uri = (
-                f"{origin.scheme}://{origin.netloc}/callback/{nonce}"
+                f"{origin.scheme}://{origin.netloc}"
+                f"{quote(callback_base_path)}/callback/{nonce}"
             )
             query = urlencode(
                 {
@@ -194,8 +212,8 @@ class RelayEnrollmentService:
                 redirect_uri=pending.redirect_uri,
                 code_verifier=pending.verifier,
             )
-            self._pending = None
             if current.account_id and current.account_id != session.user_id:
+                self._pending = None
                 await client.revoke_oauth_refresh_token(session.refresh_token)
                 raise ValueError(
                     "Disconnect before switching Platform accounts",
@@ -206,26 +224,49 @@ class RelayEnrollmentService:
                 account_name=session.display_name,
                 session=session,
             )
-            await self.store.save_async(current)
-            if current.registered_node is None:
-                await self._enroll(current, session.access_token)
+            # Keep the Console polling until enrollment has a final result.
+            try:
+                await self.store.save_async(current)
+                if (
+                    current.registered_node is None
+                    and current.recovery_node_id is None
+                ):
+                    await self._enroll(current, session.access_token)
+            finally:
+                self._pending = None
         return await self.status()
 
     async def _enroll(self, state: RelayNodeState, access_token: str) -> None:
-        client = self._client_factory(state.platform_url)
-        enrollment = await client.create_oauth_enrollment(
-            access_token=access_token,
-            qwenpaw_id=state.qwenpaw_id,
-            name=state.name,
-            key_pair=state.key_pair,
+        if state.recovery_node_id is not None:
+            raise ValueError(
+                "Disconnect the existing Platform node binding first",
+            )
+        # Platform only returns the Node credential on first registration.
+        registered = self._pending_registration(state)
+        if registered is None:
+            client = self._client_factory(state.platform_url)
+            enrollment = await client.create_oauth_enrollment(
+                access_token=access_token,
+                qwenpaw_id=state.qwenpaw_id,
+                name=state.name,
+                key_pair=state.key_pair,
+            )
+            registered = await client.register_node(
+                qwenpaw_id=state.qwenpaw_id,
+                name=state.name,
+                enrollment=enrollment,
+                key_pair=state.key_pair,
+            )
+            if isinstance(registered, ExistingNode):
+                await self.store.save_async(
+                    replace(state, recovery_node_id=registered.node_id),
+                )
+                return
+            self._unsaved_node = replace(state, session=None), registered
+        await self.store.save_async(
+            replace(state, registered_node=registered, recovery_node_id=None),
         )
-        registered = await client.register_node(
-            qwenpaw_id=state.qwenpaw_id,
-            name=state.name,
-            enrollment=enrollment,
-            key_pair=state.key_pair,
-        )
-        await self.store.save_async(replace(state, registered_node=registered))
+        self._unsaved_node = None
 
     async def bind(self) -> RelayEnrollmentStatus:
         """Retry enrollment after login without another OAuth exchange."""
@@ -234,6 +275,10 @@ class RelayEnrollmentService:
             current = await asyncio.to_thread(self.store.load)
             if current is None or current.session != session:
                 raise ValueError("Platform login changed; retry binding")
+            if current.recovery_node_id is not None:
+                raise ValueError(
+                    "Disconnect the existing Platform node binding first",
+                )
             if current.registered_node is None:
                 await self._enroll(current, session.access_token)
         return await self.status()
@@ -241,6 +286,7 @@ class RelayEnrollmentService:
     def cancel_login(self) -> None:
         """Discard an unfinished local authorization."""
         self._pending = None
+        self._unsaved_node = None
 
     async def active_session(self) -> PlatformSession:
         """Refresh a user login without exposing it over the Console API."""
@@ -270,17 +316,23 @@ class RelayEnrollmentService:
     async def account_request(self, method: str, path: str, body=None):
         """Call a fixed account endpoint using the protected user login."""
         session = await self.active_session()
-        state = await asyncio.to_thread(self.store.load)
-        if state is None:
-            raise ValueError("Sign in to Platform first")
-        client = self._client_factory(state.platform_url)
+        nodes = "/api/v1/qwenpaw-relay/nodes/"
+        revoking = method == "DELETE" and path.startswith(nodes)
         try:
-            return await client.account_request(
-                method,
-                path,
-                session.access_token,
-                body,
-            )
+            # Serialize the ownership check and DELETE with enrollment.
+            async with self._lock if revoking else nullcontext():
+                state = await asyncio.to_thread(self.store.load)
+                if state is None or state.session != session:
+                    raise ValueError("Platform login changed; retry")
+                if revoking:
+                    self._require_other_node(state, path.removeprefix(nodes))
+                client = self._client_factory(state.platform_url)
+                return await client.account_request(
+                    method,
+                    path,
+                    session.access_token,
+                    body,
+                )
         except RelayPlatformError as exc:
             if exc.status_code == 401:
                 # An expired or canceled QR authorization also returns 401.
@@ -309,10 +361,30 @@ class RelayEnrollmentService:
                         ) from exc
             raise
 
+    def _require_other_node(self, state: RelayNodeState, node_id: str) -> None:
+        node = state.registered_node or self._pending_registration(state)
+        current_id = node.node_id if node else state.recovery_node_id
+        if node_id == current_id:
+            raise ValueError("Use Disconnect to remove this device")
+
+    async def binding_snapshot(self) -> RelayNodeState | None:
+        """Include a matching unsaved registration before local cleanup."""
+        state = await asyncio.to_thread(self.store.load)
+        if state and (node := self._pending_registration(state)):
+            return replace(state, registered_node=node)
+        return state
+
     async def revoke_binding(self, state: RelayNodeState | None) -> bool:
         """Revoke a detached binding using only its captured credentials."""
-        if state is None or state.session is None:
-            return state is None or state.registered_node is None
+        if state is None:
+            return True
+        node_id = (
+            state.registered_node.node_id
+            if state.registered_node
+            else state.recovery_node_id
+        )
+        if state.session is None:
+            return node_id is None
         client = self._client_factory(state.platform_url)
         session = state.session
         try:
@@ -321,8 +393,7 @@ class RelayEnrollmentService:
             if session.user_id != state.account_id:
                 return False
             try:
-                if state.registered_node:
-                    node_id = state.registered_node.node_id
+                if node_id:
                     await client.account_request(
                         "DELETE",
                         f"/api/v1/qwenpaw-relay/nodes/{node_id}",
@@ -340,7 +411,7 @@ class RelayEnrollmentService:
     async def logout(self) -> None:
         """End this Console login without revoking the Node binding."""
         async with self._lock:
-            self._pending = None
+            self.cancel_login()
             state = await asyncio.to_thread(self.store.load)
             if state and state.session:
                 client = self._client_factory(state.platform_url)

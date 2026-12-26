@@ -113,6 +113,23 @@ def _legacy_needs_page(messages, limit, max_bytes, max_content_blocks):
     return False
 
 
+async def _ensure_history_migrated(workspace, chat: ChatSpec) -> None:
+    """Join recovery before exposing a disposable failed import."""
+    session = getattr(workspace, "session", None)
+    transcript = getattr(workspace, "transcript_store", None)
+    if session is not None and transcript is not None:
+        identity = {
+            "session_id": chat.session_id,
+            "user_id": chat.user_id,
+            "channel": chat.channel,
+        }
+        if await asyncio.to_thread(
+            transcript.has_incomplete_legacy_migration,
+            **identity,
+        ):
+            await session.ensure_legacy_migrated(**identity)
+
+
 async def _read_history_page(
     workspace,
     chat: ChatSpec,
@@ -128,6 +145,7 @@ async def _read_history_page(
     store = _history_store(workspace)
     if store is None:
         return None
+    await _ensure_history_migrated(workspace, chat)
     options = dict(
         session_id=chat.session_id,
         user_id=chat.user_id,
@@ -182,6 +200,7 @@ async def _read_user_message_page(
     store = _history_store(workspace)
     if store is None:
         return None
+    await _ensure_history_migrated(workspace, chat)
     try:
         return await asyncio.to_thread(
             store.get_user_message_page,
@@ -381,6 +400,18 @@ async def _delete_chats(workspace, mgr, chat_ids: list[str]) -> bool:
                                     for chat in data_targets
                                 ],
                             )
+                            wait_for_migration = getattr(
+                                getattr(workspace, "session", None),
+                                "wait_for_legacy_migration",
+                                None,
+                            )
+                            if wait_for_migration is not None:
+                                for chat in data_targets:
+                                    await wait_for_migration(
+                                        session_id=chat.session_id,
+                                        user_id=chat.user_id,
+                                        channel=chat.channel,
+                                    )
                             for chat in data_targets:
                                 deletion = await run_sync_io(
                                     store.stage_session_deletion,
@@ -1339,7 +1370,7 @@ async def get_fork_capability(
     mgr: ChatManager = Depends(get_chat_manager),
     workspace=Depends(get_workspace),
 ) -> dict:
-    """Report exact fork availability for a persisted turn boundary."""
+    """Report boundary readiness; actual forks validate stored state too."""
     chat = await mgr.get_chat(chat_id)
     if chat is None or _is_app_owned_chat(chat):
         raise HTTPException(404, "Chat not found")
@@ -2231,6 +2262,7 @@ async def get_chat_user_message_text(
     store = _history_store(workspace)
     text = None
     if store is not None:
+        await _ensure_history_migrated(workspace, chat)
         try:
             text = await asyncio.to_thread(
                 store.get_user_message_text,

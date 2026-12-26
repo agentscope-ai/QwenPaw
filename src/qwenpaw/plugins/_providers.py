@@ -164,6 +164,15 @@ class ProviderBinding:
             async with self.connect(model.id):
                 pass
 
+    async def after_restore(self) -> None:
+        """Run provider startup work that must follow selected-model restore."""
+        callback = self.spec.after_restore
+        if callback is None:
+            return
+        result = callback()
+        if inspect.isawaitable(result):
+            await result
+
     @asynccontextmanager
     async def invocation(self, provider, deadline=None, *, owner=None):
         from ..config.context import get_current_session_id
@@ -794,7 +803,9 @@ def restore_selected_providers(registry):
     """Schedule selected endpoint preparation after plugin activation."""
     for registration in registry.get_all_providers().values():
         binding = getattr(registration.provider_class, "_sdk_binding", None)
-        if binding is None or binding.spec.connect is None:
+        if binding is None or (
+            binding.spec.connect is None and binding.spec.after_restore is None
+        ):
             continue
 
         async def restore(current=binding):
@@ -803,6 +814,13 @@ def restore_selected_providers(registry):
             except Exception:
                 current.context.logger.exception(
                     "Could not prepare selected model",
+                    fields={"provider_id": current.spec.id},
+                )
+            try:
+                await current.after_restore()
+            except Exception:
+                current.context.logger.exception(
+                    "Could not run post-restore provider startup work",
                     fields={"provider_id": current.spec.id},
                 )
 
