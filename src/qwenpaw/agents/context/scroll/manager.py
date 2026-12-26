@@ -174,6 +174,12 @@ class ScrollContextManager:
             "active_thinking_folded": 0,
             "folded": 0,
         }
+        # Trigger observability (#9401 item 11): what the last compress
+        # invocation compared, independent of the compression outcome.
+        self.last_trigger_check: dict[str, int] = {
+            "live_tokens": 0,
+            "trigger_tokens": 0,
+        }
         # Warn once per overflow episode, not once per reasoning step.
         self._overflow_warned = False
         # Provider-confirmed correction, checkpointed for the same model key.
@@ -570,10 +576,22 @@ class ScrollContextManager:
         trigger = cfg.trigger_ratio * agent.model.context_size
         tokens = await self._count_input_tokens(agent, kwargs)
         mark("count_tokens")
+        # Observability (#9401 item 11): expose exactly what the trigger
+        # compared, so "compact fires too late" is diagnosable from logs
+        # and the compression state without new endpoints.
+        self.last_trigger_check["live_tokens"] = int(tokens)
+        self.last_trigger_check["trigger_tokens"] = int(trigger)
         if not self.should_compress(tokens, trigger):
             self._overflow_warned = False
+            logger.debug(
+                "scroll: live context %d tokens vs trigger %d — no "
+                "compaction needed",
+                int(tokens),
+                int(trigger),
+            )
             log_timings("at_or_below_trigger")
             return
+        start_tokens = tokens
 
         # 3) Before evicting dialogue, reclaim recoverable tool output from
         #    completed turns. This runs only for normal automatic pressure:
@@ -830,6 +848,16 @@ class ScrollContextManager:
                 )
         else:
             self._overflow_warned = False
+        logger.info(
+            "scroll: compaction done — tokens %d -> %d (trigger %d), "
+            "evicted=%d, folded=%d, continuation summary %s",
+            start_tokens,
+            tokens,
+            int(trigger),
+            self.last_compress.get("evicted", 0),
+            self.last_compress.get("folded", 0),
+            "stale" if self._summary_update_failed else "ok",
+        )
         log_timings("done")
 
     @staticmethod

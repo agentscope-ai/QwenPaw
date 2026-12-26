@@ -2587,3 +2587,73 @@ def test_empty_restore_discards_previous_scroll_state(store):
     manager.load_state({})
     assert manager.to_dict() == make_manager(store).to_dict()
     assert store.count("s1") == count
+
+
+async def test_compress_records_trigger_observability(
+    store: HistoryStore,
+    caplog,
+):
+    """The trigger comparison and the compaction outcome are observable
+    from logs and the compression state (#9401 item 11)."""
+    import logging
+
+    ctx = [
+        user("task"),
+        assistant("step", headline="did-step"),
+        user("next question"),
+        assistant("recent"),
+    ]
+    mgr = make_manager(store)
+    agent = FakeAgent(ctx, tokens=200)
+    agent._split_return = (ctx[:2], ctx[2:])
+
+    with caplog.at_level(
+        logging.INFO,
+        logger="qwenpaw.agents.context.scroll.manager",
+    ):
+        await mgr.compress(agent)
+
+    assert mgr.last_trigger_check["live_tokens"] > 0
+    assert mgr.last_trigger_check["trigger_tokens"] >= 0
+    done = [
+        record
+        for record in caplog.records
+        if "compaction done" in record.getMessage()
+    ]
+    assert done, "the compaction outcome must be logged"
+    assert "evicted=2" in done[0].getMessage()
+
+
+async def test_below_trigger_decision_is_logged(
+    store: HistoryStore,
+    caplog,
+):
+    """A turn below the trigger logs its numbers and skips compaction."""
+    import logging
+
+    ctx = [user("task"), assistant("step"), user("recent")]
+    mgr = make_manager(store)
+    agent = FakeAgent(ctx, tokens=10)
+
+    with caplog.at_level(
+        logging.DEBUG,
+        logger="qwenpaw.agents.context.scroll.manager",
+    ):
+        await mgr.compress(agent)
+
+    assert mgr.last_trigger_check["live_tokens"] > 0
+    assert mgr.last_trigger_check["trigger_tokens"] > 0
+    assert mgr.last_trigger_check["live_tokens"] <= (
+        mgr.last_trigger_check["trigger_tokens"]
+    )
+    below = [
+        record
+        for record in caplog.records
+        if "no compaction needed" in record.getMessage()
+    ]
+    assert below, "the below-trigger decision must be logged"
+    assert not [
+        record
+        for record in caplog.records
+        if "compaction done" in record.getMessage()
+    ]
