@@ -421,6 +421,8 @@ See [Security](https://qwenpaw.agentscope.io/docs/security) for details.
 
 In Console chat, select assistant response text and click **Quote to follow-up** to append an editable quote to your draft. See [Console](https://qwenpaw.agentscope.io/docs/console).
 
+Click a file card below a Console reply to preview the file, including edits reported by `run_tool_batch`.
+
 In the Console, `/clear` and a successful `/new` leave the chat empty when you reopen it or reload the page. See [Magic commands](https://qwenpaw.agentscope.io/docs/commands).
 
 Full documentation: [qwenpaw.agentscope.io/docs](https://qwenpaw.agentscope.io/docs)
