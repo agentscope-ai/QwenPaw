@@ -555,11 +555,24 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
         """Return whether the selected engine's server is responding."""
         return await self.get_backend(engine).server_ready(timeout=timeout)
 
+    def _any_engine_busy(self) -> bool:
+        """Return whether any engine is serving or switching servers."""
+        for backend in self._backends.values():
+            if backend.get_server_status().get("running"):
+                return True
+            if backend.is_server_transitioning():
+                return True
+        return False
+
     async def auto_update_engine(  # pylint: disable=too-many-return-statements,too-many-branches
         self,
         engine: str | None = None,
     ) -> str:
-        """Install a newer runtime for one engine while nothing is running."""
+        """Install a newer runtime for one engine while no server is busy.
+
+        The idle check covers every local engine: a running or switching
+        server on any engine defers all runtime updates.
+        """
         engine_id = normalize_engine(engine)
         backend = self.get_backend(engine_id)
         if not self._config.auto_update:
@@ -568,9 +581,7 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
             return "not-installed"
         if not self.check_engine_installability(engine_id)[0]:
             return "unsupported"
-        if backend.get_server_status().get("running"):
-            return "deferred"
-        if backend.is_server_transitioning():
+        if self._any_engine_busy():
             return "deferred"
         if backend.is_download_active():
             return "downloading"
@@ -579,9 +590,7 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
         async with self._server_lifecycle_lock:
             if not self._config.auto_update:
                 return "disabled"
-            if backend.get_server_status().get("running"):
-                return "deferred"
-            if backend.is_server_transitioning():
+            if self._any_engine_busy():
                 return "deferred"
             if backend.is_download_active():
                 return "downloading"
@@ -642,48 +651,15 @@ class LocalModelManager:  # pylint: disable=too-many-public-methods
             self.DEFAULT_LLAMA_CPP_RELEASE_TAG,
         )
 
-    async def auto_update_llamacpp(  # pylint: disable=too-many-return-statements
-        self,
-    ) -> str:
+    async def auto_update_llamacpp(self) -> str:
         """Start a llama.cpp update only when it is safe to do so.
 
         Returns one of ``disabled``, ``not-installed``, ``unsupported``,
         ``deferred``, ``downloading``, ``up-to-date`` or ``started``.
         """
-        if not self._config.auto_update:
-            return "disabled"
-        if not self.check_installation()[0]:
-            # A missing runtime is installed explicitly by the user; an
-            # automatic download of several hundred megabytes on first run
-            # would be surprising.
-            return "not-installed"
-        if not self.check_installability()[0]:
-            return "unsupported"
-        if self._llamacpp_backend.get_server_status().get("running"):
-            return "deferred"
-        if self._llamacpp_backend.is_server_transitioning():
-            return "deferred"
-        if self._llamacpp_backend.is_download_active():
-            return "downloading"
-        if not await self.has_update():
-            return "up-to-date"
-        # The update check awaited the release manifest, so the user may have
-        # started a server in the meantime. Installing stops a running server,
-        # so the idle state is re-read under the lifecycle lock and the update
-        # is deferred rather than interrupting a server that just started.
-        async with self._server_lifecycle_lock:
-            # The preference is read before the manifest check, so the user may
-            # have opted out while that await was in flight.
-            if not self._config.auto_update:
-                return "disabled"
-            if self._llamacpp_backend.get_server_status().get("running"):
-                return "deferred"
-            if self._llamacpp_backend.is_server_transitioning():
-                return "deferred"
-            if self._llamacpp_backend.is_download_active():
-                return "downloading"
-            await self._install_runtime_locked()
-        return "started"
+        # Keep the legacy entry point on the same cross-engine idle rules as
+        # the per-engine scheduler.
+        return await self.auto_update_engine("llamacpp")
 
     async def run_auto_update_once(self) -> dict[str, str]:
         """Check every installed engine once and install safe updates."""

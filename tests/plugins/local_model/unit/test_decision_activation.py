@@ -49,7 +49,7 @@ async def test_start_restore_and_stop_local_decision_preserves_chat(
                 ),
             ),
         )
-        monkeypatch.setattr(local_manager, "ensure_server", setup)
+        monkeypatch.setattr(local_manager, "setup_server", setup)
         result = await host.request(
             "POST",
             "/api/local-models/server",

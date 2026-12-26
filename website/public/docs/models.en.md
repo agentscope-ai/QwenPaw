@@ -28,7 +28,7 @@ QwenPaw Local runs models with one of two built-in inference engines. Choose the
 - **llama.cpp** works on macOS, Windows, and Linux. On Apple Silicon it uses Metal; CUDA when the installed runtime includes a CUDA backend; otherwise it falls back to CPU.
 - **MLX** is available on Apple Silicon Macs (macOS 14 or newer) and uses Apple's MLX framework for GPU inference.
 
-Only one local engine can serve a model at a time. Starting a model with one engine stops the other engine's server.
+Only one local engine can serve a model at a time. Starting a model with one engine stops the other engine's server. Clients that omit the engine keep using llama.cpp; starting a model that way also stops a running MLX server.
 
 1. Open **Settings → Extension → Plugins → Official Plugins** and install **QwenPaw Local** (`local-llamacpp`). If it is already installed, check that it is enabled under **Installed Plugins**.
 2. Return to **Models → Local & Custom** and open the model manager on the **QwenPaw Local** card. Click **Install llama.cpp** if the inference engine is missing. Installing the plugin does not download the engine or a model.

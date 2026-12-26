@@ -27,6 +27,7 @@ class _FakeBackend:
         self.update_available = False
         self.latest_version = "0.32.3"
         self.download_active = False
+        self.transitioning = False
         self.blocking_calls = 0
         self.snapshot_calls = 0
         self.download_calls = 0
@@ -54,7 +55,7 @@ class _FakeBackend:
         return {"status": "idle"}
 
     def is_server_transitioning(self):
-        return False
+        return self.transitioning
 
     def cancel_download(self):
         pass
@@ -195,6 +196,48 @@ async def test_auto_update_defers_running_engine(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("busy_engine", "updating_engine", "busy_state"),
+    [
+        ("mlx", "llamacpp", "running"),
+        ("llamacpp", "mlx", "running"),
+        ("mlx", "llamacpp", "transitioning"),
+        ("llamacpp", "mlx", "transitioning"),
+    ],
+)
+async def test_auto_update_waits_for_any_busy_engine(
+    tmp_path,
+    busy_engine,
+    updating_engine,
+    busy_state,
+):
+    manager, llama, mlx = _manager(tmp_path)
+    await manager.set_auto_update(True)
+    backends = {"llamacpp": llama, "mlx": mlx}
+    setattr(backends[busy_engine], busy_state, True)
+    backends[updating_engine].update_available = True
+
+    assert await manager.auto_update_engine(updating_engine) == "deferred"
+    assert backends[updating_engine].download_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_auto_update_rechecks_other_engine_before_download(tmp_path):
+    manager, llama, mlx = _manager(tmp_path)
+    await manager.set_auto_update(True)
+    llama.update_available = True
+
+    async def start_mlx_after_check(_engine):
+        mlx.running = True
+        return True
+
+    setattr(manager, "has_engine_update", start_mlx_after_check)
+
+    assert await manager.auto_update_engine("llamacpp") == "deferred"
+    assert llama.download_calls == 0
+
+
+@pytest.mark.asyncio
 async def test_auto_update_engine_rechecks_disabled_preference(tmp_path):
     manager, llama, _mlx = _manager(tmp_path)
     await manager.set_auto_update(True)
@@ -230,6 +273,54 @@ async def test_missing_model_does_not_stop_the_other_engine(tmp_path):
 
     assert llama.shutdown_calls == 0
     assert llama.running is True
+
+
+@pytest.mark.asyncio
+async def test_missing_model_does_not_stop_mlx_for_default_engine(tmp_path):
+    manager, _llama, mlx = _manager(tmp_path)
+    mlx.running = True
+    manager._model_manager.downloaded = False
+
+    with pytest.raises(FileNotFoundError):
+        await manager.setup_server("missing/model")
+
+    assert mlx.shutdown_calls == 0
+    assert mlx.running is True
+
+
+@pytest.mark.asyncio
+async def test_missing_llama_runtime_does_not_stop_mlx_for_default_engine(
+    tmp_path,
+):
+    manager, llama, mlx = _manager(tmp_path)
+    mlx.running = True
+    llama.installed = False
+
+    with pytest.raises(RuntimeError, match="not installed"):
+        await manager.setup_server("demo")
+
+    assert mlx.shutdown_calls == 0
+    assert mlx.running is True
+    assert llama.running is False
+
+
+@pytest.mark.asyncio
+async def test_omitted_engine_starts_llama_and_stops_mlx(tmp_path):
+    manager, llama, mlx = _manager(tmp_path)
+    mlx.running = True
+
+    result = await manager.setup_server("demo", engine=None)
+
+    assert result.engine == "llamacpp"
+    assert result.stopped_engine == "mlx"
+    assert mlx.shutdown_calls == 1
+    assert mlx.running is False
+    assert llama.running is True
+    assert manager.get_config().engine == "llamacpp"
+    assert (
+        json.loads((tmp_path / "config.json").read_text())["engine"]
+        == "llamacpp"
+    )
 
 
 @pytest.mark.asyncio

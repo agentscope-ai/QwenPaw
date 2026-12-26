@@ -230,15 +230,18 @@ class LocalProvider:
 
     async def start_server(self, model_id, engine=None):
         async with self._operation() as manager:
-            if engine is None:
-                result = await manager.ensure_server(
+            setup = getattr(manager, "setup_server", None)
+            if callable(setup):
+                # Legacy clients omit the engine and keep using llama.cpp;
+                # the manager still enforces one serving engine at a time.
+                result = await setup(  # pylint: disable=not-callable
                     model_id,
+                    engine=engine or "llamacpp",
                     before_restart=self._check_restart,
                 )
             else:
-                result = await manager.setup_server(
+                result = await manager.ensure_server(
                     model_id,
-                    engine=engine,
                     before_restart=self._check_restart,
                 )
             model = result.model_info
@@ -344,10 +347,10 @@ class LocalProvider:
         ):
             return self._server_info
         setup = getattr(manager, "setup_server", None)
-        if engine != "llamacpp" and callable(setup):
+        if callable(setup):
             result = await setup(  # pylint: disable=not-callable
                 model_id,
-                engine=engine,
+                engine=engine or "llamacpp",
                 before_restart=self._check_restart,
             )
         else:

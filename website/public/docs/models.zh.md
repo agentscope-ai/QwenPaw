@@ -27,7 +27,7 @@ QwenPaw Local 内置两种推理引擎，可在 **模型** 页面的 **推理引
 - **llama.cpp**：支持 macOS、Windows 和 Linux。Apple Silicon 上使用 Metal；当所安装的运行库包含 CUDA 后端时使用 CUDA，否则回退到 CPU。
 - **MLX**：仅支持 Apple Silicon Mac（macOS 14 及以上），使用 Apple MLX 框架进行 GPU 推理。
 
-同一时刻只能由一个本地引擎提供服务；在某个引擎上启动模型会自动停止另一个引擎的服务。
+同一时刻只能由一个本地引擎提供服务；在某个引擎上启动模型会自动停止另一个引擎的服务。客户端未指定引擎时仍使用 llama.cpp，以这种方式启动模型同样会停止正在运行的 MLX 服务。
 
 1. 打开 **设置 → 扩展 → 插件 → 官方插件**，安装 **QwenPaw Local**（`local-llamacpp`）。如果已经安装，在 **已安装插件** 中确认已启用。
 2. 回到 **模型 → 本地 & 自定义**，打开 **QwenPaw Local** 卡片的模型管理窗口。若缺少推理引擎，点击 **安装 llama.cpp**。安装插件本身不会下载引擎或模型。
