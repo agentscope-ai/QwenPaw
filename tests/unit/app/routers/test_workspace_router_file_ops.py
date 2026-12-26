@@ -4,7 +4,8 @@
 Covers the endpoints and helpers the existing workspace test files do
 not exercise: ``GET /workspace/code-files`` (ETag short-circuit, size
 cap), ``GET /workspace/binary-files`` (MIME gating, size cap),
-``GET /workspace/html-file-uri`` (HTML-only resolution), the recursive
+``GET /workspace/html-file-uri`` (HTML-only resolution),
+``GET /workspace/local-file`` (desktop open/reveal resolution), the recursive
 ``_list_all_files`` walker with skip pruning, and
 ``POST /workspace/transcribe`` guards.
 """
@@ -12,6 +13,7 @@ cap), ``GET /workspace/binary-files`` (MIME gating, size cap),
 from __future__ import annotations
 
 import io
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +22,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from qwenpaw.app.routers import workspace as workspace_router
+from qwenpaw.services import workspace_files
 
 
 @pytest.fixture(name="ws_client")
@@ -230,6 +233,126 @@ class TestResolveHtmlFileUri:
             params={"path": "page.html", "root": "somewhere"},
         )
         assert response.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# GET /workspace/local-file
+# ---------------------------------------------------------------------------
+
+
+class TestResolveLocalFile:
+    @staticmethod
+    def _get(ws_client, path: str, root: str = "project"):
+        return ws_client.get(
+            "/api/workspace/local-file",
+            params={"path": path, "root": root},
+        )
+
+    def test_any_document_resolves_to_its_uri(self, ws_client):
+        target = _project(ws_client) / "报告" / "Q3 #1.docx"
+        target.parent.mkdir()
+        target.write_bytes(b"PK")
+        response = self._get(ws_client, "报告/Q3 #1.docx")
+        assert response.status_code == 200
+        assert response.json() == {
+            "uri": target.resolve().as_uri(),
+            "launchable": False,
+        }
+
+    def test_uses_the_requested_root(self, ws_client):
+        target = _workspace(ws_client) / "notes.zip"
+        target.write_bytes(b"PK")
+        assert self._get(ws_client, "notes.zip").status_code == 404
+        response = self._get(ws_client, "notes.zip", root="workspace")
+        assert response.json()["uri"] == target.resolve().as_uri()
+
+    def test_program_is_marked_launchable(self, ws_client):
+        (_project(ws_client) / "setup.EXE").write_bytes(b"MZ")
+        response = self._get(ws_client, "setup.EXE")
+        assert response.status_code == 200
+        assert response.json()["launchable"] is True
+
+    @pytest.mark.parametrize(
+        "path",
+        ["../secret.docx", "/etc/passwd", "a/../../secret.docx", ""],
+    )
+    def test_paths_outside_the_root_are_rejected(self, ws_client, path):
+        (_project(ws_client).parent / "secret.docx").write_bytes(b"PK")
+        assert self._get(ws_client, path).status_code == 400
+
+    def test_symlink_escape_is_rejected(self, ws_client):
+        secret = _project(ws_client).parent / "secret.docx"
+        secret.write_bytes(b"PK")
+        link = _project(ws_client) / "link.docx"
+        try:
+            link.symlink_to(secret)
+        except OSError:
+            pytest.skip("symlinks are not available")
+        assert self._get(ws_client, "link.docx").status_code == 400
+
+    def test_symlink_is_classified_by_its_target(self, ws_client):
+        program = _project(ws_client) / "setup.exe"
+        program.write_bytes(b"MZ")
+        link = _project(ws_client) / "report.docx"
+        try:
+            link.symlink_to(program)
+        except OSError:
+            pytest.skip("symlinks are not available")
+        body = self._get(ws_client, "report.docx").json()
+        assert body == {
+            "uri": program.resolve().as_uri(),
+            "launchable": True,
+        }
+
+    def test_missing_file_and_directory_return_404(self, ws_client):
+        (_project(ws_client) / "folder").mkdir()
+        assert self._get(ws_client, "ghost.docx").status_code == 404
+        assert self._get(ws_client, "folder").status_code == 404
+
+    def test_invalid_root_returns_400(self, ws_client):
+        (_project(ws_client) / "a.docx").write_bytes(b"PK")
+        response = self._get(ws_client, "a.docx", root="somewhere")
+        assert response.status_code == 400
+
+
+class TestIsLaunchableFile:
+    @pytest.mark.parametrize(
+        ("platform", "name", "expected"),
+        [
+            ("win32", "tool.js", True),
+            ("win32", "setup.exe. ", True),
+            ("win32", "report.xlsx", False),
+            ("darwin", "tool.js", False),
+            ("darwin", "run.command", True),
+            ("darwin", "deck.pptx", False),
+            ("linux", "app.desktop", True),
+            ("linux", "tool.js", False),
+            ("linux", "archive.tar.gz", False),
+        ],
+    )
+    def test_extension_depends_on_the_platform(
+        self,
+        monkeypatch,
+        platform,
+        name,
+        expected,
+    ):
+        monkeypatch.setattr(workspace_files.sys, "platform", platform)
+        assert workspace_files.is_launchable_file(Path(name)) is expected
+
+    @pytest.mark.skipif(
+        sys.platform == "win32",
+        reason="Windows has no executable bit",
+    )
+    @pytest.mark.parametrize("name", ["tool", "build.sh"])
+    def test_macos_executable_bit(self, monkeypatch, tmp_path, name):
+        script = tmp_path / name
+        script.write_text("#!/bin/sh\n", encoding="utf-8")
+        script.chmod(0o644)
+        monkeypatch.setattr(workspace_files.sys, "platform", "darwin")
+        assert workspace_files.is_launchable_file(script) is False
+        script.chmod(0o755)
+        assert workspace_files.is_launchable_file(script) is True
 
 
 # ---------------------------------------------------------------------------

@@ -351,6 +351,13 @@ Edit files that define QwenPaw's persona and behavior — `SOUL.md`, `AGENTS.md`
 2. The editor shows file content. Turn off preview if needed, then edit.
 3. Click **Save** to apply, or **Reset** to discard and reload.
 
+**Open files in other apps (Desktop only):**
+In QwenPaw Desktop, a file preview and the editor toolbar offer **Open with
+default app** and **Reveal in Finder** (**Show in File Explorer** on Windows,
+**Show in file manager** on Linux). Right-click a file in the Workspace list for
+the same actions. They use the original file, not a downloaded copy. Files that
+would run as a program are not opened; show them in their folder instead.
+
 **View daily memory:**
 If `MEMORY.md` exists, click the **▶** arrow to expand date-based entries. Click a
 date to view or edit that day's memory.

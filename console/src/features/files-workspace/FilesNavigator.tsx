@@ -68,6 +68,7 @@ import {
 } from "./memoryTree";
 import { selectProfileFiles } from "./profileFileSelection";
 import { useDirectoryListing } from "./useDirectoryListing";
+import type { NativeFileActions } from "./useNativeFileActions";
 import type {
   DirectoryEntry,
   FileTarget,
@@ -77,6 +78,7 @@ import type {
 import styles from "./FilesWorkspace.module.less";
 
 interface DirectoryNodeProps {
+  nativeFileActions: NativeFileActions | null;
   entry: DirectoryEntry;
   chatId?: string;
   projectDirOverride?: string;
@@ -105,6 +107,7 @@ interface ProfileFileRowProps {
 }
 
 interface WorkspaceFileRowProps {
+  nativeFileActions: NativeFileActions | null;
   entry: DirectoryEntry;
   level: number;
   paddingInlineStart?: number;
@@ -148,15 +151,17 @@ const WorkspaceFileRow = memo(function WorkspaceFileRow({
   tabbable,
   onSelect,
   onTreeItemFocus,
+  nativeFileActions,
 }: WorkspaceFileRowProps) {
-  return (
+  const target: FileTarget = { source: "workspace", path: entry.path, root };
+  const row = (
     <button
       type="button"
       className={`${styles.treeRow} ${selected ? styles.treeRowSelected : ""}`}
       style={
         paddingInlineStart === undefined ? undefined : { paddingInlineStart }
       }
-      onClick={() => onSelect({ source: "workspace", path: entry.path, root })}
+      onClick={() => onSelect(target)}
       role="treeitem"
       aria-level={level}
       aria-selected={selected}
@@ -167,6 +172,29 @@ const WorkspaceFileRow = memo(function WorkspaceFileRow({
       <FileGlyph name={entry.name} />
       <span>{entry.name}</span>
     </button>
+  );
+  if (!nativeFileActions) return row;
+  return (
+    <Dropdown
+      trigger={["contextMenu"]}
+      autoFocus
+      menu={{
+        items: [
+          {
+            key: "open",
+            label: nativeFileActions.openLabel,
+            onClick: () => nativeFileActions.open(target),
+          },
+          {
+            key: "reveal",
+            label: nativeFileActions.revealLabel,
+            onClick: () => nativeFileActions.reveal(target),
+          },
+        ],
+      }}
+    >
+      {row}
+    </Dropdown>
   );
 });
 
@@ -264,6 +292,7 @@ function DirectoryNode({
   activeTreeItemPath,
   defaultTreeItemPath,
   onTreeItemFocus,
+  nativeFileActions,
 }: DirectoryNodeProps) {
   const { t } = useTranslation();
   const expanded = expandedPaths.has(entry.path);
@@ -310,6 +339,7 @@ function DirectoryNode({
         children.map((child) =>
           child.kind === "directory" ? (
             <DirectoryNode
+              nativeFileActions={nativeFileActions}
               key={child.path}
               entry={child}
               chatId={chatId}
@@ -328,6 +358,7 @@ function DirectoryNode({
             />
           ) : (
             <WorkspaceFileRow
+              nativeFileActions={nativeFileActions}
               key={child.path}
               entry={child}
               level={depth + 2}
@@ -506,6 +537,7 @@ interface FilesNavigatorProps {
   memoryTagsPanel?: ReactNode;
   onShowMemoryTags?: () => void;
   scope: FilesWorkspaceScope;
+  nativeFileActions?: NativeFileActions | null;
 }
 
 export default function FilesNavigator({
@@ -518,6 +550,7 @@ export default function FilesNavigator({
   memoryTagsPanel,
   onShowMemoryTags,
   scope,
+  nativeFileActions = null,
 }: FilesNavigatorProps) {
   const { t } = useTranslation();
   const [modal, modalContextHolder] = Modal.useModal();
@@ -1303,6 +1336,7 @@ export default function FilesNavigator({
                   }
                   return (
                     <DirectoryNode
+                      nativeFileActions={nativeFileActions}
                       key={`${directoryIdentity}:${entry.path}`}
                       entry={entry}
                       chatId={chatId}
@@ -1343,6 +1377,7 @@ export default function FilesNavigator({
                 if (source === "workspace") {
                   return (
                     <WorkspaceFileRow
+                      nativeFileActions={nativeFileActions}
                       key={entry.path}
                       entry={entry}
                       level={1}

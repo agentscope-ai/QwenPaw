@@ -3,7 +3,9 @@ import {
   Copy,
   Download,
   Expand,
+  ExternalLink,
   FileText,
+  FolderSearch,
   Maximize2,
   MessageSquarePlus,
   Minimize2,
@@ -31,6 +33,10 @@ import { useAppMessage } from "../../hooks/useAppMessage";
 import type { FileMetadata, FilesDrawerEvent, FilesDrawerState } from "./types";
 import type { FilesWorkspaceScope } from "./filesWorkspaceScope";
 import { useMemoryTagSupport } from "./useMemoryTagSupport";
+import {
+  supportsNativeFileActions,
+  useNativeFileActions,
+} from "./useNativeFileActions";
 import styles from "./FilesWorkspace.module.less";
 
 const PREVIEW_WIDTH_STORAGE_KEY = "qwenpaw-files-preview-width";
@@ -99,6 +105,10 @@ export default function FilesDrawer({
   const chatId = scope.chatId;
   const projectDirOverride = scope.projectDirOverride;
   const target = state.target;
+  const nativeFileActions = useNativeFileActions(chatId, projectDirOverride);
+  // The workspace view puts these actions in its own editor toolbar.
+  const nativeTarget =
+    !isWorkspace && supportsNativeFileActions(target) ? target : null;
   useEffect(() => setMemoryTagToBrowse(undefined), [agentId, target]);
   const widthStorageKey = isWorkspace
     ? WORKSPACE_WIDTH_STORAGE_KEY
@@ -497,6 +507,28 @@ export default function FilesDrawer({
             <Download size={16} />
           </button>
         )}
+        {nativeFileActions && nativeTarget && (
+          <>
+            <button
+              type="button"
+              className={styles.iconButton}
+              aria-label={nativeFileActions.openLabel}
+              title={nativeFileActions.openLabel}
+              onClick={() => nativeFileActions.open(nativeTarget)}
+            >
+              <ExternalLink size={16} />
+            </button>
+            <button
+              type="button"
+              className={styles.iconButton}
+              aria-label={nativeFileActions.revealLabel}
+              title={nativeFileActions.revealLabel}
+              onClick={() => nativeFileActions.reveal(nativeTarget)}
+            >
+              <FolderSearch size={16} />
+            </button>
+          </>
+        )}
         <button
           ref={fullscreenButtonRef}
           type="button"
@@ -605,8 +637,30 @@ export default function FilesDrawer({
                 ) : metadata?.preview_kind === "text" ? (
                   <pre className={styles.textPreview}>{content}</pre>
                 ) : (
-                  <div className={styles.empty}>
+                  <div
+                    className={`${styles.empty} ${styles.previewUnavailable}`}
+                  >
                     {t("files.previewUnavailable")}
+                    {nativeFileActions && nativeTarget && (
+                      <div className={styles.previewUnavailableActions}>
+                        <button
+                          type="button"
+                          className={styles.primaryButton}
+                          onClick={() => nativeFileActions.open(nativeTarget)}
+                        >
+                          <ExternalLink size={15} />
+                          {nativeFileActions.openLabel}
+                        </button>
+                        <button
+                          type="button"
+                          className={styles.secondaryButton}
+                          onClick={() => nativeFileActions.reveal(nativeTarget)}
+                        >
+                          <FolderSearch size={15} />
+                          {nativeFileActions.revealLabel}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

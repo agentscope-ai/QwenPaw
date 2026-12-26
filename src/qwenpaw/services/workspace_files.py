@@ -8,6 +8,7 @@ import json
 import os
 import secrets
 import stat
+import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -92,6 +93,56 @@ _IMAGE_EXTENSIONS = frozenset(
         ".webp",
     },
 )
+# Files that a double-click runs or installs instead of showing. Agents write
+# into the workspace, so "open with the default app" must not start them.
+_LAUNCHABLE_EXTENSIONS = frozenset(
+    {".bat", ".cmd", ".com", ".exe", ".jar", ".msi"},
+)
+_PLATFORM_LAUNCHABLE_EXTENSIONS = {
+    "darwin": frozenset(
+        {
+            ".command",
+            ".fileloc",
+            ".inetloc",
+            ".mpkg",
+            ".pkg",
+            ".terminal",
+            ".tool",
+        },
+    ),
+    "linux": frozenset({".appimage", ".desktop", ".run"}),
+    "win32": frozenset(
+        {
+            ".appref-ms",
+            ".appx",
+            ".chm",
+            ".cpl",
+            ".hta",
+            ".js",
+            ".jse",
+            ".lnk",
+            ".msc",
+            ".msix",
+            ".msp",
+            ".pif",
+            ".ps1",
+            ".py",
+            ".pyw",
+            ".pyz",
+            ".reg",
+            ".scr",
+            ".url",
+            ".vbe",
+            ".vbs",
+            ".wsf",
+            ".wsh",
+        },
+    ),
+}
+# macOS runs these in Terminal when their executable bit is set.
+_MACOS_EXECUTABLE_BIT_EXTENSIONS = frozenset(
+    {"", ".bash", ".csh", ".ksh", ".sh", ".zsh"},
+)
 _SAVE_LOCKS = tuple(threading.Lock() for _ in range(64))
 
 
@@ -162,6 +213,23 @@ def resolve_workspace_path(
             "Path resolves outside the workspace",
         ) from exc
     return resolved_target
+
+
+def is_launchable_file(path: Path) -> bool:
+    """Return whether opening *path* on this OS runs it as a program."""
+    # Windows ignores trailing dots and spaces, so "setup.exe." still runs.
+    extension = Path(path.name.rstrip(". ")).suffix.casefold()
+    if (
+        extension in _LAUNCHABLE_EXTENSIONS
+        or extension
+        in _PLATFORM_LAUNCHABLE_EXTENSIONS.get(sys.platform, frozenset())
+    ):
+        return True
+    return (
+        sys.platform == "darwin"
+        and extension in _MACOS_EXECUTABLE_BIT_EXTENSIONS
+        and os.access(path, os.X_OK)
+    )
 
 
 def _encode_cursor(offset: int) -> str:

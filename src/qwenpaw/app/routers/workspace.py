@@ -66,6 +66,7 @@ from ...services.workspace_files import (
     MAX_PAGE_SIZE,
     file_etag,
     get_file_metadata,
+    is_launchable_file,
     list_directory,
     read_file_chunk,
     resolve_workspace_path,
@@ -596,6 +597,41 @@ async def resolve_workspace_html_file_uri(
         raise HTTPException(status_code=404, detail="File not found") from exc
 
     return {"uri": target.as_uri()}
+
+
+@router.get(
+    "/local-file",
+    summary="Resolve one workspace file for the desktop shell",
+)
+async def resolve_workspace_local_file(
+    request: Request,
+    path: str = Query(...),
+    root: str = Query(default="project"),
+) -> dict:
+    """Return the URI of one validated file and whether opening it runs it.
+
+    The desktop shell uses this to hand the file to the operating system.
+    ``launchable`` lets it refuse to start a program from an "open" action
+    while still allowing the file to be shown in the file manager.
+    """
+    workspace = await get_agent_for_request(request)
+    files_root = await _resolve_files_root(request, workspace, root)
+
+    def _resolve_file() -> tuple[Path, bool]:
+        target = resolve_workspace_path(files_root, path)
+        if not target.is_file():
+            raise FileNotFoundError(path)
+        return target, is_launchable_file(target)
+
+    try:
+        async with _FILESYSTEM_SEMAPHORE:
+            target, launchable = await asyncio.to_thread(_resolve_file)
+    except InvalidWorkspacePath as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (FileNotFoundError, OSError) as exc:
+        raise HTTPException(status_code=404, detail="File not found") from exc
+
+    return {"uri": target.as_uri(), "launchable": launchable}
 
 
 def _reserve_path(target: Path) -> bool:
