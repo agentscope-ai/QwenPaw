@@ -885,11 +885,15 @@ class ModelManager(ModelDownloads):
             if not entry.is_dir() or self._is_temporary_download_dir(entry):
                 continue
             parts = entry.relative_to(self._model_dir).parts
-            if self._detect_model_format(entry) is None:
+            model_format = self._detect_model_format(entry)
+            if model_format is None:
                 continue
             if len(parts) > 2 and any(root in entry.parents for root in roots):
                 continue
             if not self._looks_like_model_root(entry):
+                continue
+            if model_format == "mlx":
+                roots.append(entry)
                 continue
             # A standalone model may share its top-level folder with separate
             # owner/repository entries. Each repository owns its nested weights.

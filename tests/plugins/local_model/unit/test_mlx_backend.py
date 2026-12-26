@@ -142,6 +142,8 @@ def test_build_model_info_uses_absolute_path_as_served_id(tmp_path):
     assert info.id == str(resolved)
     assert info.name == "mlx-community/demo"
     assert info.model_type == "chat"
+    assert info.format == "mlx"
+    assert info.local_path == str(resolved)
 
 
 @pytest.mark.asyncio

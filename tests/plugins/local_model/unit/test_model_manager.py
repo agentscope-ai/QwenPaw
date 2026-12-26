@@ -415,6 +415,35 @@ def test_list_downloaded_models_ignores_temporary_download_dirs(
     assert [model.id for model in models] == ["Qwen/Qwen3-0.6B-GGUF"]
 
 
+def test_list_and_remove_downloaded_mlx_models(tmp_path: Path) -> None:
+    downloader = ModelManager()
+    downloader.__dict__["_model_dir"] = tmp_path / "models"
+
+    repo_id = "mlx-community/Qwen3-0.6B-4bit"
+    repo_dir = downloader.get_model_dir(repo_id)
+    repo_dir.mkdir(parents=True)
+    (repo_dir / "config.json").write_text("{}", encoding="utf-8")
+    (repo_dir / "model.safetensors").write_bytes(b"123")
+    gguf_dir = downloader.get_model_dir("Qwen/Qwen3-0.6B-GGUF")
+    gguf_dir.mkdir(parents=True)
+    (gguf_dir / "model.gguf").write_bytes(b"123")
+
+    models = downloader.list_downloaded_models(engine="mlx")
+
+    assert [(model.id, model.format, model.name) for model in models] == [
+        (repo_id, "mlx", "Qwen3-0.6B-4bit"),
+    ]
+    assert models[0].local_path == str(repo_dir.resolve())
+    assert [model.id for model in downloader.list_downloaded_models()] == [
+        "Qwen/Qwen3-0.6B-GGUF",
+    ]
+
+    downloader.remove_downloaded_model(repo_id, engine="mlx")
+
+    assert not repo_dir.exists()
+    assert gguf_dir.is_dir()
+
+
 def test_list_and_remove_legacy_model_with_nested_weights(
     tmp_path: Path,
 ) -> None:
