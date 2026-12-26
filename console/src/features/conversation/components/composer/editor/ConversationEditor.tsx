@@ -14,6 +14,7 @@ import {
   $addUpdateTag,
   $createLineBreakNode,
   $createParagraphNode,
+  $createRangeSelectionFromDom,
   $createTextNode,
   $getRoot,
   $getSelection,
@@ -42,6 +43,7 @@ import { ReferenceNode, $createReferenceNode } from "./ReferenceNode";
 import styles from "../../../../../pages/Chat/RichFileReferenceInput.module.less";
 
 type Props = ComponentProps<typeof Input.TextArea> & {
+  initialRange?: { start: number; end: number };
   editorCopyScope?: string;
   onSelectionChange?(start: number, end: number): void;
 };
@@ -127,6 +129,7 @@ function Bridge({
 }) {
   const [editor] = useLexicalComposerContext();
   const value = String(props.value ?? "");
+  const initialRange = useRef(props.initialRange);
   const latest = useRef(props);
   latest.current = props;
   useLayoutEffect(() => {
@@ -172,7 +175,21 @@ function Bridge({
         $addUpdateTag(SKIP_DOM_SELECTION_TAG);
       root.clear();
       root.append($createParagraphNode().append(...nodesFor(value)));
-      selectOffset(textarea.current?.selectionStart ?? value.length);
+      const range = initialRange.current;
+      initialRange.current = undefined;
+      if (!range)
+        selectOffset(textarea.current?.selectionStart ?? value.length);
+      else {
+        selectOffset(range.start);
+        const start = $getSelection();
+        if ($isRangeSelection(start)) {
+          const { key, offset, type } = start.anchor;
+          selectOffset(range.end);
+          const selection = $getSelection();
+          if ($isRangeSelection(selection))
+            selection.anchor.set(key, offset, type);
+        }
+      }
     });
   }, [editor, value, textarea]);
   useEffect(() => {
@@ -432,6 +449,30 @@ export const ConversationEditor = forwardRef<ConversationEditorHandle, Props>(
                 aria-controls={props["aria-controls"]}
                 aria-activedescendant={props["aria-activedescendant"]}
                 spellCheck={false}
+                onKeyUp={(event) => {
+                  // Reload can precede the browser's queued selectionchange.
+                  const instance = editor.current;
+                  if (!instance || event.nativeEvent.isComposing) return;
+                  const root = event.currentTarget;
+                  const dom = root.ownerDocument.getSelection();
+                  if (
+                    !dom ||
+                    !root.contains(dom.anchorNode) ||
+                    !root.contains(dom.focusNode)
+                  )
+                    return;
+                  instance.read(() => {
+                    const selection = $createRangeSelectionFromDom(
+                      dom,
+                      instance,
+                    );
+                    if (!selection) return;
+                    const { anchor, focus } = selection;
+                    const a = pointOffset(anchor.key, anchor.offset);
+                    const b = pointOffset(focus.key, focus.offset);
+                    props.onSelectionChange?.(Math.min(a, b), Math.max(a, b));
+                  });
+                }}
                 onKeyDownCapture={suppressTrailingEnter}
                 onKeyPressCapture={suppressTrailingEnter}
                 onCompositionStartCapture={() => {

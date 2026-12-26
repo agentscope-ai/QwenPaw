@@ -1,3 +1,4 @@
+import { draftKey } from "../../features/conversation/domain/inputDraft";
 import { ExecutionIssue } from "../../features/conversation/runtime/executionIssue";
 import {
   Ellipsis,
@@ -162,6 +163,7 @@ type Activation = ReturnType<typeof createConversationActivation>;
 
 export default function ActiveConversation({
   initialText,
+  draftVisit,
   onInitialTextAccepted,
   activation,
   agentId,
@@ -1132,6 +1134,11 @@ export default function ActiveConversation({
                   )}
                   scope={state.session}
                   records={snapshot?.navigationRecords}
+                  receipts={
+                    snapshot.history.hasNewer
+                      ? undefined
+                      : snapshot.steer.receipts
+                  }
                   activeRowKey={activeUserKey}
                   activeMessageId={
                     typeof activeUserId === "string" ? activeUserId : undefined
@@ -1148,6 +1155,7 @@ export default function ActiveConversation({
                       setLocateKey({ key: item.rowKey });
                       return true;
                     }
+                    if (item.rowKey?.startsWith("steer:")) return false;
                     pendingTarget.current = item;
                     const key =
                       item.messageId && item.anchor
@@ -1304,6 +1312,11 @@ export default function ActiveConversation({
           >
             <ConversationComposer
               editorCopyScope={editorCopyScopeKey(workspaceScope)}
+              storageKey={
+                draftVisit
+                  ? draftKey(agentId, state.session?.chatId ?? "", draftVisit)
+                  : undefined
+              }
               initialText={initialText}
               onInitialTextAccepted={onInitialTextAccepted}
               instanceRef={composerHandle}

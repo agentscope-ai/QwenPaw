@@ -1,3 +1,4 @@
+import type { SteerReceipt } from "../../../pages/Chat/steerTimeline";
 import { createPortal } from "react-dom";
 import { ArrowUp, ArrowDown, List } from "lucide-react";
 import styles from "./ConversationNavigation.module.less";
@@ -34,6 +35,7 @@ interface Props {
   activeMessageId?: string;
   interactionVersion?: number;
   records?: readonly HistoryRecord[];
+  receipts?: readonly SteerReceipt[];
   activeRowKey?: string;
 }
 const emptyRecords: readonly HistoryRecord[] = [];
@@ -48,6 +50,7 @@ function Directory({
   menuSlot,
   moreTrigger,
   records = emptyRecords,
+  receipts,
   activeRowKey,
 }: Props & { index: ReturnType<typeof createUserMessageIndex> }) {
   const { t } = useTranslation();
@@ -129,7 +132,11 @@ function Directory({
     },
     [index],
   );
-  const items = projectNavigationItems(snapshot.page?.items ?? [], records);
+  const items = projectNavigationItems(
+    snapshot.page?.items ?? [],
+    records,
+    receipts,
+  );
   const selectedPosition = selectedKey
     ? items.findIndex((item) => item.key === selectedKey)
     : -1;
@@ -200,6 +207,7 @@ function Directory({
     const entries = projectNavigationItems(
       index.getSnapshot().page?.items ?? [],
       records,
+      receipts,
     );
     // A loaded row can gain its server directory key during pagination.
     const anchor = entries.findIndex((item) =>
@@ -383,7 +391,7 @@ function Directory({
           </div>
           <ol>
             {items.map((item) => {
-              const value = dates.get(item.messageId ?? "");
+              const value = dates.get(item.messageId ?? "") || item.timestamp;
               const date = value ? new Date(value) : null;
               const preview =
                 item.preview || t("chat.emptyUserPreview", "无文本预览");
@@ -398,6 +406,7 @@ function Directory({
                     onClick={() => void select(item)}
                   >
                     <span className={styles.preview} title={preview}>
+                      {item.steer && <strong>{t("chat.steer.user")} · </strong>}
                       {preview}
                     </span>
                     {date && Number.isFinite(date.getTime()) && (

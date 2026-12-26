@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { Mic, Square, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -33,9 +34,11 @@ export function ConversationSpeechInput({
   onBusy,
   mode: requestedMode,
   compact = false,
+  feedbackTarget,
 }: {
   className?: string;
   compact?: boolean;
+  feedbackTarget?: HTMLElement | null;
   scope: ConversationScope;
   disabled: boolean;
   onText(text: string): void;
@@ -137,6 +140,27 @@ export function ConversationSpeechInput({
     : busy
     ? cancelLabel
     : t("chat.speech.start", "语音输入");
+  const feedback = (
+    <>
+      {durationLimitSeconds && (
+        <span role="status">
+          {t("chat.speech.recordingTooLong", { limit: durationLimitSeconds })}
+        </span>
+      )}
+      {failure && (
+        <span role="alert">
+          {failure.kind === "fileTooLarge"
+            ? failure.limit === undefined
+              ? t("chat.speech.recordingTooLarge")
+              : t("chat.speech.fileTooLarge", {
+                  size: (failure.size / 1024 / 1024).toFixed(1),
+                  limit: failure.limit / 1024 / 1024,
+                })
+            : t(`chat.speech.${failure.kind}`)}
+        </span>
+      )}
+    </>
+  );
   return (
     <div className={className}>
       <button
@@ -180,23 +204,7 @@ export function ConversationSpeechInput({
           {compact ? <X size={18} aria-hidden="true" /> : cancelLabel}
         </button>
       )}
-      {durationLimitSeconds && (
-        <span role="status">
-          {t("chat.speech.recordingTooLong", { limit: durationLimitSeconds })}
-        </span>
-      )}
-      {failure && (
-        <span role="alert">
-          {failure.kind === "fileTooLarge"
-            ? failure.limit === undefined
-              ? t("chat.speech.recordingTooLarge")
-              : t("chat.speech.fileTooLarge", {
-                  size: (failure.size / 1024 / 1024).toFixed(1),
-                  limit: failure.limit / 1024 / 1024,
-                })
-            : t(`chat.speech.${failure.kind}`)}
-        </span>
-      )}
+      {feedbackTarget ? createPortal(feedback, feedbackTarget) : feedback}
     </div>
   );
 }

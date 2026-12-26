@@ -1,3 +1,6 @@
+import type { SteerReceipt } from "../../../pages/Chat/steerTimeline";
+import { receiptAnchor, visibleReceipts } from "./steerProjection";
+import { messageTimestamp } from "./messageTime";
 import type { ChatUserMessage } from "../../../api/types/chat";
 import { historyClientMessageId, type HistoryRecord } from "./history";
 import { getHistoryContentFragment } from "./historyFragments";
@@ -9,6 +12,8 @@ export interface NavigationItem {
   rowKey?: string;
   anchor?: string;
   preview: string;
+  steer?: boolean;
+  timestamp?: string;
 }
 
 type NavigationTarget = Pick<
@@ -62,6 +67,7 @@ export function navigationRowKey(
 export function projectNavigationItems(
   index: readonly ChatUserMessage[],
   records: readonly HistoryRecord[],
+  receipts: readonly SteerReceipt[] = [],
 ): NavigationItem[] {
   const items = index.map(
     (item): NavigationItem => ({
@@ -72,12 +78,7 @@ export function projectNavigationItems(
       preview: item.preview,
     }),
   );
-  const loaded = records.filter(
-    ({ message }) =>
-      message.role === "user" &&
-      (message.metadata as { input_kind?: string } | undefined)?.input_kind !==
-        "steer",
-  );
+  const loaded = records.filter(({ message }) => message.role === "user");
   // Both sources can be paginated, so neither alone proves a receipt unique.
   const owners = new Map<string, string | null>();
   const register = (receipt: string | undefined, id: unknown) => {
@@ -100,9 +101,17 @@ export function projectNavigationItems(
   for (let i = 0; i < loaded.length; i++) {
     const record = loaded[i];
     const rowKey = startsMessage(record) ? record.key : undefined;
+    const metadata = record.message.metadata as
+      | Record<string, unknown>
+      | undefined;
+    const extra =
+      metadata?.input_kind === "steer"
+        ? { steer: true, timestamp: messageTimestamp(metadata.timestamp) }
+        : {};
     const existing = items.find((item) => belongsTo(item, record));
     if (existing) {
       if (rowKey) existing.rowKey = rowKey;
+      if (extra.steer && !existing.timestamp) Object.assign(existing, extra);
       continue;
     }
     const blocks = Array.isArray(record.message.content)
@@ -119,6 +128,7 @@ export function projectNavigationItems(
       .join(" ")
       .slice(0, 160);
     const item: NavigationItem = {
+      ...extra,
       key: `row:${record.key}`,
       rowKey,
       messageId:
@@ -141,6 +151,33 @@ export function projectNavigationItems(
       0,
       item,
     );
+  }
+  for (const receipt of visibleReceipts(records, receipts)) {
+    const rowKey = receiptAnchor(receipt);
+    const time = new Date((receipt.created_at ?? NaN) * 1000);
+    const existing =
+      receipt.user_message_id &&
+      items.find((item) => item.messageId === receipt.user_message_id);
+    const extra = {
+      steer: true,
+      rowKey,
+      timestamp: Number.isFinite(time.getTime())
+        ? time.toISOString()
+        : undefined,
+    };
+    if (existing) {
+      Object.assign(existing, extra);
+    } else {
+      items.push({
+        ...extra,
+        key: rowKey,
+        clientMessageId: receipt.client_message_id,
+        preview: receipt.content
+          .map((block) => block.text ?? block.file_name ?? "")
+          .join(" ")
+          .slice(0, 160),
+      });
+    }
   }
   return items;
 }

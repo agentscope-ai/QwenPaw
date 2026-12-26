@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { SteerTargetChanged, type SteerSnapshot } from "../runtime/steer";
 import type { HistoryRecord } from "../domain/history";
-import { matchesSteerMessage } from "../domain/steerProjection";
+import { receiptAnchor, visibleReceipts } from "../domain/steerProjection";
 import { MessageContent } from "./MessageContent";
 import { ConversationErrorNotice } from "./ConversationErrorNotice";
 import styles from "./SteerReceipts.module.less";
@@ -18,10 +18,7 @@ export function SteerReceipts({
   onRefresh(): void;
 }) {
   const { t } = useTranslation();
-  const visible = state.receipts.filter(
-    (receipt) =>
-      !records.some((record) => matchesSteerMessage(record, receipt)),
-  );
+  const visible = visibleReceipts(records, state.receipts);
   const labels: Record<string, string> = {
     submitting: t("chat.steer.submitting", "正在追加"),
     accepted: t("chat.steer.accepted", "已接收，等待应用"),
@@ -41,7 +38,9 @@ export function SteerReceipts({
         <div
           className={styles.entry}
           data-status={receipt.status}
-          key={JSON.stringify([receipt.turn_id, receipt.client_message_id])}
+          key={receiptAnchor(receipt)}
+          data-conversation-anchor={receiptAnchor(receipt)}
+          data-conversation-user={receiptAnchor(receipt)}
         >
           <span role="status">
             {labels[receipt.status] ??

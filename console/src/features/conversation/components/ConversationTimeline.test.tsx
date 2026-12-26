@@ -180,6 +180,32 @@ it.each([
   },
 );
 
+it("locates an instruction inside a grouped response by its own record key", () => {
+  const records = readHistoryRecords(
+    scope,
+    [
+      { id: "q", role: "user", content: "question" },
+      { id: "a", role: "assistant", content: "before" },
+      {
+        id: "s",
+        role: "user",
+        content: "correction",
+        metadata: { input_kind: "steer" },
+      },
+    ],
+    "page",
+  );
+  const ref = createRef<TimelineHandle>();
+  render(
+    <ConversationViewport ref={ref}>
+      <ConversationTimeline records={records} />
+    </ConversationViewport>,
+  );
+  act(() => {
+    expect(ref.current?.locate(records[2].key)).toBe(true);
+  });
+});
+
 it("preserves the exact backward selection while a reply grows and never reselects rewritten text", async () => {
   const timeline = (text: string, status = "in_progress", target = scope) => (
     <ConversationTimeline

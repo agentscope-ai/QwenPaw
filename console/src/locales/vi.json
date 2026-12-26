@@ -1652,6 +1652,7 @@
     "forkUnavailable": "Không thể tạo nhánh từ lượt này",
     "forkUnsupported": "Backend của tác nhân này không hỗ trợ tạo nhánh",
     "forkBoundaryMissing": "Lượt này chưa có ranh giới tạo nhánh gốc đã hoàn tất nên chưa thể tạo nhánh",
+    "draftStorageFailed": "Không thể lưu bản nháp. Hãy sao chép nội dung trước khi rời đi.",
     "openingConversation": "Đang mở {{name}}…",
     "openingConversationShort": "Đang mở…",
     "sessionLoadFailed": "Không thể tải cuộc trò chuyện. Vui lòng mở lại.",

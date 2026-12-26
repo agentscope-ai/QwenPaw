@@ -12,6 +12,29 @@ import {
   isCompleteHistoryMessage,
 } from "./historyFragments";
 
+export function receiptAnchor(receipt: SteerReceipt) {
+  return (
+    "steer:" + JSON.stringify([receipt.turn_id, receipt.client_message_id])
+  );
+}
+
+export function visibleReceipts(
+  records: readonly HistoryRecord[],
+  receipts: readonly SteerReceipt[],
+) {
+  const turns = new Map<string, SteerReceipt[]>();
+  for (const receipt of receipts) {
+    if (records.some((record) => matchesSteerMessage(record, receipt)))
+      continue;
+    const group = turns.get(receipt.turn_id) ?? [];
+    group.push(receipt);
+    turns.set(receipt.turn_id, group);
+  }
+  return [...turns.values()].flatMap((group) =>
+    group.sort((a, b) => a.append_seq - b.append_seq),
+  );
+}
+
 export function matchesSteerMessage(
   record: HistoryRecord,
   receipt: SteerReceipt,

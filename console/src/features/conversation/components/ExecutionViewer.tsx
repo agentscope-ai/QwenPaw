@@ -717,16 +717,23 @@ export function ExecutionViewer<R extends ExecutionRecord = HistoryRecord>({
         />
       </>
     );
+    const instruction =
+      record.message.role === "user" &&
+      (record.message.metadata as Record<string, unknown> | undefined)
+        ?.input_kind === "steer";
     return isTextMessage ? (
-      <article key={record.key} data-role={record.message.role}>
+      <article
+        key={record.key}
+        data-role={record.message.role}
+        data-conversation-anchor={instruction ? record.key : undefined}
+        data-conversation-user={instruction ? record.key : undefined}
+      >
         {!processSize && <ExecutionNotices payload={record.message} />}
-        {record.message.role === "user" &&
-          (record.message.metadata as Record<string, unknown> | undefined)
-            ?.input_kind === "steer" && (
-            <small className={styles.steerLabel}>
-              {t("chat.steer.inputLabel", "追加输入")}
-            </small>
-          )}
+        {instruction && (
+          <small className={styles.steerLabel}>
+            {t("chat.steer.inputLabel", "追加输入")}
+          </small>
+        )}
         {renderContent ? renderContent(record, content) : content}
       </article>
     ) : (

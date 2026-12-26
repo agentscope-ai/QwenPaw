@@ -219,6 +219,8 @@ export default function ConversationRoute({
     }
     // A sidebar reset can precede the editor accepting a deep link.
     if (linkedText !== null) removeLinkedText();
+    if (linkedText === null) navigate(buildChatPath(), { replace: true });
+    setAcceptedDraftVisit(undefined);
     retry();
   }, [reference, selectedAgent, retry, navigate, linkedText, removeLinkedText]);
   const mounted = useRef(true);
@@ -248,8 +250,64 @@ export default function ConversationRoute({
     window.dispatchEvent(new Event(SESSION_LIST_REFRESH_EVENT));
     navigate(buildChatPath(encodeURIComponent(chat.id)));
   };
-  const loading = <div role="status">{t("common.loading", "加载中")}</div>;
   const ready = target && !externalAgentChange && owner === selectedAgent;
+  const draftStorageVisit =
+    typeof location.state?.nextDraftVisit === "string"
+      ? location.state.nextDraftVisit
+      : location.key;
+  const source = useRef<{
+    agent: string;
+    path: string;
+    key: string;
+    draftVisit?: string;
+  }>();
+  useLayoutEffect(() => {
+    if (ready && !route.error) {
+      source.current = {
+        agent: owner,
+        path: location.pathname + location.search + location.hash,
+        key: location.key,
+        draftVisit: target.kind === "new" ? draftStorageVisit : undefined,
+      };
+    }
+  }, [ready, route.error, owner, location, target, draftStorageVisit]);
+  const previous = source.current;
+  const switching =
+    previous &&
+    previous.agent === selectedAgent &&
+    previous.key !== location.key &&
+    reference &&
+    reference !== "new";
+  const destination = useSessionListStore((state) =>
+    switching
+      ? state.sessions.find((item) => (item.realId ?? item.id) === reference)
+          ?.name
+      : undefined,
+  );
+  const back =
+    switching && previous ? (
+      <Button
+        onClick={() =>
+          navigate(previous.path, {
+            replace: true,
+            state: { nextDraftVisit: previous.draftVisit },
+          })
+        }
+      >
+        {t("common.cancel")}
+      </Button>
+    ) : null;
+  const loading = <div role="status">{t("common.loading", "加载中")}</div>;
+  const pending = switching ? (
+    <div className={styles.routeError}>
+      <p role="status">
+        {t("chat.openingConversation", { name: destination || reference })}
+      </p>
+      {back}
+    </div>
+  ) : (
+    loading
+  );
   return (
     <ConversationVersionHost
       scope={{ agentId: owner, chatId }}
@@ -302,6 +360,7 @@ export default function ConversationRoute({
                     : t("chat.sessionLoadFailed")}
                 </p>
                 <Space wrap align="center">
+                  {back}
                   <Button
                     htmlType="button"
                     autoInsertSpace={false}
@@ -335,6 +394,7 @@ export default function ConversationRoute({
             ) : ready ? (
               <Suspense fallback={loading}>
                 <NextPage
+                  draftVisit={draftStorageVisit}
                   initialText={
                     target.kind === "new" && linkedText?.trim()
                       ? linkedText
@@ -358,7 +418,7 @@ export default function ConversationRoute({
                 />
               </Suspense>
             ) : (
-              loading
+              pending
             )}
           </NextRouteContent>
         )

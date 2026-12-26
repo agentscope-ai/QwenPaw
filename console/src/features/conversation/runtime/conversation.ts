@@ -224,14 +224,16 @@ export function createConversationRuntime(
       });
       if (!tools.ownsToolCall(id)) revokeTool(id);
     }
+    const projected = history.getSnapshot().hasNewer
+      ? records
+      : projectSteerRecords(target, merged, steer.getSnapshot().receipts);
     return {
       usage: liveUsage ?? historicalUsage,
-      navigationRecords: merged.filter(
-        (record) => record.message.role === "user",
-      ),
-      records: history.getSnapshot().hasNewer
-        ? records
-        : projectSteerRecords(target, merged, steer.getSnapshot().receipts),
+      navigationRecords: (history.getSnapshot().hasNewer
+        ? merged
+        : projected
+      ).filter((record) => record.message.role === "user"),
+      records: projected,
       history: history.getSnapshot(),
       steer: steer.getSnapshot(),
       execution: execution.getSnapshot(),

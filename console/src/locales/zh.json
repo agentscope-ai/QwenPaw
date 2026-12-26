@@ -4471,6 +4471,7 @@
     "forkUnavailable": "此轮对话无法分叉",
     "forkUnsupported": "当前智能体后端不支持分叉",
     "forkBoundaryMissing": "此轮缺少已完成的原生分叉边界，暂时无法分叉",
+    "draftStorageFailed": "草稿存储不可用，离开前请复制输入内容。",
     "openingConversation": "正在打开 {{name}}…",
     "openingConversationShort": "正在打开…",
     "sessionLoadFailed": "会话加载失败，请重新打开此会话。",

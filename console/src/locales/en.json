@@ -4646,6 +4646,7 @@
     "forkUnavailable": "This turn cannot be forked",
     "forkUnsupported": "This agent backend does not support forking",
     "forkBoundaryMissing": "This turn has no completed native fork boundary and cannot be forked yet",
+    "draftStorageFailed": "Draft storage is unavailable. Copy your text before leaving.",
     "openingConversation": "Opening {{name}}…",
     "openingConversationShort": "Opening…",
     "sessionLoadFailed": "Could not load this conversation. Please reopen it.",

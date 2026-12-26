@@ -225,6 +225,33 @@ it("imports a root q link only after the input accepts it, preserving draft iden
   }
 });
 
+it("cancels a slow switch and ignores its late resolution", async () => {
+  function Switch() {
+    const go = useNavigate();
+    return <button onClick={() => go("/chat/chat-B")}>switch to B</button>;
+  }
+  let finish!: () => void;
+  vi.spyOn(chatApi, "resolveChat").mockImplementation(async (id) => {
+    if (id === "chat-B")
+      await new Promise<void>((done) => {
+        finish = done;
+      });
+    return { agent_id: "A", chat: { ...chat, id } };
+  });
+  const view = renderRoute("/chat/chat-A", <Switch />);
+  await screen.findByTestId("next-target");
+  fireEvent.click(screen.getByText("switch to B"));
+  await screen.findByText(/Opening chat-B|正在打开.*chat-B/);
+  expect(screen.queryByTestId("next-target")).toBeNull();
+  fireEvent.click(
+    screen.getByRole("button", { name: i18n.t("common.cancel") }),
+  );
+  await screen.findByTestId("next-target");
+  await act(async () => finish());
+  expect(screen.getByTestId("next-target")).toHaveTextContent("chat-A");
+  view.unmount();
+});
+
 it("respects an existing draft when opening a chat with metadata", async () => {
   const key = "qwenpaw_chat_input_draft_A_chat-A";
   localStorage.setItem(

@@ -1,3 +1,4 @@
+import { readDraft, writeDraft } from "../../domain/inputDraft";
 import { SettingsFeedbackTarget } from "./settingsFeedbackTarget";
 import {
   ArrowUp,
@@ -82,6 +83,7 @@ export interface ComposerActivity {
 }
 
 export interface ConversationComposerProps {
+  storageKey?: string;
   initialText?: string;
   onInitialTextAccepted?(): void;
   instanceRef?: Ref<ConversationComposerHandle>;
@@ -166,6 +168,7 @@ export const ConversationComposer = forwardRef<
     onOpenReference,
     onActivity,
     plugin,
+    storageKey,
     initialText,
     onInitialTextAccepted,
   },
@@ -206,22 +209,50 @@ export const ConversationComposer = forwardRef<
     if (!groupedFeedback) setFeedbackOpen(false);
   }, [groupedFeedback]);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [speechFeedback, setSpeechFeedback] = useState<HTMLDivElement | null>(
+    null,
+  );
   const usageSlot = useRef<HTMLSpanElement>(null);
   const [usageTarget, setUsageTarget] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
-    const toggle = toolsToggle.current;
-    if (!toggle) return;
-    // Follow the container query without duplicating its breakpoint.
+    const slot = usageSlot.current;
+    const controls = toolsToggle.current?.parentElement;
+    if (!slot || !controls) return;
+    // Moving the last tool can hide the toggle. Only the slot follows
+    // the container query independently of the toolbar contents.
     const sync = () =>
-      setUsageTarget(toggle.offsetWidth ? usageSlot.current : null);
+      setUsageTarget(
+        getComputedStyle(slot).display === "contents" ? slot : null,
+      );
     sync();
     const observer = new ResizeObserver(sync);
-    observer.observe(toggle);
+    observer.observe(controls);
     return () => observer.disconnect();
   }, [hasToolbar]);
   const editor = useRef<ConversationEditorHandle | null>(null);
-  const [value, setValue] = useState(initialText ?? "");
-  const valueRef = useRef(initialText ?? "");
+  const [restored] = useState(() => readDraft(storageKey));
+  const [storageFailed, setStorageFailed] = useState(!!restored.failed);
+  const [value, setValue] = useState(restored.value?.text ?? initialText ?? "");
+  const valueRef = useRef(value);
+  const savedKey = useRef(storageKey);
+  const range = useRef({
+    start: restored.value?.start ?? value.length,
+    end: restored.value?.end ?? value.length,
+  });
+  const persist = useCallback(
+    (text: string, start: number, end = start) => {
+      range.current = { start, end };
+      if (!storageKey) return;
+      if (writeDraft(storageKey, { text, start, end }, savedKey.current)) {
+        savedKey.current = storageKey;
+      } else setStorageFailed(true);
+    },
+    [storageKey],
+  );
+  useLayoutEffect(() => {
+    if (valueRef.current || savedKey.current !== storageKey)
+      persist(valueRef.current, range.current.start, range.current.end);
+  }, [persist, storageKey]);
   const initialTextAccepted = useRef(false);
   useEffect(() => {
     if (initialText === undefined || initialTextAccepted.current) return;
@@ -460,12 +491,13 @@ export const ConversationComposer = forwardRef<
       if (!fromRecall) resetRecall();
       revision.current++;
       valueRef.current = text;
+      persist(text, offset);
       setValue(text);
       setCursor(offset);
       // Recalled commands and mentions stay in history navigation until edited.
       setDismissed(fromRecall ? "explicit" : undefined);
     },
-    [resetRecall],
+    [resetRecall, persist],
   );
 
   // A reference dialog or IME may hold edits outside the serialized value.
@@ -1097,6 +1129,7 @@ export const ConversationComposer = forwardRef<
         <ReferencePreviewContext.Provider value={onOpenReference}>
           <ConversationEditor
             ref={editor}
+            initialRange={restored.value}
             editorCopyScope={editorCopyScope}
             value={value}
             disabled={disabled}
@@ -1112,6 +1145,12 @@ export const ConversationComposer = forwardRef<
               )
             }
             onSelectionChange={(start, end) => {
+              if (
+                valueRef.current ===
+                  editor.current?.resizableTextArea.textArea?.value &&
+                (range.current.start !== start || range.current.end !== end)
+              )
+                persist(valueRef.current, start, end);
               if (start !== end) selectionRevision.current++;
               setCursor(start);
               setHasSelection(start !== end);
@@ -1240,6 +1279,7 @@ export const ConversationComposer = forwardRef<
           disabled={disabled}
         />
       )}
+      {storageFailed && <div role="status">{t("chat.draftStorageFailed")}</div>}
       {attachments.length > 0 && attachmentNotice}
       {error && (
         <ConversationErrorNotice
@@ -1272,6 +1312,9 @@ export const ConversationComposer = forwardRef<
             ref={setFeedbackTarget}
           />
         </div>
+      )}
+      {speechScope && (
+        <div ref={setSpeechFeedback} className={styles.speechFeedback} />
       )}
       <div className={styles.controls}>
         {attachmentControl}
@@ -1332,6 +1375,7 @@ export const ConversationComposer = forwardRef<
             <ConversationSpeechInput
               compact
               scope={speechScope}
+              feedbackTarget={speechFeedback}
               disabled={Boolean(disabled || submitDisabled || pending || paste)}
               onBusy={reportSpeech}
               onText={(text) => {

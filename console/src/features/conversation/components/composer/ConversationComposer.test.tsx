@@ -2894,6 +2894,12 @@ it("inserts dictated text into the current draft and blocks submission and switc
       i18n.t("chat.speech.microphoneError"),
     );
     expect(screen.getByRole("alert")).not.toHaveTextContent("not-allowed");
+    const voice = screen.getByRole("button", {
+      name: i18n.t("chat.speech.start"),
+    });
+    expect(
+      voice.parentElement!.parentElement!.parentElement,
+    ).not.toContainElement(screen.getByRole("alert"));
     expect(input).toHaveValue("draft ");
     expect(conversationActivity.getOperations(scope)).toEqual([]);
     input.setSelectionRange(6, 6);
@@ -3722,5 +3728,66 @@ it("reveals a restored toolbar focus without scrolling the editor or transcript"
     expect(first).toHaveFocus();
   } finally {
     host.unmount();
+  }
+});
+
+it.each(["accepted", "rejected"] as const)(
+  "persists only unsent text after %s",
+  async (outcome) => {
+    const key = "qwenpaw_next_input:submit-test";
+    const submit = vi.fn().mockResolvedValue({ outcome });
+    const view = render(
+      <ConversationComposer
+        storageKey={key}
+        initialText="sample"
+        onSubmit={submit}
+        onOpenReference={vi.fn()}
+      />,
+    );
+    try {
+      expect(JSON.parse(sessionStorage.getItem(key)!).text).toBe("sample");
+      await act(async () =>
+        fireEvent.click(
+          screen.getByRole("button", { name: i18n.t("chat.send") }),
+        ),
+      );
+      expect(submit).toHaveBeenCalledOnce();
+      if (outcome === "accepted")
+        expect(sessionStorage.getItem(key)).toBeNull();
+      else expect(JSON.parse(sessionStorage.getItem(key)!).text).toBe("sample");
+    } finally {
+      view.unmount();
+      sessionStorage.removeItem(key);
+    }
+  },
+);
+
+it("prefers saved text over metadata and preserves edits while the receipt is pending", async () => {
+  const key = "qwenpaw_next_input:edits";
+  sessionStorage.setItem(
+    key,
+    JSON.stringify({ text: "mine", start: 1, end: 1 }),
+  );
+  const receipt = deferred<{ outcome: "accepted" }>();
+  const submit = vi.fn(() => receipt.promise);
+  const view = render(
+    <ConversationComposer
+      storageKey={key}
+      initialText="prefill"
+      onSubmit={submit}
+      onOpenReference={vi.fn()}
+    />,
+  );
+  try {
+    const input = view.container.querySelector("textarea")!;
+    expect(input).toHaveValue("mine");
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("chat.send") }));
+    expect(submit).toHaveBeenCalledOnce();
+    fireEvent.change(input, { target: { value: "new edits" } });
+    await act(async () => receipt.resolve({ outcome: "accepted" }));
+    expect(JSON.parse(sessionStorage.getItem(key)!).text).toBe("new edits");
+  } finally {
+    view.unmount();
+    sessionStorage.removeItem(key);
   }
 });

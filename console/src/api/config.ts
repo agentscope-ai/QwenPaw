@@ -1,3 +1,4 @@
+import { clearInputDrafts } from "../features/conversation/domain/inputDraft";
 import { getRuntimeBasePath } from "../utils/runtimeBasePath";
 
 declare const VITE_API_BASE_URL: string;
@@ -6,6 +7,11 @@ import { isPlatformWebApp } from "../features/platform-web/client";
 import { consoleHost } from "../features/platform-web/context";
 
 const AUTH_TOKEN_KEY = "qwenpaw_auth_token";
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key === AUTH_TOKEN_KEY || event.key === null) clearInputDrafts();
+  });
+}
 let runtimeApiBaseUrl: string | null = null;
 
 /** Desktop clients receive their host address from the native supervisor. */
@@ -33,6 +39,7 @@ export function updateBrowserSession<T>(
 }
 
 function clearBrowserSessions(): void {
+  clearInputDrafts();
   void updateBrowserSession(() =>
     fetch(getApiUrl("/hub/pawapps/sessions"), {
       method: "DELETE",

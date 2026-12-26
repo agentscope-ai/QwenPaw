@@ -110,7 +110,9 @@ describe("setAuthToken / clearAuthToken", () => {
       .spyOn(globalThis, "fetch")
       .mockResolvedValue(new Response());
     localStorage.setItem("qwenpaw_auth_token", "my-token");
+    sessionStorage.setItem("qwenpaw_next_input:account", "private draft");
     clearAuthToken();
+    expect(sessionStorage.getItem("qwenpaw_next_input:account")).toBeNull();
     expect(localStorage.getItem("qwenpaw_auth_token")).toBeNull();
     await updateBrowserSession(async () => undefined);
     expect(request).toHaveBeenCalledWith(

@@ -197,6 +197,21 @@ export const ConversationViewport = forwardRef<
       activeCallback.current?.(key);
     }
   };
+  const returnToLatest = () => {
+    if (loading) return;
+    if (onLatest) {
+      const intent = interactions.current;
+      void onLatest().then((ready) => {
+        if (!ready || !position.current || intent !== interactions.current)
+          return;
+        position.current.scrollToBottom();
+        sync();
+      });
+      return;
+    }
+    position.current?.scrollToBottom();
+    sync();
+  };
   useImperativeHandle(
     ref,
     () => ({
@@ -287,7 +302,56 @@ export const ConversationViewport = forwardRef<
         data-code-scroll-root=""
         className={styles.scroll}
         role="region"
-        tabIndex={-1}
+        tabIndex={0}
+        onKeyDown={(event) => {
+          if (
+            event.defaultPrevented ||
+            event.altKey ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.shiftKey
+          )
+            return;
+          const node = event.currentTarget;
+          const origin = event.target;
+          if (!(origin instanceof HTMLElement)) return;
+          if (
+            origin !== node &&
+            (!origin.closest("button") ||
+              origin.closest(
+                "pre, [data-tool-scroll], [contenteditable], [role=textbox]",
+              ))
+          )
+            return;
+          const move = (offset: number) => {
+            node.scrollTop = offset;
+            // React can restore the previous anchor before the scroll event.
+            position.current?.onScroll();
+            sync();
+            if (loading) return;
+            if (offset <= 0) onOlder?.();
+            else if (offset >= node.scrollHeight - node.clientHeight)
+              onNewer?.();
+          };
+          if (event.key === "End") {
+            event.preventDefault();
+            interact();
+            returnToLatest();
+            event.stopPropagation();
+          } else if (event.key === "Home") {
+            event.preventDefault();
+            move(0);
+          } else if (
+            ["ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(event.key)
+          ) {
+            event.preventDefault();
+            const up = event.key.endsWith("Up");
+            const amount = event.key.startsWith("Page")
+              ? node.clientHeight * 0.9
+              : 40;
+            move(node.scrollTop + (up ? -amount : amount));
+          }
+        }}
         aria-label={t("chat.messages", "对话消息")}
         onWheel={(event) => {
           const node = event.currentTarget;
@@ -329,6 +393,16 @@ export const ConversationViewport = forwardRef<
             position.current?.preserveControl(target, true);
         }}
         onClickCapture={(event) => {
+          if (
+            event.target instanceof Element &&
+            !event.currentTarget.contains(
+              event.target.closest(
+                "a,button,input,textarea,select,summary,pre,[tabindex]:not([data-code-scroll-root]):not([data-conversation-anchor]),[contenteditable]",
+              ),
+            ) &&
+            window.getSelection()?.isCollapsed
+          )
+            event.currentTarget.focus({ preventScroll: true });
           const summary =
             event.target instanceof Element
               ? event.target.closest("summary")
@@ -351,23 +425,7 @@ export const ConversationViewport = forwardRef<
             latestFocus.current = null;
           }}
           onClick={() => {
-            if (loading) return;
-            if (onLatest) {
-              const intent = interactions.current;
-              void onLatest().then((ready) => {
-                if (
-                  !ready ||
-                  !position.current ||
-                  intent !== interactions.current
-                )
-                  return;
-                position.current.scrollToBottom();
-                sync();
-              });
-              return;
-            }
-            position.current?.scrollToBottom();
-            sync();
+            returnToLatest();
           }}
         />
       )}

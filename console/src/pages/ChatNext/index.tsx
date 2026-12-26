@@ -22,6 +22,7 @@ const ActiveConversation = activePage.Page;
 type Activation = ReturnType<typeof createConversationActivation>;
 
 export interface ChatNextProps {
+  draftVisit?: string;
   initialText?: string;
   onInitialTextAccepted?(): void;
   approvals?: readonly PendingApproval[];
