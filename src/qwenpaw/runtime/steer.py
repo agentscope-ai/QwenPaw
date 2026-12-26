@@ -51,6 +51,9 @@ class SteerControl:
     def __init__(self, recorder):
         self.recorder = recorder
         self.turn_id = recorder.turn_id
+        # The task that runs the turn makes its control. Whoever follows a
+        # run by its task can tell from this whether the control is its own.
+        self.run_task = asyncio.current_task()
         self.scope = ""
         self.lock = asyncio.Lock()
         self.agent = None

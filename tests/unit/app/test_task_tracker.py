@@ -349,6 +349,96 @@ async def test_attach_or_start_existing_run_returns_buffer_replay():
     assert rest_b == ["data: second\n\n", None]
 
 
+def _two_events(started: asyncio.Event, release: asyncio.Event):
+    async def stream(_payload):
+        yield "data: first\n\n"
+        started.set()
+        await release.wait()
+        yield "data: second\n\n"
+
+    return stream
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("started_by", ["chat_input", "voice_input"])
+async def test_voice_input_follows_a_run_of_its_user_from_now_on(started_by):
+    tracker, owner = TaskTracker(), object()
+    started, release = asyncio.Event(), asyncio.Event()
+    await tracker.attach_or_start(
+        "run-voice",
+        None,
+        _two_events(started, release),
+        owner=owner,
+        **{started_by: True},
+    )
+    await asyncio.wait_for(started.wait(), timeout=1)
+
+    queue, is_new = await tracker.attach_or_start(
+        "run-voice",
+        None,
+        _make_stream([]),  # must NOT be invoked
+        owner=owner,
+        preempt_notification=True,
+        voice_input=True,
+    )
+
+    state = tracker._runs["run-voice"]
+    assert is_new is False and queue.wait_only is False
+    assert queue.run_task is state.task and queue in state.queues
+    release.set()
+    # Unlike any other subscriber, it gets nothing of what was sent before.
+    assert await _drain(queue, 2) == ["data: second\n\n", None]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("same_owner", "fields"),
+    [
+        (True, {}),  # a scheduled or a background run, for example
+        (False, {"chat_input": True}),
+        (False, {"voice_input": True}),
+    ],
+)
+async def test_voice_input_only_waits_for_a_run_that_is_not_its_users(
+    same_owner,
+    fields,
+):
+    tracker, owner = TaskTracker(), object()
+    started, release = asyncio.Event(), asyncio.Event()
+    running, _ = await tracker.attach_or_start(
+        "run-other",
+        None,
+        _two_events(started, release),
+        owner=owner if same_owner else object(),
+        **fields,
+    )
+    await asyncio.wait_for(started.wait(), timeout=1)
+
+    queue, is_new = await tracker.attach_or_start(
+        "run-other",
+        None,
+        _make_stream([]),  # must NOT be invoked
+        owner=owner,
+        preempt_notification=True,
+        voice_input=True,
+    )
+
+    state = tracker._runs["run-other"]
+    assert is_new is False and queue.wait_only is True
+    assert queue.run_task is state.task
+    # It is no subscriber: there is only the end of that run to wait for.
+    assert state.queues == [running] and queue.empty()
+    assert not state.task.cancelling()
+    release.set()
+    await asyncio.wait({queue.run_task}, timeout=1)
+    assert queue.run_task.done() and queue.empty()
+    assert await _drain(running, 3) == [
+        "data: first\n\n",
+        "data: second\n\n",
+        None,
+    ]
+
+
 # ---------------------------------------------------------------------------
 # request_stop: cancellation
 # ---------------------------------------------------------------------------

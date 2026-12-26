@@ -1250,6 +1250,8 @@ async def test_workspace_stop_at_steer_output_settles_history(
         else:
             pytest.fail("steer boundary not reached")
         control = controls[0]
+        # Made in the task that runs the turn, which here is this one.
+        assert control.run_task is asyncio.current_task()
         assert not control.lock.locked()
         await asyncio.wait_for(stream.aclose(), 2)
         assert all(source.ag_frame is None for source in streams)

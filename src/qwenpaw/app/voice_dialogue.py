@@ -417,7 +417,10 @@ class VoiceContextHook(HookBase):
             for call, session in list(self.calls.items()):
                 # pylint: disable-next=protected-access
                 turn = call._typed[-1] if call._typed else call.turn
-                if session == key and turn and not turn.done:
+                if session != key or not turn or turn.done:
+                    continue
+                # Not what is typed to a run that the call only waits for.
+                if turn.follows(control):
                     turn.typed(command)
 
         control.on_accept = accepted
@@ -621,6 +624,10 @@ class ChatTurn:
     ``on_event`` gets what happens in the run, in order: "typed" or
     "delegation" for an input that it took, "started" and "completed" for a
     public message, and "ended". What was typed is never in it.
+
+    A run that is not input of the chat's user is only waited for, see
+    ``TaskTracker.attach_or_start``. Nothing of it is reported or answered,
+    and it takes no input. What waits here starts once it has ended.
     """
 
     def __init__(
@@ -648,6 +655,7 @@ class ChatTurn:
         self._tracker = tracker
         self._chat_id = chat_id
         self._queue = queue
+        self.wait_only = getattr(queue, "wait_only", False)
         self._on_answer = on_answer
         self._on_steer = on_steer
         self._wake = wake  # there is something for ``poll`` or to forward
@@ -657,6 +665,21 @@ class ChatTurn:
     @property
     def done(self) -> bool:
         return self._task.done()
+
+    def follows(self, control: Any) -> bool:
+        """Whether ``control`` steers the run that is followed here.
+
+        The session names one control at a time, and that can be the one of
+        a run that this call must not put input into. Only the task tells:
+        a control is made in the task of its run.
+        """
+        task = getattr(self._queue, "run_task", None)
+        return (
+            not self.wait_only
+            and task is not None
+            and not task.done()
+            and task is control.run_task
+        )
 
     def join(self, item: Handoff, applied: bool = False) -> None:
         """The run took this delegation. Never call it for a queued one."""
@@ -690,6 +713,13 @@ class ChatTurn:
     async def _follow(self) -> None:
         from .routers.console import _parse_sse_payload
 
+        if self.wait_only:
+            try:
+                # Only a wait, so that hanging up never stops that run.
+                await asyncio.wait({self._queue.run_task})
+            finally:
+                tell(self.replies, "finish")
+            return
         try:
             async for line in self._tracker.stream_from_queue(
                 self._queue,
@@ -834,7 +864,9 @@ class VoiceDialogue:
             if control.envelope is None:
                 return _OWN if final else None
             return control if control.recorder.ready else _OWN
-        starting = self.turn and not self.turn.done and not self.turn.live
+        turn = self.turn
+        # A run that is only waited for never shows a row of this call.
+        starting = turn and not (turn.done or turn.live or turn.wait_only)
         return None if starting and not final else _OWN
 
     async def store(self, final: bool = False) -> None:
@@ -1096,30 +1128,23 @@ class VoiceDialogue:
             input=[shown],
             request_context=context,
         )
-        while True:
-            queue, started = await tracker.attach_or_start(
-                chat_id,
-                request,
-                channel.stream_one,
-                owner=ws,
-                on_finished=ws.chat_manager.mark_chat_finished,
-                can_start=self._current,
-                preempt_notification=True,
-                voice_input=True,
-            )
-            if started:
-                break
-            # A turn typed in Console, or left by an earlier call. Follow
-            # its new events only. Its replay belongs to nobody here.
+        queue, started = await tracker.attach_or_start(
+            chat_id,
+            request,
+            channel.stream_one,
+            owner=ws,
+            on_finished=ws.chat_manager.mark_chat_finished,
+            can_start=self._current,
+            preempt_notification=True,
+            voice_input=True,
+        )
+        if not started and self.turn is not None:
+            # Typed meanwhile, and followed already.
             await tracker.detach_subscriber(chat_id, queue)
-            if self.turn is not None:
-                return False  # typed meanwhile, and followed already
-            attached = await tracker.attach_materialized(chat_id)
-            queue = attached[1] if attached else None
-            if queue and not hasattr(queue, "run_task"):
-                raise RuntimeError("the running turn cannot be followed")
-            if queue and not queue.run_task.done():
-                break
+            return False
+        # Not started: a turn typed in Console, or left by an earlier call,
+        # of which only the new events come. Its replay belongs to nobody
+        # here. Or a run that is not the user's, which is only waited for.
         self.turn = self._follow(queue)
         if started:
             self.turn.latest = item
@@ -1153,6 +1178,10 @@ class VoiceDialogue:
             control = self.workspace.steer_runs.get(self._key)
             if control is None or control.unavailable:
                 return None  # still starting, waiting for approval or ending
+            if not turn.follows(control):
+                # The session has a run that is not followed here, or one
+                # that is only waited for. It runs under its own request.
+                return None
             if turn.waiting[0].speech.home not in (None, control):
                 # A running turn shows every input as a row of its own. Only
                 # a new turn can take one that the chat has elsewhere.
@@ -1177,6 +1206,17 @@ class VoiceDialogue:
         item: Handoff,
     ) -> bool | None:
         """Try the first queued input. None keeps it queued, as it is."""
+
+        async def allowed() -> bool:
+            if not await self._current():
+                return False  # for good: this chat takes no input any more
+            # The session may have got another run during that wait. This
+            # one is not refused then, it stays queued for the next try.
+            current = self.workspace.steer_runs.get(self._key)
+            if current is not control or not turn.follows(control):
+                raise RuntimeError("the session has another run")
+            return True
+
         # Register first: the stream can apply it before accept returns.
         turn.unapplied[item.id] = item
         try:
@@ -1186,7 +1226,7 @@ class VoiceDialogue:
                 model_text=item.model_text(),
                 user_message_id=item.speech.id,
                 interrupt=True,
-                allowed=self._current,
+                allowed=allowed,
             )
         except ValueError as exc:  # refused before anything was stored
             turn.unapplied.pop(item.id, None)
@@ -1260,7 +1300,9 @@ class VoiceDialogue:
                 self.say(item.speech)  # neither a row nor an input has it
         self._taken.clear()
         await self.store()
-        if lost or (turn.waiting and not completed):
+        # A run that was only waited for took none of them, however it
+        # ended. So they all start now, as they would have without it.
+        if lost or (turn.waiting and not completed and not turn.wait_only):
             # The chat shows these words. They are still among the unseen
             # speech, so the next input carries them.
             turn.settle(*turn.waiting)

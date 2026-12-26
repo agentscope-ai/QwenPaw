@@ -11,6 +11,7 @@ import re
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, AsyncGenerator, Dict, Optional, Union
 
 from fastapi import (
@@ -50,6 +51,7 @@ from ..replay_snapshot import ReplayPrefix
 from ..task_tracker import REPLAY_END_SSE, RunUnavailableError
 from ..notification_store import snapshot as notification_snapshot
 from ..utils import check_upload_size
+from ..voice_dialogue import _made_by_runtime
 from .. import task_artifacts, task_runtime, task_store
 
 logger = logging.getLogger(__name__)
@@ -830,6 +832,18 @@ def _chat_registration_fields(native_payload: dict[str, Any]) -> dict:
     }
 
 
+def _typed_by_user(native_payload: dict[str, Any]) -> bool:
+    """Whether the user of the chat sent this request.
+
+    Agents send their foreground requests to each other through this route
+    as well. Such a request names its origin in its context.
+    """
+    context = native_payload["meta"].get("request_context") or {}
+    # The run builds its request from this payload, with this context.
+    request = SimpleNamespace(request_context=context)
+    return not _made_by_runtime(request, context)
+
+
 _SSE_HEADERS = {
     "Cache-Control": "no-cache",
     "Connection": "keep-alive",
@@ -974,7 +988,7 @@ async def post_console_chat(
                     chat.id,
                 ),
                 preempt_notification=True,
-                chat_input=True,
+                chat_input=_typed_by_user(native_payload),
             )
         except RunUnavailableError as exc:
             raise HTTPException(409, str(exc)) from exc

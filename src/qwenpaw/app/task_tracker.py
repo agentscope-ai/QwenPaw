@@ -66,6 +66,8 @@ class _SubscriberQueue(asyncio.Queue):
         self._text_size = 0
         self.run_task: asyncio.Future | None = None
         self.preempted = False
+        # Not subscribed: its holder may only wait for ``run_task`` to end.
+        self.wait_only = False
 
     def put_nowait(self, item: str | None) -> None:
         size = len(item or "") * 4
@@ -827,6 +829,12 @@ class TaskTracker:
         ``chat_input=True`` marks ordinary input of the chat. Only a new run
         started with it is announced to ``observe_starts``. A call that hands
         over speech follows that run itself, and marks it ``voice_input``.
+
+        With ``voice_input=True``, a run that goes on is joined only if it is
+        input of the same user, typed or spoken, and of the same *owner*. Its
+        queue gets the events from now on. Any other run, such as a scheduled
+        or a background one, gives a queue that is marked ``wait_only`` and
+        gets no events: the caller may wait for its ``run_task`` and no more.
         """
         while True:
             cancel_task: asyncio.Future | None = None
@@ -857,7 +865,7 @@ class TaskTracker:
                         and state.finishing
                     ):
                         wait_task = state.task
-                    else:
+                    elif not voice_input:
                         return (
                             self._attach_queue(
                                 state,
@@ -865,6 +873,18 @@ class TaskTracker:
                             ),
                             False,
                         )
+                    elif state.user_input and state.owner is owner:
+                        return self._future_queue(state), False
+                    else:
+                        # Speech must not get into a run that its user did
+                        # not start here: that one has its own request, and
+                        # with it another approval level.
+                        waiting = _SubscriberQueue(
+                            maxsize=self._subscriber_queue_max,
+                        )
+                        waiting.run_task = state.task
+                        waiting.wait_only = True
+                        return waiting, False
 
                 if cancel_task is None and wait_task is None:
                     my_queue: asyncio.Queue = _SubscriberQueue(
