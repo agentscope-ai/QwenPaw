@@ -246,6 +246,17 @@ def test_download_model_rejects_repo_without_gguf(
     assert controller.snapshot() == previous
 
 
+def test_mlx_download_rejects_modelscope_source() -> None:
+    downloader = ModelManager()
+
+    with pytest.raises(ValueError, match="Hugging Face"):
+        downloader.start_download(
+            "mlx-community/Qwen3-0.6B-4bit",
+            source=DownloadSource.MODELSCOPE,
+            engine="mlx",
+        )
+
+
 def test_cancel_download_delegates_to_controller() -> None:
     downloader = ModelManager()
     controller = _FakeController()
