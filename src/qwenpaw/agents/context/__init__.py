@@ -219,6 +219,8 @@ def build_scroll_components(
                 offloader if getattr(sc, "offload_dialog", False) else None
             ),
             recall_loop_guard=recall_loop_guard,
+            summary_model=sc.summary_model,
+            summary_fallback_to_conversation=sc.summary_fallback_to_conversation,
             summary_timeout_seconds=sc.summary_timeout_seconds,
         )
         tool = make_recall_history_python(

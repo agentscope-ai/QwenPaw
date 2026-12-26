@@ -103,8 +103,10 @@ def test_summary_timeout_config_reaches_manager(tmp_path: Path, shared):
     from qwenpaw.agents.context.scroll.history import HistoryStore
 
     config = _agent_config()
-    config.running.light_context_config.scroll_config.summary_timeout_seconds = (
-        600
+    config.running.light_context_config.scroll_config = ScrollContextConfig(
+        summary_model={"provider_id": "local", "model": "compact"},
+        summary_fallback_to_conversation=True,
+        summary_timeout_seconds=600,
     )
     # Exercise the same JSON round-trip as persisted agent configuration.
     config.running.light_context_config = (
@@ -125,12 +127,24 @@ def test_summary_timeout_config_reaches_manager(tmp_path: Path, shared):
             history_store=supplied,
         )
         assert components is not None
-        assert components.context_manager._summary_timeout_seconds == 600
+        manager = components.context_manager
+        assert manager._summary_timeout_seconds == 600
+        assert manager._summary_model.model == "compact"
+        assert manager._summary_fallback_to_conversation is True
     finally:
         if components is not None:
             components.context_manager.close()
         if supplied is not None:
             supplied.close()
+
+
+@pytest.mark.parametrize(
+    "slot",
+    [{}, {"model": "m"}, {"provider_id": "p", "model": "  "}],
+)
+def test_incomplete_summary_slot_is_not_a_default(slot):
+    with pytest.raises(ValidationError, match="summary_model"):
+        ScrollContextConfig(summary_model=slot)
 
 
 @pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("nan")])

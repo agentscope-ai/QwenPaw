@@ -14,7 +14,7 @@ import pytest
 
 from qwenpaw.agents.command_handler import CommandHandler
 from qwenpaw.app.chats.transcript_catalog import TranscriptCatalog
-from qwenpaw.config.config import LightContextConfig
+from qwenpaw.config.config import LightContextConfig, ModelSlotConfig
 
 
 def _config(strategy="scroll", *, summary_timeout_seconds=300):
@@ -59,12 +59,17 @@ async def test_builds_scroll_manager_under_scroll(
     handler = _handler(tmp_path, strategy="scroll", monkeypatch=monkeypatch)
     handler._context_generation = 2
     config = _config(summary_timeout_seconds=timeout)
+    sc = config.running.light_context_config.scroll_config
+    sc.summary_model = ModelSlotConfig(provider_id="local", model="compact")
+    sc.summary_fallback_to_conversation = True
     mgr = await handler._build_standalone_scroll_manager(config)
     try:
         assert mgr is not None
         # Bound to the authoritative session id, not state.session_id.
         assert mgr._session_id == "sess-x\x1fcontext:2"
         assert mgr._summary_timeout_seconds == timeout
+        assert mgr._summary_model == sc.summary_model
+        assert mgr._summary_fallback_to_conversation is True
         assert not (tmp_path / "history.db").exists()
         assert list((tmp_path / "transcripts").glob("*.db"))
     finally:
