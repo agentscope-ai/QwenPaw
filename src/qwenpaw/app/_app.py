@@ -892,11 +892,15 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
     # the server runs a single uvicorn worker.
     from .task_notification_delivery import run_sweep as run_task_sweep
     from .task_store import run_purge_loop
+    from .tool_result_cleanup import run_tool_result_cleanup_loop
 
     notification_task = asyncio.create_task(
         run_task_sweep(workspace_registry),
     )
     retention_task = asyncio.create_task(run_purge_loop())
+    tool_result_cleanup_task = asyncio.create_task(
+        run_tool_result_cleanup_loop(workspace_registry=workspace_registry),
+    )
     _bg_task = asyncio.create_task(_background_startup())
     daily_telemetry = start_daily_telemetry()
     api_address = read_last_api()
@@ -942,6 +946,11 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
             notification_task,
         )
         await stop("task retention", cancel_task, retention_task)
+        await stop(
+            "tool result cleanup",
+            cancel_task,
+            tool_result_cleanup_task,
+        )
         await stop("community connection", community_service.close)
 
         if not _bg_task.done():
