@@ -255,6 +255,32 @@ describe("BackgroundTaskPanel finished filter and statuses", () => {
 });
 
 describe("BackgroundTaskPanel batch actions", () => {
+  it("routes single and batch cancellation through the host and reports denied actions", async () => {
+    storeState.tasks = [baseTask({ toolCallId: "r1" })];
+    const onCancelTask = vi.fn().mockRejectedValue(new Error("frozen"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const view = render(
+      <BackgroundTaskPanel sessionId="sess-1" onCancelTask={onCancelTask} />,
+    );
+    try {
+      fireEvent.click(screen.getByText("Background tasks"));
+      fireEvent.click(screen.getByText("Cancel"));
+      await vi.waitFor(() =>
+        expect(mockMessage.error).toHaveBeenCalledTimes(1),
+      );
+      fireEvent.click(screen.getByText("Cancel all"));
+      await vi.waitFor(() =>
+        expect(mockMessage.error).toHaveBeenCalledTimes(2),
+      );
+      expect(onCancelTask).toHaveBeenCalledTimes(2);
+      expect(onCancelTask).toHaveBeenCalledWith("sess-1", "r1");
+      expect(mockCancel).not.toHaveBeenCalled();
+      expect(mockMessage.info).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      log.mockRestore();
+    }
+  });
   it("cancels all running tasks and reports completion", async () => {
     mockCancel.mockResolvedValue(undefined);
     storeState.tasks = [

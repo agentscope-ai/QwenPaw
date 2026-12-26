@@ -311,6 +311,9 @@ class ConsoleChannel(BaseChannel):
         if isinstance(message_metadata, dict) and request.input:
             request.input[0].metadata = message_metadata
         request.channel_meta = meta
+        if payload.get("tool_chat_id"):
+            request.tool_chat_id = payload["tool_chat_id"]
+            request.tool_root_chat = payload.get("tool_root_chat")
         request.root_session_id = (
             str(meta.get("root_session_id") or "").strip() or session_id
         )

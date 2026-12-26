@@ -1,3 +1,5 @@
+import { toolCallsApi } from "../../../../api/modules/toolCalls";
+import { ToolCallControlContext } from "./ToolCallControlContext";
 // @vitest-environment jsdom
 import {
   act,
@@ -67,8 +69,10 @@ import { OffloadBanner } from "./ToolCallControlPopover";
 
 const EXTEND = { offload_remaining: 40, kill_remaining: 90 };
 
-function setup(overrides: Partial<ComponentProps<typeof OffloadBanner>> = {}) {
-  const props = {
+function bannerProps(
+  overrides: Partial<ComponentProps<typeof OffloadBanner>> = {},
+) {
+  return {
     sessionId: "s1",
     toolCallId: "tc1",
     toolName: "shell",
@@ -80,6 +84,10 @@ function setup(overrides: Partial<ComponentProps<typeof OffloadBanner>> = {}) {
     onUpdateRemaining: vi.fn(),
     ...overrides,
   };
+}
+
+function setup(overrides: Partial<ComponentProps<typeof OffloadBanner>> = {}) {
+  const props = bannerProps(overrides);
   const view = render(<OffloadBanner {...props} />);
   return { ...view, props };
 }
@@ -594,4 +602,55 @@ describe("OffloadBanner timer cleanup", () => {
     expect(clearSpy).toHaveBeenCalled();
     clearSpy.mockRestore();
   });
+});
+
+it("does not mount a command banner in a read-only snapshot", async () => {
+  const view = render(
+    <ToolCallControlContext.Provider value={null}>
+      <OffloadBanner {...bannerProps()} />
+    </ToolCallControlContext.Provider>,
+  );
+  expect(view.container).toBeEmptyDOMElement();
+  await act(() => vi.advanceTimersByTimeAsync(31000));
+  expect(h.getInfo).not.toHaveBeenCalled();
+  expect(h.registerBackgroundTask).not.toHaveBeenCalled();
+});
+
+it("routes the banner action and registration through its injected owner", async () => {
+  const offload = vi.fn().mockResolvedValue(undefined);
+  const register = vi.fn();
+  render(
+    <ToolCallControlContext.Provider
+      value={{
+        runtimeSessionId: "explicit-runtime",
+        api: { ...toolCallsApi, offload },
+        hasBackgroundTask: () => false,
+        registerBackgroundTask: register,
+      }}
+    >
+      <OffloadBanner
+        sessionId="old-session"
+        toolCallId="owned-tool"
+        toolName="shell"
+        offloadRemaining={30}
+        killRemaining={60}
+        totalSeconds={60}
+        defaultPolicy="offload"
+        onClose={vi.fn()}
+        onUpdateRemaining={vi.fn()}
+      />
+    </ToolCallControlContext.Provider>,
+  );
+  await act(async () => fireEvent.click(byLabel("Move to background now")));
+  expect(offload).toHaveBeenCalledExactlyOnceWith(
+    "explicit-runtime",
+    "owned-tool",
+  );
+  expect(register).toHaveBeenCalledExactlyOnceWith({
+    sessionId: "explicit-runtime",
+    toolCallId: "owned-tool",
+    toolName: "shell",
+  });
+  expect(h.offload).not.toHaveBeenCalled();
+  expect(h.registerBackgroundTask).not.toHaveBeenCalled();
 });

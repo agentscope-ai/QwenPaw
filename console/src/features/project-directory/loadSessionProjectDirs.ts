@@ -86,7 +86,7 @@ export async function loadSessionProjectDirs(
   }
 
   // Nothing pending: the agent default is the starting point.
-  const next = await projectDirectoryApi.getDirs();
+  const next = await projectDirectoryApi.getDirs(agentId);
   if (next.project_dirs.length > 0) {
     return {
       dirs: next.project_dirs,

@@ -24,7 +24,10 @@ export function useTerminalEnabled() {
   const { enabled: authEnabled } = useAuthStatus();
   const [capability, setCapability] = useState(UNKNOWN_CAPABILITY);
   useEffect(() => {
-    if (!authEnabled) return;
+    if (!authEnabled) {
+      setCapability(UNKNOWN_CAPABILITY);
+      return;
+    }
 
     const controller = new AbortController();
     let confirmed = false;
@@ -37,11 +40,14 @@ export function useTerminalEnabled() {
           "/terminals/status",
           { signal: controller.signal },
         );
-        if (!controller.signal.aborted) {
+        if (
+          !controller.signal.aborted &&
+          typeof status?.enabled === "boolean"
+        ) {
           confirmed = true;
           setCapability({
-            enabled: status.enabled === true,
-            reason: status.reason ?? "",
+            enabled: status.enabled,
+            reason: typeof status.reason === "string" ? status.reason : "",
             confirmed: true,
           });
         }

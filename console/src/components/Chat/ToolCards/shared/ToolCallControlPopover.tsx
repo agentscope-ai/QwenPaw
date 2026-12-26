@@ -1,3 +1,4 @@
+import { ToolCallControlContext } from "./ToolCallControlContext";
 /**
  * OffloadBanner — renders below the tool card as a horizontal panel.
  *
@@ -8,55 +9,14 @@
  * Countdown appears once in the header: ring + short caption (no footer duplicate).
  */
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { message } from "antd";
 import { Clock3, Hourglass, Moon, RefreshCw, X } from "lucide-react";
-import { toolCallsApi } from "../../../../api/modules/toolCalls";
-import { registerBackgroundTask } from "../../../../hooks/useBackgroundTaskWatcher";
+import { toolCallsApi as legacyToolCallsApi } from "../../../../api/modules/toolCalls";
+import { registerBackgroundTask as legacyRegisterBackgroundTask } from "../../../../hooks/useBackgroundTaskWatcher";
+import { controlActionErrorMessage } from "./controlActionError";
 import styles from "./offloadBanner.module.less";
-
-function controlActionErrorMessage(
-  err: unknown,
-  t: (key: string, fallback: string) => string,
-): string {
-  const msg = err instanceof Error ? err.message : String(err ?? "");
-  if (
-    /\b404\b/.test(msg) ||
-    /not found/i.test(msg) ||
-    /tool call not found/i.test(msg)
-  ) {
-    return t(
-      "tool.control.toast.notFound",
-      "Tool call not found (it may have already finished).",
-    );
-  }
-  if (
-    /\b409\b/.test(msg) ||
-    /cannot offload/i.test(msg) ||
-    /cannot cancel/i.test(msg) ||
-    /cannot extend/i.test(msg)
-  ) {
-    return t(
-      "tool.control.toast.conflict",
-      "Action rejected (tool state changed or limit reached).",
-    );
-  }
-  if (
-    /failed to fetch/i.test(msg) ||
-    /networkerror/i.test(msg) ||
-    /network request failed/i.test(msg)
-  ) {
-    return t(
-      "tool.control.toast.networkError",
-      "Network error. Check your connection and try again.",
-    );
-  }
-  return t(
-    "tool.control.toast.actionFailed",
-    "Action failed. The tool may have finished or the request was rejected.",
-  );
-}
 
 const CIRCUMFERENCE = 2 * Math.PI * 10;
 const EXTEND_KILL_SECS = 30;
@@ -76,8 +36,13 @@ interface OffloadBannerProps {
   onUpdateRemaining: (offload: number | null, kill: number | null) => void;
 }
 
-export const OffloadBanner: React.FC<OffloadBannerProps> = ({
-  sessionId,
+export const OffloadBanner: React.FC<OffloadBannerProps> = (props) => {
+  const owner = useContext(ToolCallControlContext);
+  return owner === null ? null : <ActiveOffloadBanner {...props} />;
+};
+
+const ActiveOffloadBanner: React.FC<OffloadBannerProps> = ({
+  sessionId: providedSessionId,
   toolCallId,
   toolName,
   offloadRemaining,
@@ -89,6 +54,11 @@ export const OffloadBanner: React.FC<OffloadBannerProps> = ({
   onClose,
   onUpdateRemaining,
 }) => {
+  const owner = useContext(ToolCallControlContext);
+  const sessionId = owner ? owner.runtimeSessionId : providedSessionId;
+  const toolCallsApi = owner?.api ?? legacyToolCallsApi;
+  const registerBackgroundTask =
+    owner?.registerBackgroundTask ?? legacyRegisterBackgroundTask;
   const { t } = useTranslation();
   const isOffloadPolicy = defaultPolicy === "offload";
   const [collapsing, setCollapsing] = useState(false);

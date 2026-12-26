@@ -16,6 +16,21 @@
   background: var(--app-surface);
   color: var(--app-text-primary);
 }
+.failure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--app-space-2);
+  padding: var(--app-space-3);
+  overflow: auto;
+  max-height: 100%;
+  color: var(--app-text);
+  font-size: var(--app-font-secondary);
+  [role="alert"] {
+    overflow-wrap: anywhere;
+    color: var(--app-error-text);
+  }
+}
 .toolbar {
   height: 48px;
   flex: 0 0 48px;
@@ -24,7 +39,8 @@
   gap: 8px;
   padding: 0 12px;
 }
-.dock button {
+.dock button,
+.failure button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -39,10 +55,12 @@
   font-size: 12px;
   white-space: nowrap;
 }
-.dock button:hover {
+.dock button:hover,
+.failure button:hover {
   background: var(--app-hover-bg, rgba(128, 128, 128, 0.12));
 }
-.dock button:focus-visible {
+.dock button:focus-visible,
+.failure button:focus-visible {
   outline: 2px solid var(--app-text-secondary);
   outline-offset: -2px;
 }

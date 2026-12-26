@@ -6,15 +6,15 @@
  */
 
 import React, { useCallback, useEffect, useId, useState } from "react";
-import { Attachments } from "@agentscope-ai/chat";
+import { ToolFilePreviewContext } from "./ToolDetailContext";
 import { Audio, Video } from "@agentscope-ai/design";
 import { Image, ConfigProvider, Tooltip } from "antd";
 import type { Locale } from "antd/es/locale";
-import { ChevronRight, FileX2 } from "lucide-react";
+import { ChevronRight, FileText, FileX2, RotateCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { MediaInfo } from "./utils";
 import { filePathFromPreviewUrl } from "../../../../features/files-workspace/internalFileLinks";
-import { AudioDownload } from "../../MediaDownload";
+import { AudioDownload } from "../../MediaDownload/AudioDownload";
 import styles from "./toolCards.module.less";
 
 export interface MediaPreviewProps {
@@ -25,10 +25,15 @@ export interface MediaPreviewProps {
 /** Fetch the preview URL and return the HTTP status code + detail code. */
 async function fetchPreviewError(
   url: string,
+  signal: AbortSignal,
 ): Promise<{ status: number; code: string }> {
   try {
-    const res = await fetch(url);
-    if (res.ok) return { status: 200, code: "" };
+    const res = await fetch(url, { signal });
+    if (res.ok) {
+      // This probe needs only the status, never the entire media payload.
+      void res.body?.cancel().catch(() => {});
+      return { status: 200, code: "" };
+    }
     const body = await res.json().catch(() => null);
     return { status: res.status, code: body?.detail ?? "" };
   } catch {
@@ -36,8 +41,13 @@ async function fetchPreviewError(
   }
 }
 
-const MediaPreview: React.FC<MediaPreviewProps> = ({ media, onFileOpen }) => {
+const MediaPreview: React.FC<MediaPreviewProps> = (props) => (
+  <PreviewSource key={props.media.type + ":" + props.media.url} {...props} />
+);
+
+const PreviewSource: React.FC<MediaPreviewProps> = ({ media, onFileOpen }) => {
   const { t } = useTranslation();
+  const openConversationFile = React.useContext(ToolFilePreviewContext);
   const [error, setError] = useState<string | null>(null);
   const [errorExpanded, setErrorExpanded] = useState(false);
   const errorDetailsId = useId();
@@ -61,30 +71,29 @@ const MediaPreview: React.FC<MediaPreviewProps> = ({ media, onFileOpen }) => {
     [t],
   );
 
-  const handleMediaError = useCallback(() => {
-    fetchPreviewError(media.url).then(resolveError);
-  }, [media.url, resolveError]);
-
-  // Reset any stale error when the media URL changes (e.g. the tool result
-  // arrives with a resolved absolute path after a relative-path probe 404'd).
-  useEffect(() => {
+  const [mediaFailed, setMediaFailed] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const handleMediaError = useCallback(() => setMediaFailed(true), []);
+  const handleRetry = useCallback(() => {
     setError(null);
     setErrorExpanded(false);
-  }, [media.url]);
+    setMediaFailed(false);
+    setRetryCount((count) => count + 1);
+  }, []);
 
-  // For "file" type there is no native onError — proactively HEAD-check the URL
+  // Files have no native error event. Other media only need diagnostics
+  // after the player reports an error, even when the URL returns HTTP 200.
   useEffect(() => {
-    if (media.type !== "file" || !media.url) return;
-    let cancelled = false;
-    fetchPreviewError(media.url).then((result) => {
-      if (!cancelled && result.status !== 200) {
+    if (!mediaFailed && (media.type !== "file" || !media.url)) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void fetchPreviewError(media.url, signal).then((result) => {
+      if (!signal.aborted && (mediaFailed || result.status !== 200)) {
         resolveError(result);
       }
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [media.type, media.url, resolveError]);
+    return () => controller.abort();
+  }, [media.type, media.url, mediaFailed, resolveError, retryCount]);
 
   if (error) {
     return (
@@ -138,11 +147,52 @@ const MediaPreview: React.FC<MediaPreviewProps> = ({ media, onFileOpen }) => {
               <div className={styles.mediaErrorFullName}>{media.name}</div>
             )}
             <div>{error}</div>
+            <button
+              type="button"
+              className={styles.mediaErrorRetry}
+              onClick={handleRetry}
+            >
+              <RotateCw size={14} aria-hidden="true" />
+              <span>{t("common.retry")}</span>
+            </button>
           </div>
         </div>
       </div>
     );
   }
+
+  const openFile = (event: React.MouseEvent<HTMLElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const trigger = event.currentTarget;
+    if (openConversationFile) {
+      openConversationFile(
+        {
+          name: media.name,
+          path: filePathFromPreviewUrl(media.url) || media.name,
+          url: media.url,
+        },
+        trigger,
+      );
+      return;
+    }
+    if (onFileOpen) {
+      onFileOpen(trigger);
+      return;
+    }
+    window.dispatchEvent(
+      new CustomEvent("qwenpaw:open-file-preview", {
+        detail: {
+          target: {
+            source: "attachment",
+            path: filePathFromPreviewUrl(media.url) || media.name,
+            artifactUrl: media.url,
+          },
+          trigger,
+        },
+      }),
+    );
+  };
 
   return (
     <div className={styles.toolCallMediaPreview}>
@@ -171,38 +221,10 @@ const MediaPreview: React.FC<MediaPreviewProps> = ({ media, onFileOpen }) => {
         </AudioDownload>
       )}
       {media.type === "file" && (
-        <div
-          className={styles.bubbleFile}
-          onClickCapture={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            if (onFileOpen) {
-              onFileOpen(event.currentTarget);
-              return;
-            }
-            window.dispatchEvent(
-              new CustomEvent("qwenpaw:open-file-preview", {
-                detail: {
-                  target: {
-                    source: "attachment",
-                    path: filePathFromPreviewUrl(media.url) || media.name,
-                    artifactUrl: media.url,
-                  },
-                  trigger: event.currentTarget,
-                },
-              }),
-            );
-          }}
-        >
-          <Attachments.FileCard
-            item={{
-              uid: media.name,
-              name: media.name,
-              url: media.url,
-              status: "done",
-            }}
-          />
-        </div>
+        <button type="button" className={styles.previewFile} onClick={openFile}>
+          <FileText size={18} aria-hidden="true" />
+          <span>{media.name || t("files.preview")}</span>
+        </button>
       )}
     </div>
   );

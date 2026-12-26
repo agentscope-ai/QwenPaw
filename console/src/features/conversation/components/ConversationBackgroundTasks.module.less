@@ -1,0 +1,210 @@
+.panel {
+  flex-shrink: 0;
+  color: var(--app-text);
+  font-size: var(--app-font-secondary);
+  line-height: 1.5;
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--app-control-sm);
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    padding: 4px 8px;
+    cursor: pointer;
+    &:enabled:not([aria-disabled="true"]):hover {
+      background: var(--app-state-hover-bg);
+    }
+    &:disabled,
+    &[aria-disabled="true"] {
+      color: var(--app-text-tertiary);
+      cursor: default;
+    }
+  }
+  :focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+    outline-offset: var(--app-focus-ring-offset);
+  }
+}
+.heading,
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.heading {
+  .titleGroup {
+    display: flex;
+    align-items: center;
+    margin-inline-end: auto;
+
+    h3 {
+      margin: 0;
+      font-size: var(--app-font-body);
+      font-weight: 600;
+
+      span {
+        color: var(--app-text-secondary);
+        font-variant-numeric: tabular-nums;
+      }
+    }
+    button {
+      color: var(--app-text-secondary);
+    }
+  }
+  label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: var(--app-control-sm);
+    cursor: pointer;
+    color: var(--app-text-secondary);
+    input {
+      accent-color: var(--app-nav-selected-text);
+      margin: 0;
+    }
+  }
+}
+.actions {
+  justify-content: flex-end;
+  border-top: 1px solid var(--app-border-subtle);
+  padding-top: 4px;
+  .cancelAll:enabled {
+    color: var(--app-error-text);
+  }
+}
+.notice,
+.list small {
+  font-size: var(--app-font-caption);
+  color: var(--app-text-secondary);
+}
+.notice {
+  margin: 4px 0 0;
+}
+.list {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  > li {
+    padding: 8px 0;
+    border-top: 1px solid var(--app-border-subtle);
+  }
+  small {
+    display: block;
+  }
+  p {
+    margin: 4px 0;
+  }
+}
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 6px;
+  > button:first-child {
+    justify-content: flex-start;
+    gap: 5px;
+    text-align: start;
+    padding-inline: 5px 8px;
+    font-size: var(--app-font-body);
+    svg {
+      flex: none;
+      color: var(--app-text-secondary);
+    }
+    &[aria-expanded="true"] {
+      background: var(--app-state-hover-bg);
+
+      svg {
+        transform: rotate(90deg);
+      }
+    }
+    &[data-pointer-focus] {
+      outline: none;
+    }
+    span {
+      min-width: 0;
+    }
+  }
+  > .status {
+    grid-column: 1;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--app-text-secondary);
+    padding-inline-start: 25px;
+    font-size: var(--app-font-caption);
+    font-variant-numeric: tabular-nums;
+
+    svg {
+      flex: none;
+      color: var(--app-success-text);
+    }
+    &[data-status="failed"] {
+      color: var(--app-error-text);
+    }
+  }
+  > button:last-child {
+    grid-area: 1 / 2 / 3 / 3;
+    color: var(--app-text-secondary);
+  }
+  > button:last-child:enabled:hover {
+    color: var(--app-error-text);
+  }
+}
+.output {
+  max-height: min(160px, 26dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 8px;
+  margin: 6px 0 2px;
+  background: var(--app-surface-sunken);
+  border-radius: 6px;
+  font-size: var(--app-font-secondary);
+}
+.panel > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 34px;
+  min-height: 34px;
+  color: var(--app-text-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  &:hover,
+  &[aria-expanded="true"] {
+    background: var(--app-surface-subtle);
+    color: var(--app-text);
+  }
+  span {
+    color: var(--app-nav-selected-text);
+  }
+}
+.popover {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(100% + 6px);
+  width: min(100%, 480px);
+  max-height: min(72dvh, 480px);
+  overscroll-behavior: contain;
+  scroll-padding-block: 8px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+  z-index: 21;
+  background: var(--app-surface-raised);
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  box-shadow: var(--app-shadow-md);
+  padding: 10px 14px 12px;
+  [role="alert"] {
+    color: var(--app-error-text);
+  }
+}

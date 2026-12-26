@@ -1,13 +1,16 @@
+import { useSyncExternalStore } from "react";
+import {
+  useLegacySessionId,
+  readConversationSession,
+  subscribeConversationSession,
+} from "./conversationSession";
 /**
  * hostSdk/hooks.ts — React hooks exposed on `window.QwenPaw.host.*`.
  *
- * These are thin wrappers over existing host contexts. Plugin components
- * call them while rendering INSIDE the host React tree, so all underlying
- * providers (Theme, i18n, agent store, chat session context) are guaranteed
- * to be mounted.
+ * Plugin components call these inside the host React tree. Session identity
+ * comes from the mounted next route or, for legacy pages, the SDK context.
  */
 import { useTranslation } from "react-i18next";
-import { useChatAnywhereSessionsState } from "@agentscope-ai/chat";
 import { useTheme as useThemeCtx } from "../../contexts/ThemeContext";
 import { useAgentStore } from "../../stores/agentStore";
 import sessionApi from "../../pages/Chat/sessionApi";
@@ -38,17 +41,28 @@ export function useHostSelectedAgent(): HostAgentInfo {
   return { id };
 }
 
+/** The hook exposes the current UI session identity (canonical chat ID). */
 export function useHostCurrentSession(): HostSessionInfo | null {
-  const state = useChatAnywhereSessionsState();
-  return state?.currentSessionId ? { id: state.currentSessionId } : null;
+  const legacyId = useLegacySessionId();
+  const conversation = useSyncExternalStore(
+    subscribeConversationSession,
+    readConversationSession,
+    () => undefined,
+  );
+  if (conversation !== undefined)
+    return conversation?.chatId ? { id: conversation.chatId } : null;
+  return legacyId ? { id: legacyId } : null;
 }
 
 export function getSelectedAgentId(): string {
   return useAgentStore.getState().selectedAgent ?? "default";
 }
 
+/** Preserve the imperative API contract: the backend runtime session ID. */
 export function getCurrentSessionId(): string | null {
   if (typeof window === "undefined") return null;
+  const conversation = readConversationSession();
+  if (conversation !== undefined) return conversation?.runtimeSessionId ?? null;
   const routeChatId = getSessionIdFromPath(
     stripRouterBasename(window.location.pathname),
   );

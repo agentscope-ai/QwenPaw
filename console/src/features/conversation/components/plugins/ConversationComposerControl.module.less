@@ -1,0 +1,65 @@
+.replacement {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  &[data-composer-control="model"] {
+    max-width: min(100%, 14rem);
+  }
+  overflow-wrap: anywhere;
+  &:empty {
+    display: none;
+  }
+  > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+  > button {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  // Give bare plugin buttons the same affordances as the host controls.
+  > button:not([class]) {
+    min-height: var(--app-control-sm);
+    border-radius: var(--app-radius);
+    border: 1px solid var(--app-border);
+    padding-inline: var(--app-space-2);
+    background: var(--app-surface-raised);
+    color: var(--app-text);
+    font: inherit;
+    cursor: pointer;
+    &:hover:enabled {
+      background: var(--app-surface-subtle);
+    }
+    &:disabled {
+      cursor: not-allowed;
+      color: var(--app-text-tertiary);
+    }
+    &:focus-visible {
+      outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+      outline-offset: var(--app-focus-ring-offset);
+    }
+  }
+  &[data-composer-control="send"],
+  &[data-composer-control="stop"] {
+    max-width: 10rem;
+  }
+  &[data-composer-control="send"] > button:not([class]):enabled {
+    background: var(--app-selected-bg);
+    color: var(--app-nav-selected-text);
+    border-color: var(--app-selected-border);
+    &:hover {
+      background: var(--app-selected-bg-hover);
+    }
+  }
+}
+@container composer-controls (width < 560px) {
+  .replacement[data-composer-control="send"] {
+    max-width: clamp(64px, calc(100cqi - 140px), 10rem);
+  }
+}
+@container chat-header (width <= 420px) {
+  .replacement[data-composer-control="stop"] {
+    max-width: min(30%, 8rem);
+  }
+}

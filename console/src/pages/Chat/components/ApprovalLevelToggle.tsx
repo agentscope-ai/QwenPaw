@@ -14,6 +14,7 @@ import {
   CheckCircle,
   ChevronDown,
   Shield,
+  ShieldOff,
   X,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -51,6 +52,7 @@ interface ApprovalLevelToggleProps {
   /** null = no session override, backend uses running-config */
   onChange?: (sessionOverride: ToolExecutionLevel | null) => void;
   compact?: boolean;
+  composer?: boolean;
   className?: string;
 }
 
@@ -60,6 +62,7 @@ const ApprovalLevelToggle: React.FC<ApprovalLevelToggleProps> = ({
   decisionModelConfigured,
   onChange,
   compact = false,
+  composer = false,
   className,
 }) => {
   const { t } = useTranslation();
@@ -90,6 +93,10 @@ const ApprovalLevelToggle: React.FC<ApprovalLevelToggleProps> = ({
       ? "STRICT"
       : sessionLevel;
   const meta = LEVEL_META[effectiveLevel];
+  const levelLabel = t(
+    `agentConfig.toolExecutionLevel.${effectiveLevel.toLowerCase()}`,
+    effectiveLevel,
+  );
 
   useEffect(() => {
     onChangeRef.current?.(effectiveOverride);
@@ -161,34 +168,39 @@ const ApprovalLevelToggle: React.FC<ApprovalLevelToggleProps> = ({
       aria-expanded={open}
       aria-haspopup="listbox"
       aria-label={t("agentConfig.toolExecutionLevelTitle")}
+      aria-description={composer ? levelLabel : undefined}
+      title={
+        composer
+          ? `${t("agentConfig.toolExecutionLevelTitle")} · ${levelLabel}`
+          : undefined
+      }
       onClick={isMobile ? () => setOpen((current) => !current) : undefined}
       type="button"
       style={{
         cursor: "pointer",
         userSelect: "none",
-        borderColor: meta.color,
-        color: meta.color,
-        transition: "all 0.2s",
+        borderColor: composer ? undefined : meta.color,
+        color: composer ? undefined : meta.color,
+        transition: composer ? undefined : "all 0.2s",
         display: "inline-flex",
         alignItems: "center",
-        gap: 4,
+        gap: composer ? undefined : 4,
         lineHeight: "22px",
         width: compact ? 30 : undefined,
         height: compact ? 30 : undefined,
         padding: compact ? 0 : undefined,
         marginInlineEnd: 0,
-        justifyContent: "center",
+        justifyContent: composer ? undefined : "center",
       }}
     >
-      {meta.icon}
+      {composer && effectiveLevel === "OFF" ? (
+        <ShieldOff size={15} />
+      ) : (
+        meta.icon
+      )}
       {!compact && (
         <>
-          <span data-composer-collapse-content>
-            {t(
-              `agentConfig.toolExecutionLevel.${effectiveLevel.toLowerCase()}`,
-              effectiveLevel,
-            )}
-          </span>
+          <span data-composer-collapse-content>{levelLabel}</span>
           <ChevronDown data-composer-collapse-content size={12} />
         </>
       )}

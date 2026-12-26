@@ -24,9 +24,11 @@ from .models import (
     SessionSource,
 )
 from .repo import BaseChatRepository
+from .repo.base import unique_session_chat
 from .transcript_catalog import resolve_session_database_path
 from ..channels.schema import DEFAULT_CHANNEL
 from ...constant import SECRET_DIR
+from ...exceptions import ChatIdentityConflictError
 from ...providers.thinking import ThinkingPreference
 from ...utils.io_utils import (
     read_json_async,
@@ -257,14 +259,13 @@ class ChatManager:  # pylint: disable=too-many-public-methods
         """
         async with self._lock:
             if spec.session_id:
-                for existing in (await self._repo.load()).chats:
-                    if (
-                        existing.session_id == spec.session_id
-                        and existing.user_id == spec.user_id
-                        and existing.channel == spec.channel
-                        and existing.id != spec.id
-                    ):
-                        return existing
+                existing = await self._repo.get_chat_by_id(
+                    spec.session_id,
+                    spec.user_id,
+                    spec.channel,
+                )
+                if existing is not None and existing.id != spec.id:
+                    return existing
             database = await run_sync_io(
                 resolve_session_database_path,
                 self._repo.path.parent,
@@ -950,6 +951,8 @@ class ChatManager:  # pylint: disable=too-many-public-methods
         session_id: str,
         channel: str,
         user_id: str | None = None,
+        *,
+        require_unique: bool = False,
     ) -> str | None:
         """Get chat_id by session_id and channel.
 
@@ -990,7 +993,15 @@ class ChatManager:  # pylint: disable=too-many-public-methods
                 )
                 return None
 
+            if require_unique and len(matching_chats) > 1:
+                raise ChatIdentityConflictError()
             most_recent = max(matching_chats, key=lambda c: c.updated_at)
+            unique_session_chat(
+                matching_chats,
+                session_id,
+                most_recent.user_id,
+                channel,
+            )
             logger.debug(
                 f"Found chat_id={most_recent.id} "
                 f"for session={session_id[:30]} user_id={user_id} "

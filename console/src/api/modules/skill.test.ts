@@ -18,7 +18,7 @@ import { skillApi, invalidateSkillCache } from "./skill";
 describe("skillApi.listSkills", () => {
   beforeEach(() => {
     invalidateSkillCache();
-    vi.mocked(request).mockResolvedValue([]);
+    vi.mocked(request).mockReset().mockResolvedValue([]);
   });
   afterEach(() => vi.clearAllMocks());
 
@@ -36,6 +36,160 @@ describe("skillApi.listSkills", () => {
     const headers = opts.headers as Headers;
     expect(headers.get("X-Agent-Id")).toBe("agent-1");
   });
+
+  it("does not let an abandoned visit overwrite a newer skill directory", async () => {
+    const old = new AbortController();
+    let finish!: (value: unknown) => void;
+    const current = [{ name: "current" }];
+    vi.mocked(request)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(current);
+    const pending = skillApi.listSkills("agent-1", old.signal);
+    old.abort();
+    expect(await skillApi.listSkills("agent-1")).toEqual(current);
+    finish([{ name: "removed" }]);
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(await skillApi.listSkills("agent-1")).toEqual(current);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(request).mock.calls[0][1]?.signal).toBe(old.signal);
+    await expect(
+      skillApi.listSkills("agent-1", old.signal),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it.each(["listSkills", "refreshSkills"] as const)(
+    "does not let a late %s replace a newer refresh for the same agent",
+    async (operation) => {
+      let finish!: (data: unknown) => void;
+      const fresh = [{ name: "lookup", enabled: false }];
+      vi.mocked(request)
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+        )
+        .mockResolvedValueOnce(fresh);
+      const old = skillApi[operation]("A");
+      await skillApi.refreshSkills("A");
+      finish([{ name: "lookup", enabled: true }]);
+      await old;
+      expect(await skillApi.listSkills("A")).toEqual(fresh);
+      expect(request).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("invalidates pending directory writes only for the affected agent and generic list", async () => {
+    vi.mocked(request).mockResolvedValue([{ name: "old" }]);
+    const pending = ["A", "B", undefined].map((id) => skillApi.listSkills(id));
+    invalidateSkillCache({ agentId: "A" });
+    await Promise.all(pending);
+    vi.mocked(request).mockResolvedValue([{ name: "new" }]);
+    expect(await skillApi.listSkills("A")).toEqual([{ name: "new" }]);
+    expect(await skillApi.listSkills()).toEqual([{ name: "new" }]);
+    expect(await skillApi.listSkills("B")).toEqual([{ name: "old" }]);
+  });
+
+  it("isolates refresh waiters by agent and cancels only the departed reader", async () => {
+    let finish!: (data: unknown) => void;
+    vi.mocked(request)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      )
+      .mockResolvedValue([{ name: "other" }]);
+    const refresh = skillApi.refreshSkills("A");
+    const controller = new AbortController();
+    const old = skillApi.listSkills("A", controller.signal);
+    const current = skillApi.listSkills("A");
+    controller.abort();
+    await expect(old).rejects.toMatchObject({ name: "AbortError" });
+    expect(await skillApi.listSkills("B")).toEqual([{ name: "other" }]);
+    finish([{ name: "fresh" }]);
+    await refresh;
+    expect(await current).toEqual([{ name: "fresh" }]);
+    expect(await skillApi.listSkills("A")).toEqual([{ name: "fresh" }]);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["failure", "invalidate", "replace"])(
+    "releases a skill reader on refresh %s",
+    async (action) => {
+      let finish!: (data: unknown) => void;
+      vi.mocked(request)
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+        )
+        .mockResolvedValue([{ name: "latest" }]);
+      const refresh = skillApi.refreshSkills("A");
+      const reader = skillApi.listSkills("A");
+      expect(request).toHaveBeenCalledOnce();
+      if (action === "failure") {
+        finish([null]);
+        await expect(refresh).rejects.toThrow("Invalid skill directory");
+      } else if (action === "invalidate")
+        invalidateSkillCache({ agentId: "A" });
+      else await skillApi.refreshSkills("A");
+      expect(await reader).toEqual([{ name: "latest" }]);
+      if (action !== "failure") {
+        finish([{ name: "stale" }]);
+        await refresh;
+      }
+      expect(await skillApi.listSkills("A")).toEqual([{ name: "latest" }]);
+      expect(request).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("waits for reconciliation if an earlier list resolves during refresh", async () => {
+    let finish!: (data: unknown) => void;
+    vi.mocked(request)
+      .mockResolvedValueOnce([{ name: "old" }])
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+    const reader = skillApi.listSkills("A");
+    const refresh = skillApi.refreshSkills("A");
+    await Promise.resolve();
+    finish([{ name: "current" }]);
+    await refresh;
+    expect(await reader).toEqual([{ name: "current" }]);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps invalid refresh results out of chat suggestions", async () => {
+    vi.mocked(request)
+      .mockResolvedValueOnce([null])
+      .mockResolvedValueOnce([{ name: "ready" }]);
+    await expect(skillApi.refreshSkills("A")).rejects.toThrow();
+    expect(await skillApi.listSkills("A")).toEqual([{ name: "ready" }]);
+  });
+
+  it.each([
+    { data: {} },
+    { data: [null] },
+    { data: [{ name: "   ", enabled: true }] },
+    { data: [{ name: "bad", enabled: "false" }] },
+    { data: [{ name: "bad", channels: [null] }] },
+    { data: [{ name: "bad", channels: "console" }] },
+  ])(
+    "allows immediate retry after an invalid skills response $data",
+    async ({ data }) => {
+      vi.mocked(request)
+        .mockResolvedValueOnce(data)
+        .mockResolvedValueOnce([{ name: "ready" }]);
+      await expect(skillApi.listSkills("agent-1")).rejects.toThrow();
+      expect(await skillApi.listSkills("agent-1")).toEqual([{ name: "ready" }]);
+      expect(request).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("returns cached value on second call within TTL", async () => {
     vi.mocked(request).mockResolvedValue([{ name: "s1" }]);

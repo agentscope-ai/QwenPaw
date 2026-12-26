@@ -44,6 +44,7 @@ import { openExternalLink } from "@/utils/openExternalLink";
 import { getCommunityMessageDetail } from "./utils/community";
 import { PageHeader } from "@/components/PageHeader";
 import { TraceMarkdown } from "./components/TraceMarkdown";
+import { InboxExecutionPreview } from "./components/InboxExecutionPreview";
 import { ApprovalCard as GlobalApprovalCard } from "../../components/ApprovalCard/ApprovalCard";
 import { useApprovalContext } from "../../contexts/ApprovalContext";
 import { useInboxWobble } from "../../hooks/useInboxWobble";
@@ -310,6 +311,7 @@ export default function InboxPage() {
   };
   const {
     detailOpen,
+    detailSignal,
     selectedMessage,
     traceLoading,
     traceEvents,
@@ -849,6 +851,8 @@ export default function InboxPage() {
       </div>
       <Modal
         open={detailOpen}
+        // Keep the trace launcher under the pointer throughout opening.
+        transitionName=""
         className={styles.messageDetailModal}
         styles={{ content: { padding: "20px 24px" } }}
         onCancel={closeDetail}
@@ -861,12 +865,19 @@ export default function InboxPage() {
                 ? selectedMessage?.title
                 : getDetailModalTitle(selectedMessage, t)}
             </span>
-            {selectedMessage && (
-              <ViewCronSessionButton
-                key={selectedMessage.id}
-                item={selectedMessage}
-                onNavigate={closeDetail}
-              />
+            {selectedMessage && detailSignal && (
+              <div className={styles.detailActions}>
+                <ViewCronSessionButton
+                  detailSignal={detailSignal}
+                  key={selectedMessage.id}
+                  item={selectedMessage}
+                  onNavigate={closeDetail}
+                />
+                <InboxExecutionPreview
+                  key={`trace:${selectedMessage.id}`}
+                  item={selectedMessage}
+                />
+              </div>
             )}
           </div>
         }
@@ -927,7 +938,7 @@ export default function InboxPage() {
               <>
                 <Descriptions
                   size="small"
-                  column={2}
+                  column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 2, xxl: 2 }}
                   bordered
                   className={styles.messageDetailMeta}
                 >
@@ -973,7 +984,7 @@ export default function InboxPage() {
                   {mailDetail ? (
                     <Descriptions.Item
                       label={t("inbox.mailDetailSubject")}
-                      span={2}
+                      span="filled"
                     >
                       {mailDetail.subject || "-"}
                     </Descriptions.Item>

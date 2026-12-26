@@ -39,6 +39,7 @@ function measureListOverflow(el: HTMLElement): {
 
 interface BackgroundTaskPanelProps {
   sessionId: string;
+  onCancelTask?: typeof cancelBackgroundTask;
   /** When true, omit outer chrome/title (used inside ChatSenderTabsPanel). */
   embedded?: boolean;
   /** When set (embedded), parent owns the finished-task filter. */
@@ -62,6 +63,7 @@ export default function BackgroundTaskPanel({
   sessionId,
   embedded = false,
   showFinished: showFinishedProp,
+  onCancelTask = cancelBackgroundTask,
 }: BackgroundTaskPanelProps) {
   const { t } = useTranslation();
   const tasks = useBackgroundTasksStore((s) => s.tasks);
@@ -155,7 +157,7 @@ export default function BackgroundTaskPanel({
     async (task: BackgroundTask) => {
       if (task.status === "running") {
         try {
-          await cancelBackgroundTask(task.sessionId, task.toolCallId);
+          await onCancelTask(task.sessionId, task.toolCallId);
           message.info(
             t("tool.control.toast.cancelled", "Tool call cancelled"),
           );
@@ -170,25 +172,34 @@ export default function BackgroundTaskPanel({
       stopBackgroundTaskWatcher(task.toolCallId);
       removeTask(task.toolCallId);
     },
-    [removeTask, t],
+    [removeTask, t, onCancelTask],
   );
 
   const handleCancelAll = useCallback(async () => {
     if (runningTasks.length === 0 || batchBusy) return;
     setBatchBusy(true);
     try {
-      await Promise.allSettled(
+      const results = await Promise.allSettled(
         runningTasks.map((task) =>
-          cancelBackgroundTask(task.sessionId, task.toolCallId),
+          onCancelTask(task.sessionId, task.toolCallId),
         ),
       );
+      if (results.some((result) => result.status === "rejected")) {
+        message.error(
+          t(
+            "tool.control.bgQueue.cancelSomeFailed",
+            "Some cancellation requests failed; check task status",
+          ),
+        );
+        return;
+      }
       message.info(
         t("tool.control.bgQueue.cancelAllDone", "Cancelled all running tasks"),
       );
     } finally {
       setBatchBusy(false);
     }
-  }, [runningTasks, batchBusy, t]);
+  }, [runningTasks, batchBusy, t, onCancelTask]);
 
   const handleClearFinished = useCallback(() => {
     if (finishedTasks.length === 0 || batchBusy) return;

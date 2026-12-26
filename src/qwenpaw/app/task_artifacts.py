@@ -105,12 +105,16 @@ async def read_artifact(task_id: str, name: str) -> bytes:
     Raises :class:`KeyError` for names outside the allowlist (including
     traversal attempts) and :class:`OSError` when the file is missing.
     """
+    return await run_sync_io(_read_artifact_sync, task_id, name)
+
+
+def _read_artifact_sync(task_id: str, name: str) -> bytes:
     safe_name = _allowed_artifact_name(name)
     base = _existing_artifact_dir(task_id)
     path = (base / safe_name).resolve()
     if not path.is_relative_to(base.resolve()):
         raise KeyError(name)
-    return await run_sync_io(path.read_bytes)
+    return path.read_bytes()
 
 
 def delete_task_artifacts_sync(task_id: str) -> None:

@@ -412,15 +412,30 @@ describe("ChatSenderTabsPanel cancel-all", () => {
     expect(h.cancelBackgroundTask).toHaveBeenCalledWith(BG_SESSION, "b");
   });
 
-  it("still reports the batch as done when one cancellation rejects", async () => {
+  it("reports a partial batch failure instead of claiming all tasks were cancelled", async () => {
     h.bgTasks = [task({ toolCallId: "a" }), task({ toolCallId: "b" })];
     h.cancelBackgroundTask
       .mockRejectedValueOnce(new Error("boom"))
       .mockResolvedValueOnce(undefined);
     renderPanel();
     fireEvent.click(screen.getByRole("button", { name: /Cancel all/ }));
-    await waitFor(() => expect(h.message.info).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(h.message.error).toHaveBeenCalledTimes(1));
+    expect(h.message.info).not.toHaveBeenCalled();
     expect(h.cancelBackgroundTask).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the host cancellation callback for batch actions and forwards it to the embedded panel", async () => {
+    h.bgTasks = [task({ toolCallId: "a" })];
+    const onCancelTask = vi.fn().mockRejectedValue(new Error("frozen"));
+    renderPanel({ onCancelTask });
+    expect(h.bgPanelProps[h.bgPanelProps.length - 1]?.onCancelTask).toBe(
+      onCancelTask,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Cancel all/ }));
+    await waitFor(() => expect(h.message.error).toHaveBeenCalledTimes(1));
+    expect(onCancelTask).toHaveBeenCalledWith(BG_SESSION, "a");
+    expect(h.cancelBackgroundTask).not.toHaveBeenCalled();
+    expect(h.message.info).not.toHaveBeenCalled();
   });
 
   it("re-enables the batch buttons after the cancellations settle", async () => {

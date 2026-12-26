@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("react-i18next", () => ({
@@ -7,7 +7,41 @@ vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: vi.fn() },
 }));
 
-import { adaptCardForV1 } from "./v1Adapter";
+import { adaptCardForV1, withGenericFallback } from "./v1Adapter";
+import { BUILTIN_CARD_REGISTRY } from "../cards";
+
+const deferredCards = vi.hoisted(() => {
+  let resolve!: () => void;
+  const pending = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { pending, resolve, shellLoaded: vi.fn(), genericLoaded: vi.fn() };
+});
+vi.mock("../cards/ShellCard", async () => {
+  deferredCards.shellLoaded();
+  await deferredCards.pending;
+  return {
+    default: ({
+      content,
+      isStreaming,
+    }: {
+      content: ToolCallContent;
+      isStreaming?: boolean;
+    }) => (
+      <div>
+        Loaded shell: {String(content.result)} / {String(isStreaming)}
+      </div>
+    ),
+  };
+});
+vi.mock("../cards/GenericToolCard", async () => {
+  deferredCards.genericLoaded();
+  return {
+    default: ({ content }: { content: ToolCallContent }) => (
+      <div>Unknown tool: {content.name}</div>
+    ),
+  };
+});
 import { ToolCallTurnEndedContext } from "../shared/ToolCallTurnContext";
 import type { ToolCallContent } from "../shared/types";
 
@@ -200,4 +234,56 @@ describe("v1Adapter tool status", () => {
       status: "done",
     });
   });
+});
+
+it("registers lazy cards without loading their presentation and preserves current props and generic fallback", async () => {
+  expect(deferredCards.shellLoaded).not.toHaveBeenCalled();
+  expect(deferredCards.genericLoaded).not.toHaveBeenCalled();
+  const Shell = BUILTIN_CARD_REGISTRY.execute_shell_command;
+  for (const alias of ["shell", "bash", "terminal", "run_command"])
+    expect(BUILTIN_CARD_REGISTRY[alias]).toBe(Shell);
+  const content: ToolCallContent = {
+    type: "tool_call",
+    id: "owned",
+    name: "execute_shell_command",
+    params: { command: "pwd" },
+    result: "old result",
+    status: "calling",
+  };
+  const view = render(<Shell content={content} isStreaming />);
+  try {
+    expect(screen.getByText(/old result/)).toBeInTheDocument();
+    expect(screen.getByText(/pwd/)).toBeInTheDocument();
+    view.rerender(
+      <Shell
+        content={{ ...content, result: "latest result", status: "done" }}
+        isStreaming={false}
+      />,
+    );
+    await act(async () => deferredCards.resolve());
+    await screen.findByText("Loaded shell: latest result / false");
+    expect(deferredCards.shellLoaded).toHaveBeenCalledOnce();
+    expect(deferredCards.genericLoaded).not.toHaveBeenCalled();
+    const Unknown = withGenericFallback({}).unregistered_tool;
+    view.rerender(
+      <Unknown
+        data={{
+          content: [
+            {
+              data: {
+                call_id: "unknown",
+                name: "unregistered_tool",
+                arguments: {},
+              },
+            },
+          ],
+        }}
+      />,
+    );
+    await screen.findByText("Unknown tool: unregistered_tool");
+    expect(deferredCards.genericLoaded).toHaveBeenCalledOnce();
+  } finally {
+    deferredCards.resolve();
+    view.unmount();
+  }
 });

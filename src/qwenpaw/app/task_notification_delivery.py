@@ -358,6 +358,8 @@ async def _deliver_caller(
             user_id=chat.user_id,
             channel=chat.channel,
         )
+        request.tool_chat_id = chat.id
+        request.tool_root_chat = (caller_agent_id, chat.id)
         queue, is_new_run = await tracker.attach_or_start(
             chat.id,
             request,

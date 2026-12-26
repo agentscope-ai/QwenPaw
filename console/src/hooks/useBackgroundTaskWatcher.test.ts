@@ -335,9 +335,15 @@ describe("background task status and output tracking", () => {
 
     await vi.advanceTimersByTimeAsync(3000);
     expect(useBackgroundTasksStore.getState().tasks[0].status).toBe("running");
+    expect(useBackgroundTasksStore.getState().tasks[0].observationFailed).toBe(
+      true,
+    );
     await vi.advanceTimersByTimeAsync(3000);
     expect(mocks.getInfo).toHaveBeenCalledTimes(2);
     expect(useBackgroundTasksStore.getState().tasks[0].status).toBe("running");
+    expect(useBackgroundTasksStore.getState().tasks[0].observationFailed).toBe(
+      false,
+    );
   });
 
   it("does not overlap slow status polls", async () => {

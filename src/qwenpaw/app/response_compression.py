@@ -50,7 +50,12 @@ class ResponseCompressionMiddleware:
         async def send_response(message: Message) -> None:
             nonlocal start
             if message["type"] == "http.response.start":
-                start = message
+                content_type = Headers(scope=message).get("content-type", "")
+                media_type = content_type.partition(";")[0].strip().lower()
+                if media_type == "text/event-stream":
+                    await send(message)
+                else:
+                    start = message
                 return
             if start is not None:
                 headers = MutableHeaders(scope=start)

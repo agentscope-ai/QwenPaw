@@ -48,7 +48,11 @@ interface ParsedFileReferenceRange {
   reference: ParsedFileReference;
 }
 
-const FILE_MENTION_PATTERN = /@ ([^\s\n]+)/g;
+export function formatFileMention(path: string): string {
+  return `@ ${/[\s"\\]/.test(path) ? JSON.stringify(path) : path}`;
+}
+
+const FILE_MENTION_PATTERN = /@ ("(?:\\.|[^"\\\r\n])*"|[^\s\n]+)/g;
 const EDITOR_LINE_SUFFIX_PATTERN = /:(\d+)(?:-(\d+))?$/;
 
 function looksLikeEditorPath(path: string): boolean {
@@ -64,13 +68,22 @@ function looksLikeEditorPath(path: string): boolean {
 function fileReferenceRanges(value: string): ParsedFileReferenceRange[] {
   const ranges: ParsedFileReferenceRange[] = [];
   for (const match of value.matchAll(FILE_MENTION_PATTERN)) {
+    let path = match[1];
+    if (path.startsWith('"')) {
+      try {
+        path = JSON.parse(path);
+      } catch {
+        continue;
+      }
+    }
+    if (!path) continue;
     const start = match.index ?? 0;
     ranges.push({
       start,
       end: start + match[0].length,
       reference: {
         kind: "file",
-        path: match[1],
+        path,
       },
     });
   }

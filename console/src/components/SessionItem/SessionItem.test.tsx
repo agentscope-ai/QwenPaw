@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -37,6 +43,29 @@ beforeEach(() => {
 });
 
 describe("SessionItem status indicator", () => {
+  it("opens the optional read-only action without selecting the conversation", async () => {
+    const preview = vi.fn();
+    const select = vi.fn();
+    render(
+      <SessionItem
+        sessionId="child"
+        name="Child"
+        source="subagent"
+        onViewExecution={preview}
+        onClick={select}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", {
+        name: "chat.contextMenu.viewExecution",
+      }),
+    );
+    expect(preview).toHaveBeenCalledExactlyOnceWith(
+      screen.getByRole("button", { name: "More actions" }),
+    );
+    expect(select).not.toHaveBeenCalled();
+  });
   it.each([
     {
       name: "running takes priority",
@@ -159,6 +188,17 @@ describe("SessionItem actions", () => {
         name: "chat.contextMenu.rename",
       }),
     ).toBeInTheDocument();
+  });
+
+  it("keeps the info card closed when focus returns to the actions button", async () => {
+    render(<SessionItem sessionId="child" name="Child" source="subagent" />);
+    const more = screen.getByRole("button", { name: "More actions" });
+    await act(async () => more.focus());
+    expect(more).toHaveFocus();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    const row = screen.getByRole("button", { name: "Child" });
+    await act(async () => row.focus());
+    expect(await screen.findByRole("tooltip")).toBeInTheDocument();
   });
 
   it("closes the info card before opening the actions menu", async () => {

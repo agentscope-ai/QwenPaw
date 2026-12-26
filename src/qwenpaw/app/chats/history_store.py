@@ -60,6 +60,7 @@ class ConversationHistoryStore(Protocol):
         before: str | None = None,
         after_message_id: str | None = None,
         before_message_id: str | None = None,
+        snapshot: str | None = None,
         limit: int = 5,
         max_bytes: int = 2 * 1024 * 1024,
         max_content_blocks: int = 40,
@@ -172,11 +173,18 @@ class TranscriptHistoryStore:
         before: str | None = None,
         after_message_id: str | None = None,
         before_message_id: str | None = None,
+        snapshot: str | None = None,
         limit: int = 5,
         max_bytes: int = 2 * 1024 * 1024,
         max_content_blocks: int = 40,
     ) -> ConversationHistoryPage | None:
         cursor = _decode_cursor(before)
+        watermarks = {}
+        if snapshot is not None:
+            raw = _decode(snapshot)
+            if len(raw) != _SNAPSHOT.size or _encode(raw) != snapshot:
+                raise ValueError("invalid history snapshot")
+            watermarks["snapshot_watermarks"] = _SNAPSHOT.unpack(raw)
         try:
             page = self._transcript_store.get_page(
                 session_id=session_id,
@@ -185,6 +193,7 @@ class TranscriptHistoryStore:
                 before=cursor,
                 after_message_id=after_message_id,
                 before_message_id=before_message_id,
+                **watermarks,
                 limit=limit,
                 max_bytes=max_bytes,
                 max_content_blocks=max_content_blocks,

@@ -1,0 +1,100 @@
+.previewTitle:focus-visible {
+  outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+  outline-offset: var(--app-focus-ring-offset);
+  border-radius: var(--app-radius);
+}
+
+.snapshot {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+  > p,
+  > details {
+    margin: 0 0 var(--app-space-3);
+    color: var(--app-text-secondary);
+    font-size: var(--app-font-secondary);
+  }
+  > [role="alert"],
+  > details > summary {
+    color: var(--app-error-text);
+  }
+  > details > summary {
+    width: fit-content;
+    cursor: pointer;
+  }
+  > details > section {
+    margin-top: var(--app-space-2);
+    max-height: min(160px, 25dvh);
+    white-space: pre-wrap;
+  }
+  article[data-role="user"] {
+    box-sizing: border-box;
+    align-self: flex-end;
+    max-width: 88%;
+    [data-user-text] {
+      width: fit-content;
+      max-width: 100%;
+      box-sizing: border-box;
+      margin-inline-start: auto;
+      padding: var(--app-space-2) var(--app-space-3);
+      border-radius: 16px 16px 4px 16px;
+      background: var(--app-surface-subtle);
+    }
+  }
+}
+.toolbar,
+.summary,
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--app-space-2);
+  font-size: var(--app-font-secondary);
+  color: var(--app-text-secondary);
+}
+.toolbar {
+  margin-bottom: var(--app-space-3);
+  padding-bottom: var(--app-space-2);
+  border-bottom: 1px solid var(--app-border-subtle);
+}
+.summary {
+  [data-trace-status="success"],
+  [data-trace-status="completed"] {
+    color: var(--app-success-text);
+  }
+  [data-trace-status="error"],
+  [data-trace-status="failed"],
+  [data-trace-status="timeout"] {
+    color: var(--app-error-text);
+  }
+}
+.controls {
+  margin-inline-start: auto;
+  gap: var(--app-space-1);
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--app-hit-target);
+    min-width: var(--app-hit-target);
+    padding-inline: var(--app-space-2);
+    border: none;
+    border-radius: var(--app-radius);
+    background: transparent;
+    color: var(--app-text);
+    font: inherit;
+    cursor: pointer;
+    &:hover:enabled:not([aria-disabled="true"]) {
+      background: var(--app-surface-subtle);
+    }
+    &:disabled,
+    &[aria-disabled="true"] {
+      cursor: not-allowed;
+      color: var(--app-text-tertiary);
+    }
+    &:focus-visible {
+      outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+      outline-offset: var(--app-focus-ring-offset);
+    }
+  }
+}

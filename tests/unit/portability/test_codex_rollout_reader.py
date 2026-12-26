@@ -294,3 +294,19 @@ def test_rollout_reader_excludes_structured_non_root_sessions(
     # Classification is structural: identical Guardian text in a root user
     # conversation remains visible.
     assert reader.list_threads(limit=10)[0]["preview"] == internal_prompt
+
+
+def test_tool_output_preserves_explicit_outcome_and_zero_duration():
+    payload = {
+        "type": "function_call_output",
+        "call_id": "call",
+        "status": "failed",
+        "durationMs": 0,
+        "output": "ok",
+    }
+    item = rollout_module._history_item("response_item", payload, "")[0]
+    assert item.data == {
+        "provider_type": "function_call_output",
+        "status": "failed",
+        "duration_ms": 0,
+    }

@@ -28,6 +28,10 @@ from qwenpaw.plugins.harnesses import (
 )
 
 
+def _error_flag(value: Any) -> dict[str, bool]:
+    return {"is_error": value} if isinstance(value, bool) else {}
+
+
 class QoderEventMapper:
     """Keep per-turn de-duplication state while mapping SDK messages."""
 
@@ -142,7 +146,7 @@ class QoderEventMapper:
                     item_id=block.tool_use_id,
                     tool_name=name,
                     text=_content_text(block.content),
-                    data={"is_error": bool(block.is_error)},
+                    data=_error_flag(block.is_error),
                 ),
             )
         return events
@@ -232,7 +236,7 @@ def history_items(message: Any) -> list[HarnessHistoryItem]:
                     kind=HarnessHistoryKind.TOOL_OUTPUT,
                     item_id=item_id,
                     text=_content_text(block.get("content")),
-                    data={"is_error": bool(block.get("is_error"))},
+                    data=_error_flag(block.get("is_error")),
                 ),
             )
     return history

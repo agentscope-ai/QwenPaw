@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   selectTasksForSession,
+  selectBackgroundTaskSwitchState,
   useBackgroundTasksStore,
 } from "./backgroundTasksStore";
 
@@ -9,6 +10,28 @@ function resetStore() {
 }
 
 describe("backgroundTasksStore", () => {
+  it("distinguishes known running tasks from failed observations in only the displayed session", () => {
+    resetStore();
+    const store = useBackgroundTasksStore.getState();
+    store.addTask({
+      toolCallId: "tool",
+      toolName: "shell",
+      sessionId: "session",
+      startTime: 0,
+    });
+    const read = (session: string) =>
+      selectBackgroundTaskSwitchState(
+        useBackgroundTasksStore.getState().tasks,
+        session,
+      );
+    expect(read("other")).toBeUndefined();
+    expect(read("")).toBeUndefined();
+    expect(read("session")).toBe("running");
+    store.updateTask("tool", { observationFailed: true });
+    expect(read("session")).toBe("unknown");
+    store.updateTask("tool", { status: "done" });
+    expect(read("session")).toBeUndefined();
+  });
   beforeEach(() => {
     resetStore();
   });

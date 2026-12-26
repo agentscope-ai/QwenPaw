@@ -175,6 +175,7 @@ describe("FilesWorkspace pending diff refresh", () => {
           undefined,
           undefined,
           undefined,
+          scope.agentId,
         );
       });
       await waitFor(() => expect(currentDiff()).toBeUndefined());

@@ -170,3 +170,31 @@ async def test_stream_chunks_are_forwarded_before_producer_continues():
         send,
     )
     assert delivered[-1]["body"] == b"last"
+
+
+@pytest.mark.asyncio
+async def test_event_stream_headers_reach_client_before_output():
+    delivered = []
+    start = {
+        "type": "http.response.start",
+        "status": 200,
+        "headers": [(b"content-type", b"text/event-stream; charset=utf-8")],
+    }
+
+    async def send(message):
+        delivered.append(message)
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def silent_app(_scope, _receive, send):
+        await send(start)
+        assert delivered == [start]
+        await send({"type": "http.response.body", "body": b"data: done\n\n"})
+
+    await ResponseCompressionMiddleware(silent_app)(
+        {"type": "http", "headers": [(b"accept-encoding", b"gzip")]},
+        receive,
+        send,
+    )
+    assert delivered[-1]["body"] == b"data: done\n\n"

@@ -556,11 +556,12 @@ async def test_chat_task_manual_cancel_coordinates_tools_before_producer(
     order: list[tuple] = []
     coordinator = MagicMock(name="ToolCoordinator")
 
-    async def _cancel_tools(session_id, *, agent_id, reason):
+    async def _cancel_tools(session_id, *, agent_id, chat_id, reason):
+        assert chat_id == "chat-1"
         order.append(("tools", session_id, agent_id, reason))
-        return 1
+        return 1, False
 
-    coordinator.cancel_running_for_session = AsyncMock(
+    coordinator.cancel_running_for_chat = AsyncMock(
         side_effect=_cancel_tools,
     )
     app.state.app_services = SimpleNamespace(tool_coordinator=coordinator)
@@ -626,11 +627,12 @@ async def test_chat_task_timeout_coordinates_tools_before_producer(
     order: list[tuple] = []
     coordinator = MagicMock(name="ToolCoordinator")
 
-    async def _cancel_tools(session_id, *, agent_id, reason):
+    async def _cancel_tools(session_id, *, agent_id, chat_id, reason):
+        assert chat_id == "chat-1"
         order.append(("tools", session_id, agent_id, reason))
-        return 1
+        return 1, False
 
-    coordinator.cancel_running_for_session = AsyncMock(
+    coordinator.cancel_running_for_chat = AsyncMock(
         side_effect=_cancel_tools,
     )
     app.state.app_services = SimpleNamespace(tool_coordinator=coordinator)
@@ -784,6 +786,10 @@ async def test_chat_task_store_create_failure_stops_attached_run(
     monkeypatch,
 ):
     """The producer must be stopped if the task record cannot be created."""
+    cancel_tools = AsyncMock(return_value=(1, False))
+    app.state.app_services = SimpleNamespace(
+        tool_coordinator=SimpleNamespace(cancel_running_for_chat=cancel_tools),
+    )
     hang = asyncio.Event()
 
     async def _hanging_stream(_payload):
@@ -816,6 +822,12 @@ async def test_chat_task_store_create_failure_stops_attached_run(
             break
         await asyncio.sleep(0.02)
     assert await tracker.get_status("chat-1") == "idle"
+    cancel_tools.assert_awaited_once_with(
+        "console:default",
+        agent_id="default",
+        chat_id="chat-1",
+        reason=CancelReason.USER,
+    )
 
 
 async def test_chat_task_preserves_tracked_producer_failure(

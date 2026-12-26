@@ -132,6 +132,19 @@ describe("FilesWorkspace directory confirmation", () => {
     sessionStorage.clear();
   });
 
+  it("rejects a nested directory write when the host cannot acquire a lease", async () => {
+    const begin = vi.fn(() => null);
+    renderWithProviders(
+      <FilesWorkspace scope={scope} beginWorkspaceMutation={begin} />,
+    );
+    const input = await openDirectoryPanel();
+    fireEvent.change(input, { target: { value: "/projects/other" } });
+    fireEvent.click(screen.getByRole("button", { name: "common.apply" }));
+    await waitFor(() => expect(begin).toHaveBeenCalledTimes(1));
+    expect(chatProjectDirectoryApi.setProjectDirs).not.toHaveBeenCalled();
+    expect(input).toHaveValue("/projects/other");
+  });
+
   it("keeps a typed path open while refreshing confirmed directories", async () => {
     renderWithProviders(<FilesWorkspace scope={scope} />);
     const input = await openDirectoryPanel();
@@ -187,6 +200,7 @@ describe("FilesWorkspace directory confirmation", () => {
         expect(chatProjectDirectoryApi.setProjectDirs).toHaveBeenCalledWith(
           "chat-a",
           paths.map((path) => ({ path, label: null })),
+          "agent-a",
         ),
       );
       await openDirectoryPanel();
@@ -245,6 +259,7 @@ describe("FilesWorkspace directory confirmation", () => {
           { path: "/projects/alpha", label: null },
           { path: "/projects/unsaved", label: null },
         ],
+        "agent-a",
       ),
     );
   });

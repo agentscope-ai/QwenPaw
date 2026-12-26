@@ -17,6 +17,8 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.routing import Match
+from starlette.types import Scope
 
 from ..__version__ import __version__
 from ..backup import BackupManager
@@ -280,6 +282,30 @@ async def _stop_browser_runtime(app: FastAPI) -> None:
             await browser_kernel.discard_all_workers()
     finally:
         await stop_managed_chromium_download()
+
+
+async def _warm_console_routes(app: FastAPI) -> None:
+    """Populate lazy route metadata without dispatching a request."""
+    routes = tuple(app.router.routes)
+
+    def match_console() -> None:
+        scope: Scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/chat",
+            "root_path": "",
+            "headers": [],
+            "query_string": b"",
+        }
+        for route in routes:
+            match, _ = route.matches(scope)
+            if match == Match.FULL:
+                break
+
+    try:
+        await run_sync_io(match_console)
+    except Exception:
+        logger.warning("Console route warmup failed", exc_info=True)
 
 
 @asynccontextmanager
@@ -857,6 +883,9 @@ async def _application_lifespan(  # pylint: disable=too-many-statements,too-many
 
             if deferred_providers:
                 await load_upgraded_local_model(plugin_loader)
+
+            # Keep warmup outside both readiness and startup reporting.
+            await _warm_console_routes(app)
 
         except Exception:
             logger.error(

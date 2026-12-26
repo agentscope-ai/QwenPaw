@@ -1,0 +1,856 @@
+.viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  font-size: var(--app-font-body);
+  line-height: 1.5;
+  color: var(--app-text);
+
+  article {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .steerLabel {
+    display: block;
+    margin-block-end: var(--app-space-1);
+    text-align: end;
+    font-size: var(--app-font-caption);
+    color: var(--app-text-secondary);
+  }
+
+  pre {
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
+.process,
+.trace {
+  color: color-mix(
+    in srgb,
+    var(--app-text-secondary) 92%,
+    var(--app-info-text)
+  );
+  font-size: var(--app-font-secondary);
+  line-height: 1.5;
+  min-width: 0;
+
+  > summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: fit-content;
+    max-width: 100%;
+    box-sizing: border-box;
+    min-height: var(--app-hit-target);
+    font-weight: 500;
+    padding: 2px 0;
+    list-style: none;
+    cursor: pointer;
+    border-radius: 4px;
+    overflow-wrap: anywhere;
+
+    &::-webkit-details-marker {
+      display: none;
+    }
+    &:hover,
+    &:focus-visible {
+      color: var(--app-text);
+    }
+    &:focus-visible {
+      outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+      outline-offset: var(--app-focus-ring-offset);
+    }
+  }
+  &[open] > summary {
+    color: var(--app-text);
+  }
+}
+.processLabel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  min-width: 0;
+}
+.processContent {
+  display: flex;
+  flex-direction: column;
+  margin: 4px 0 4px 6px;
+  > :not(.trace, [hidden]) + *,
+  > .trace[open] + *,
+  > .trace + :not(.trace) {
+    margin-block-start: var(--app-space-2);
+  }
+  padding-inline-start: 16px;
+  border-inline-start: 1px solid var(--app-border-subtle);
+  color: var(--app-text);
+}
+.toolRow {
+  min-width: 0;
+
+  &:has(> .toolActions) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: var(--app-space-2);
+
+    > .toolActions ~ .toolActions {
+      grid-column: 2;
+      justify-self: end;
+    }
+
+    @container conversation-viewport (max-width: 480px) {
+      grid-template-columns: minmax(0, 1fr);
+
+      > .toolActions,
+      > .toolActions ~ .toolActions {
+        grid-column: 1;
+        justify-self: end;
+      }
+    }
+  }
+}
+.toolActions {
+  display: flex;
+  align-self: start;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--app-space-1);
+    min-width: var(--app-hit-target);
+    min-height: var(--app-hit-target);
+    overflow-wrap: anywhere;
+    padding-inline: var(--app-space-2);
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--app-text-secondary);
+    font: inherit;
+    font-size: var(--app-font-caption);
+    text-align: start;
+    cursor: pointer;
+
+    svg {
+      flex: none;
+    }
+    &:hover:not(:disabled),
+    &[aria-expanded="true"] {
+      color: var(--app-text);
+      background: var(--app-state-hover-bg);
+    }
+    &:focus-visible {
+      outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+      outline-offset: var(--app-focus-ring-offset);
+    }
+    &:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+  }
+
+  button[aria-disabled="true"] {
+    cursor: default;
+    background: transparent;
+    color: var(--app-text-secondary);
+  }
+
+  .toolOffload {
+    max-inline-size: 100%;
+
+    &:hover:not([aria-disabled="true"]) {
+      color: var(--app-accent-text);
+      background: var(--app-accent-soft);
+    }
+  }
+}
+.toolOffloadText {
+  min-inline-size: 0;
+  max-inline-size: 34ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.toolPopover {
+  width: min(248px, calc(100vw - 40px));
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  color: var(--app-text);
+  font-size: var(--app-font-caption);
+
+  h3 {
+    margin: 0;
+    font-size: var(--app-font-body);
+    font-weight: 600;
+  }
+
+  dl {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: var(--app-space-3);
+    row-gap: var(--app-space-1);
+    align-items: baseline;
+    margin: 0;
+  }
+
+  dt {
+    color: var(--app-text-secondary);
+  }
+  dd {
+    margin: 0;
+    text-align: end;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.toolPopoverHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--app-space-2);
+  margin-block-end: var(--app-space-1);
+
+  a {
+    display: inline-grid;
+    place-items: center;
+    min-width: var(--app-hit-target);
+    min-height: var(--app-hit-target);
+    border-radius: 6px;
+    color: var(--app-text-secondary);
+
+    &:hover {
+      color: var(--app-accent-text);
+      background: var(--app-accent-soft);
+    }
+  }
+}
+
+.toolPopoverActions,
+.toolReminderActions {
+  display: flex;
+  gap: var(--app-space-1);
+
+  button {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--app-space-2);
+    min-height: var(--app-hit-target);
+    padding: 0 var(--app-space-2);
+    border: 0;
+    border-radius: 6px;
+    color: var(--app-text);
+    background: transparent;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+
+    svg {
+      flex: none;
+    }
+    &:hover:not([aria-disabled="true"]) {
+      background: var(--app-state-hover-bg);
+    }
+    &[aria-disabled="true"] {
+      opacity: 0.55;
+      cursor: default;
+    }
+  }
+}
+
+.toolPopoverActions {
+  flex-direction: column;
+  margin-block-start: var(--app-space-2);
+  padding-block-start: var(--app-space-1);
+  border-block-start: 1px solid var(--app-border-subtle);
+
+  button > span {
+    margin-inline-start: auto;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    color: var(--app-text-secondary);
+  }
+
+  .toolCancel {
+    color: var(--app-error-text);
+  }
+}
+
+.toolPopover a,
+.toolPopoverActions button,
+.toolReminderActions button {
+  &:focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+    outline-offset: var(--app-focus-ring-offset);
+  }
+}
+
+.toolOffloadError {
+  grid-column: 1 / -1;
+  padding-inline: var(--app-space-2);
+  font-size: var(--app-font-caption);
+  color: var(--app-error-text);
+  overflow-wrap: anywhere;
+  overflow-anchor: none;
+}
+
+.toolReminder,
+.toolKept {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin-block-start: var(--app-space-1);
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-2);
+  font-size: var(--app-font-caption);
+  color: var(--app-text-secondary);
+}
+
+.toolReminder {
+  justify-self: start;
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-inline: var(--app-space-2);
+  border-radius: var(--app-radius);
+  background: var(--app-surface-subtle);
+  overflow-anchor: none;
+}
+
+.toolReminderLabel {
+  font-variant-numeric: tabular-nums;
+}
+
+.toolTimer {
+  position: relative;
+  flex: none;
+  display: grid;
+  width: 22px;
+  height: 22px;
+
+  svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    fill: none;
+    stroke-width: 2;
+    stroke: var(--app-accent-ring);
+
+    circle + circle {
+      stroke: var(--app-accent-text);
+      stroke-linecap: round;
+    }
+  }
+}
+
+.toolReminderActions {
+  flex-wrap: wrap;
+
+  button {
+    color: var(--app-accent-text);
+    padding-inline: var(--app-space-1);
+  }
+}
+
+.toolKept {
+  padding: var(--app-space-1) var(--app-space-2);
+}
+.trace:not([open]) > summary .stepLabel {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.executionSummary {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 30px;
+  gap: 6px;
+  font-size: 14px;
+  color: color-mix(in srgb, var(--app-text-secondary) 88%, var(--app-text));
+  white-space: nowrap;
+  > svg, img { flex: none; }
+  img { border-radius: 50%; }
+  > [title] { max-width: 12ch; overflow: hidden; text-overflow: ellipsis; }
+  > [aria-live] { font-size: 13px; font-variant-numeric: tabular-nums; }
+  &[data-state="completed"] svg { color: #539872; }
+  &[data-state="failed"] { color: var(--app-error-text); }
+  &[data-state="running"] svg { color: var(--app-accent-text); }
+  @media (prefers-reduced-motion: no-preference) {
+    &[data-state="running"] svg { animation: summarySpin 1s linear infinite; }
+  }
+}
+@keyframes summarySpin { to { transform: rotate(360deg); } }
+.process > summary {
+  padding-inline: var(--app-space-1);
+
+  &:focus-visible {
+    outline-offset: calc(-1 * var(--app-focus-ring-width));
+  }
+
+  &:not(:has(> .executionChevron))::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: rotate(-45deg);
+    margin-inline: 2px 4px;
+    flex-shrink: 0;
+  }
+}
+.process[open] > summary::after {
+  transform: rotate(45deg);
+}
+.executionChevron {
+  flex: none;
+
+  @media (prefers-reduced-motion: no-preference) {
+    transition: transform var(--app-motion-fast) var(--app-easing-standard);
+  }
+}
+[open] > summary > .executionChevron {
+  transform: rotate(90deg);
+}
+.trace > summary {
+  width: min(100%, 36rem);
+  gap: 6px;
+  > svg {
+    flex-shrink: 0;
+  }
+  .stepBody {
+    flex: 1;
+    display: flex;
+    align-items: baseline;
+    gap: 0 6px;
+    min-width: 0;
+  }
+  .stepLabel {
+    min-width: 0;
+  }
+  .stepMeta {
+    margin-inline-start: auto;
+    align-self: center;
+    color: var(--app-text-secondary);
+    display: flex;
+    align-items: baseline;
+    flex: none;
+    flex-wrap: wrap;
+    gap: 0 6px;
+    max-width: clamp(50%, 8em, 70%);
+    font-size: var(--app-font-caption);
+    font-variant-numeric: tabular-nums;
+  }
+  .stepStatus {
+    text-wrap: balance;
+  }
+  // Keep completion in the disclosure's accessible name.
+  &[data-status="completed"] .stepStatus {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  &[data-status="failed"] .stepStatus {
+    color: var(--app-error-text);
+  }
+  &[data-status="running"] .stepStatus {
+    color: var(--app-accent-text);
+  }
+}
+// Keep the icon and disclosure arrow outside the wrapping text.
+.trace[open] > summary {
+  .stepBody {
+    flex-wrap: wrap;
+  }
+  .stepMeta {
+    max-width: 100%;
+  }
+}
+.toolField {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: var(--app-space-1) var(--app-space-2);
+  padding-inline-start: calc(15px + 6px);
+  > span {
+    flex: 0 1 6em;
+    font-size: var(--app-font-caption);
+    font-weight: 500;
+    line-height: 1.7;
+    color: var(--app-text-secondary);
+    overflow-wrap: anywhere;
+    user-select: none;
+  }
+  > .toolSection {
+    flex: 1 1 260px;
+    min-width: 0;
+    color: var(--app-text);
+    font-weight: 400;
+    > div > pre {
+      margin: 0;
+    }
+  }
+}
+
+.toolSection {
+  max-height: min(40dvh, 360px);
+  @container conversation-viewport (height > 0px) {
+    max-height: min(40dvh, 360px, calc(100cqh - 8px));
+  }
+  overflow: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  &:focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+    outline-offset: var(--app-focus-ring-offset);
+  }
+  > div {
+    display: flow-root;
+  }
+}
+.toolOutput .log {
+  margin: 0;
+  font: inherit;
+  line-height: 1.7;
+}
+
+// Markdown soft breaks separate log lines in the built-in tool output.
+.toolOutput p {
+  white-space: pre-wrap;
+
+  // ReactMarkdown emits both a br and a newline for each hard break.
+  br {
+    display: none;
+  }
+}
+.trace > :not(summary) {
+  margin-block: 10px;
+}
+.processLabel [data-status] + [data-status]::before {
+  content: "· ";
+  color: var(--app-text-secondary);
+}
+.processLabel [data-status="failed"],
+.viewer aside [role="alert"] {
+  color: var(--app-error-text);
+}
+.processLabel [data-status="running"] {
+  color: var(--app-accent-text);
+}
+.viewer > aside {
+  overflow-wrap: anywhere;
+  font-size: var(--app-font-secondary);
+  p {
+    margin: 0;
+  }
+}
+
+.previewFailure {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--app-space-2);
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-secondary);
+}
+
+.media {
+  margin: 8px 0;
+  .imagePreview {
+    max-width: 100%;
+    &:focus-visible {
+      outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+      outline-offset: var(--app-focus-ring-offset);
+    }
+  }
+  img,
+  video {
+    max-width: 100%;
+    max-height: 480px;
+    object-fit: contain;
+  }
+  audio {
+    max-width: 100%;
+  }
+  figcaption {
+    button[aria-busy="true"] {
+      cursor: progress;
+      opacity: 0.65;
+    }
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    overflow-wrap: anywhere;
+    .fileSize {
+      flex: none;
+      white-space: nowrap;
+    }
+  }
+}
+
+.references {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  > span[role="alert"] {
+    display: block;
+    margin-top: var(--app-space-2);
+    color: var(--app-error-text);
+    font-size: var(--app-font-secondary);
+  }
+}
+
+.referenceChip {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  gap: 4px;
+  max-width: 100%;
+  margin-block: 2px;
+  padding: 2px 8px;
+  color: var(--app-info-text);
+  background: var(--app-info-bg);
+  border: 1px solid var(--app-info-border);
+  border-radius: 14px;
+  font: inherit;
+  cursor: pointer;
+  svg {
+    flex: none;
+  }
+  span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  &:hover {
+    border-color: currentColor;
+  }
+  &:focus-visible {
+    outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+    outline-offset: var(--app-focus-ring-offset);
+  }
+  &[aria-busy="true"] {
+    cursor: wait;
+  }
+}
+
+.userAttachments {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--app-space-2);
+  min-width: 0;
+  [data-user-text] + & {
+    margin-top: var(--app-space-2);
+  }
+  > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .previewFailure {
+    justify-content: flex-end;
+  }
+  .media {
+    margin: 0;
+    width: fit-content;
+    max-width: 100%;
+    margin-inline-start: auto;
+    img,
+    video,
+    audio {
+      display: block;
+      margin-inline-start: auto;
+    }
+    video,
+    img {
+      max-width: min(100%, 360px);
+      max-height: 300px;
+      border-radius: 10px;
+    }
+    // Native controls need room even when the source is a tiny clip.
+    video {
+      width: 300px;
+      min-height: 96px;
+    }
+    .imagePreview {
+      display: block;
+      width: fit-content;
+      max-width: 100%;
+      margin-inline-start: auto;
+    }
+    figcaption {
+      justify-content: flex-end;
+      font-size: var(--app-font-secondary);
+      color: var(--app-text-secondary);
+      &:not(:has([role="alert"])) {
+        flex-wrap: nowrap;
+      }
+      button {
+        flex: none;
+      }
+      a {
+        min-width: 0;
+        text-align: end;
+        color: inherit;
+        text-decoration: none;
+        &:hover,
+        &:focus-visible {
+          color: var(--app-text);
+          text-decoration: underline;
+        }
+      }
+    }
+    > * + figcaption {
+      margin-top: 4px;
+    }
+  }
+}
+
+// Keep player actions reachable by keyboard, including the native download link.
+.userAttachments .media:has(> audio, > video) > figcaption {
+  font-size: var(--app-font-caption);
+  gap: var(--app-space-1);
+  button {
+    min-width: var(--app-hit-target);
+    min-height: var(--app-hit-target);
+    color: inherit;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    &:hover {
+      background: var(--app-fill-subtle);
+      color: var(--app-text);
+    }
+  }
+  .downloadLabel {
+    display: none;
+  }
+  .downloadIcon {
+    display: block;
+  }
+  [role="alert"] {
+    color: var(--app-error-text);
+  }
+}
+
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .userAttachments > .media:only-child:has(> audio, > video) {
+    @container conversation-viewport (min-width: 640px) {
+      // Leave the player's right edge aligned with the user's text.
+      display: flex;
+      flex-direction: row-reverse;
+      align-items: center;
+      gap: var(--app-space-2);
+      > figcaption {
+        margin-top: 0;
+        min-width: 0;
+        max-width: 180px;
+      }
+      > audio,
+      > video {
+        flex: none;
+      }
+    }
+    > figcaption > a {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    &:not(:hover, :focus-within)
+      > figcaption:not(:has([aria-busy="true"], [role="alert"])) {
+      opacity: 0;
+      pointer-events: none;
+    }
+  }
+}
+
+.media figcaption.fileCaption {
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: 100%;
+  color: var(--app-text-secondary);
+  font-size: var(--app-font-secondary);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) fit-content(max(40%, 6em));
+  column-gap: var(--app-space-2);
+  row-gap: 0;
+  padding: var(--app-space-1) var(--app-space-2);
+  border: 1px solid var(--app-border-subtle);
+  border-radius: var(--app-radius);
+  background: var(--app-surface-raised);
+  text-align: start;
+  .fileIcon,
+  button {
+    grid-row: 1 / 3;
+  }
+  .fileIcon {
+    display: block;
+    grid-column: 1;
+  }
+  a {
+    grid-column: 2;
+    min-width: 0;
+    text-decoration: none;
+    &:hover,
+    &:focus-visible {
+      text-decoration: underline;
+    }
+    color: var(--app-text);
+    text-align: start;
+    line-height: 1.45;
+    text-wrap: balance;
+  }
+  .fileSize {
+    grid-column: 2;
+    font-size: var(--app-font-caption);
+  }
+  button {
+    grid-column: 3;
+    min-width: 0;
+    min-height: var(--app-hit-target);
+    height: auto;
+    white-space: normal;
+    box-shadow: none;
+    border-color: transparent;
+    &:not(:hover, :active) {
+      // Match the specificity of the global dark-mode button overrides.
+      background-color: transparent !important;
+      border-color: transparent !important;
+      color: var(--app-text-secondary) !important;
+    }
+    span {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+  }
+  [role="alert"] {
+    grid-column: 1 / -1;
+    color: var(--app-error-text);
+  }
+}
+
+.downloadIcon {
+  display: none;
+}
+@media (max-width: 480px) {
+  .media figcaption.fileCaption button {
+    min-width: var(--app-hit-target);
+    .downloadLabel {
+      display: none;
+    }
+    .downloadIcon {
+      display: block;
+    }
+  }
+}

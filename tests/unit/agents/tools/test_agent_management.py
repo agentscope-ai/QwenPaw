@@ -2453,6 +2453,16 @@ def test_spawn_subagent_schema_accepts_timeout_string_and_omission():
     jsonschema.validate({"task": "do work"}, schema)
 
 
+def test_only_foreground_chat_delegates_tool_ownership(monkeypatch):
+    caller = SimpleNamespace(root_chat=("a", "c"), child_token="parent")
+    monkeypatch.setattr(agent_management, "get_call_context", lambda: caller)
+    header = "X-QwenPaw-Parent-Tool"
+    assert agent_management._stream_headers("b")[header] == "parent"
+    assert header not in agent_management._request_headers("b")
+    caller.root_chat = None
+    assert header not in agent_management._stream_headers("b")
+
+
 # ---------------------------------------------------------------------------
 # Background task discovery, batch wait, cancel, and nested submissions
 # ---------------------------------------------------------------------------

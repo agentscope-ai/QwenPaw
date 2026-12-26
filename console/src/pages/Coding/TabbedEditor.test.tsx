@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -7,6 +8,7 @@ import {
   within,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getLastEditorCopy, clearLastEditorCopy } from "./lastEditorCopy";
 import TabbedEditor from "./TabbedEditor";
 import { useCodingTabsStore } from "../../stores/codingTabsStore";
 import type { FileTarget } from "../../features/files-workspace/types";
@@ -31,6 +33,18 @@ vi.mock("@monaco-editor/react", () => ({
   }) => {
     onMount?.({
       getValue: () => "",
+      hasTextFocus: () => true,
+      getSelection: () => ({
+        isEmpty: () => false,
+        startLineNumber: 1,
+        endLineNumber: 1,
+        startColumn: 1,
+        endColumn: 4,
+      }),
+      getModel: () => ({
+        getValueInRange: () => "abc",
+        getLineContent: () => "abc",
+      }),
       onDidChangeCursorSelection: () => ({ dispose: vi.fn() }),
     });
     return <div data-testid="editor-value">{value}</div>;
@@ -61,18 +75,24 @@ vi.mock("../../hooks/useAppMessage", () => ({
 
 function Harness({
   onSaveFile,
+  onMentionFile,
   onDownloadFile,
   onOpenFile,
+  scopeKey = SCOPE_KEY,
+  editorCopyScope,
+  onFileSaved,
 }: {
+  scopeKey?: string;
+  editorCopyScope?: string;
+  onFileSaved?: (path: string) => void;
   onSaveFile: (path: string, content: string) => Promise<void>;
+  onMentionFile?: () => void;
   onDownloadFile?: (path: string) => Promise<void>;
   onOpenFile?: (target: FileTarget) => void;
 }) {
-  const tabs = useCodingTabsStore(
-    (state) => state.tabsByAgent[SCOPE_KEY] ?? [],
-  );
+  const tabs = useCodingTabsStore((state) => state.tabsByAgent[scopeKey] ?? []);
   const activeTabPath = useCodingTabsStore(
-    (state) => state.activeTabByAgent[SCOPE_KEY] ?? "",
+    (state) => state.activeTabByAgent[scopeKey] ?? "",
   );
   const store = useCodingTabsStore();
 
@@ -80,24 +100,27 @@ function Harness({
     <TabbedEditor
       tabs={tabs}
       activeTabPath={activeTabPath}
-      scopeKey={SCOPE_KEY}
-      onTabSelect={(path) => store.setActiveTab(SCOPE_KEY, path)}
-      onTabClose={(path) => store.closeTab(SCOPE_KEY, path)}
+      scopeKey={scopeKey}
+      editorCopyScope={editorCopyScope}
+      onTabSelect={(path) => store.setActiveTab(scopeKey, path)}
+      onTabClose={(path) => store.closeTab(scopeKey, path)}
       onCloseOtherTabs={(path) => {
         tabs.forEach((tab) => {
-          if (tab.path !== path) store.closeTab(SCOPE_KEY, tab.path);
+          if (tab.path !== path) store.closeTab(scopeKey, tab.path);
         });
-        store.setActiveTab(SCOPE_KEY, path);
+        store.setActiveTab(scopeKey, path);
       }}
       onTabDirtyChange={(path, dirty) =>
-        store.setTabDirty(SCOPE_KEY, path, dirty)
+        store.setTabDirty(scopeKey, path, dirty)
       }
       onTabContentChange={(path, content) =>
-        store.setTabContent(SCOPE_KEY, path, content)
+        store.setTabContent(scopeKey, path, content)
       }
+      onMentionFile={onMentionFile}
       onDownloadFile={onDownloadFile}
       onOpenFile={onOpenFile}
       onSaveFile={onSaveFile}
+      onFileSaved={onFileSaved}
     />
   );
 }
@@ -188,6 +211,57 @@ describe("TabbedEditor clipboard action", () => {
       activeTabByAgent: { [SCOPE_KEY]: "hello.txt" },
       diffsByAgent: { [SCOPE_KEY]: {} },
     });
+  });
+
+  it("records the active copy scope even when only the workspace directory changes", () => {
+    const view = render(
+      <Harness onSaveFile={vi.fn()} editorCopyScope="first" />,
+    );
+    try {
+      fireEvent.click(screen.getByRole("button", { name: /files.edit|编辑/i }));
+      fireEvent.copy(document);
+      expect(getLastEditorCopy()).toMatchObject({
+        scope: "first",
+        text: "abc",
+        formatted: "hello.txt:1",
+      });
+      view.rerender(<Harness onSaveFile={vi.fn()} editorCopyScope="second" />);
+      fireEvent.copy(document);
+      expect(getLastEditorCopy()?.scope).toBe("second");
+    } finally {
+      view.unmount();
+      clearLastEditorCopy();
+    }
+  });
+
+  it("labels the compact workspace actions for keyboard users", () => {
+    render(
+      <Harness
+        onSaveFile={vi.fn()}
+        onMentionFile={vi.fn()}
+        onDownloadFile={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /files.edit|编辑/i }));
+    expect(screen.getByRole("button", { name: /save|保存/i })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: /preview|预览/i }),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("offers a file reference only when hosted by chat", () => {
+    const onMentionFile = vi.fn();
+    const save = vi.fn();
+    const { rerender } = render(
+      <Harness onSaveFile={save} onMentionFile={onMentionFile} />,
+    );
+    const button = screen.getByRole("button", {
+      name: /mentionInChat|在聊天中引用/i,
+    });
+    fireEvent.click(button);
+    expect(onMentionFile).toHaveBeenCalledOnce();
+    rerender(<Harness onSaveFile={save} />);
+    expect(button).not.toBeInTheDocument();
   });
 
   it("copies the current in-memory file content", async () => {
@@ -396,6 +470,121 @@ describe("TabbedEditor project switch (A#82628675)", () => {
     expect(agentBTabs[0].path).toBe("b1.txt");
     expect(useCodingTabsStore.getState().activeTabByAgent[AGENT_B]).toBe(
       "b1.txt",
+    );
+  });
+});
+
+describe("TabbedEditor pending save snapshots", () => {
+  it.each(["edit", "reopen", "scope", "unmount", "unchanged"])(
+    "keeps the current buffer safe after %s during save",
+    async (change) => {
+      const other = "agent:other";
+      useCodingTabsStore.setState({
+        tabsByAgent: {
+          [SCOPE_KEY]: [
+            { path: "file.txt", content: "submitted", dirty: true },
+          ],
+          [other]: [{ path: "file.txt", content: "other", dirty: true }],
+        },
+        activeTabByAgent: { [SCOPE_KEY]: "file.txt", [other]: "file.txt" },
+        diffsByAgent: {},
+      });
+      let finish!: () => void;
+      const onSaveFile = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+      );
+      const onFileSaved = vi.fn();
+      const view = render(
+        <Harness onSaveFile={onSaveFile} onFileSaved={onFileSaved} />,
+      );
+      fireEvent.keyDown(view.container.firstElementChild as HTMLElement, {
+        key: "s",
+        ctrlKey: true,
+      });
+      expect(onSaveFile).toHaveBeenCalledWith("file.txt", "submitted");
+      if (change === "edit")
+        act(() =>
+          useCodingTabsStore
+            .getState()
+            .setTabContent(SCOPE_KEY, "file.txt", "newer"),
+        );
+      if (change === "scope")
+        view.rerender(
+          <Harness
+            scopeKey={other}
+            onSaveFile={onSaveFile}
+            onFileSaved={onFileSaved}
+          />,
+        );
+      if (change === "reopen") {
+        act(() =>
+          useCodingTabsStore.getState().closeTab(SCOPE_KEY, "file.txt"),
+        );
+        act(() =>
+          useCodingTabsStore.getState().openTab(SCOPE_KEY, {
+            path: "file.txt",
+            content: "reopened",
+            dirty: true,
+          }),
+        );
+      }
+      if (change === "unmount") view.unmount();
+      await act(async () => finish());
+      expect(
+        useCodingTabsStore.getState().tabsByAgent[SCOPE_KEY][0],
+      ).toMatchObject({
+        content:
+          change === "edit"
+            ? "newer"
+            : change === "reopen"
+            ? "reopened"
+            : "submitted",
+        dirty: change !== "unchanged",
+      });
+      expect(useCodingTabsStore.getState().tabsByAgent[other][0].dirty).toBe(
+        true,
+      );
+      expect(onFileSaved).toHaveBeenCalledTimes(
+        change === "scope" || change === "unmount" ? 0 : 1,
+      );
+    },
+  );
+
+  it("does not resolve a newer diff when an earlier undo finishes", async () => {
+    const first = { original: "original", modified: "first" };
+    const next = { original: "original", modified: "newer" };
+    useCodingTabsStore.setState({
+      tabsByAgent: {
+        [SCOPE_KEY]: [{ path: "file.txt", content: "first", dirty: true }],
+      },
+      activeTabByAgent: { [SCOPE_KEY]: "file.txt" },
+      diffsByAgent: { [SCOPE_KEY]: { "file.txt": first } },
+    });
+    let finish!: () => void;
+    const onSaveFile = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    render(<Harness onSaveFile={onSaveFile} />);
+    const undo = await screen.findByText(/undoAll|全部回退/i);
+    fireEvent.click(undo.closest("button") as HTMLButtonElement);
+    expect(onSaveFile).toHaveBeenCalledWith("file.txt", "original");
+    act(() =>
+      useCodingTabsStore.setState({
+        diffsByAgent: { [SCOPE_KEY]: { "file.txt": next } },
+      }),
+    );
+    await act(async () => finish());
+    expect(
+      useCodingTabsStore.getState().diffsByAgent[SCOPE_KEY]["file.txt"],
+    ).toBe(next);
+    expect(useCodingTabsStore.getState().tabsByAgent[SCOPE_KEY][0].dirty).toBe(
+      true,
     );
   });
 });

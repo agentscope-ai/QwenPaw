@@ -35,7 +35,7 @@ import { useLoopStore } from "../../stores/loopStore";
 import { setTextareaValue } from "./utils";
 
 export const DRAFT_STORAGE_KEY_PREFIX = "qwenpaw_chat_input_draft";
-const PREFILL_CONSUMED_PREFIX = "qwenpaw_chat_prefill_consumed";
+export const PREFILL_CONSUMED_PREFIX = "qwenpaw_chat_prefill_consumed";
 
 /** Sidebar sets this before navigating to /chat from another page. */
 const PENDING_NEW_CHAT_FLAG = "qwenpaw_pending_new_chat";

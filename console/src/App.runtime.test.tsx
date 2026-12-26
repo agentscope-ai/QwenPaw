@@ -1,6 +1,13 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hubHealth } from "./test/hubFixtures";
+import * as authGate from "./auth/gate";
 
 const hubApiMock = vi.hoisted(() => ({
   getHealth: vi.fn(),
@@ -16,17 +23,23 @@ vi.mock("./tauri/BackendLoadingPage", () => ({
   default: ({
     status,
     errorMessage,
+    onRetry,
   }: {
     status: string;
     errorMessage?: string;
+    onRetry?: () => void;
   }) => (
     <div data-testid="runtime-loading" data-status={status}>
       {errorMessage}
+      {onRetry && <button onClick={onRetry}>Retry detection</button>}
     </div>
   ),
 }));
+vi.mock("./plugins/PluginContext", () => ({
+  PluginProvider: () => <div>Detected application</div>,
+}));
 
-import {
+import App, {
   getAppComponentTokens,
   getAppThemeToken,
   RuntimeAvailabilityGuard,
@@ -37,6 +50,70 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   vi.useRealTimers();
+});
+
+describe("initial backend detection", () => {
+  it("waits for the shared startup request without issuing a second detection", async () => {
+    let resolve!: (info: authGate.BackendInfo) => void;
+    const initialBackendInfo = new Promise<authGate.BackendInfo>((done) => {
+      resolve = done;
+    });
+    const detect = vi.spyOn(authGate, "resolveBackendInfo");
+    try {
+      render(
+        <App
+          initialBackendInfo={initialBackendInfo}
+          loadingFallback="Waiting for backend"
+        />,
+      );
+      expect(screen.getByText("Waiting for backend")).toBeInTheDocument();
+      expect(
+        screen.queryByText("Detected application"),
+      ).not.toBeInTheDocument();
+      expect(detect).not.toHaveBeenCalled();
+      await act(async () =>
+        resolve({
+          mode: "standard",
+          authStatus: { enabled: false, has_users: false },
+        }),
+      );
+      expect(screen.getByText("Detected application")).toBeInTheDocument();
+      expect(detect).not.toHaveBeenCalled();
+    } finally {
+      detect.mockRestore();
+    }
+  });
+
+  it("keeps a failed startup closed and performs fresh detection on retry", async () => {
+    let reject!: (error: Error) => void;
+    const initialBackendInfo = new Promise<authGate.BackendInfo>((_, fail) => {
+      reject = fail;
+    });
+    const detect = vi.spyOn(authGate, "resolveBackendInfo").mockResolvedValue({
+      mode: "standard",
+      authStatus: { enabled: false, has_users: false },
+    });
+    try {
+      render(<App initialBackendInfo={initialBackendInfo} />);
+      await act(async () => reject(new Error("Detection offline")));
+      expect(screen.getByTestId("runtime-loading")).toHaveTextContent(
+        "Detection offline",
+      );
+      expect(
+        screen.queryByText("Detected application"),
+      ).not.toBeInTheDocument();
+      expect(detect).not.toHaveBeenCalled();
+      await act(async () =>
+        fireEvent.click(
+          screen.getByRole("button", { name: "Retry detection" }),
+        ),
+      );
+      expect(detect).toHaveBeenCalledOnce();
+      expect(screen.getByText("Detected application")).toBeInTheDocument();
+    } finally {
+      detect.mockRestore();
+    }
+  });
 });
 
 describe("RuntimeAvailabilityGuard", () => {

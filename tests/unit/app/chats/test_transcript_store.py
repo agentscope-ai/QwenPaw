@@ -43,6 +43,49 @@ def _start(
     )
 
 
+@pytest.mark.parametrize(
+    "turn_id,end,expected",
+    [
+        ("native", "2026-01-01T00:00:03Z", 2875),
+        ("legacy:1", "2026-01-01T00:00:03Z", None),
+        ("native", "2026-01-01T00:00:03", None),
+        ("native", "2026-01-01T00:00:00Z", None),
+        ("native", "invalid", None),
+    ],
+)
+def test_old_turn_duration(tmp_path, turn_id, end, expected):
+    store = TranscriptStore(tmp_path / "session.db")
+    store.start_turn(
+        session_id="session-1",
+        user_id="user-1",
+        channel="console",
+        turn_id=turn_id,
+        created_at="2026-01-01T00:00:00.125Z",
+    )
+    store.upsert_message(
+        session_id="session-1",
+        turn_id=turn_id,
+        message=_message("reply", "answer", role="assistant"),
+        ordinal=0,
+    )
+    store.finish_turn(
+        session_id="session-1",
+        turn_id=turn_id,
+        status="completed",
+        finished_at=end,
+        legacy_timing=True,
+    )
+    page = store.get_page(
+        session_id="session-1",
+        user_id="user-1",
+        channel="console",
+    )
+    assert page is not None
+    metadata = page.messages[0].metadata
+    assert metadata.get("qwenpaw_turn_duration_ms") == expected
+    store.close()
+
+
 def test_message_round_trip_preserves_attachment_and_metadata(tmp_path):
     store = TranscriptStore(tmp_path / "session.db")
     _start(store, "turn-1")
@@ -638,9 +681,12 @@ def test_attach_turn_usage_updates_only_closing_assistant(tmp_path):
 
 @pytest.mark.parametrize(
     "case",
-    ["turn", "message", "text", "tool", "blocks", "fanout"],
+    ["turn", "message", "text", "timed_text", "tool", "blocks", "fanout"],
 )
 def test_page_budget_continues_oversized_content(tmp_path, case):
+    duration = 2345 if case == "timed_text" else None
+    if case == "timed_text":
+        case = "text"
     store = TranscriptStore(tmp_path / "session.db")
     _start(store, "turn-1")
     max_bytes = None
@@ -746,6 +792,7 @@ def test_page_budget_continues_oversized_content(tmp_path, case):
         session_id="session-1",
         turn_id="turn-1",
         status="completed",
+        duration_ms=duration,
     )
 
     pages = []
@@ -771,6 +818,8 @@ def test_page_budget_continues_oversized_content(tmp_path, case):
                 for message in page.messages
             )
             assert size + 1_024 <= max_bytes
+        for message in page.messages:
+            assert message.metadata.get("qwenpaw_turn_duration_ms") == duration
         pages.append(page)
         if not page.has_more:
             break

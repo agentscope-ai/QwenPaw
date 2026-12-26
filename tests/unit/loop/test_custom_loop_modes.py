@@ -610,6 +610,23 @@ def _tool_call(call_id: str, name: str) -> dict:
 
 
 @pytest.mark.asyncio
+async def test_budget_counts_distinct_calls_reusing_one_id() -> None:
+    gate = ToolCallBudgetGate(max_calls=2)
+    gate.reset_turn()
+    calls = [_tool_call("shared", "search")]
+    message = SimpleNamespace(id="reply", role="assistant", content=calls)
+    agent = SimpleNamespace(state=SimpleNamespace(context=[message]))
+
+    for iteration in (1, 2):
+        result = await gate.check({"iteration": iteration, "agent": agent})
+        assert result.action == StopAction.BYPASS
+
+    calls.append(_tool_call("shared", "search"))
+    result = await gate.check({"iteration": 3, "agent": agent})
+    assert result.action == StopAction.TERMINATE
+
+
+@pytest.mark.asyncio
 async def test_tool_call_budget_counts_calls_appended_to_one_message() -> None:
     """agentscope appends every iteration's calls to one reply message.
 

@@ -1,0 +1,99 @@
+.unavailable {
+  display: inline-flex;
+  padding: 8px;
+  color: var(--app-text-tertiary);
+}
+.capacity {
+  padding-inline-end: 8px;
+}
+button.trigger {
+  &[data-usage-compact] {
+    position: relative;
+    flex: none;
+    color: var(--app-text-secondary);
+    justify-content: center;
+    > span {
+      display: none;
+    }
+  }
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+  &:hover,
+  &[aria-expanded="true"] {
+    background: var(--app-surface-subtle);
+  }
+}
+.panel {
+  box-sizing: border-box;
+  width: min(276px, calc(100vw - 56px));
+  max-height: min(440px, calc(100dvh - 96px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 6px;
+  overflow-wrap: anywhere;
+  color: var(--app-text);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  line-height: 1.5;
+  progress {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+  details {
+    margin-top: 8px;
+    color: var(--app-text-secondary);
+    font-size: 12px;
+    summary {
+      cursor: pointer;
+    }
+    small {
+      display: block;
+      font-size: inherit;
+    }
+  }
+  footer {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--app-border-subtle);
+    > div {
+      font-size: 12px;
+      opacity: 0.65;
+      margin-bottom: 8px;
+    }
+    > button + button {
+      margin-inline-start: 8px;
+    }
+    @media (pointer: coarse) {
+      > button {
+        min-height: 44px;
+      }
+    }
+  }
+}
+
+.shortLabel {
+  display: none;
+}
+@container composer-controls (560px <= width < 780px) {
+  .capacity {
+    padding-inline-end: 0;
+  }
+  .shortLabel {
+    display: inline;
+  }
+  .trigger .turnDetail {
+    display: none;
+  }
+  .capacityLabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}

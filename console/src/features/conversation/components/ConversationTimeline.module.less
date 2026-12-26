@@ -1,0 +1,266 @@
+.timeline {
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-space-1);
+  > .message + .message[data-kind="request"] {
+    margin-block-start: var(--app-space-2);
+  }
+}
+.message {
+  min-width: 0;
+  width: 100%;
+  // A steer input remains in the response row, but belongs to the user.
+  &[data-kind="request"],
+  &[data-kind="response"] article[data-role="user"] {
+    max-width: 85%;
+    &:has(figure > :is(audio, video)) {
+      max-width: min(100%, max(85%, 240px));
+    }
+  }
+  article[data-role="user"] {
+    width: fit-content;
+    max-width: 100%;
+    box-sizing: border-box;
+    margin-inline-start: auto;
+    [data-user-text] {
+      width: fit-content;
+      max-width: 100%;
+      box-sizing: border-box;
+      margin-inline-start: auto;
+      padding: 10px 16px;
+      font-weight: 500;
+      line-height: 1.5;
+      border-radius: 18px 18px 4px 18px;
+      background: var(--app-surface-subtle);
+    }
+  }
+  &[data-kind="request"] {
+    align-self: flex-end;
+    width: fit-content;
+    .timestamp {
+      text-align: end;
+    }
+    .meta,
+    .hoverActions {
+      justify-content: flex-end;
+    }
+  }
+  &[data-kind="response"] .timestamp {
+    order: 1;
+  }
+  &[data-kind="response"] article {
+    line-height: 1.6;
+  }
+}
+.meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin-top: var(--app-space-1);
+  opacity: 0;
+  pointer-events: none;
+  &:not(:has(time)):has(.actionButtons:empty) {
+    display: none;
+  }
+}
+.hoverActions {
+  min-width: 0;
+  position: relative;
+  display: flex;
+  gap: 6px;
+  min-height: 26px;
+}
+.message:hover .meta,
+.message:focus-within .meta,
+.meta:has(
+    .hoverActions[data-active="true"],
+    [aria-busy="true"],
+    [role="alert"]
+  ) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.actionButtons {
+  display: flex;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+@media (hover: hover) and (pointer: fine) {
+  .actionButtons > button {
+    min-width: var(--app-hit-desktop);
+    height: var(--app-hit-desktop);
+    padding-inline: 8px;
+    font-size: var(--app-font-caption);
+    border-color: transparent;
+    box-shadow: none;
+    background: transparent;
+    color: var(--app-text-secondary);
+  }
+}
+.moreActions {
+  display: none;
+}
+@media (hover: none), (any-pointer: coarse) {
+  .meta {
+    opacity: 1;
+    pointer-events: auto;
+    &:has(.actionButtons[data-expanded="false"]:not(:empty)) .timestamp {
+      visibility: hidden;
+    }
+  }
+  .hoverActions {
+    flex-wrap: wrap;
+    // Let a single plain plugin action wrap its label before moving the
+    // disclosure to a new line. Custom controls keep their own sizing.
+    &:has(
+        > .actionButtons[data-expanded="true"] > button:only-child:not([class])
+      ) {
+      flex: 1 1 calc(2 * var(--app-hit-touch) + 6px);
+      flex-wrap: nowrap;
+    }
+  }
+  .message[data-kind="request"] .hoverActions {
+    flex-direction: row-reverse;
+    justify-content: flex-start;
+  }
+  .moreActions {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: var(--app-hit-touch);
+    height: var(--app-hit-touch);
+    padding: 0;
+    color: var(--app-text-secondary);
+    &[aria-expanded="true"] {
+      background: var(--app-fill-subtle);
+      color: var(--app-text);
+    }
+  }
+  .moreActions,
+  .actionButtons > button:not([class]) {
+    border: 0;
+    border-radius: var(--app-radius);
+    background: transparent;
+    cursor: pointer;
+    &:active {
+      background: var(--app-fill-subtle);
+    }
+    &:focus-visible {
+      outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+      outline-offset: calc(-1 * var(--app-focus-ring-width));
+    }
+  }
+  .actionButtons {
+    display: none;
+    min-width: 0;
+    max-width: 100%;
+    align-items: center;
+    > button:not([class]) {
+      box-sizing: border-box;
+      max-width: 100%;
+      padding: var(--app-space-1);
+      color: var(--app-text);
+      font: inherit;
+      font-size: var(--app-font-caption);
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+    &[data-expanded="true"] {
+      display: flex;
+    }
+    button {
+      min-width: var(--app-hit-touch, 44px);
+      min-height: var(--app-hit-touch, 44px);
+    }
+  }
+}
+
+.timestamp {
+  display: block;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--app-font-caption);
+}
+
+.timestamp,
+.actionButtons .messageAction:enabled {
+  color: var(--app-text-secondary);
+}
+
+.hoverActions:has(> .actionButtons:empty) {
+  display: none;
+}
+
+.copied {
+  color: var(--app-success-text);
+}
+.announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.forkConfirmation,
+.actionError {
+  margin-block-start: var(--app-space-1);
+  padding: var(--app-space-2) var(--app-space-3);
+  border-radius: var(--app-radius);
+  font-size: var(--app-font-secondary);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.forkConfirmation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--app-space-2);
+  background: var(--app-surface-subtle);
+  p {
+    margin: 0;
+    color: var(--app-text-secondary);
+  }
+}
+.forkButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--app-space-2);
+  margin-inline-start: auto;
+  button {
+    min-height: var(--app-hit-target);
+    padding-inline: var(--app-space-3);
+  }
+}
+.actionError,
+.copyError {
+  background: var(--app-error-bg);
+  color: var(--app-error-text);
+}
+.actionError {
+  max-height: 20vh;
+  overflow: auto;
+}
+.copyError {
+  display: flex;
+  align-items: center;
+  gap: var(--app-space-2);
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin-block-start: var(--app-space-1);
+  padding-inline-start: var(--app-space-3);
+  border-radius: var(--app-radius);
+  font-size: var(--app-font-secondary);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  button {
+    flex: none;
+    width: var(--app-hit-target);
+    height: var(--app-hit-target);
+    color: inherit;
+  }
+}
+.message[data-kind="request"] .copyError {
+  margin-inline-start: auto;
+}

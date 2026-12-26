@@ -4,9 +4,10 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
+from uuid import uuid4
 
 from ._context import ToolCallContext
 from ._stream import ToolStream
@@ -29,3 +30,4 @@ class ToolCallEntry:
     background_task: asyncio.Task[None] | None = None
     end_state: str | None = None
     force_cancelled: bool = False
+    instance_id: str = field(default_factory=lambda: uuid4().hex)

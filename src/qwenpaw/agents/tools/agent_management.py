@@ -22,6 +22,7 @@ from ...constant import (
     DEFAULT_STREAM_TASK_TIMEOUT_SECONDS,
 )
 from ...runtime.tool_registry import tool_descriptor
+from ...tool_calls import get_call_context
 from ...utils.runtime_api import (
     api_client,
     api_url_from_deployment,
@@ -96,7 +97,6 @@ def _cooperative_cancel_response(tool_name: str) -> ToolChunk | None:
     from ...tool_calls import (
         CancelReason,
         format_cancel_message,
-        get_call_context,
     )
 
     ctx = get_call_context()
@@ -342,6 +342,14 @@ def _request_headers(
     return headers
 
 
+def _stream_headers(to_agent: Optional[str]) -> Dict[str, str]:
+    headers = _request_headers(to_agent)
+    caller = get_call_context()
+    if caller and caller.root_chat:
+        headers["X-QwenPaw-Parent-Tool"] = caller.child_token
+    return headers
+
+
 def _task_ownership_fields() -> Dict[str, Any]:
     """Caller identity and parent task for a nested submission.
 
@@ -392,7 +400,7 @@ def stream_agent_chat(
             "POST",
             "/console/chat",
             json=request_payload,
-            headers=_request_headers(to_agent),
+            headers=_stream_headers(to_agent),
             timeout=timeout,
         ) as response:
             response.raise_for_status()
@@ -421,7 +429,7 @@ def collect_final_agent_chat_response(
             "POST",
             "/console/chat",
             json=request_payload,
-            headers=_request_headers(to_agent),
+            headers=_stream_headers(to_agent),
             timeout=timeout,
         ) as response:
             response.raise_for_status()
@@ -454,7 +462,7 @@ async def collect_final_agent_chat_response_async(
             "POST",
             "/console/chat",
             json=request_payload,
-            headers=_request_headers(to_agent),
+            headers=_stream_headers(to_agent),
         ) as response:
             response.raise_for_status()
             async for line in response.aiter_lines():
@@ -508,8 +516,6 @@ async def _stop_cancelled_agent_chat(
     tool_name: str = "chat_with_agent",
 ) -> None:
     """Best-effort stop of a target chat after caller cancellation."""
-    from ...tool_calls import get_call_context
-
     ctx = get_call_context()
     cancel_reason = (
         ctx.cancel_reason.value
@@ -1639,10 +1645,7 @@ def _foreground_wait_seconds(parsed_timeout: Optional[int]) -> int:
 
 def _foreground_http_timeout(wait_seconds: int) -> float:
     """Keep foreground HTTP alive while the Coordinator owns its deadline."""
-    from ...tool_calls import (
-        COORDINATOR_OWNED_EXEC_TIMEOUT_SECS,
-        get_call_context,
-    )
+    from ...tool_calls import COORDINATOR_OWNED_EXEC_TIMEOUT_SECS
 
     if get_call_context() is not None:
         return float(COORDINATOR_OWNED_EXEC_TIMEOUT_SECS)

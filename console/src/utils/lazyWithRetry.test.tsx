@@ -38,6 +38,18 @@ function renderLazy(Comp: React.ComponentType<unknown>) {
 }
 
 describe("lazyWithRetry", () => {
+  it("preserves required page props through lazy loading", async () => {
+    const Page = lazyWithRetry(async () => ({
+      default: ({ title }: { title: string }) => <div>{title}</div>,
+    }));
+    render(
+      <ChunkRecoverySuspense fallback={<div>loading</div>}>
+        <Page title="typed conversation" />
+      </ChunkRecoverySuspense>,
+    );
+    expect(await screen.findByText("typed conversation")).toBeInTheDocument();
+  });
+
   beforeEach(() => {
     registryMock.get.mockReset().mockReturnValue(undefined);
     registryMock.getOptional.mockReset().mockReturnValue(undefined);

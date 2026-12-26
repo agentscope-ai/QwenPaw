@@ -1,5 +1,5 @@
 import { createElement, lazy } from "react";
-import type { ComponentType } from "react";
+import type { ComponentType, ComponentProps } from "react";
 import { moduleRegistry } from "../plugins/moduleRegistry";
 import { isChunkLoadError, isErrorLike } from "./chunkRecovery";
 import { importFailures } from "./lazyImportFailure";
@@ -29,7 +29,7 @@ function pathToModuleKey(importPath: string): string {
   return key.includes("/") && !/\/index$/.test(key) ? `${key}/index` : key;
 }
 
-function loadImport<T extends ComponentType<unknown>>(
+function loadImport<T>(
   factory: () => Promise<{ default: T }>,
 ): Promise<{ default: T }> {
   return factory().catch((error: unknown) => {
@@ -43,10 +43,10 @@ function loadImport<T extends ComponentType<unknown>>(
 }
 
 /** Keep the public component stable while replacing rejected lazy payloads. */
-function recoverableLazy(
-  loader: () => Promise<{ default: ComponentType<unknown> }>,
+function recoverableLazy<Props>(
+  loader: () => Promise<{ default: ComponentType<Props> }>,
   modulePath?: string,
-): ComponentType<unknown> {
+): ComponentType<Props> {
   const load = () =>
     loader().catch((error: unknown) => {
       if (isChunkLoadError(error)) {
@@ -63,8 +63,11 @@ function recoverableLazy(
       throw error;
     });
   let LazyPage = lazy(load);
-  return function RecoverablePage(props: unknown) {
-    return createElement(LazyPage, props as Record<string, unknown>);
+  return function RecoverablePage(props: Props) {
+    return createElement(
+      LazyPage as ComponentType<unknown>,
+      props as Record<string, unknown>,
+    );
   };
 }
 
@@ -107,10 +110,12 @@ function toGlobKey(path: string): string {
  * const ModelsPage = lazyWithRetry(() => import("../../pages/Settings/Models"));
  * ```
  */
-export function lazyWithRetry<T extends ComponentType<unknown>>(
+// Match React.lazy's component constraint; the returned props remain inferred.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function lazyWithRetry<T extends ComponentType<any>>(
   factory: () => Promise<{ default: T }>,
   moduleKeyOrPath?: string,
-) {
+): ComponentType<ComponentProps<T>> {
   return recoverableLazy(() => {
     if (moduleKeyOrPath) {
       const key = moduleKeyOrPath.startsWith(".")
@@ -120,7 +125,7 @@ export function lazyWithRetry<T extends ComponentType<unknown>>(
       if (patched) return Promise.resolve({ default: patched as T });
     }
     return loadImport(factory);
-  }, moduleKeyOrPath);
+  }, moduleKeyOrPath) as ComponentType<ComponentProps<T>>;
 }
 
 /**

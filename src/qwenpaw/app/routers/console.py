@@ -31,6 +31,7 @@ from qwenpaw.schemas import (
 )
 from qwenpaw.tool_calls import CancelReason
 from qwenpaw.utils.timeout import resolve_stream_task_timeout
+from ...exceptions import ChatIdentityConflictError
 from ...providers.thinking import ThinkingPreference
 from ...services.session_thinking import (
     decision_model_configured,
@@ -302,28 +303,30 @@ async def _stop_coordinated_chat_run(
     agent_id: Optional[str],
     chat_id: str,
     cancel_reason: CancelReason,
-) -> tuple[int, bool]:
+) -> tuple[int, bool, bool]:
     """Cancel foreground tools, then stop the tracked chat producer."""
     tool_cancelled = 0
-    cancel_session = getattr(
+    incomplete = False
+    cancel_chat = getattr(
         coordinator,
-        "cancel_running_for_session",
+        "cancel_running_for_chat",
         None,
     )
-    if session_id and agent_id and callable(cancel_session):
+    if session_id and agent_id and callable(cancel_chat):
         # Tool calls have their own task owner. Cancel them before cancelling
         # the producer so subprocess bridges can observe cancel_event and tear
         # down the process tree deterministically.
-        tool_cancelled = await cancel_session(
+        tool_cancelled, incomplete = await cancel_chat(
             session_id,
             agent_id=agent_id,
+            chat_id=chat_id,
             reason=cancel_reason,
         )
     run_stopped = await task_tracker.request_stop(
         chat_id,
         reason=cancel_reason.value,
     )
-    return tool_cancelled, run_stopped
+    return tool_cancelled, run_stopped, incomplete
 
 
 def _background_task_cancel_reason(
@@ -960,6 +963,18 @@ async def post_console_chat(
         # the router no longer pre-resolves or injects them.
 
         try:
+            parent = request.headers.get("X-QwenPaw-Parent-Tool")
+            root = (workspace.agent_id, chat.id)
+            if parent:
+                services = getattr(request.app.state, "app_services", None)
+                coordinator = getattr(services, "tool_coordinator", None)
+                root = (
+                    coordinator.resolve_parent_chat(parent)
+                    if coordinator
+                    else None
+                )
+            native_payload["tool_chat_id"] = chat.id
+            native_payload["tool_root_chat"] = root
             queue, is_new_run = await tracker.attach_or_start(
                 chat.id,
                 native_payload,
@@ -1064,10 +1079,14 @@ async def post_console_chat_stop(
     if chat_manager:
         chat = await chat_manager.get_chat(chat_id)
         if chat is None:
-            candidate = await chat_manager.get_chat_id_by_session(
-                session_id=chat_id,
-                channel="console",
-            )
+            try:
+                candidate = await chat_manager.get_chat_id_by_session(
+                    session_id=chat_id,
+                    channel="console",
+                    require_unique=True,
+                )
+            except ChatIdentityConflictError as exc:
+                raise HTTPException(409, "Ambiguous stop target") from exc
             if candidate:
                 resolved_chat_id = candidate
                 chat = await chat_manager.get_chat(candidate)
@@ -1086,7 +1105,7 @@ async def post_console_chat_stop(
     )
     # Stopping one chat is the ``abandon`` policy: the task running in
     # this chat is cancelled, while tasks it spawned elsewhere continue.
-    tool_cancelled, run_stopped = await _stop_coordinated_chat_run(
+    tool_cancelled, run_stopped, incomplete = await _stop_coordinated_chat_run(
         coordinator=coordinator,
         task_tracker=workspace.task_tracker,
         session_id=runtime_session_id,
@@ -1109,6 +1128,12 @@ async def post_console_chat_stop(
         run_stopped,
         tool_cancelled,
     )
+    if incomplete:
+        logger.warning(
+            "Skipped unverified foreground tools for chat %s",
+            _safe_log_token(resolved_chat_id),
+        )
+        return {"stopped": stopped, "tool_scope_incomplete": True}
     return {"stopped": stopped}
 
 
@@ -1654,6 +1679,10 @@ async def post_console_chat_task(
         native_payload,
     )
 
+    # A detached task owns its tools independently of the submitting chat.
+    native_payload["tool_chat_id"] = chat.id
+    native_payload["tool_root_chat"] = (workspace.agent_id, chat.id)
+
     # Expose the task id to the turn itself: tools called inside it use it
     # as the parent of any nested background submission.
     run_context = dict(native_payload["meta"].get("request_context") or {})
@@ -1720,6 +1749,16 @@ async def post_console_chat_task(
             ),
         )
 
+    async def _stop_attached_run(reason: CancelReason) -> None:
+        await _stop_coordinated_chat_run(
+            coordinator=tool_coordinator,
+            task_tracker=tracker,
+            session_id=session_id,
+            agent_id=workspace.agent_id,
+            chat_id=chat.id,
+            cancel_reason=reason,
+        )
+
     try:
         stored, created = await task_store.create_task(
             task_store.new_task_record(
@@ -1744,13 +1783,13 @@ async def post_console_chat_task(
         # The run is already attached; without a task record it would be
         # an untracked orphan, so stop it before surfacing the error.
         await tracker.detach_subscriber(chat.id, queue)
-        await tracker.request_stop(chat.id)
+        await _stop_attached_run(CancelReason.USER)
         raise
     if not created:
         # A concurrent request won the idempotency key after our early
         # lookup. Stop the run we just attached and return the winner.
         await tracker.detach_subscriber(chat.id, queue)
-        await tracker.request_stop(chat.id)
+        await _stop_attached_run(CancelReason.USER)
         return {
             "task_id": stored["task_id"],
             "timeout": stored.get("timeout_s") or effective_timeout,
@@ -1851,13 +1890,8 @@ async def post_console_chat_task(
             )
         except asyncio.CancelledError:
             if not producer_cancelled:
-                await _stop_coordinated_chat_run(
-                    coordinator=tool_coordinator,
-                    task_tracker=tracker,
-                    session_id=session_id,
-                    agent_id=workspace.agent_id,
-                    chat_id=chat.id,
-                    cancel_reason=_background_task_cancel_reason(
+                await _stop_attached_run(
+                    _background_task_cancel_reason(
                         running,
                         timed_out=timed_out,
                     ),

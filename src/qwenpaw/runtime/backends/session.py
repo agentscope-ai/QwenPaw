@@ -21,6 +21,7 @@ from .._state_utils import StateProxy
 from ...schemas import AgentResponse, Message, MessageType
 from ...plugins.harnesses import HarnessHistoryItem, HarnessHistoryKind
 from ...utils.io_utils import run_sync_io
+from .tool_result import tool_evidence
 
 _HISTORY_BATCH_SIZE = 16
 
@@ -252,6 +253,7 @@ class HarnessSessionBridge:
                     "id": item.item_id,
                     "name": item.tool_name or "tool",
                     "output": item.text,
+                    **tool_evidence(item.data),
                 }
             else:
                 block = {"type": "text", "text": item.text}
@@ -347,6 +349,7 @@ class HarnessSessionBridge:
                 "id": str(data.get("call_id") or message.id),
                 "name": str(data.get("name") or "tool"),
                 "output": str(output or ""),
+                **tool_evidence(data),
             }
         return None
 

@@ -19,6 +19,8 @@ router = APIRouter(prefix="/tool-calls", tags=["tool-calls"])
 
 class ToolCallInfo(BaseModel):
     tool_call_id: str
+    instance_id: str
+    chat_id: str
     tool_name: str
     session_id: str
     agent_id: str
@@ -66,36 +68,25 @@ def _get_coordinator(request: Request) -> Any:
     return coordinator
 
 
-def _safe_log_token(value: str) -> str:
-    """Neutralize CR/LF so untrusted IDs cannot forge log lines (CWE-117)."""
-    return value.replace("\r", "\\r").replace("\n", "\\n")
-
-
 def _get_entry(
     coordinator: Any,
     tool_call_id: str,
-    session_id: str = "",
+    session_id: str,
+    request: Request,
 ) -> Any:
-    """Look up by tool_call_id and enforce session scoping.
-
-    When *session_id* is provided it must match ``entry.ctx.session_id``;
-    otherwise the call is treated as not found (404). This prevents
-    cross-session cancel/offload/stream using only a leaked tool_call_id.
-    """
-    entry = coordinator.get(tool_call_id)
-    if entry is None:
+    """Bind the operation to one execution, including legacy requests."""
+    matches = coordinator.matching_entries(
+        tool_call_id,
+        instance_id=request.query_params.get("instance_id"),
+        session_id=session_id,
+        agent_id=request.headers.get("X-Agent-Id"),
+        chat_id=request.query_params.get("chat_id"),
+    )
+    if not matches:
         raise HTTPException(404, "Tool call not found")
-    if session_id and entry.ctx.session_id != session_id:
-        import logging
-
-        logging.getLogger(__name__).warning(
-            "session_id mismatch: url=%s backend=%s tc=%s",
-            _safe_log_token(session_id),
-            _safe_log_token(entry.ctx.session_id),
-            _safe_log_token(tool_call_id),
-        )
-        raise HTTPException(404, "Tool call not found")
-    return entry
+    if len(matches) != 1:
+        raise HTTPException(409, "Ambiguous tool call")
+    return matches[0]
 
 
 def _entry_to_info(entry: Any, coordinator: Any = None) -> ToolCallInfo:
@@ -120,6 +111,8 @@ def _entry_to_info(entry: Any, coordinator: Any = None) -> ToolCallInfo:
 
     return ToolCallInfo(
         tool_call_id=ctx.tool_call_id,
+        instance_id=entry.instance_id,
+        chat_id=ctx.chat_id,
         tool_name=ctx.tool_name,
         session_id=ctx.session_id,
         agent_id=ctx.agent_id,
@@ -169,7 +162,14 @@ async def list_calls(
 ) -> ListResponse:
     coordinator = _get_coordinator(request)
     entries = coordinator.list_entries(session_id=session_id)
-    items = [_entry_to_info(e, coordinator) for e in entries]
+    agent_id = request.headers.get("X-Agent-Id")
+    chat_id = request.query_params.get("chat_id")
+    items = [
+        _entry_to_info(e, coordinator)
+        for e in entries
+        if (agent_id is None or e.ctx.agent_id == agent_id)
+        and (chat_id is None or e.ctx.chat_id == chat_id)
+    ]
     return ListResponse(items=items, total=len(items))
 
 
@@ -180,7 +180,7 @@ async def get_call(
     request: Request,
 ) -> ToolCallInfo:
     coordinator = _get_coordinator(request)
-    entry = _get_entry(coordinator, tool_call_id, session_id)
+    entry = _get_entry(coordinator, tool_call_id, session_id, request)
     return _entry_to_info(entry, coordinator)
 
 
@@ -191,8 +191,8 @@ async def offload_call(
     request: Request,
 ) -> dict[str, Any]:
     coordinator = _get_coordinator(request)
-    _get_entry(coordinator, tool_call_id, session_id)
-    ok = await coordinator.request_offload(tool_call_id)
+    entry = _get_entry(coordinator, tool_call_id, session_id, request)
+    ok = await coordinator.request_offload(entry)
     if not ok:
         raise HTTPException(
             409,
@@ -210,9 +210,9 @@ async def cancel_call(
     body: CancelRequest | None = None,
 ) -> dict[str, Any]:
     coordinator = _get_coordinator(request)
-    _get_entry(coordinator, tool_call_id, session_id)
+    entry = _get_entry(coordinator, tool_call_id, session_id, request)
     force = body.force if body else False
-    ok = await coordinator.cancel(tool_call_id, force=force)
+    ok = await coordinator.cancel(entry, force=force)
     if not ok:
         raise HTTPException(409, "Cannot cancel")
     return {"status": "accepted", "tool_call_id": tool_call_id}
@@ -229,17 +229,17 @@ async def extend_deadline(
     body: ExtendRequest,
 ) -> dict[str, Any]:
     coordinator = _get_coordinator(request)
-    entry = _get_entry(coordinator, tool_call_id, session_id)
+    entry = _get_entry(coordinator, tool_call_id, session_id, request)
 
     if body.target == "kill":
         ok = await coordinator.extend_kill_deadline(
-            tool_call_id,
+            entry,
             seconds=body.seconds,
             no_deadline=body.no_deadline,
         )
     else:
         ok = await coordinator.extend_offload_deadline(
-            tool_call_id,
+            entry,
             seconds=body.seconds,
             no_deadline=body.no_deadline,
         )
@@ -264,7 +264,7 @@ async def get_output(
     request: Request,
 ) -> dict[str, Any]:
     coordinator = _get_coordinator(request)
-    entry = _get_entry(coordinator, tool_call_id, session_id)
+    entry = _get_entry(coordinator, tool_call_id, session_id, request)
     content_blocks = []
     if entry.final_response and entry.final_response.content:
         for block in entry.final_response.content:
@@ -284,7 +284,7 @@ async def stream_output(
     request: Request,
 ) -> StreamingResponse:
     coordinator = _get_coordinator(request)
-    entry = _get_entry(coordinator, tool_call_id, session_id)
+    entry = _get_entry(coordinator, tool_call_id, session_id, request)
 
     async def _generate():
         async for chunk in entry.stream.subscribe():

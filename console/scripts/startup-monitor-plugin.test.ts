@@ -10,6 +10,7 @@ const buildMonitor = `
     { command: "build", mode: "production" }, "vite.config.ts",
   );
   const plugin = loaded.config.plugins.find(p => p.name === "console-startup-monitor");
+  plugin.configResolved({ base: process.env.TEST_BUILD_BASE });
   const tags = await plugin.transformIndexHtml.handler("", { filename: "index.html", path: "/" });
   process.stdout.write(tags[0].children);
 `;
@@ -33,20 +34,25 @@ afterEach(async () => {
 
 describe("standalone startup monitor bundle", () => {
   it.each([
-    ["", "", "/api/version"],
-    ["/app/qwenpaw/web", "", "/app/qwenpaw/web/api/version"],
-    ["/app/qwenpaw/web", "/backend", "/backend/api/version"],
+    ["/", "", "", "/api/version"],
+    ["/app/", "/app/qwenpaw/web", "", "/app/qwenpaw/web/api/version"],
+    ["./", "/app/qwenpaw/web", "/backend", "/backend/api/version"],
   ])(
-    "checks readiness with runtime %s and API base %s",
-    async (base, apiBase, versionPath) => {
-      const { stdout: monitor } = await runNode(
+    "checks readiness with build %s, runtime %s and API base %s",
+    async (buildBase, base, apiBase, versionPath) => {
+      const { stdout: monitor, stderr } = await runNode(
         process.execPath,
         ["--input-type=module", "-e", buildMonitor],
         {
           cwd: process.cwd(),
-          env: { ...process.env, VITE_API_BASE_URL: apiBase },
+          env: {
+            ...process.env,
+            VITE_API_BASE_URL: apiBase,
+            TEST_BUILD_BASE: buildBase,
+          },
         },
       );
+      expect(stderr).not.toContain("empty-import-meta");
       vi.useFakeTimers();
       history.replaceState(null, "", `${base}/chat`);
       baseElement = document.createElement("base");

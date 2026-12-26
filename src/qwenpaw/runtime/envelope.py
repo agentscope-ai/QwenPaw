@@ -19,6 +19,7 @@ from functools import wraps
 from typing import Any, AsyncGenerator, Callable, Dict
 
 from ..constant import (
+    QWENPAW_OFFLOAD_INSTANCE_ID_KEY,
     TOOL_RESULT_SNAPSHOT_GROWTH,
     TOOL_RESULT_SNAPSHOT_MIN_BYTES,
 )
@@ -117,7 +118,7 @@ class Envelope:
         self._response.object = "response"
         self._response.id = "response_" + uuid.uuid4().hex
         self._response.created_at = datetime.now(timezone.utc).isoformat(
-            timespec="seconds",
+            timespec="milliseconds",
         )
         self._response.session_id = session_id
 
@@ -701,6 +702,14 @@ class Envelope:
                 out_message.name = "assistant"
                 out_message.object = "message"
 
+            metadata = getattr(event, "metadata", None)
+            if isinstance(metadata, dict) and metadata.get("offloaded") is True:
+                instance_id = metadata.get(QWENPAW_OFFLOAD_INSTANCE_ID_KEY)
+                if isinstance(instance_id, str) and instance_id:
+                    out_message.metadata = {
+                        **(out_message.metadata or {}),
+                        QWENPAW_OFFLOAD_INSTANCE_ID_KEY: instance_id,
+                    }
             out_message.add_content(new_content=final_content)
             yield self._tag_seq(final_content.completed())
             self._response.output.append(out_message)
@@ -1032,7 +1041,7 @@ class Envelope:
 
         self._response.status = RunStatus.Completed
         self._response.completed_at = datetime.now(timezone.utc).isoformat(
-            timespec="seconds",
+            timespec="milliseconds",
         )
         yield self._tag_seq(self._response)
         self._finalized = True
@@ -1206,7 +1215,7 @@ class Envelope:
         else:
             self._response.status = RunStatus.Completed
         self._response.completed_at = datetime.now(timezone.utc).isoformat(
-            timespec="seconds",
+            timespec="milliseconds",
         )
         yield self._tag_seq(self._response)
         self._finalized = True

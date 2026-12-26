@@ -154,7 +154,7 @@ class _ToolCallBudgetState:
 
     total: int = 0
     by_tool: Counter[str] = field(default_factory=Counter)
-    counted_call_ids: set[str] = field(default_factory=set)
+    counted_calls: set[tuple[str, str, int]] = field(default_factory=set)
 
 
 class ToolCallBudgetGate(LoopGate):
@@ -214,14 +214,15 @@ class ToolCallBudgetGate(LoopGate):
 
         agentscope appends every iteration's blocks to the same reply
         message, so the latest message with calls also holds the calls
-        of earlier iterations. Count each call id once per turn.
+        of earlier iterations. IDs can repeat within a single reply.
         """
         context = getattr(getattr(agent, "state", None), "context", [])
         for message in reversed(context):
             content = getattr(message, "content", None)
             if not isinstance(content, list):
                 continue
-            has_calls = False
+            reply = str(getattr(message, "id", None) or id(message))
+            occurrences: Counter[str] = Counter()
             names: list[str] = []
             for block in content:
                 is_dict = isinstance(block, dict)
@@ -232,17 +233,17 @@ class ToolCallBudgetGate(LoopGate):
                 )
                 if block_type not in ("tool_call", "tool_use"):
                     continue
-                has_calls = True
                 call_id = (
                     block.get("id") if is_dict else getattr(block, "id", None)
                 )
                 if not isinstance(call_id, str) or not call_id:
-                    # Fall back to the block object, so checking the same
-                    # snapshot again does not count the call twice.
-                    call_id = f"object:{id(block)}"
-                if call_id in state.counted_call_ids:
+                    call_id = ""
+                # Replayed snapshots retain the same occurrence numbers.
+                occurrences[call_id] += 1
+                key = (reply, call_id, occurrences[call_id])
+                if key in state.counted_calls:
                     continue
-                state.counted_call_ids.add(call_id)
+                state.counted_calls.add(key)
                 name = (
                     block.get("name", "")
                     if is_dict
@@ -250,7 +251,7 @@ class ToolCallBudgetGate(LoopGate):
                 )
                 if name:
                     names.append(str(name))
-            if has_calls:
+            if occurrences:
                 return names
         return []
 

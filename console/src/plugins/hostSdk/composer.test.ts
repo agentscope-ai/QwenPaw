@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { conversationActivity } from "../../features/conversation-host/activityGate";
 import { bindChatComposer, composer } from "./composer";
 import { setTextareaValue } from "../../pages/Chat/utils";
 import { rotatePendingComposer } from "../../pages/Chat/chatInputDraft";
@@ -49,6 +50,60 @@ function read(): ComposerSnapshot {
 }
 
 describe("host-owned composer snapshots", () => {
+  it("blocks plugin access during a version switch and resumes after cancellation", async () => {
+    const model = vi
+      .fn()
+      .mockResolvedValue({ provider_id: "p", model_id: "m" });
+    const { element, state } = setup(model);
+    const original = read();
+    const permit = conversationActivity.tryFreeze(state)!;
+    try {
+      expect(composer.read()).toBeNull();
+      expect(composer.replace(original, "late")).toBe(false);
+      expect(await composer.model()).toBeNull();
+      expect(model).not.toHaveBeenCalled();
+      expect(element.value).toBe("original");
+    } finally {
+      permit.release();
+    }
+    expect(composer.replace(read(), "current")).toBe(true);
+    expect(element.value).toBe("current");
+  });
+
+  it("drops failed model lookups from another chat sharing the runtime session", async () => {
+    const failure = new Error("unavailable model");
+    const { state } = setup(async () => {
+      throw failure;
+    });
+    const pending = composer.model();
+    state.chatId = "same-session-other-chat";
+    await expect(pending).resolves.toBeNull();
+    await expect(composer.model()).rejects.toBe(failure);
+  });
+
+  it("uses controlled content revisions and reports rejected writes accurately", () => {
+    const { element } = setup();
+    const state = { text: "controlled", revision: 0 };
+    const write = vi.fn(() => false);
+    const binding = bindChatComposer({
+      element: () => element,
+      scope: () => ({ agentId: "a", sessionId: "s", chatId: "c" }),
+      content: () => state,
+      write,
+      model: async () => null,
+    });
+    bindings.push(binding);
+    const before = read();
+    expect(before.text).toBe("controlled");
+    state.revision += 2;
+    expect(composer.replace(before, "stale")).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+    const current = read();
+    expect(composer.replace(current, "rejected by owner")).toBe(false);
+    expect(composer.replace(current, "reused")).toBe(false);
+    expect(write).toHaveBeenCalledOnce();
+  });
+
   it.each(["", "new"])(
     "invalidates a rotated blank session (%s) even when scope and text match",
     (sessionId) => {

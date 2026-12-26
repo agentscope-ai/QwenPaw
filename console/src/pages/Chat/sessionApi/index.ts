@@ -1,3 +1,4 @@
+import { getTranscriptPosition } from "../../../features/conversation/domain/historyFragments";
 import { HistoryRanges, type PageResult } from "./historyRanges";
 import {
   mergeContentFragments,
@@ -15,6 +16,7 @@ import {
 } from "../chatHistoryRefresh";
 import { assembleHistory, stored } from "./historyAssembly";
 import { useSteerStore } from "../../../stores/steerStore";
+import { trackConversationOperation } from "../../../features/conversation-host/activityGate";
 import type { HistorySteer } from "../../../api/types/chat";
 import type { SteerReceipt } from "../steerTimeline";
 import { MESSAGE_QUEUE_ENABLED } from "../chatFeatures";
@@ -32,7 +34,6 @@ import api, {
   type ChatMessagePage,
   type ChatStatus,
   type Message,
-  type TranscriptPosition,
 } from "../../../api";
 import { contentToRequestParts } from "../utils";
 import { useAgentStore } from "../../../stores/agentStore";
@@ -121,23 +122,6 @@ interface OutputMessage extends Omit<Message, "role"> {
   metadata: unknown;
   sequence_number?: number;
 }
-
-const getTranscriptPosition = (
-  message?: Pick<Message, "metadata">,
-): TranscriptPosition | undefined => {
-  const metadata = message?.metadata as Record<string, unknown> | undefined;
-  const position = metadata?.qwenpaw_transcript_position;
-  if (!position || typeof position !== "object") return undefined;
-  const candidate = position as Partial<TranscriptPosition>;
-  if (
-    typeof candidate.turn_id !== "string" ||
-    typeof candidate.turn_seq !== "number" ||
-    typeof candidate.ordinal !== "number"
-  ) {
-    return undefined;
-  }
-  return candidate as TranscriptPosition;
-};
 
 /**
  * Extended session carrying extra fields that the library type does not define
@@ -1623,12 +1607,16 @@ class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
         this.isActiveOwner(owner) ? this.updateSession(session) : [],
       removeSession: async (session) =>
         this.isActiveOwner(owner) ? this.removeSession(session) : [],
-      createSession: async (session) => {
-        if (!this.isActiveOwner(owner)) {
-          throw new DOMException("Agent changed", "AbortError");
-        }
-        return this.createSession(session);
-      },
+      createSession: trackConversationOperation(
+        () => ({ agentId: owner.agentId, chatId: "" }),
+        "create",
+        async (session) => {
+          if (!this.isActiveOwner(owner)) {
+            throw new DOMException("Agent changed", "AbortError");
+          }
+          return this.createSession(session);
+        },
+      ),
     };
   }
 

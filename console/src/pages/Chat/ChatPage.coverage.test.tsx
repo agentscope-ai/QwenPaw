@@ -8,24 +8,40 @@ vi.mock("./chatFeatures", () => queueFeature);
  * Strategy: render ChatPage with comprehensive mocks, exercise callbacks.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { forwardRef, useImperativeHandle, useEffect } from "react";
+import { forwardRef, useImperativeHandle, useEffect, useState } from "react";
 import { screen, waitFor, act, fireEvent } from "@testing-library/react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { Modal } from "antd";
+import {
+  selectBackgroundTaskSwitchState,
+  selectTasksForSession,
+  useBackgroundTasksStore,
+} from "../../stores/backgroundTasksStore";
 import { renderWithProviders } from "@/test/common_setup";
 import { useMessageQueueStore } from "@/stores/messageQueueStore";
 import ChatPage from "./index";
+import {
+  ConversationVersionStateContext,
+  type ConversationVersionRegistration,
+} from "../../features/conversation-host/useConversationVersionState";
 import { TurnForkAction } from "./TurnForkAction";
 import { LongTextPasteInput } from "./LongTextPaste";
 import { ChatRunLifecycle } from "@agentscope-ai/chat/lib/AgentScopeRuntimeWebUI/core/Execution/runLifecycle";
 import sessionApi from "./sessionApi";
-import { getSenderTextareaFromTarget } from "./utils";
+import {
+  getActiveSenderTextarea,
+  getSenderTextareaFromTarget,
+  setTextareaValue,
+} from "./utils";
+import { composer } from "../../plugins/hostSdk/composer";
 import { stopBackgroundQueue } from "./backgroundQueueRegistry";
 import { chatExtensions } from "@/plugins/registry/chatExtensions";
 import { useSessionFilesDrawer } from "@/stores/filesSurfaceStore";
 import { useStoppedTurnsStore } from "./stoppedTurns";
 import { sessionSwitch } from "@/stores/sessionSwitchStore";
 import { getDraftStorageKey } from "./chatInputDraft";
+import { prepareVersionSwitch } from "@/features/conversation-host/prepareVersionSwitch";
+import { conversationActivity } from "@/features/conversation-host/activityGate";
 
 // ---------------------------------------------------------------------------
 // Hoisted mocks
@@ -56,6 +72,7 @@ const {
   mockSessionProjectDirectory,
   mockApprovalLevelToggle,
   mockHydrateBackgroundTasksForSession,
+  mockCancelBackgroundTask,
   mockGetLoading,
   mockGetMessages,
   mockGetSessionMessages,
@@ -88,6 +105,7 @@ const {
   mockSessionProjectDirectory: vi.fn(),
   mockApprovalLevelToggle: vi.fn(),
   mockHydrateBackgroundTasksForSession: vi.fn(() => Promise.resolve()),
+  mockCancelBackgroundTask: vi.fn(),
   mockGetLoading: vi.fn(() => false),
   mockGetMessages: vi.fn(() => [] as any[]),
   mockGetSessionMessages: vi.fn((_id: string) => [] as any[]),
@@ -135,8 +153,10 @@ vi.mock("./components/ChatSessionInitializer", () => ({
   default: () => null,
 }));
 
+let deferSdkRef = false;
 vi.mock("@agentscope-ai/chat", () => ({
   AgentScopeRuntimeWebUI: forwardRef((props: any, ref) => {
+    const [refReady, setRefReady] = useState(!deferSdkRef);
     capturedOptions = props.options;
     const actionAffix = props.options?.sender?.actionAffix;
     useEffect(() => {
@@ -147,35 +167,42 @@ vi.mock("@agentscope-ai/chat", () => ({
     useEffect(() => {
       mockRuntimeMount();
     }, []);
-    useImperativeHandle(ref, () => ({
-      input: { submit: mockRuntimeSubmit },
-      messages: {
-        removeAllMessages: mockRemoveAllMessages,
-        getSessionMessages: mockGetSessionMessages,
-        getMessages: mockGetMessages,
-        setSessionMessages: mockSetSessionMessages,
-        updateMessage: (message: any, id: string) => {
-          const messages = mockGetSessionMessages(id);
-          const previous = messages?.find(
-            (item: any) => item.id === message.id,
-          );
-          if (previous) Object.assign(previous, message);
-        },
-      },
-      execution: {
-        execute: mockRuntimeSubmit,
-        cancel: vi.fn(async () => ({ status: "not-found" })),
-        resume: mockRuntimeResume,
-        getActiveRun: mockRuntimeGetActiveRun,
-        subscribe: mockRuntimeSubscribe,
-      },
-    }));
+    useImperativeHandle(ref, () =>
+      refReady
+        ? {
+            input: { submit: mockRuntimeSubmit },
+            messages: {
+              removeAllMessages: mockRemoveAllMessages,
+              getSessionMessages: mockGetSessionMessages,
+              getMessages: mockGetMessages,
+              setSessionMessages: mockSetSessionMessages,
+              updateMessage: (message: any, id: string) => {
+                const messages = mockGetSessionMessages(id);
+                const previous = messages?.find(
+                  (item: any) => item.id === message.id,
+                );
+                if (previous) Object.assign(previous, message);
+              },
+            },
+            execution: {
+              execute: mockRuntimeSubmit,
+              cancel: vi.fn(async () => ({ status: "not-found" })),
+              resume: mockRuntimeResume,
+              getActiveRun: mockRuntimeGetActiveRun,
+              subscribe: mockRuntimeSubscribe,
+            },
+          }
+        : null,
+    );
     return (
       <div data-testid="chat-ui">
+        {!refReady && (
+          <button onClick={() => setRefReady(true)}>Attach SDK ref</button>
+        )}
         {props.options?.theme?.rightHeader}
         {props.options?.sender?.prefix}
         {typeof actionAffix === "function"
-          ? actionAffix({ loading: false })
+          ? actionAffix({ loading: false, value: "" })
           : actionAffix}
       </div>
     );
@@ -431,9 +458,11 @@ vi.mock("@/stores/backgroundTasksStore", () => ({
     },
   ),
   selectTasksForSession: vi.fn(() => []),
+  selectBackgroundTaskSwitchState: vi.fn(),
 }));
 
 vi.mock("@/hooks/useBackgroundTaskWatcher", () => ({
+  cancelBackgroundTask: mockCancelBackgroundTask,
   hydrateBackgroundTasksForSession: mockHydrateBackgroundTasksForSession,
   stopBackgroundWatchersNotInSession: vi.fn(),
 }));
@@ -499,6 +528,12 @@ vi.mock("motion/react", async () => {
 vi.mock("./components/WhisperSpeechButton", () => ({
   default: vi.fn(() => <div data-testid="whisper-btn" />),
 }));
+vi.mock(
+  "../../features/conversation/components/composer/ConversationSpeechInput",
+  () => ({
+    ConversationSpeechInput: vi.fn(() => <div data-testid="browser-speech" />),
+  }),
+);
 
 vi.mock("../../components/LoopInput", () => ({
   LoopModeSelector: () => null,
@@ -618,6 +653,8 @@ vi.mock("../../stores/codingTabsStore", () => ({
       getState: vi.fn(() => ({
         migrateScope: vi.fn(),
         removeScope: vi.fn(),
+        tabsByAgent: {},
+        diffsByAgent: {},
       })),
     },
   ),
@@ -639,6 +676,9 @@ vi.mock("./utils", async () => {
 // ---------------------------------------------------------------------------
 describe("ChatPage coverage", () => {
   beforeEach(() => {
+    deferSdkRef = false;
+    vi.mocked(useBackgroundTasksStore).mockReturnValue({ tasks: [] } as never);
+    vi.mocked(selectTasksForSession).mockReturnValue([]);
     queueFeature.MESSAGE_QUEUE_ENABLED = true;
     stopBackgroundQueue();
     chatExtensions.__resetForTests();
@@ -2063,26 +2103,33 @@ describe("ChatPage coverage", () => {
     }
   });
 
-  it("handles file upload via captured options", async () => {
+  it("holds version admission until a legacy upload settles", async () => {
     renderWithProviders(<ChatPage />, {
       initialEntries: ["/chat/test-session"],
     });
     await screen.findByTestId("chat-ui");
     await act(async () => {});
-
-    if (capturedOptions?.sender?.attachments?.customRequest) {
-      const smallFile = new File(["content"], "img.png", { type: "image/png" });
-      const onSuccess = vi.fn();
-      const onError = vi.fn();
-      await capturedOptions.sender.attachments.customRequest({
-        file: smallFile,
-        onSuccess,
-        onError,
-        onProgress: vi.fn(),
-      });
-      // Just verify the customRequest was invoked without crashing
-      expect(true).toBe(true);
-    }
+    let resolve!: (value: { url: string; file_name: string }) => void;
+    mockUploadFile.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const scope = { agentId: "default", chatId: "test-session" };
+    const onSuccess = vi.fn();
+    const pending = capturedOptions.sender.attachments.customRequest({
+      file: new File(["x"], "image.png"),
+      onSuccess,
+      onError: vi.fn(),
+    });
+    expect(conversationActivity.getOperations(scope)).toContain("upload");
+    expect(conversationActivity.tryFreeze(scope)).toBeNull();
+    await act(async () => {
+      resolve({ url: "image.png", file_name: "image.png" });
+      await pending;
+    });
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(conversationActivity.getOperations(scope)).toEqual([]);
   });
 
   it("renders with /chat/new route", async () => {
@@ -3894,6 +3941,86 @@ describe("ChatPage coverage", () => {
     await waitFor(() => expect(retry).not.toBeInTheDocument());
   });
 
+  it("blocks a retained plugin draft write during legacy version admission", async () => {
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await act(async () => {});
+    const input = document.createElement("textarea");
+    document.body.append(input);
+    vi.mocked(getActiveSenderTextarea).mockReturnValue(input);
+    try {
+      const snapshot = composer.read();
+      expect(snapshot).not.toBeNull();
+      const permit = conversationActivity.tryFreeze({
+        agentId: "default",
+        chatId: "test-session",
+      })!;
+      try {
+        vi.mocked(setTextareaValue).mockClear();
+        expect(composer.replace(snapshot!, "late")).toBe(false);
+        expect(setTextareaValue).not.toHaveBeenCalled();
+      } finally {
+        permit.release();
+      }
+      expect(composer.replace(composer.read()!, "current")).toBe(true);
+      expect(setTextareaValue).toHaveBeenCalledWith(input, "current");
+    } finally {
+      vi.mocked(getActiveSenderTextarea).mockReturnValue(null);
+      input.remove();
+    }
+  });
+
+  it("blocks preparation and transport while version admission is frozen", async () => {
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("chat-ui");
+    await act(async () => {});
+    const permit = conversationActivity.tryFreeze({
+      agentId: "default",
+      chatId: "test-session",
+    });
+    expect(permit).not.toBeNull();
+    try {
+      await expect(
+        capturedOptions.sender.beforeSubmit({ query: "hello" }),
+      ).rejects.toMatchObject({ name: "AbortError" });
+      await expect(
+        capturedOptions.api.fetch({ input: [] }),
+      ).rejects.toMatchObject({ name: "AbortError" });
+      await expect(capturedOptions.api.cancel({})).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      await expect(capturedOptions.api.reconnect({})).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      const onError = vi.fn();
+      mockUploadFile.mockClear();
+      await capturedOptions.sender.attachments.customRequest({
+        file: new File(["x"], "blocked.txt"),
+        onSuccess: vi.fn(),
+        onError,
+      });
+      expect(onError).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "AbortError" }),
+      );
+      expect(mockUploadFile).not.toHaveBeenCalled();
+      mockRuntimeSubmit.mockClear();
+      fireEvent.click(screen.getByTestId("context-usage-compact"));
+      expect(mockRuntimeSubmit).not.toHaveBeenCalled();
+    } finally {
+      permit?.release();
+    }
+    expect(
+      conversationActivity.getOperations({
+        agentId: "default",
+        chatId: "test-session",
+      }),
+    ).toEqual([]);
+  });
+
   it("compact command uses execution.execute with current session identity", async () => {
     const { historyMessageWindow } = await import(
       "./historyMessageWindowStore"
@@ -4714,9 +4841,153 @@ describe("ChatPage coverage", () => {
     await waitFor(() => {
       expect(screen.getByTestId("whisper-btn")).toBeInTheDocument();
     });
+    const { default: WhisperSpeechButton } = await import(
+      "./components/WhisperSpeechButton"
+    );
+    expect(
+      vi.mocked(WhisperSpeechButton).mock.calls.map(([props]) => props?.scope),
+    ).toContainEqual({
+      agentId: mockSelectedAgent(),
+      chatId: "test-session",
+    });
   });
 
   // ── /chat/new route creates fresh session ──────────────────────────────
+  it("uses scoped browser recognition instead of opaque SDK speech", async () => {
+    mockGetTranscriptionProviderType.mockResolvedValueOnce({
+      transcription_provider_type: "disabled",
+    });
+    renderWithProviders(<ChatPage />, {
+      initialEntries: ["/chat/test-session"],
+    });
+    await screen.findByTestId("browser-speech");
+    expect(capturedOptions.sender.allowSpeech).toBe(false);
+    const { ConversationSpeechInput } = await import(
+      "../../features/conversation/components/composer/ConversationSpeechInput"
+    );
+    expect(
+      vi.mocked(ConversationSpeechInput).mock.calls.map(([props]) => props),
+    ).toContainEqual(
+      expect.objectContaining({
+        mode: "browser",
+        scope: { agentId: mockSelectedAgent(), chatId: "test-session" },
+      }),
+    );
+  });
+  it.each([false, true])(
+    "registers the original page's canonical scope and conservative attachment discard state (delayed ref: %s)",
+    async (delayed) => {
+      deferSdkRef = delayed;
+      vi.mocked(useBackgroundTasksStore).mockReturnValue(1 as never);
+      const register = vi
+        .fn<ConversationVersionRegistration>()
+        .mockReturnValue(() => {});
+      const view = renderWithProviders(
+        <ConversationVersionStateContext.Provider value={register}>
+          <ChatPage />
+        </ConversationVersionStateContext.Provider>,
+        { initialEntries: ["/chat/test-session"] },
+      );
+      await screen.findByTestId("chat-ui");
+      await waitFor(() => expect(register).toHaveBeenCalled());
+      const [scope, read] = register.mock.lastCall!;
+      expect(scope).toEqual({
+        agentId: mockSelectedAgent(),
+        chatId: "test-session",
+      });
+      if (delayed) {
+        expect(read().blocker).toBe("session-transition");
+        fireEvent.click(screen.getByRole("button", { name: "Attach SDK ref" }));
+      }
+      await waitFor(() => expect(read().blocker).toBeUndefined());
+      vi.mocked(selectBackgroundTaskSwitchState).mockReturnValue("running");
+      expect(read().blocker).toBe("running");
+      expect(read().canAbandonTracking).toBe(false);
+      vi.mocked(selectBackgroundTaskSwitchState).mockReturnValue("unknown");
+      expect(read()).toMatchObject({
+        blocker: "unresolved-submission",
+        canAbandonTracking: true,
+      });
+      vi.mocked(selectBackgroundTaskSwitchState).mockReset();
+      const begin = mockSessionProjectDirectory.mock.lastCall?.[0]
+        .beginMutation as () => (() => void) | null;
+      const release = begin();
+      expect(release).toBeTypeOf("function");
+      try {
+        expect(conversationActivity.tryFreeze(scope)).toBeNull();
+        expect(conversationActivity.begin(scope, "prepare")).toBeNull();
+      } finally {
+        release?.();
+      }
+      const permit = conversationActivity.tryFreeze(scope);
+      expect(permit).not.toBeNull();
+      try {
+        expect(begin()).toBeNull();
+      } finally {
+        permit?.release();
+      }
+      mockUploadFile.mockResolvedValueOnce({ url: "file.txt" });
+      await act(async () =>
+        capturedOptions.sender.attachments.customRequest({
+          file: new File(["data"], "file.txt"),
+          onSuccess: vi.fn(),
+          onError: vi.fn(),
+        }),
+      );
+      expect(read()).toMatchObject({
+        hasUnsentContent: true,
+        possibleAttachments: true,
+      });
+      const panel = capturedOptions.sender.beforeUI.props.children[1] as {
+        props: {
+          bgSessionId: string;
+          onCancelTask: (sid: string, id: string) => Promise<void>;
+        };
+      };
+      const cancel = panel.props.onCancelTask;
+      const sid = panel.props.bgSessionId;
+      expect(sid).toBeTruthy();
+      vi.mocked(selectTasksForSession).mockReturnValue([
+        {
+          toolCallId: "task",
+          toolName: "shell",
+          sessionId: sid,
+          status: "running",
+          startTime: 0,
+          endTime: null,
+          liveOutput: "",
+          result: null,
+          hintVisible: false,
+        },
+      ]);
+      const frozen = conversationActivity.tryFreeze(scope)!;
+      try {
+        await expect(cancel(sid, "task")).rejects.toThrow();
+      } finally {
+        frozen.release();
+      }
+      await expect(cancel("another-session", "task")).rejects.toThrow();
+      expect(mockCancelBackgroundTask).not.toHaveBeenCalled();
+      let finish!: () => void;
+      mockCancelBackgroundTask.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+      );
+      const command = cancel(sid, "task");
+      await expect(cancel(sid, "task")).rejects.toThrow();
+      expect(conversationActivity.tryFreeze(scope)).toBeNull();
+      view.unmount();
+      expect(begin()).toBeNull();
+      expect(conversationActivity.tryFreeze(scope)).toBeNull();
+      finish();
+      await command;
+      expect(conversationActivity.getOperations(scope)).toEqual([]);
+      await expect(cancel(sid, "task")).rejects.toThrow();
+      expect(mockCancelBackgroundTask).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("/chat/new route renders with correct options", async () => {
     renderWithProviders(<ChatPage />, { initialEntries: ["/chat/new"] });
     await screen.findByTestId("chat-ui");
@@ -4969,11 +5240,144 @@ describe("ChatPage coverage", () => {
     expect(true).toBe(true);
   });
 
-  it("preserves IME keys without querying input history", async () => {
-    renderWithProviders(<ChatPage />, {
-      initialEntries: ["/chat/test-session"],
+  it("retries failed SDK observation under the switch lock without offering abandonment", async () => {
+    mockRuntimeGetActiveRun.mockRejectedValue(new Error("lookup failure"));
+    const register = vi
+      .fn<ConversationVersionRegistration>()
+      .mockReturnValue(() => {});
+    renderWithProviders(
+      <ConversationVersionStateContext.Provider value={register}>
+        <ChatPage />
+      </ConversationVersionStateContext.Provider>,
+      { initialEntries: ["/chat/test-session"] },
+    );
+    await screen.findByTestId("chat-ui");
+    await waitFor(() => expect(mockRuntimeGetActiveRun).toHaveBeenCalled());
+    const [scope, readLocal] = register.mock.lastCall!;
+    const readStatus = vi.fn().mockResolvedValue("idle");
+    const check = () =>
+      prepareVersionSwitch({
+        scope,
+        gate: conversationActivity,
+        readLocal,
+        readStatus,
+        signal: new AbortController().signal,
+        isCurrent: () => true,
+        confirmDiscard: vi.fn(),
+      });
+    expect(readLocal().canAbandonTracking).toBe(false);
+    mockRuntimeGetActiveRun.mockClear();
+    expect(await check()).toMatchObject({
+      status: "blocked",
+      reason: "session-transition",
     });
+    expect(mockRuntimeGetActiveRun).toHaveBeenCalledOnce();
+    expect(readStatus).not.toHaveBeenCalled();
+    expect(conversationActivity.isFrozen()).toBe(false);
+    const run = new ChatRunLifecycle({
+      runId: "active",
+      source: "direct",
+      sessionId: "test-session",
+      cancel: vi.fn(),
+      publish(event) {
+        if (!event.sessionId) return;
+        for (const [listener] of mockRuntimeSubscribe.mock.calls)
+          listener({ ...event, sessionId: event.sessionId });
+      },
+    });
+    run.markSubmitting();
+    run.fail(new Error("unrelated failure"));
+    expect(readLocal().blocker).toBe("session-transition");
+    mockRuntimeGetActiveRun.mockImplementation(async () => {
+      expect(conversationActivity.isFrozen()).toBe(true);
+      return undefined;
+    });
+    await act(async () => {
+      const result = await check();
+      if (result.status === "ready") result.permit.release();
+      expect(result.status).toBe("ready");
+    });
+    expect(readStatus).toHaveBeenCalledOnce();
+    expect(mockRuntimeSubmit).not.toHaveBeenCalled();
+    expect(mockRuntimeResume).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "guards the legacy abandonment exit across SDK disconnect and recovery (accepted %s)",
+    async (accepted) => {
+      const register = vi
+        .fn<ConversationVersionRegistration>()
+        .mockReturnValue(() => {});
+      renderWithProviders(
+        <ConversationVersionStateContext.Provider value={register}>
+          <ChatPage />
+        </ConversationVersionStateContext.Provider>,
+        { initialEntries: ["/chat/test-session"] },
+      );
+      await screen.findByTestId("chat-ui");
+      await waitFor(() => expect(register).toHaveBeenCalled());
+      const [, read] = register.mock.lastCall!;
+      await waitFor(() => expect(read().blocker).toBeUndefined());
+      const run = new ChatRunLifecycle({
+        runId: "unconfirmed",
+        source: "direct",
+        sessionId: "test-session",
+        cancel: vi.fn(),
+        publish(event) {
+          if (!event.sessionId) return;
+          for (const [listener] of mockRuntimeSubscribe.mock.calls)
+            listener({ ...event, sessionId: event.sessionId });
+        },
+      });
+      await act(async () => {
+        run.markSubmitting();
+        run.markDispatched();
+        if (accepted) run.markAccepted("test-session");
+        run.markDisconnected();
+      });
+      expect(read()).toMatchObject({
+        blocker: "unresolved-submission",
+        canAbandonTracking: !accepted,
+      });
+      await act(async () => run.markReconnecting());
+      expect(read()).toMatchObject({
+        blocker: "running",
+        canAbandonTracking: false,
+      });
+      await act(async () => run.markCanceling());
+      expect(read()).toMatchObject({
+        blocker: "running",
+        canAbandonTracking: false,
+      });
+      if (accepted) {
+        await act(async () => run.complete());
+        expect(read().blocker).toBeUndefined();
+        return;
+      }
+      await act(async () => run.cancel());
+      expect(read()).toMatchObject({
+        blocker: "unresolved-submission",
+        canAbandonTracking: true,
+      });
+      expect(mockRuntimeSubmit).not.toHaveBeenCalled();
+      expect(run.handle.cancel).not.toHaveBeenCalled();
+    },
+  );
+
+  it("preserves IME keys and version protection across consecutive compositions", async () => {
+    const register = vi
+      .fn<ConversationVersionRegistration>()
+      .mockReturnValue(() => {});
+    renderWithProviders(
+      <ConversationVersionStateContext.Provider value={register}>
+        <ChatPage />
+      </ConversationVersionStateContext.Provider>,
+      { initialEntries: ["/chat/test-session"] },
+    );
     const root = await screen.findByTestId("chat-ui");
+    await waitFor(() => expect(register).toHaveBeenCalled());
+    const [, read] = register.mock.lastCall!;
+    await waitFor(() => expect(read().blocker).toBeUndefined());
     const sender = document.createElement("div");
     sender.className = "sender";
     const input = document.createElement("textarea");
@@ -4995,7 +5399,23 @@ describe("ChatPage coverage", () => {
     expect(key.defaultPrevented).toBe(false);
     expect(input.value).toBe("正在输入");
     expect(sessionApi.loadUserMessageIndexPage).not.toHaveBeenCalled();
-    fireEvent.compositionEnd(input);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      expect.soft(read().blocker).toBe("composing");
+      fireEvent.compositionEnd(input);
+      vi.advanceTimersByTime(20);
+      fireEvent.compositionStart(input);
+      vi.advanceTimersByTime(50);
+      expect.soft(read().blocker).toBe("composing");
+      expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(false);
+      fireEvent.compositionEnd(input);
+      vi.advanceTimersByTime(49);
+      expect(read().blocker).toBe("composing");
+      vi.advanceTimersByTime(1);
+      expect(read().blocker).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("leaves unmatched history and multiline editing to the textarea", async () => {

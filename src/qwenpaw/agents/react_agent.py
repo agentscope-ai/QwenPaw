@@ -31,6 +31,8 @@ from agentscope.event import (
     TextBlockDeltaEvent,
     TextBlockEndEvent,
     TextBlockStartEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
 )
 from agentscope.message import (
     HintBlock,
@@ -41,7 +43,7 @@ from agentscope.message import (
     ToolResultBlock,
     ToolResultState,
 )
-from agentscope.model import FinishedReason
+from agentscope.model import ChatResponse, FinishedReason
 from agentscope.state import AgentState
 from agentscope.tool import Toolkit
 
@@ -2629,6 +2631,26 @@ class QwenPawAgent(Agent):
         """Return True if *block* carries model media/document data."""
         return _is_media_block(block)
 
+    async def _convert_chat_response_to_event(
+        self,
+        block_ids: dict,
+        chunk: ChatResponse,
+    ):
+        """Keep interleaved tool calls open for this model response."""
+        # AgentScope ends calls absent from a delta. Parallel providers can
+        # alternate IDs. Let _reasoning close them once at stream end.
+        active = dict.fromkeys(block_ids["tools"])
+        async for event in super()._convert_chat_response_to_event(
+            block_ids,
+            chunk,
+        ):
+            if isinstance(event, ToolCallEndEvent):
+                continue
+            if isinstance(event, ToolCallStartEvent):
+                active[event.tool_call_id] = None
+            yield event
+        block_ids["tools"] = list(active)
+
     # ------------------------------------------------------------------
     # Middleware-injected exchanges, surfaced to the UI as tool calls
     # ------------------------------------------------------------------
@@ -2668,10 +2690,15 @@ class QwenPawAgent(Agent):
         mgr = self._get_tool_coordinator()
         if mgr is None:
             return
-        session_id = (self._request_context or {}).get("session_id", "")
+        context = self._request_context or {}
+        session_id = context.get("session_id", "")
         if not session_id:
             return
-        hints = await mgr.pop_pending_hints(session_id)
+        hints = await mgr.pop_pending_hints(
+            session_id,
+            agent_id=context.get("agent_id", ""),
+            chat_id=context.get("tool_chat_id", ""),
+        )
         for hint in hints:
             self.state.context.append(hint)
 

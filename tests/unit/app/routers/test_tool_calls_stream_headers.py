@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """The tool-call output SSE must not be buffered by reverse proxies."""
+
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -21,7 +22,9 @@ def test_tool_call_stream_disables_proxy_buffering() -> None:
         ctx=SimpleNamespace(session_id="s1"),
         stream=_Stream(),
     )
-    coordinator = SimpleNamespace(get=lambda _tool_call_id: entry)
+    coordinator = SimpleNamespace(
+        matching_entries=lambda _id, **scope: [entry],
+    )
     app = FastAPI()
     app.state.app_services = SimpleNamespace(tool_coordinator=coordinator)
     app.include_router(router)

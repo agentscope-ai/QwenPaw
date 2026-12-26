@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from qwenpaw.app.routers import console as console_mod
+from qwenpaw.exceptions import ChatIdentityConflictError
 from qwenpaw.tool_calls import CancelReason
 
 
@@ -27,7 +28,7 @@ def fixture_stop_workspace(workspace_mock):
 @pytest.fixture(name="coordinator")
 def fixture_coordinator() -> MagicMock:
     value = MagicMock()
-    value.cancel_running_for_session = AsyncMock(return_value=1)
+    value.cancel_running_for_chat = AsyncMock(return_value=(1, False))
     return value
 
 
@@ -54,15 +55,15 @@ async def test_stop_uuid_cancels_tools_before_chat_run(
     stop_workspace.chat_manager.get_chat_id_by_session = AsyncMock()
     call_order: list[str] = []
 
-    async def cancel_tools(*_args, **_kwargs) -> int:
+    async def cancel_tools(*_args, **_kwargs):
         call_order.append("tools")
-        return 1
+        return 1, False
 
     async def stop_run(*_args, **_kwargs) -> bool:
         call_order.append("run")
         return True
 
-    coordinator.cancel_running_for_session.side_effect = cancel_tools
+    coordinator.cancel_running_for_chat.side_effect = cancel_tools
     stop_workspace.task_tracker.request_stop.side_effect = stop_run
 
     async with AsyncClient(
@@ -77,8 +78,9 @@ async def test_stop_uuid_cancels_tools_before_chat_run(
     assert response.status_code == 200
     assert response.json() == {"stopped": True}
     assert call_order == ["tools", "run"]
-    coordinator.cancel_running_for_session.assert_awaited_once_with(
+    coordinator.cancel_running_for_chat.assert_awaited_once_with(
         "runtime-session",
+        chat_id="chat-uuid",
         agent_id="agent-a",
         reason=CancelReason.USER,
     )
@@ -120,8 +122,9 @@ async def test_internal_timeout_stop_preserves_reason(
         )
 
     assert response.status_code == 200
-    coordinator.cancel_running_for_session.assert_awaited_once_with(
+    coordinator.cancel_running_for_chat.assert_awaited_once_with(
         "runtime-session",
+        chat_id="chat-uuid",
         agent_id="agent-a",
         reason=expected_reason,
     )
@@ -161,9 +164,11 @@ async def test_stop_runtime_session_resolves_uuid_and_reports_tool_stop(
     resolve_session.assert_awaited_once_with(
         session_id="runtime-session",
         channel="console",
+        require_unique=True,
     )
-    coordinator.cancel_running_for_session.assert_awaited_once_with(
+    coordinator.cancel_running_for_chat.assert_awaited_once_with(
         "runtime-session",
+        chat_id="chat-uuid",
         agent_id="agent-a",
         reason=CancelReason.USER,
     )
@@ -289,3 +294,30 @@ async def test_stop_audit_log_defaults_without_initiator(
     assert len(audit) == 1, capture.messages
     assert "reason=user" in audit[0]
     assert "initiator=-" in audit[0]
+
+
+@pytest.mark.asyncio
+async def test_stop_ambiguous_session_or_partial_scope(
+    app,
+    stop_workspace,
+    coordinator,
+):
+    manager = stop_workspace.chat_manager
+    manager.get_chat = AsyncMock(return_value=None)
+    manager.get_chat_id_by_session = AsyncMock(
+        side_effect=ChatIdentityConflictError(),
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        url = "/api/console/chat/stop?chat_id=shared"
+        assert (await client.post(url)).status_code == 409
+        coordinator.cancel_running_for_chat.assert_not_awaited()
+        stop_workspace.task_tracker.request_stop.assert_not_awaited()
+        manager.get_chat.return_value = SimpleNamespace(session_id="s")
+        coordinator.cancel_running_for_chat.return_value = (0, True)
+        assert (await client.post(url)).json() == {
+            "stopped": True,
+            "tool_scope_incomplete": True,
+        }

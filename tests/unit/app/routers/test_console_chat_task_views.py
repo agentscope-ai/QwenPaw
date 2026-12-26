@@ -1046,6 +1046,8 @@ async def test_submit_uses_caller_scope_and_exposes_task_to_the_turn(
             json=_chat_task_body(
                 caller_session_id="root-session",
                 caller_agent_id="worker-agent",
+                tool_chat_id="untrusted",
+                tool_root_chat=["worker-agent", "untrusted"],
             ),
         )
         assert response.status_code == 200, response.text
@@ -1060,6 +1062,8 @@ async def test_submit_uses_caller_scope_and_exposes_task_to_the_turn(
     assert record["target_session_id"] == "console:default"
     assert record["target_agent_id"] == "default"
 
+    assert captured["payload"]["tool_chat_id"] == "chat-1"
+    assert captured["payload"]["tool_root_chat"] == ("default", "chat-1")
     run_context = captured["payload"]["meta"]["request_context"]
     assert run_context["_background_task_id"] == task_id
 

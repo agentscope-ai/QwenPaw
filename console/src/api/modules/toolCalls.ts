@@ -3,6 +3,8 @@ import { getApiUrl } from "../config";
 import { buildAuthHeaders } from "../authHeaders";
 
 export interface ToolCallInfo {
+  instance_id?: string;
+  chat_id?: string;
   tool_call_id: string;
   tool_name: string;
   session_id?: string;

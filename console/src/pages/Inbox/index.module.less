@@ -632,8 +632,7 @@
   .mailAclButton,
   .wobbleToggle,
   .inboxTabs :global(.ant-tabs-tab-btn),
-  .inboxTabs :global(.qwenpaw-tabs-tab-btn),
-  .messageDetailTitle > button {
+  .inboxTabs :global(.qwenpaw-tabs-tab-btn) {
     min-width: var(--app-hit-touch);
     min-height: var(--app-hit-touch);
     display: inline-flex;
@@ -705,12 +704,59 @@
 .messageDetailTitle {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-height: 32px;
-  padding-right: 28px;
+  flex-wrap: wrap;
+  gap: var(--app-space-1) var(--app-space-3);
+  min-height: var(--app-hit-desktop);
+  padding-inline-end: 32px;
+
+  > span {
+    flex: 1 1 14rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+.detailActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--app-space-1);
+  min-width: 0;
+  max-width: 100%;
+
+  &:empty {
+    display: none;
+  }
 
   > button {
-    flex-shrink: 0;
+    max-width: 100%;
+    height: auto;
+    min-height: var(--app-hit-target);
+    @media (max-width: 768px) {
+      min-height: var(--app-hit-touch);
+      min-width: var(--app-hit-touch);
+    }
+    padding-inline: var(--app-space-2);
+    white-space: normal;
+    font-size: var(--app-font-body);
+    text-align: start;
+
+    &:enabled {
+      color: var(--app-text);
+    }
+
+    &:enabled:hover {
+      background: var(--app-surface-subtle);
+    }
+
+    &:focus-visible {
+      outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+      outline-offset: var(--app-focus-ring-offset);
+    }
+
+    > span {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
   }
 }

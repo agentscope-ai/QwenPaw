@@ -13,6 +13,23 @@ beforeEach(() => {
 });
 
 describe("terminal request scope", () => {
+  it("creates for an explicit namespaced draft using its current pending directory", async () => {
+    const scope = {
+      kind: "session" as const,
+      agentId: "a",
+      sessionId: "conversation-next:draft",
+      allowDraftCreation: true,
+    };
+    const api = terminalApi(scope, "draft-group");
+    setPendingProjectDirectory("a", scope.sessionId, [
+      { path: "/new-project", label: null },
+    ]);
+    await api.create();
+    expect(request).toHaveBeenCalledWith("/terminals/draft-group", {
+      method: "POST",
+      headers: { "X-Agent-Id": "a", "X-Session-Project-Dir": "/new-project" },
+    });
+  });
   it("resolves a changed new-chat directory at creation time", async () => {
     const api = terminalApi(
       { kind: "session", agentId: "a", sessionId: "new" },

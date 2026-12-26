@@ -353,6 +353,38 @@
   flex: 0 0 auto;
 }
 
+.browserSpeech {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+
+  > button {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 36px;
+    height: 36px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--app-text);
+    cursor: pointer;
+    &:enabled:hover {
+      background: var(--app-fill-subtle);
+    }
+    &:focus-visible {
+      outline: var(--app-focus-ring-width) solid var(--app-focus-ring);
+      outline-offset: var(--app-focus-ring-offset);
+    }
+    &:disabled {
+      color: var(--app-text-tertiary);
+      cursor: not-allowed;
+    }
+  }
+}
+
 .senderContextAffix {
   display: inline-flex;
   min-width: 0;

@@ -345,6 +345,9 @@ async def test_delivery_uses_exact_caller_chat_identity(claimed):
         },
     ]
     assert tracker.attached[0] == "chat:session-1:user-1"
+    request = tracker.attached[1]
+    assert request.tool_chat_id == tracker.attached[0]
+    assert request.tool_root_chat == ("agent-1", tracker.attached[0])
     _assert_no_in_flight()
 
 

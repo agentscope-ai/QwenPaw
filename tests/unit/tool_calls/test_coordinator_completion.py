@@ -6,12 +6,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, AsyncGenerator
 
 import pytest
 from agentscope.message import TextBlock, ToolResultBlock, ToolResultState
 from agentscope.tool import ToolChunk, ToolResponse
 
+from qwenpaw.agents.react_agent import QwenPawAgent
 from qwenpaw.tool_calls import ToolCoordinator, ToolCoordinatorMiddleware
 from qwenpaw.tool_calls._context import CancelReason, ToolCallContext
 from qwenpaw.tool_calls._entry import ToolCallEntry, ToolCallStatus
@@ -64,7 +66,10 @@ async def _wait_for_hint(
     session_id: str,
 ) -> Any:
     while True:
-        hints = await coordinator.pop_pending_hints(session_id)
+        hints = await coordinator.pop_pending_hints(
+            session_id,
+            agent_id="agent-1",
+        )
         if hints:
             return hints[0]
         await asyncio.sleep(0.01)
@@ -320,6 +325,8 @@ async def test_middleware_caller_observes_coordinator_response():
                 "agent_id": "agent-1",
                 "root_session_id": "root-1",
                 "root_agent_id": "parent-agent",
+                "tool_chat_id": "child",
+                "tool_root_chat": ("root-agent", "root"),
             },
         },
     )()
@@ -342,6 +349,8 @@ async def test_middleware_caller_observes_coordinator_response():
     entry = coordinator.get(tool_call.id)
     assert entry is not None
     assert entry.ctx.root_agent_id == "parent-agent"
+    assert entry.ctx.chat_id == "child"
+    assert entry.ctx.root_chat == ("root-agent", "root")
 
 
 @pytest.mark.asyncio
@@ -899,6 +908,10 @@ async def test_offload_does_not_set_cancel_event_background_keeps_running():
         _wait_for_hint(coordinator, "session-offload-alive"),
         timeout=2,
     )
+    assert (
+        events[-1].metadata.get("qwenpaw_offload_instance_id")
+        == entry.instance_id
+    )
 
 
 @pytest.mark.asyncio
@@ -1353,7 +1366,8 @@ async def test_force_cancel_sets_cancel_event_before_task_cancel():
 
 
 @pytest.mark.asyncio
-async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
+@pytest.mark.parametrize("by_chat", [True, False])
+async def test_cancel_foreground_tools_in_scope(by_chat):
     """Chat Stop cancels only foreground tools in its session tree."""
     coordinator = ToolCoordinator(
         default_timeout_secs=30.0,
@@ -1417,11 +1431,37 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
     assert await coordinator.request_offload("call-offloaded") is True
     await asyncio.wait_for(offloaded, timeout=2)
 
-    count = await coordinator.cancel_running_for_session(
-        "session-a",
-        agent_id="agent-1",
-    )
-    assert count == 2
+    if by_chat:
+        owner = ("agent-1", "chat-a")
+        for key in ("call-direct", "call-child", "call-offloaded"):
+            ctx = coordinator.get(key).ctx
+            ctx.chat_id = "child" if key == "call-child" else "chat-a"
+            ctx.root_chat = owner
+        direct_ctx = coordinator.get("call-direct").ctx
+        token = direct_ctx.child_token
+        assert coordinator.resolve_parent_chat(token) == owner
+        assert coordinator.resolve_parent_chat("unknown") is None
+        sibling = await start("sibling", "session-a", "session-a")
+        sibling_ctx = coordinator.get("sibling").ctx
+        sibling_ctx.chat_id = "chat-b"
+        sibling_ctx.root_chat = ("agent-1", "chat-b")
+        unknown = await start("unknown", "session-a", "session-a")
+        result = await coordinator.cancel_running_for_chat(
+            "session-a",
+            agent_id="agent-1",
+            chat_id="chat-a",
+        )
+        assert result == (2, True)
+        assert not sibling_ctx.cancel_event.is_set()
+        assert not coordinator.get("unknown").ctx.cancel_event.is_set()
+    else:
+        assert (
+            await coordinator.cancel_running_for_session(
+                "session-a",
+                agent_id="agent-1",
+            )
+            == 2
+        )
     await asyncio.wait_for(asyncio.gather(direct, child), timeout=2)
 
     direct_entry = coordinator.get("call-direct")
@@ -1440,6 +1480,8 @@ async def test_cancel_running_for_session_is_scoped_and_skips_offloaded():
         assert entry is not None and entry.force_cancelled is False
 
     release.set()
+    if by_chat:
+        await asyncio.gather(sibling, unknown)
     await asyncio.wait_for(
         asyncio.gather(other, same_session, other_child),
         timeout=2,
@@ -1841,3 +1883,185 @@ async def test_drain_logs_handler_exception(_coordinator_caplog, caplog):
     ]
     assert len(error_records) == 1
     assert "RuntimeError: handler exploded" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent,sid", [("a", "s"), ("b", "s"), ("a", "t")])
+@pytest.mark.parametrize("second", ["x", "y"])
+@pytest.mark.parametrize("finish_first", [False, True])
+async def test_concurrent_tool_ownership(agent, sid, second, finish_first):
+    coordinator = ToolCoordinator(cancel_grace_period_secs=0.01)
+    tasks = []
+    done = asyncio.Event()
+
+    async def start(owner, session, chat, key):
+        ready = asyncio.Event()
+
+        async def handler(tool_call):
+            ready.set()
+            if chat == "A":
+                await done.wait()
+            else:
+                await asyncio.Event().wait()
+            yield _text_response(tool_call.id, chat)
+
+        events = coordinator.execute(
+            _ToolCall(id=key),
+            handler,
+            agent_id=owner,
+            session_id=session,
+            root_session_id=session,
+            chat_id=chat,
+            root_chat=(owner, chat),
+        )
+        tasks.append(asyncio.create_task(_collect(events)))
+        await asyncio.wait_for(ready.wait(), 3)
+        return next(
+            e for e in coordinator.list_entries() if e.ctx.chat_id == chat
+        )
+
+    try:
+        a = await start("a", "s", "A", "x")
+        b = await start(agent, sid, "B", second)
+        if finish_first:
+            done.set()
+            await asyncio.wait_for(tasks[0], 3)
+        target, peer = (b, a) if finish_first else (a, b)
+        ctx = target.ctx
+        result = await coordinator.cancel_running_for_chat(
+            ctx.session_id,
+            agent_id=ctx.agent_id,
+            chat_id=ctx.chat_id,
+        )
+        assert result == (1, False)
+        assert ctx.cancel_event.is_set()
+        assert not peer.ctx.cancel_event.is_set()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_middleware_interruption_with_same_id_peer():
+    coordinator = ToolCoordinator(cancel_grace_period_secs=0.01)
+    middleware = ToolCoordinatorMiddleware(coordinator)
+    started = [asyncio.Event(), asyncio.Event()]
+
+    async def run(index):
+        async def handler(tool_call):
+            started[index].set()
+            await asyncio.Event().wait()
+            yield _text_response(tool_call.id, "unused")
+
+        agent = SimpleNamespace(
+            _request_context={
+                "agent_id": "agent",
+                "session_id": "s",
+                "tool_chat_id": str(index),
+            },
+        )
+        return await _collect(
+            middleware.on_acting(agent, {"tool_call": _ToolCall()}, handler),
+        )
+
+    tasks = [asyncio.create_task(run(i)) for i in range(2)]
+    try:
+        for event in started:
+            await asyncio.wait_for(event.wait(), 3)
+        for index in (1, 0):
+            tasks[index].cancel()
+            responses = await asyncio.wait_for(tasks[index], 3)
+            assert responses[-1].state == ToolResultState.INTERRUPTED
+            assert len(coordinator.list_entries()) == index
+        assert len(coordinator.matching_entries("call-1")) == 2
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_background_result_only_reaches_its_chat():
+    coordinator = ToolCoordinator(
+        default_timeout_secs=0.01,
+        offload_on_deadline=True,
+    )
+    release = asyncio.Event()
+    completed = asyncio.Event()
+
+    async def handler(tool_call):
+        await release.wait()
+        yield _text_response(tool_call.id, "only A")
+
+    async def finished(entry):
+        completed.set()
+
+    async def receive(agent, chat):
+        target = SimpleNamespace(
+            _request_context={
+                "session_id": "shared",
+                "agent_id": agent,
+                "tool_chat_id": chat,
+            },
+            _get_tool_coordinator=lambda: coordinator,
+            state=SimpleNamespace(context=[]),
+        )
+        await QwenPawAgent._inject_pending_hints(target)
+        return target.state.context
+
+    coordinator.on_completion(finished)
+    result = await _collect(
+        coordinator.execute(
+            _ToolCall(),
+            handler,
+            session_id="shared",
+            root_session_id="shared",
+            agent_id="one",
+            chat_id="A",
+        ),
+    )
+    assert result[-1].metadata.get("offloaded")
+    background = coordinator.get("call-1")
+    ready = asyncio.Event()
+
+    async def foreground(tool_call):
+        ready.set()
+        await release.wait()
+        yield _text_response(tool_call.id, "foreground")
+
+    task = asyncio.create_task(
+        _collect(
+            coordinator.execute(
+                _ToolCall(),
+                foreground,
+                session_id="shared",
+                root_session_id="shared",
+                agent_id="one",
+                chat_id="A",
+                allow_offload=False,
+                deadline_override=30,
+            ),
+        ),
+    )
+    try:
+        await asyncio.wait_for(ready.wait(), 3)
+        assert coordinator.get("call-1") is None
+        stopped = await coordinator.cancel_running_for_chat(
+            "shared",
+            agent_id="one",
+            chat_id="A",
+        )
+        assert stopped == (1, False)
+        assert not background.ctx.cancel_event.is_set()
+        await asyncio.wait_for(task, 3)
+    finally:
+        release.set()
+        await asyncio.gather(task, return_exceptions=True)
+    await asyncio.wait_for(completed.wait(), 3)
+    assert not await receive("two", "A")
+    assert not await receive("one", "B")
+    hints = await receive("one", "A")
+    assert len(hints) == 1
+    assert hints[0].content[-1].text == "only A"
+    assert not await receive("one", "A")
