@@ -1227,6 +1227,11 @@
     "name": "Nome da habilidade"
   },
   "skillPool": {
+    "sortBy": "Ordenar",
+    "sortName": "Nome",
+    "sortUpdated": "Última atualização",
+    "sortAscending": "Crescente",
+    "sortDescending": "Decrescente",
     "description": "Shared local skill pool for built-in skills and workspace uploads. External hub imports such as ClawHub or LobeHub are separate.",
     "broadcast": "Broadcast to Agentes",
     "broadcastHint": "Broadcast skills to selected agents",

@@ -1,4 +1,4 @@
-import type { Dispatch, SetStateAction } from "react";
+import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { Input, Select } from "@agentscope-ai/design";
 import {
   Search,
@@ -19,6 +19,7 @@ interface SkillsToolbarProps {
   onFilterOpenChange: (open: boolean) => void;
   viewMode: "card" | "list";
   onViewModeChange: (mode: "card" | "list") => void;
+  extraActions?: ReactNode;
 }
 
 export function SkillsToolbar({
@@ -31,6 +32,7 @@ export function SkillsToolbar({
   onFilterOpenChange,
   viewMode,
   onViewModeChange,
+  extraActions,
 }: SkillsToolbarProps) {
   const { t } = useTranslation();
 
@@ -78,6 +80,7 @@ export function SkillsToolbar({
         />
       </div>
       <div className={styles.toolbarRight}>
+        {extraActions}
         <div className={styles.viewToggle}>
           <button
             className={`${styles.viewToggleBtn} ${

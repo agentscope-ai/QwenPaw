@@ -42,6 +42,13 @@ import {
   startPoolDownloadJob,
   type PoolDownloadHandle,
 } from "../../../utils/skillPoolDownloadJob";
+import {
+  DEFAULT_SKILL_POOL_SORT,
+  sortPoolSkills,
+  toggleSkillPoolSort,
+  type SkillPoolSort,
+  type SkillPoolSortField,
+} from "./skillSort";
 
 export type PoolMode = "broadcast" | "create" | "edit";
 
@@ -191,6 +198,7 @@ export function useSkillPool() {
   );
   const [batchModeEnabled, setBatchModeEnabled] = useState(false);
   const [viewMode, setViewMode] = useState<"card" | "list">("card");
+  const [sort, setSort] = useState<SkillPoolSort>(DEFAULT_SKILL_POOL_SORT);
   const [filterOpen, setFilterOpen] = useState(false);
   const {
     searchQuery,
@@ -206,9 +214,12 @@ export function useSkillPool() {
     : "en";
 
   const sortedSkills = useMemo(
-    () => filteredSkills.slice().sort((a, b) => a.name.localeCompare(b.name)),
-    [filteredSkills],
+    () => sortPoolSkills(filteredSkills, sort, i18n.language),
+    [filteredSkills, sort, i18n.language],
   );
+  const handleSortChange = useCallback((field: SkillPoolSortField) => {
+    setSort((current) => toggleSkillPoolSort(current, field));
+  }, []);
   const hasUnseenBuiltinNotice = useMemo(
     () =>
       Boolean(
@@ -1369,6 +1380,7 @@ export function useSkillPool() {
     selectedPoolSkills,
     batchModeEnabled,
     viewMode,
+    sort,
     filterOpen,
     searchQuery,
     setSearchQuery,
@@ -1390,6 +1402,7 @@ export function useSkillPool() {
     setShowMarkdown,
     setFilterOpen,
     setViewMode,
+    handleSortChange,
     handleRefresh,
     closeModal,
     openCreate,

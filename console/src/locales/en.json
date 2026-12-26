@@ -1679,6 +1679,11 @@
     "name": "Skill name"
   },
   "skillPool": {
+    "sortBy": "Sort",
+    "sortName": "Name",
+    "sortUpdated": "Last updated",
+    "sortAscending": "Ascending",
+    "sortDescending": "Descending",
     "description": "Shared local skill pool for built-in skills and workspace uploads. External hub imports such as ClawHub or LobeHub are separate.",
     "broadcast": "Broadcast to Agents",
     "broadcastHint": "Broadcast skills to selected agents",
